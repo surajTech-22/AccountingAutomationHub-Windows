@@ -154,12 +154,19 @@ public sealed class NetworkReadOnlySnapshotService
                     if (TableExists(connection, "AppSettings"))
                         Execute(connection, transaction, "DELETE FROM AppSettings WHERE SettingKey LIKE 'Security%' OR SettingKey LIKE 'Tally%' OR SettingKey LIKE 'Automation%' OR SettingKey LIKE 'AutoImport%' OR SettingKey LIKE 'Pdf%' OR SettingKey LIKE 'BankOcr%' OR SettingKey LIKE '%Python%' OR SettingKey LIKE '%OCR%';");
                     if (TableExists(connection, "AutomationFolders"))
-                        Execute(connection, transaction, "UPDATE AutomationFolders SET FolderPath='';");
+                        Execute(connection, transaction, "DELETE FROM AutomationFolders;");
+                    if (TableExists(connection, "AutomationFileHistory"))
+                        Execute(connection, transaction, "DELETE FROM AutomationFileHistory;");
                     if (TableExists(connection, "DocumentVault"))
                     {
                         var c = GetColumns(connection, "DocumentVault");
                         if (c.Contains("OriginalPath")) Execute(connection, transaction, "UPDATE DocumentVault SET OriginalPath='';");
-                        if (c.Contains("VaultPath")) Execute(connection, transaction, "UPDATE DocumentVault SET VaultPath='';");
+                        if (c.Contains("VaultPath"))
+                        {
+                            if (c.Contains("Id") && c.Contains("ClientId") && c.Contains("FinancialYear") && c.Contains("FileHash"))
+                                Execute(connection, transaction, "DELETE FROM DocumentVault WHERE Id NOT IN (SELECT MAX(Id) FROM DocumentVault GROUP BY ClientId, FinancialYear, LOWER(FileHash));");
+                            Execute(connection, transaction, "UPDATE DocumentVault SET VaultPath='';");
+                        }
                     }
                     transaction.Commit();
 
