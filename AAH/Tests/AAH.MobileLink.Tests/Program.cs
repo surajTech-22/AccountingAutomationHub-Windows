@@ -522,7 +522,71 @@ internal static class Program
             var selfPoisoned = MobileSupplierMemoryStore.GetSupplierSummary(buyerGstin);
             Check(!selfPoisoned.Found, "MobileSupplierMemoryStore must refuse recording client's own GSTIN as a supplier profile.");
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, and Mobile Link Shown in 2B + ClientGstin.");
+            // 11. Unlimited N-Page Auto-Merge: 5-page INV group (including OCR-fallback invoice no), Fuzzy Nandi (E72032/ET2032), 3-page ADJ continuation, and true duplicate guard
+            var baseTs = DateTime.UtcNow.AddHours(1);
+            var uImgs = Enumerable.Range(1, 5).Select(i =>
+            {
+                var p = Path.Combine(sampleDir, $"u5_p{i}.jpg");
+                File.WriteAllBytes(p, Encoding.UTF8.GetBytes($"UNLIMITED-5PAGE-CONTENT-{i}"));
+                return p;
+            }).ToArray();
+            for (var pIdx = 0; pIdx < 5; pIdx++)
+            {
+                var pJson = BuildPayloadJson(vSeller, buyerGstin, pIdx == 2 ? "" : "UNLIM/26-27/005", "2026-11-25", pIdx == 4 ? 15000m : 0m, [Sha256Hex(uImgs[pIdx])]);
+                var rawOcr = pIdx == 2
+                    ? $"Page {pIdx + 1} of 5\nInvoice No.: UNLIM/26-27/005\nCont."
+                    : $"Page {pIdx + 1} of 5\n" + (pIdx == 4 ? "Net Payable 15000.00" : "Carry Forward");
+                server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, $"U5-P{pIdx + 1}", [uImgs[pIdx]], pJson, rawOcr, "Ready", baseTs.AddSeconds(pIdx * 5));
+            }
+            server.TryAutoLinkReadyInvoiceGroups(client.Id, client.FinancialYear, triggerOcr: false);
+            var merged5 = server.GetMobileInvoiceQueue(client.Id, client.FinancialYear).Single(x => x.InvoiceNumber == "UNLIM/26-27/005");
+            Check(merged5.ImagePaths.Count == 5 && merged5.LinkedScanIds.Count == 5,
+                $"Expected unlimited 5-page auto-merge, got pages={merged5.ImagePaths.Count} linked={merged5.LinkedScanIds.Count}");
+
+            // Fuzzy 1-char Nandi Enterprises match (E72032 vs ET2032)
+            var nf1 = Path.Combine(sampleDir, "nandi1.jpg");
+            var nf2 = Path.Combine(sampleDir, "nandi2.jpg");
+            File.WriteAllBytes(nf1, Encoding.UTF8.GetBytes("NANDI-E72032-PAGE-1"));
+            File.WriteAllBytes(nf2, Encoding.UTF8.GetBytes("NANDI-ET2032-PAGE-2"));
+            var nandiGstin = "29AAQFM2308H1Z3";
+            server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "NANDI-P1", [nf1],
+                BuildPayloadJson(nandiGstin, buyerGstin, "E72032", "2026-11-25", 0m, [Sha256Hex(nf1)]), "Page 1 of 2", "Ready", baseTs.AddMinutes(5));
+            server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "NANDI-P2", [nf2],
+                BuildPayloadJson(nandiGstin, buyerGstin, "ET2032", "2026-11-25", 8420m, [Sha256Hex(nf2)]), "Page 2 of 2\nNet Payable 8420.00", "Ready", baseTs.AddMinutes(5).AddSeconds(8));
+            server.TryAutoLinkReadyInvoiceGroups(client.Id, client.FinancialYear, triggerOcr: false);
+            var nandiLinked = server.GetMobileInvoiceQueue(client.Id, client.FinancialYear).Single(x => x.ScanId is "NANDI-P1" or "NANDI-P2");
+            Check(nandiLinked.ImagePaths.Count == 2, $"Expected fuzzy Nandi E72032/ET2032 auto-merge, got {nandiLinked.ImagePaths.Count} pages.");
+
+            // 3-page ADJ continuation without repeated invoice numbers on pages 2 & 3
+            var adjImgs = Enumerable.Range(1, 3).Select(i =>
+            {
+                var p = Path.Combine(sampleDir, $"adj3_p{i}.jpg");
+                File.WriteAllBytes(p, Encoding.UTF8.GetBytes($"ADJ-3PAGE-CONT-{i}"));
+                return p;
+            }).ToArray();
+            server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "ADJ3-P1", [adjImgs[0]],
+                BuildPayloadJson(rSeller, buyerGstin, "ADJ-MAIN-99", "2026-11-26", 0m, [Sha256Hex(adjImgs[0])]), "Page 1 of 3\nCarry Forward", "Ready", baseTs.AddMinutes(10));
+            server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "ADJ3-P2", [adjImgs[1]],
+                BuildPayloadJson(rSeller, buyerGstin, "", "2026-11-26", 0m, [Sha256Hex(adjImgs[1])]), "Page 2 of 3", "Ready", baseTs.AddMinutes(10).AddSeconds(5));
+            server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "ADJ3-P3", [adjImgs[2]],
+                BuildPayloadJson(rSeller, buyerGstin, "", "2026-11-26", 6400m, [Sha256Hex(adjImgs[2])]), "Page 3 of 3\nNet Payable 6400.00", "Ready", baseTs.AddMinutes(10).AddSeconds(10));
+            server.TryAutoLinkReadyInvoiceGroups(client.Id, client.FinancialYear, triggerOcr: false);
+            var adjLinked = server.GetMobileInvoiceQueue(client.Id, client.FinancialYear).Single(x => x.InvoiceNumber == "ADJ-MAIN-99");
+            Check(adjLinked.ImagePaths.Count == 3, $"Expected 3-page ADJ continuation auto-merge, got {adjLinked.ImagePaths.Count} pages.");
+
+            // True single-page duplicate (different photo bytes, same inv#, same positive total, empty/identical rows, no multipage marker) still flagged InvoiceInQueue
+            var dupA = Path.Combine(sampleDir, "sdup_a.jpg");
+            var dupB = Path.Combine(sampleDir, "sdup_b.jpg");
+            File.WriteAllBytes(dupA, Encoding.UTF8.GetBytes("SINGLE-PAGE-REPHOTO-A"));
+            File.WriteAllBytes(dupB, Encoding.UTF8.GetBytes("SINGLE-PAGE-REPHOTO-B"));
+            server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "SDUP-1", [dupA],
+                BuildPayloadJson(rSeller, buyerGstin, "SINGLE-DUP-777", "2026-11-26", 1250m, [Sha256Hex(dupA)]), "Grand Total 1250.00", "Ready", baseTs.AddMinutes(20));
+            var sdup2 = server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "SDUP-2", [dupB],
+                BuildPayloadJson(rSeller, buyerGstin, "SINGLE-DUP-777", "2026-11-26", 1250m, [Sha256Hex(dupB)]), "Grand Total 1250.00", "Ready", baseTs.AddMinutes(21));
+            Check(sdup2.DuplicateKind == "InvoiceInQueue" && sdup2.IsDuplicate && !sdup2.HasMultiPageHint,
+                $"Expected true single-page duplicate to stay InvoiceInQueue, got dup={sdup2.DuplicateKind}, hint={sdup2.HasMultiPageHint}");
+
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, and unlimited N-page + fuzzy auto-merge.");
             return 0;
         }
         finally

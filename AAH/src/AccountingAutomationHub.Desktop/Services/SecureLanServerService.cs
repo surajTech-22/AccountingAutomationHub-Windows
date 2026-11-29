@@ -3450,10 +3450,77 @@ public sealed class SecureLanServerService : IDisposable
     private static (int Page, int Total) ExtractPageMarker(MobileInvoiceQueueItem item)
     {
         var combined = (item.RawOcr ?? "") + "\n" + (item.PhoneRawOcr ?? "");
-        var m = Regex.Match(combined, @"\bPage\s*[:\-]?\s*(\d{1,2})\s*(?:of|/)\s*(\d{1,2})\b", RegexOptions.IgnoreCase);
-        if (m.Success && int.TryParse(m.Groups[1].Value, out var p) && int.TryParse(m.Groups[2].Value, out var t) && p >= 1 && t >= p && t <= 50)
+        var m = Regex.Match(combined, @"\bPage(?:\s*No\.?)?\s*[:\-]?\s*(\d{1,3})\s*(?:of|/)\s*(\d{1,3})\b", RegexOptions.IgnoreCase);
+        if (m.Success && int.TryParse(m.Groups[1].Value, out var p) && int.TryParse(m.Groups[2].Value, out var t) && p >= 1 && t >= p)
             return (p, t);
         return (0, 0);
+    }
+
+    private static string ExtractInvoiceNumberFallback(MobileInvoiceQueueItem item)
+    {
+        var combined = (item.RawOcr ?? "") + "\n" + (item.PhoneRawOcr ?? "");
+        if (string.IsNullOrWhiteSpace(combined)) return string.Empty;
+
+        static bool IsPlausibleInvNo(string cand)
+        {
+            var s = (cand ?? string.Empty).Trim(' ', ':', '-', '|', ',');
+            if (s.Length < 2 || s.Length > 32) return false;
+            if (!s.Any(char.IsDigit)) return false;
+            var low = s.ToLowerInvariant();
+            if (low is "date" or "dated" or "no" or "amt" or "number" or "na" or "nil" or "null" or "none") return false;
+            if (Regex.IsMatch(s, @"^\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]{3}$", RegexOptions.IgnoreCase)) return false;
+            return true;
+        }
+
+        var patterns = new[]
+        {
+            @"\bInv(?:oice)?\s*No\.?\s*/\s*(?:Invoice\s*)?Date\s*[:#\-]?\s*([A-Z0-9][A-Z0-9\-/]{2,30})\s*/\s*\d{1,2}[./-][A-Za-z0-9]{2,9}[./-]\d{2,4}\b",
+            @"(?:^|\n)[^\n]{0,20}\b(?:Tax\s*Invoice\s*No\.?|Invoice\s*No\.?|Bill\s*No\.?|Inv\.?\s*No\.?)\b[^\n]{0,60}\b(?:e-?Way\s*Bill|Dated|Delivery\s*Note)\b[^\n]*\n\s*([A-Z0-9][A-Z0-9\-/]{2,28})(?=[\s\n]|$)",
+            @"\b(?:Tax\s*Invoice\s*No\.?|Bill\s*No\.?|Invoice\s*No\.?|Inv\.?\s*No\.?|Document\s*(?:No\.?|Number)|Voucher\s*No\.?)(?=$|[\s:#\-|\n])(?:\s*[:#\-]+\s*|\s*\n\s*|\s+)([A-Z]{1,6}\s+\d[A-Z0-9\-/]{1,20}|[A-Z0-9][A-Z0-9\-/]{1,28})",
+        };
+        foreach (var pat in patterns)
+        {
+            foreach (Match m in Regex.Matches(combined, pat, RegexOptions.IgnoreCase))
+            {
+                var cand = m.Groups[1].Value.Trim(' ', ':', '-', '|', ',');
+                if (IsPlausibleInvNo(cand))
+                    return cand;
+            }
+        }
+        return string.Empty;
+    }
+
+    private static bool AreInvoiceNumbersFuzzyContinuationMatch(string normInvA, string normInvB)
+    {
+        if (string.IsNullOrEmpty(normInvA) || string.IsNullOrEmpty(normInvB)) return false;
+        if (string.Equals(normInvA, normInvB, StringComparison.OrdinalIgnoreCase)) return true;
+        if (normInvA.Length != normInvB.Length || normInvA.Length < 5) return false;
+        var diff = 0;
+        for (var i = 0; i < normInvA.Length; i++)
+        {
+            if (char.ToUpperInvariant(normInvA[i]) != char.ToUpperInvariant(normInvB[i]) && ++diff > 1)
+                return false;
+        }
+        return diff <= 1;
+    }
+
+    private static bool HasContinuationRowStartHint(MobileInvoiceQueueItem item)
+    {
+        var raw = item.RawOcr ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var m = Regex.Match(raw, @"<tbody>\s*<tr>\s*<td[^>]*>\s*(\d{1,3})\s*\.?\s*</td>", RegexOptions.IgnoreCase);
+        return m.Success && int.TryParse(m.Groups[1].Value, out var rowNo) && rowNo >= 2 && rowNo <= 500;
+    }
+
+    private static bool SharesSupplierNameToken(string? nameA, string? nameB)
+    {
+        static HashSet<string> Tokens(string? s) => Regex.Matches((s ?? string.Empty).ToUpperInvariant(), "[A-Z]{4,}")
+            .Select(m => m.Value)
+            .Where(t => t is not ("ENTERPRISES" or "ENTERPRISE" or "TRADERS" or "TRADING" or "AGENCIES" or "AGENCY" or "DISTRIBUTORS" or "DISTRIBUTOR" or "MARKETING" or "PRIVATE" or "LIMITED" or "INDIA" or "COMPANY" or "STORE" or "STORES"))
+            .ToHashSet(StringComparer.Ordinal);
+        var ta = Tokens(nameA);
+        var tb = Tokens(nameB);
+        return ta.Count > 0 && tb.Count > 0 && ta.Overlaps(tb);
     }
 
     private static int InferPageOrderRank(MobileInvoiceQueueItem item)
@@ -3610,7 +3677,10 @@ public sealed class SecureLanServerService : IDisposable
                 it.MultiPageCandidateScanIds.Clear();
                 EnsurePageSha256List(it);
                 var md = ExtractMatchMetadata(it);
-                metaByScan[it.ScanId] = (md.SellerGstin, md.CounterpartyGstin, md.RowSignatures, NormalizeInvNoForMatch(it.InvoiceNumber), ExtractPageMarker(it), ParseMoneySafe(it.InvoiceTotal));
+                var invForMatch = string.IsNullOrWhiteSpace(it.InvoiceNumber) ? ExtractInvoiceNumberFallback(it) : it.InvoiceNumber;
+                if (string.IsNullOrWhiteSpace(it.InvoiceNumber) && !string.IsNullOrWhiteSpace(invForMatch))
+                    it.InvoiceNumber = invForMatch;
+                metaByScan[it.ScanId] = (md.SellerGstin, md.CounterpartyGstin, md.RowSignatures, NormalizeInvNoForMatch(invForMatch), ExtractPageMarker(it), ParseMoneySafe(it.InvoiceTotal));
             }
 
             // Pass 1: Exact Photo SHA-256 duplicates (vs reconciled confirmed history and earlier queued items)
@@ -3689,7 +3759,7 @@ public sealed class SecureLanServerService : IDisposable
                 }
             }
 
-            // Pass 3: Queue items sharing normalized Invoice Number (allowing blank/client-only GSTIN on continuation pages to match)
+            // Pass 3: Unlimited N-page queue items sharing compulsory normalized Invoice Number (exact or 1-char OCR fuzzy match)
             var activeClientGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(_clients.GetById(clientId)?.Gstin);
             string EffectiveCounterpartyGstin(MobileInvoiceQueueItem it)
             {
@@ -3700,24 +3770,47 @@ public sealed class SecureLanServerService : IDisposable
                     return md.SellerGstin;
                 return string.Empty;
             }
-            var invGroups = new List<(string GroupKey, List<MobileInvoiceQueueItem> Items)>();
-            foreach (var invGrp in items
+            var invEligible = items
                 .Where(it => !string.Equals(it.DuplicateKind, "ExactPhotoInQueue", StringComparison.OrdinalIgnoreCase) &&
                              !string.Equals(it.DuplicateKind, "ExactPhotoConfirmed", StringComparison.OrdinalIgnoreCase) &&
                              metaByScan[it.ScanId].NormInv.Length >= 2)
-                .GroupBy(it => metaByScan[it.ScanId].NormInv, StringComparer.OrdinalIgnoreCase))
+                .ToList();
+            var invGroups = new List<(string GroupKey, List<MobileInvoiceQueueItem> Items)>();
+            var assignedInvIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (var anchorIdx = 0; anchorIdx < invEligible.Count; anchorIdx++)
             {
-                var distinctPartyGstins = invGrp.Select(EffectiveCounterpartyGstin).Where(g => g.Length == 15).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                if (distinctPartyGstins.Count <= 1)
+                var anchor = invEligible[anchorIdx];
+                if (!assignedInvIds.Add(anchor.ScanId)) continue;
+                var cluster = new List<MobileInvoiceQueueItem> { anchor };
+                var anchorInv = metaByScan[anchor.ScanId].NormInv;
+                var anchorGstin = EffectiveCounterpartyGstin(anchor);
+                for (var candIdx = anchorIdx + 1; candIdx < invEligible.Count; candIdx++)
                 {
-                    var keyGstin = distinctPartyGstins.FirstOrDefault() ?? "";
-                    invGroups.Add(($"{keyGstin}|{invGrp.Key}", invGrp.ToList()));
+                    var cand = invEligible[candIdx];
+                    if (assignedInvIds.Contains(cand.ScanId)) continue;
+                    var candInv = metaByScan[cand.ScanId].NormInv;
+                    var exactInv = string.Equals(anchorInv, candInv, StringComparison.OrdinalIgnoreCase);
+                    var fuzzyInv = !exactInv && AreInvoiceNumbersFuzzyContinuationMatch(anchorInv, candInv);
+                    if (!exactInv && !fuzzyInv) continue;
+
+                    var candGstin = EffectiveCounterpartyGstin(cand);
+                    if (anchorGstin.Length == 15 && candGstin.Length == 15 && !string.Equals(anchorGstin, candGstin, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (fuzzyInv)
+                    {
+                        var partyMatch = (anchorGstin.Length == 15 && anchorGstin == candGstin) ||
+                            SharesSupplierNameToken(anchor.Counterparty, cand.Counterparty) ||
+                            metaByScan[anchor.ScanId].Marker.Total > 1 ||
+                            metaByScan[cand.ScanId].Marker.Total > 1 ||
+                            HasCarryForwardHint(anchor) || HasBroughtForwardHint(cand);
+                        if (!partyMatch) continue;
+                    }
+                    assignedInvIds.Add(cand.ScanId);
+                    cluster.Add(cand);
+                    if (anchorGstin.Length == 0 && candGstin.Length == 15)
+                        anchorGstin = candGstin;
                 }
-                else
-                {
-                    foreach (var sub in invGrp.GroupBy(EffectiveCounterpartyGstin, StringComparer.OrdinalIgnoreCase))
-                        invGroups.Add(($"{sub.Key}|{invGrp.Key}", sub.ToList()));
-                }
+                invGroups.Add(($"{anchorGstin}|{anchorInv}", cluster));
             }
 
             foreach (var grp in invGroups)
@@ -3726,21 +3819,41 @@ public sealed class SecureLanServerService : IDisposable
                 if (list.Count < 2) continue;
                 var hasPageMarkers = list.Any(x => metaByScan[x.ScanId].Marker.Total > 1);
                 var hasContinuationKeywords = list.Any(x => HasCarryForwardHint(x) || HasBroughtForwardHint(x));
-                var totalsDifferForSplit = list.Any(x => metaByScan[x.ScanId].Total <= 0m) && list.Any(x => metaByScan[x.ScanId].Total > 0m);
+                var hasContinuationRowStart = list.Any(HasContinuationRowStartHint);
+                var totals = list.Select(x => Math.Round(metaByScan[x.ScanId].Total, 2)).ToList();
+                var allSamePositiveTotal = totals.All(t => t > 0m) && (totals.Max() - totals.Min() <= 1.00m);
+                var totalsDifferForSplit = !allSamePositiveTotal;
+
                 var lowRowOverlap = false;
-                if (list.All(x => x.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) && metaByScan[x.ScanId].RowSigs.Count > 0))
+                for (var i = 0; i < list.Count && !lowRowOverlap; i++)
                 {
-                    var s0 = metaByScan[list[0].ScanId].RowSigs;
-                    var s1 = metaByScan[list[1].ScanId].RowSigs;
-                    var inter = s0.Intersect(s1, StringComparer.OrdinalIgnoreCase).Count();
-                    var union = s0.Union(s1, StringComparer.OrdinalIgnoreCase).Count();
-                    if (union > 0 && (double)inter / union < 0.50) lowRowOverlap = true;
+                    if (!list[i].DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase)) continue;
+                    var si = metaByScan[list[i].ScanId].RowSigs;
+                    if (si.Count == 0) continue;
+                    for (var j = i + 1; j < list.Count; j++)
+                    {
+                        if (!list[j].DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase)) continue;
+                        var sj = metaByScan[list[j].ScanId].RowSigs;
+                        if (sj.Count == 0) continue;
+                        var inter = si.Intersect(sj, StringComparer.OrdinalIgnoreCase).Count();
+                        var union = si.Union(sj, StringComparer.OrdinalIgnoreCase).Count();
+                        if (union > 0 && (double)inter / union < 0.50)
+                        {
+                            lowRowOverlap = true;
+                            break;
+                        }
+                    }
                 }
 
-                if (hasPageMarkers || hasContinuationKeywords || totalsDifferForSplit || lowRowOverlap)
+                // Only flag as single-page duplicate when ALL pages carry identical positive totals AND no multi-page indicators exist
+                var isTrueSinglePageDuplicate = !hasPageMarkers && !hasContinuationKeywords && !hasContinuationRowStart &&
+                                                !totalsDifferForSplit && allSamePositiveTotal && !lowRowOverlap;
+                if (!isTrueSinglePageDuplicate)
                 {
-                    var ordered = list.OrderBy(x => metaByScan[x.ScanId].Marker.Page > 0 ? metaByScan[x.ScanId].Marker.Page : int.MaxValue)
-                        .ThenBy(x => x.ReceivedUtc).ToList();
+                    var ordered = list.OrderBy(InferPageOrderRank)
+                        .ThenBy(x => x.ReceivedUtc)
+                        .ThenBy(x => x.ScanId, StringComparer.OrdinalIgnoreCase)
+                        .ToList();
                     var scanIds = ordered.Select(x => x.ScanId).ToList();
                     var groupKey = "INV:" + grp.GroupKey;
                     foreach (var x in ordered)
@@ -3763,7 +3876,7 @@ public sealed class SecureLanServerService : IDisposable
                 }
             }
 
-            // Pass 4: Adjacent scans without repeated invoice numbers (e.g., Page 1/2 followed by Page 2/2 or Brought Forward)
+            // Pass 4: Unlimited adjacent continuation pages without repeated invoice numbers (e.g., Page 1/5 -> Page 2/5 -> ... -> Page 5/5)
             var eligible = items.Where(x => !x.IsDuplicate && string.IsNullOrEmpty(x.MultiPageGroupKey)).ToList();
             var idx = 0;
             while (idx < eligible.Count - 1)
@@ -3774,13 +3887,18 @@ public sealed class SecureLanServerService : IDisposable
                 {
                     var a = eligible[cur];
                     var b = eligible[cur + 1];
-                    if ((b.ReceivedUtc - a.ReceivedUtc).TotalMinutes > 15) break;
+                    if ((b.ReceivedUtc - a.ReceivedUtc).TotalMinutes > 30) break;
                     var ma = metaByScan[a.ScanId];
                     var mb = metaByScan[b.ScanId];
+                    if (ma.NormInv.Length >= 2 && mb.NormInv.Length >= 2 && !AreInvoiceNumbersFuzzyContinuationMatch(ma.NormInv, mb.NormInv))
+                        break;
                     var sequentialMarker = ma.Marker.Total > 1 && mb.Marker.Total == ma.Marker.Total && mb.Marker.Page == ma.Marker.Page + 1;
+                    var sameParty = (ma.SellerGstin.Length == 15 && mb.SellerGstin == ma.SellerGstin) ||
+                                    (ma.CpGstin.Length == 15 && mb.CpGstin == ma.CpGstin) ||
+                                    SharesSupplierNameToken(a.Counterparty, b.Counterparty);
                     var carryBrought = (HasCarryForwardHint(a) || (ma.Marker.Total > 1 && ma.Marker.Page < ma.Marker.Total) ||
                                         (a.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) && ma.Total <= 0m))
-                        && (HasBroughtForwardHint(b) || (mb.NormInv.Length == 0 && ma.SellerGstin.Length == 15 && mb.SellerGstin == ma.SellerGstin));
+                        && (HasBroughtForwardHint(b) || HasContinuationRowStartHint(b) || (mb.NormInv.Length == 0 && sameParty));
                     if (!sequentialMarker && !carryBrought) break;
                     chain.Add(b);
                     cur++;
@@ -4678,7 +4796,8 @@ public sealed class SecureLanServerService : IDisposable
                 .Where(x => x.ClientId == clientId &&
                             x.FinancialYear.Equals(financialYear, StringComparison.OrdinalIgnoreCase) &&
                             x.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase) &&
-                            x.MultiPageGroupKey.StartsWith("INV:", StringComparison.OrdinalIgnoreCase) &&
+                            (x.MultiPageGroupKey.StartsWith("INV:", StringComparison.OrdinalIgnoreCase) ||
+                             x.MultiPageGroupKey.StartsWith("ADJ:", StringComparison.OrdinalIgnoreCase)) &&
                             x.MultiPageCandidateScanIds.Count >= 2)
                 .GroupBy(x => x.MultiPageGroupKey, StringComparer.OrdinalIgnoreCase)
                 .Select(g => g.ToList())
