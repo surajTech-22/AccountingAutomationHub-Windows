@@ -193,8 +193,9 @@ public sealed class ServerStorageService
             }
 
             RegisterConfiguredPackages();
-            // Phase 1 server backups are append-only by design. Local/accounting deletion must not
-            // silently remove the server's retained historical copy. Server purge policy is a separate Admin action.
+            TrimLocalBackups(5);
+            // Source files remain append-only by design; local deletion must not remove retained copies.
+            // Automatic retention keeps the latest 5 verified .aahbackup snapshots in Backups\Local.
             _security.LogEvent("ServerReplication", Environment.UserName, "SERVER", $"Copied={copied};Skipped={skipped};Backup={Path.GetFileName(backupPath)}", true);
             return $"Server replication completed. Retained {copied} new source file(s); {skipped} already retained/unavailable. Verified backup: {Path.GetFileName(backupPath)}.";
         }
