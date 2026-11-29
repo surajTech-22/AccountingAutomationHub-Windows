@@ -1,0 +1,498 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace AccountingAutomationHub.Desktop.Services;
+
+/// <summary>
+/// Event-driven GitHub auto-updater for InvoiceVision-Child (including Suraj's local RTX GPU worker).
+/// Runs safely alongside AAH without interrupting active OCR: checks once at startup and listens on
+/// the lightweight release SSE stream, verifying SHA-256 + protocol manifest while preserving Runtime\.
+/// </summary>
+internal static class InvoiceVisionAutoUpdateService
+{
+    internal const string ReleaseApi =
+        "https://api.github.com/repos/surajTech-22/InvoiceVision-Child/releases/latest";
+    internal const string ProtocolAssetName = "InvoiceVisionChild_AutoUpdate.json";
+    internal const string Protocol = "AAH-INVOICEVISION-AUTOUPDATE-v1";
+    internal const string ReleaseSignalReplayUrl =
+        "https://ntfy.sh/aah-surajtech22-invoicevision-release-signal-v1/sse?since=latest";
+    internal const string DefaultInstallRoot = @"C:\AccountingAutomationHub\InvoiceVisionChild";
+    internal const string LocalGpuHealthUrl = "http://127.0.0.1:8081/health";
+
+    private static readonly TimeSpan ReleaseStreamIdleTimeout = TimeSpan.FromMinutes(3);
+    private static readonly HttpClient Client = CreateClient();
+    private static readonly HttpClient LocalHealthClient = new() { Timeout = TimeSpan.FromMilliseconds(1500) };
+    private static readonly SemaphoreSlim CheckGate = new(1, 1);
+    private static int _started;
+
+    internal static void Start(string? installRoot = null)
+    {
+        var root = string.IsNullOrWhiteSpace(installRoot) ? DefaultInstallRoot : installRoot.Trim();
+        var hasApp = File.Exists(Path.Combine(root, "InvoiceVisionChild.exe"));
+        var hasWorker = File.Exists(Path.Combine(root, "gpu_worker", "gpu_worker_server.py"));
+        if (!hasApp && !hasWorker)
+            return;
+        if (Interlocked.Exchange(ref _started, 1) != 0)
+            return;
+        _ = Task.Run(() => CheckLoopAsync(root));
+    }
+
+    internal static Version? ParseNormalizedVersion(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var clean = raw.Trim();
+        var plusIdx = clean.IndexOf('+');
+        if (plusIdx > 0) clean = clean[..plusIdx];
+        if (!Regex.IsMatch(clean, @"^v?[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$", RegexOptions.CultureInvariant))
+            return null;
+        if (!Version.TryParse(clean.TrimStart('v', 'V'), out var v))
+            return null;
+        return new Version(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision));
+    }
+
+    internal static bool IsNewer(string? remoteTagOrVersion, string? installedVersion)
+    {
+        var remote = ParseNormalizedVersion(remoteTagOrVersion);
+        if (remote is null) return false;
+        var installed = ParseNormalizedVersion(installedVersion);
+        return installed is null || remote > installed;
+    }
+
+    internal static bool IsTrustedAssetUrl(string? value, string tag, string assetName)
+    {
+        if (string.IsNullOrWhiteSpace(value) || string.IsNullOrWhiteSpace(tag) || string.IsNullOrWhiteSpace(assetName))
+            return false;
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) ||
+            uri.Scheme != Uri.UriSchemeHttps ||
+            !uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase) ||
+            !uri.IsDefaultPort || uri.UserInfo.Length != 0 ||
+            uri.Query.Length != 0 || uri.Fragment.Length != 0)
+            return false;
+        return uri.AbsolutePath.Equals(
+            "/surajTech-22/InvoiceVision-Child/releases/download/" +
+            Uri.EscapeDataString(tag) + "/" + Uri.EscapeDataString(assetName),
+            StringComparison.Ordinal);
+    }
+
+    internal static bool IsProtocolAccepted(string json, string tag, out string assetName, out string expectedSha256)
+    {
+        assetName = string.Empty;
+        expectedSha256 = string.Empty;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return false;
+            if (!root.TryGetProperty("protocol", out var p) || p.GetString() != Protocol) return false;
+            if (!root.TryGetProperty("repository", out var repo) || repo.GetString() != "surajTech-22/InvoiceVision-Child") return false;
+            if (!root.TryGetProperty("verification", out var verif) || verif.GetString() != "github-release-sha256-v1") return false;
+            if (!root.TryGetProperty("release", out var rel) || rel.GetString() != tag) return false;
+            if (!root.TryGetProperty("automatic_install_allowed", out var allowed) || allowed.ValueKind != JsonValueKind.True) return false;
+
+            var a = root.TryGetProperty("asset", out var aEl) ? (aEl.GetString() ?? string.Empty).Trim() : string.Empty;
+            var sha = root.TryGetProperty("sha256", out var hEl) ? (hEl.GetString() ?? string.Empty).Trim() : string.Empty;
+            if (string.IsNullOrWhiteSpace(a) || !Regex.IsMatch(sha, @"\A[a-fA-F0-9]{64}\z", RegexOptions.CultureInvariant))
+                return false;
+
+            assetName = a;
+            expectedSha256 = sha.ToLowerInvariant();
+            return true;
+        }
+        catch (JsonException) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    private static HttpClient CreateClient()
+    {
+        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(90) };
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("AAH-InvoiceVision-AutoUpdate/1.0");
+        client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+        return client;
+    }
+
+    private static async Task CheckLoopAsync(string installRoot)
+    {
+        try { await CheckOnceAsync(installRoot).ConfigureAwait(false); }
+        catch (Exception ex) { Log("startup check failed: " + ex.Message); }
+
+        while (true)
+        {
+            var connected = false;
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, ReleaseSignalReplayUrl);
+                using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                response.EnsureSuccessStatusCode();
+                connected = true;
+                Log("release SSE stream connected");
+                try { await CheckOnceAsync(installRoot).ConfigureAwait(false); }
+                catch (Exception ex) { Log("SSE catch-up check failed: " + ex.Message); }
+
+                await using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                while (true)
+                {
+                    using var idle = new CancellationTokenSource(ReleaseStreamIdleTimeout);
+                    string? line;
+                    try { line = await reader.ReadLineAsync(idle.Token).ConfigureAwait(false); }
+                    catch (OperationCanceledException) when (idle.IsCancellationRequested)
+                    {
+                        Log("release SSE idle reconnect");
+                        break;
+                    }
+                    if (line is null) break;
+                    if (!TryParseReleaseTagFromSse(line, out var hintTag)) continue;
+                    Log("release event hint received: " + hintTag);
+                    await CheckOnceAsync(installRoot).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                if (!connected) Log("release SSE unavailable: " + ex.Message);
+            }
+            await Task.Delay(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+        }
+    }
+
+    private static bool TryParseReleaseTagFromSse(string line, out string tag)
+    {
+        tag = string.Empty;
+        if (!line.StartsWith("data:", StringComparison.Ordinal)) return false;
+        try
+        {
+            using var notice = JsonDocument.Parse(line[5..].TrimStart());
+            var payload = notice.RootElement;
+            if (!payload.TryGetProperty("event", out var kind) || kind.GetString() != "message") return false;
+            if (!payload.TryGetProperty("message", out var msg)) return false;
+            var candidate = (msg.GetString() ?? string.Empty).Trim();
+            if (ParseNormalizedVersion(candidate) is null) return false;
+            tag = candidate.StartsWith("v", StringComparison.OrdinalIgnoreCase) ? candidate : "v" + candidate;
+            return true;
+        }
+        catch { return false; }
+    }
+
+    private static async Task CheckOnceAsync(string installRoot)
+    {
+        if (!await CheckGate.WaitAsync(0).ConfigureAwait(false)) return;
+        try { await CheckOnceCoreAsync(installRoot).ConfigureAwait(false); }
+        finally { CheckGate.Release(); }
+    }
+
+    private static async Task<(bool Running, string WorkerVersion, int BusyRequests)> ProbeLocalGpuWorkerAsync()
+    {
+        try
+        {
+            using var resp = await LocalHealthClient.GetAsync(LocalGpuHealthUrl).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return (false, string.Empty, 0);
+            var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            var wv = root.TryGetProperty("workerVersion", out var wvEl) && wvEl.ValueKind == JsonValueKind.String
+                ? (wvEl.GetString() ?? string.Empty).Trim()
+                : string.Empty;
+            var busy = root.TryGetProperty("busyRequests", out var bEl) && bEl.TryGetInt32(out var bVal) ? bVal : 0;
+            return (true, wv, busy);
+        }
+        catch
+        {
+            return (false, string.Empty, 0);
+        }
+    }
+
+    private static string ReadInstalledVersion(string installRoot)
+    {
+        try
+        {
+            var versionTxt = Path.Combine(installRoot, "VERSION.txt");
+            if (File.Exists(versionTxt))
+            {
+                var txt = File.ReadAllText(versionTxt, Encoding.UTF8).Trim();
+                if (ParseNormalizedVersion(txt) is not null) return txt;
+            }
+            var exe = Path.Combine(installRoot, "InvoiceVisionChild.exe");
+            if (File.Exists(exe))
+            {
+                var fv = FileVersionInfo.GetVersionInfo(exe).FileVersion;
+                if (!string.IsNullOrWhiteSpace(fv)) return fv.Trim();
+            }
+        }
+        catch { }
+        return "0.0.0.0";
+    }
+
+    private static async Task CheckOnceCoreAsync(string installRoot)
+    {
+        using var relResp = await Client.GetAsync(ReleaseApi).ConfigureAwait(false);
+        if (relResp.StatusCode == HttpStatusCode.NotFound) return;
+        relResp.EnsureSuccessStatusCode();
+        var raw = await relResp.Content.ReadAsStringAsync().ConfigureAwait(false);
+        using var relDoc = JsonDocument.Parse(raw);
+        var rel = relDoc.RootElement;
+        if (rel.GetProperty("draft").GetBoolean() || rel.GetProperty("prerelease").GetBoolean()) return;
+
+        var tag = rel.GetProperty("tag_name").GetString() ?? string.Empty;
+        if (ParseNormalizedVersion(tag) is null) return;
+
+        var installedVersion = ReadInstalledVersion(installRoot);
+        var workerStatus = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
+        var appNeedsUpdate = IsNewer(tag, installedVersion);
+        var workerNeedsUpdate = workerStatus.Running &&
+            (string.IsNullOrWhiteSpace(workerStatus.WorkerVersion) || IsNewer(tag, workerStatus.WorkerVersion));
+
+        if (!appNeedsUpdate && !workerNeedsUpdate)
+            return;
+
+        if (!rel.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
+            return;
+
+        string? FindAsset(string name)
+        {
+            foreach (var asset in assets.EnumerateArray())
+                if (string.Equals(asset.GetProperty("name").GetString(), name, StringComparison.Ordinal))
+                    return asset.GetProperty("browser_download_url").GetString();
+            return null;
+        }
+
+        var protocolUrl = FindAsset(ProtocolAssetName);
+        if (!IsTrustedAssetUrl(protocolUrl, tag, ProtocolAssetName))
+        {
+            Log($"release {tag} missing trusted protocol asset URL");
+            return;
+        }
+
+        var protocolJson = await Client.GetStringAsync(protocolUrl!).ConfigureAwait(false);
+        if (!IsProtocolAccepted(protocolJson, tag, out var assetName, out var expectedSha256))
+        {
+            Log($"release {tag} failed protocol validation");
+            return;
+        }
+
+        var zipUrl = FindAsset(assetName);
+        if (!IsTrustedAssetUrl(zipUrl, tag, assetName))
+        {
+            Log($"release {tag} asset URL untrusted: {assetName}");
+            return;
+        }
+
+        var stateRoot = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "InvoiceVisionChild", "AutoUpdate");
+        Directory.CreateDirectory(stateRoot);
+        using var stagingLock = TryAcquireFileLock(Path.Combine(stateRoot, ".iv-update.lock"));
+        if (stagingLock is null)
+        {
+            Log($"another process holds InvoiceVision auto-update lock for {tag}");
+            return;
+        }
+
+        var attemptDir = Path.Combine(stateRoot, $"{tag}-{Guid.NewGuid():N}");
+        var zipPath = Path.Combine(attemptDir, assetName);
+        var extractDir = Path.Combine(attemptDir, "extracted");
+        try
+        {
+            Directory.CreateDirectory(attemptDir);
+            Log($"downloading {assetName} ({tag}) from verified release...");
+            using (var dlDeadline = new CancellationTokenSource(TimeSpan.FromMinutes(10)))
+            using (var resp = await Client.GetAsync(zipUrl!, HttpCompletionOption.ResponseHeadersRead, dlDeadline.Token).ConfigureAwait(false))
+            {
+                resp.EnsureSuccessStatusCode();
+                await using var src = await resp.Content.ReadAsStreamAsync(dlDeadline.Token).ConfigureAwait(false);
+                await using var dst = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                await src.CopyToAsync(dst, dlDeadline.Token).ConfigureAwait(false);
+            }
+
+            string actualSha;
+            await using (var shaStream = File.OpenRead(zipPath))
+            {
+                actualSha = Convert.ToHexString(await SHA256.HashDataAsync(shaStream).ConfigureAwait(false)).ToLowerInvariant();
+            }
+            if (!actualSha.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                Log($"SHA-256 mismatch for {assetName}: expected {expectedSha256}, got {actualSha}");
+                return;
+            }
+
+            ExtractSafeSkippingRuntime(zipPath, extractDir);
+
+            // Wait up to 3 minutes for active InvoiceVisionChild / GPU worker requests to go idle
+            var waitUntil = DateTime.UtcNow.AddMinutes(3);
+            while (DateTime.UtcNow < waitUntil)
+            {
+                var busy = Process.GetProcessesByName("InvoiceVisionChild").Length > 0;
+                if (!busy && workerStatus.Running)
+                {
+                    var probe = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
+                    if (probe.Running && probe.BusyRequests > 0) busy = true;
+                }
+                if (!busy) break;
+                await Task.Delay(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+
+            if (Process.GetProcessesByName("InvoiceVisionChild").Length > 0)
+            {
+                Log($"deferring InvoiceVision {tag} update because InvoiceVisionChild is busy");
+                return;
+            }
+            var finalProbe = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
+            if (finalProbe.Running && finalProbe.BusyRequests > 0)
+            {
+                Log($"deferring InvoiceVision {tag} update because GPU worker has {finalProbe.BusyRequests} busy request(s)");
+                return;
+            }
+
+            var wasWorkerRunning = workerStatus.Running || finalProbe.Running;
+            if (wasWorkerRunning)
+            {
+                StopLocalGpuWorker();
+                await Task.Delay(1500).ConfigureAwait(false);
+            }
+
+            CopyDirectoryOverwrite(extractDir, installRoot);
+            TryDeletePycache(Path.Combine(installRoot, "Engine", "__pycache__"));
+            var cleanVer = ParseNormalizedVersion(tag)?.ToString() ?? tag.TrimStart('v', 'V');
+            File.WriteAllText(Path.Combine(installRoot, "VERSION.txt"), cleanVer + Environment.NewLine, new UTF8Encoding(false));
+
+            var workerPy = Path.Combine(installRoot, "gpu_worker", "gpu_worker_server.py");
+            var pythonW = Path.Combine(installRoot, "Runtime", "venv", "Scripts", "pythonw.exe");
+            var startupShortcut = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.Startup),
+                "InvoiceVision GPU Service.lnk");
+            if (File.Exists(workerPy) && File.Exists(pythonW) && (wasWorkerRunning || File.Exists(startupShortcut)))
+            {
+                StartLocalGpuWorker(pythonW, workerPy);
+            }
+
+            Log($"PASS: InvoiceVision-Child updated to {cleanVer} (workerRestarted={wasWorkerRunning})");
+        }
+        finally
+        {
+            try { if (Directory.Exists(attemptDir)) Directory.Delete(attemptDir, true); } catch { }
+        }
+    }
+
+    private static FileStream? TryAcquireFileLock(string path)
+    {
+        try
+        {
+            return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch { return null; }
+    }
+
+    private static void ExtractSafeSkippingRuntime(string zipPath, string destination)
+    {
+        Directory.CreateDirectory(destination);
+        var root = Path.GetFullPath(destination) + Path.DirectorySeparatorChar;
+        using var archive = ZipFile.OpenRead(zipPath);
+        foreach (var entry in archive.Entries)
+        {
+            var rel = entry.FullName.Replace('\\', '/').TrimStart('/');
+            if (rel.StartsWith("Runtime/", StringComparison.OrdinalIgnoreCase) ||
+                rel.Equals("Runtime", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var outPath = Path.GetFullPath(Path.Combine(destination, entry.FullName));
+            if (!outPath.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"Unsafe path in InvoiceVision release archive: {entry.FullName}");
+            if (string.IsNullOrEmpty(entry.Name))
+            {
+                Directory.CreateDirectory(outPath);
+                continue;
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+            entry.ExtractToFile(outPath, true);
+        }
+    }
+
+    private static void CopyDirectoryOverwrite(string sourceDir, string targetDir)
+    {
+        foreach (var srcFile in Directory.EnumerateFiles(sourceDir, "*", SearchOption.AllDirectories))
+        {
+            var rel = Path.GetRelativePath(sourceDir, srcFile);
+            if (rel.StartsWith("Runtime" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var dstFile = Path.Combine(targetDir, rel);
+            Directory.CreateDirectory(Path.GetDirectoryName(dstFile)!);
+            File.Copy(srcFile, dstFile, true);
+        }
+    }
+
+    private static void TryDeletePycache(string pycacheDir)
+    {
+        try { if (Directory.Exists(pycacheDir)) Directory.Delete(pycacheDir, true); } catch { }
+    }
+
+    private static void StopLocalGpuWorker()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("powershell.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-NonInteractive");
+            psi.ArgumentList.Add("-Command");
+            psi.ArgumentList.Add(
+                "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | " +
+                "Where-Object { $_.CommandLine -match 'gpu_worker_server\\.py' } | " +
+                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; " +
+                "Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue");
+            using var p = Process.Start(psi);
+            p?.WaitForExit(8000);
+        }
+        catch { }
+    }
+
+    private static void StartLocalGpuWorker(string pythonW, string workerPy)
+    {
+        try
+        {
+            var workerDir = Path.GetDirectoryName(workerPy)!;
+            var psi = new ProcessStartInfo(pythonW)
+            {
+                Arguments = $"-u \"{workerPy}\" --host 0.0.0.0 --port 8081 --idle-unload-sec 180",
+                WorkingDirectory = workerDir,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            Process.Start(psi);
+        }
+        catch (Exception ex)
+        {
+            Log("failed to restart GPU worker: " + ex.Message);
+        }
+    }
+
+    private static void Log(string line)
+    {
+        try
+        {
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "InvoiceVisionChild", "AutoUpdate");
+            Directory.CreateDirectory(dir);
+            File.AppendAllText(
+                Path.Combine(dir, "InvoiceVision-AutoUpdate.log"),
+                DateTimeOffset.Now.ToString("O", CultureInfo.InvariantCulture) + " " + line + Environment.NewLine,
+                Encoding.UTF8);
+        }
+        catch { }
+    }
+}

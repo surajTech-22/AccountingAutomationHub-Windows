@@ -680,7 +680,22 @@ internal static class Program
             Check(mdupKept.ImagePaths.Count == 2 && mdupFlagged.DuplicateKind == "InvoiceInQueue" && !mdupFlagged.HasMultiPageHint,
                 $"Expected duplicate Page 2 against [P1,P2] rejected (kept pages={mdupKept.ImagePaths.Count}, dup={mdupFlagged.DuplicateKind})");
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, and unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge.");
+            // InvoiceVisionAutoUpdateService validation guards (version normalization, trusted URLs, protocol manifest)
+            Check(InvoiceVisionAutoUpdateService.IsNewer("v2.9.5", "2.9.4.0") &&
+                  !InvoiceVisionAutoUpdateService.IsNewer("v2.9.5", "2.9.5.0") &&
+                  !InvoiceVisionAutoUpdateService.IsNewer("v2.9.4", "2.9.5"),
+                "InvoiceVisionAutoUpdateService.IsNewer version comparison mismatch.");
+            Check(InvoiceVisionAutoUpdateService.IsTrustedAssetUrl("https://github.com/surajTech-22/InvoiceVision-Child/releases/download/v2.9.5/InvoiceVisionChild-v2.9.5-win-x64.zip", "v2.9.5", "InvoiceVisionChild-v2.9.5-win-x64.zip") &&
+                  !InvoiceVisionAutoUpdateService.IsTrustedAssetUrl("https://evil.example.com/v2.9.5/InvoiceVisionChild-v2.9.5-win-x64.zip", "v2.9.5", "InvoiceVisionChild-v2.9.5-win-x64.zip") &&
+                  !InvoiceVisionAutoUpdateService.IsTrustedAssetUrl("https://github.com/surajTech-22/Other/releases/download/v2.9.5/a.zip", "v2.9.5", "a.zip"),
+                "InvoiceVisionAutoUpdateService.IsTrustedAssetUrl allowed untrusted asset URL.");
+            var validIvManifest = "{\"protocol\":\"AAH-INVOICEVISION-AUTOUPDATE-v1\",\"repository\":\"surajTech-22/InvoiceVision-Child\",\"verification\":\"github-release-sha256-v1\",\"release\":\"v2.9.5\",\"asset\":\"InvoiceVisionChild-v2.9.5-win-x64.zip\",\"sha256\":\"" + new string('a', 64) + "\",\"automatic_install_allowed\":true}";
+            Check(InvoiceVisionAutoUpdateService.IsProtocolAccepted(validIvManifest, "v2.9.5", out var ivAsset, out var ivSha) &&
+                  ivAsset == "InvoiceVisionChild-v2.9.5-win-x64.zip" && ivSha == new string('a', 64) &&
+                  !InvoiceVisionAutoUpdateService.IsProtocolAccepted(validIvManifest, "v2.9.4", out _, out _),
+                "InvoiceVisionAutoUpdateService.IsProtocolAccepted failed validation check.");
+
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, and InvoiceVisionAutoUpdateService guards.");
             return 0;
         }
         finally

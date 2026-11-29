@@ -279,6 +279,7 @@ public partial class App : System.Windows.Application
             // Enrolled LAN clients retain their own Main Server approved update route.
             // Unsigned legacy installs fail closed until a trusted signed bootstrap.
             GitHubAutoUpdateService.Start(networkClientMode);
+            InvoiceVisionAutoUpdateService.Start();
 
             if (!string.IsNullOrWhiteSpace(restoreRollback))
             {

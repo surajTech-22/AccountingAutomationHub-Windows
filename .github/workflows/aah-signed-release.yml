@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.672)"
+        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.674)"
         required: true
-        default: "v4.0.0.672"
+        default: "v4.0.0.674"
         type: string
       publish_signed_draft:
         description: "Legacy signed DRAFT mode; requires PFX secrets"
@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   build-android-signed:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.672]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.674]') }}
     name: Build signed AAHMobile APK (optional if secrets configured)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -122,14 +122,14 @@ jobs:
 
   build-channel:
     needs: [build-android-signed]
-# v4.0.0.672: InvoiceVisionChild v2.9.0 (Hybrid Offline AI Self-Learning: sqlite-vec + FTS5 layout/rule memory + Qwen3-1.7B fast TextAI HTML repair + auto rule synthesis, SNP0780 hyphenated C-GST/S-GST ledger fix, IN14461427006630 C/I GST + S/UT GST + component summary fix, CF/26-27/1896 Company GSTIN + Party anchor & pre-tax discount fix, NC04643 overwide rows & single-row OCR repair, partial Cont. Page skip, Confirm/Reject Next index preservation, and stale multi-page result cleanup).
+# v4.0.0.674: InvoiceVisionChild v2.9.5 auto-updater (incl. Suraj LAN GPU worker auto-update & hardware specs telemetry), >2-page incremental out-of-order auto-merge, compute engine + specs banner, live per-invoice elapsed/remaining ETA, Stage 2/2.5 mmproj_path + remote GPU routing fixes, GST missing-date/free-row/cess/10x-words repairs, and QR free-item verification.
     # pull requests, branch drift, failed builds, or unrelated commits.
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.672]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.674]') }}
     name: Build AAH Setup and verified auto-update release
     runs-on: windows-latest
     timeout-minutes: 85
     env:
-      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.672' }}
+      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.674' }}
       PUBLISH_DRAFT: ${{ inputs.publish_signed_draft }}
       PUBLISH_CHECKSUM: ${{ inputs.publish_checksum_release || github.event_name == 'workflow_run' }}
       AAH_CODESIGN_PFX_B64: ${{ secrets.AAH_CODESIGN_PFX_B64 }}
@@ -395,7 +395,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.672: InvoiceVisionChild v2.9.0 (Hybrid Offline AI Self-Learning: sqlite-vec + FTS5 layout/rule memory + Qwen3-1.7B TextAI HTML repair + auto rule synthesis, SNP0780 C-GST/S-GST, IN14461427006630 C/I & S/UT GST + component summary, CF/26-27/1896 Company GSTIN & pre-tax discount, NC04643 overwide columns & OCR slip repair, Cont. Page partial skip, and Confirm/Reject Next queue index preservation)."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.674: InvoiceVisionChild v2.9.5 auto-updater (incl. Suraj LAN GPU worker auto-update & hardware specs telemetry), >2-page incremental out-of-order auto-merge, compute engine + specs banner, live per-invoice elapsed/remaining ETA, Stage 2/2.5 mmproj_path + remote GPU routing fixes, GST missing-date/free-row/cess/10x-words repairs, and QR free-item verification."
           if ($LASTEXITCODE -ne 0) { throw 'Draft release publishing failed.' }
           Write-Host "Signed DRAFT created. No end-user device was updated. Stable release remains disabled."
 
@@ -429,7 +429,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.672: InvoiceVisionChild v2.9.0 (Hybrid Offline AI Self-Learning: sqlite-vec + FTS5 layout/rule memory + Qwen3-1.7B TextAI HTML repair + auto rule synthesis, SNP0780 C-GST/S-GST, IN14461427006630 C/I & S/UT GST + component summary, CF/26-27/1896 Company GSTIN & pre-tax discount, NC04643 overwide columns & OCR slip repair, Cont. Page partial skip, and Confirm/Reject Next queue index preservation)."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.674: InvoiceVisionChild v2.9.5 auto-updater (incl. Suraj LAN GPU worker auto-update & hardware specs telemetry), >2-page incremental out-of-order auto-merge, compute engine + specs banner, live per-invoice elapsed/remaining ETA, Stage 2/2.5 mmproj_path + remote GPU routing fixes, GST missing-date/free-row/cess/10x-words repairs, and QR free-item verification."
           if ($LASTEXITCODE -ne 0) { throw 'Verified GitHub checksum release creation failed.' }
           $release=gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
           if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or
