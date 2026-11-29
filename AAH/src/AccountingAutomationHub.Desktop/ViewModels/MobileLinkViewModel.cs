@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using AccountingAutomationHub.Desktop.Commands;
 using AccountingAutomationHub.Desktop.Services;
 
@@ -64,6 +65,25 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
     private string _documentOcrStatusText = "Windows document OCR has not started.";
     private static readonly decimal[] SupportedGstRates = [0m, 0.1m, 0.25m, 1m, 1.5m, 3m, 5m, 6m, 7.5m, 12m, 18m, 28m, 40m];
+    private static readonly Brush RemoteBannerBgBrush = FreezeBrush("#ECFDF5");
+    private static readonly Brush RemoteBannerBorderBrush = FreezeBrush("#A7F3D0");
+    private static readonly Brush RemoteBannerFgBrush = FreezeBrush("#065F46");
+    private static readonly Brush LocalBannerBgBrush = FreezeBrush("#FEF3C7");
+    private static readonly Brush LocalBannerBorderBrush = FreezeBrush("#FDE68A");
+    private static readonly Brush LocalBannerFgBrush = FreezeBrush("#92400E");
+
+    private readonly DispatcherTimer _timingTimer;
+    private string _computeSystemBadgeText = "Detecting compute engine...";
+    private string _computeSystemSpecsText = "Checking local CPU / remote CUDA GPU specs...";
+    private bool _isRemoteGpuActive;
+    private int _computeRefreshInFlight;
+
+    private static Brush FreezeBrush(string hex)
+    {
+        var brush = (SolidColorBrush)new BrushConverter().ConvertFromString(hex)!;
+        brush.Freeze();
+        return brush;
+    }
 
     public MobileLinkViewModel(ActiveClientContext clientContext, SecureLanServerService? server)
         : base("Mobile Link", "Client/FY-specific phone link, live presence and invoice verification queue")
@@ -105,6 +125,9 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             _server.MobileLinkChanged += OnMobileLinkChanged;
             _server.MobilePresenceChanged += OnMobilePresenceChanged;
         }
+        _timingTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
+        _timingTimer.Tick += (_, _) => UpdateQueueTimingEstimates();
+        _ = RefreshComputeSystemStatusAsync();
     }
 
     public long InvoiceVisionClientId => _clientContext.CurrentClient?.Id ?? 0L;
@@ -198,6 +221,22 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         }
     }
     public string StatusText { get => _statusText; private set => SetProperty(ref _statusText, value); }
+    public string ComputeSystemBadgeText { get => _computeSystemBadgeText; private set => SetProperty(ref _computeSystemBadgeText, value); }
+    public string ComputeSystemSpecsText { get => _computeSystemSpecsText; private set => SetProperty(ref _computeSystemSpecsText, value); }
+    public bool IsRemoteGpuActive
+    {
+        get => _isRemoteGpuActive;
+        private set
+        {
+            if (!SetProperty(ref _isRemoteGpuActive, value)) return;
+            OnPropertyChanged(nameof(ComputeBannerBackground));
+            OnPropertyChanged(nameof(ComputeBannerBorder));
+            OnPropertyChanged(nameof(ComputeBannerForeground));
+        }
+    }
+    public Brush ComputeBannerBackground => IsRemoteGpuActive ? RemoteBannerBgBrush : LocalBannerBgBrush;
+    public Brush ComputeBannerBorder => IsRemoteGpuActive ? RemoteBannerBorderBrush : LocalBannerBorderBrush;
+    public Brush ComputeBannerForeground => IsRemoteGpuActive ? RemoteBannerFgBrush : LocalBannerFgBrush;
     public string MappingValidationText { get => _mappingValidationText; private set => SetProperty(ref _mappingValidationText, value); }
     public string DocumentOcrStatusText { get => _documentOcrStatusText; private set => SetProperty(ref _documentOcrStatusText, value); }
     private string _childStage1StatusText = "Invoice OCR Child: select a Phone Link invoice.";
@@ -429,6 +468,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 UpdateValidationState();
             }
             RetryOcrCommand.RaiseCanExecuteChanged();
+            UpdateQueueTimingEstimates();
+            _ = RefreshComputeSystemStatusAsync();
             StatusText = state.SameClientOnline
                 ? $"Mobile Link online automatically for this Client/FY · {QueueSummary}."
                 : state.MobileOnline
@@ -1521,9 +1562,99 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         }
     }
 
+    private async Task RefreshComputeSystemStatusAsync()
+    {
+        if (_disposed || Interlocked.CompareExchange(ref _computeRefreshInFlight, 1, 0) != 0)
+            return;
+        try
+        {
+            var status = await InvoiceOcrChildBridge.GetComputeSystemStatusAsync().ConfigureAwait(false);
+            if (_disposed) return;
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            void Apply()
+            {
+                if (_disposed) return;
+                IsRemoteGpuActive = status.IsRemoteGpu;
+                ComputeSystemBadgeText = status.BadgeText;
+                ComputeSystemSpecsText = status.SpecsText;
+            }
+            if (dispatcher is null || dispatcher.CheckAccess()) Apply();
+            else _ = dispatcher.BeginInvoke(new Action(Apply), DispatcherPriority.Background);
+        }
+        catch { /* Hardware probe is advisory UI state only. */ }
+        finally
+        {
+            Interlocked.Exchange(ref _computeRefreshInFlight, 0);
+        }
+    }
+
+    private void UpdateQueueTimingEstimates()
+    {
+        if (_disposed)
+        {
+            if (_timingTimer.IsEnabled) _timingTimer.Stop();
+            return;
+        }
+        var completed = Queue
+            .Where(x => x.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) && x.DocumentOcrElapsedSeconds is > 1.0)
+            .ToArray();
+        var avgSecPerPage = _isRemoteGpuActive ? 28.0 : 120.0;
+        if (completed.Length > 0)
+        {
+            var totalPages = completed.Sum(x => Math.Max(1, x.PageCount));
+            var totalSec = completed.Sum(x => x.DocumentOcrElapsedSeconds ?? 0.0);
+            if (totalPages > 0 && totalSec > 1.0)
+                avgSecPerPage = Math.Clamp(totalSec / totalPages, 5.0, 900.0);
+        }
+
+        const int maxWorkers = 2;
+        var processing = Queue
+            .Where(x => x.DocumentOcrState.Equals("Processing", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        foreach (var p in processing)
+        {
+            var estTotal = Math.Max(8.0, avgSecPerPage * Math.Max(1, p.PageCount));
+            var elapsed = p.DocumentOcrStartedUtc.HasValue
+                ? Math.Max(0.0, (DateTime.UtcNow - p.DocumentOcrStartedUtc.Value).TotalSeconds)
+                : 0.0;
+            p.EstimatedTotalSeconds = estTotal;
+            p.EstimatedRemainingSeconds = Math.Max(2.0, estTotal - elapsed);
+            p.RaiseTimingChanged();
+        }
+
+        var slotFinish = new double[maxWorkers];
+        for (var i = 0; i < Math.Min(maxWorkers, processing.Length); i++)
+            slotFinish[i] = processing[i].EstimatedRemainingSeconds ?? 0.0;
+
+        var pending = Queue
+            .Where(x => x.DocumentOcrState.Equals("Pending", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        foreach (var item in pending)
+        {
+            Array.Sort(slotFinish);
+            var itemDur = Math.Max(8.0, avgSecPerPage * Math.Max(1, item.PageCount));
+            var estFinishFromNow = slotFinish[0] + itemDur;
+            slotFinish[0] = estFinishFromNow;
+            item.EstimatedTotalSeconds = itemDur;
+            item.EstimatedRemainingSeconds = estFinishFromNow;
+            item.RaiseTimingChanged();
+        }
+
+        var anyActive = processing.Length > 0 || pending.Length > 0;
+        if (anyActive)
+        {
+            if (!_timingTimer.IsEnabled) _timingTimer.Start();
+        }
+        else if (_timingTimer.IsEnabled)
+        {
+            _timingTimer.Stop();
+        }
+    }
+
     public void Dispose()
     {
         if (_disposed) return; _disposed = true;
+        _timingTimer.Stop();
         foreach (var item in Queue) item.PropertyChanged -= OnQueueItemPropertyChanged;
         if (_server is not null)
         {

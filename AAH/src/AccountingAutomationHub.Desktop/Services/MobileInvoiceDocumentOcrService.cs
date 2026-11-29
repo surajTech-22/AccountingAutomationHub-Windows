@@ -1519,6 +1519,7 @@ internal sealed class MobileInvoiceDocumentOcrResult
     public string Authority { get; set; } = string.Empty;
     public string RecognitionLogPath { get; set; } = string.Empty;
     public string RecognitionStatusPath { get; set; } = string.Empty;
+    public double ElapsedSeconds { get; set; }
 
     public static MobileInvoiceDocumentOcrResult Failed(string message) => new() { FailureMessage = message, WasSuccessful = false };
 }

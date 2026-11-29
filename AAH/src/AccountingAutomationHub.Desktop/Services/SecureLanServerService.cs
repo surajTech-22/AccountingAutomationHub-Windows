@@ -9,6 +9,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using AccountingAutomationHub.Domain.Banking;
 using AccountingAutomationHub.Domain.Journals;
@@ -705,6 +706,12 @@ public sealed class SecureLanServerService : IDisposable
 
     private async Task RunExistingChildExtractAsync(MobileInvoiceQueueItem row, AccountingAutomationHub.Domain.Clients.ClientProfile client, string key)
     {
+        var priorState = row.DocumentOcrState;
+        row.DocumentOcrStartedUtc = DateTime.UtcNow;
+        row.DocumentOcrElapsedSeconds = null;
+        row.DocumentOcrState = "Processing";
+        row.RaiseTimingChanged();
+        MobileLinkChanged?.Invoke(this, EventArgs.Empty);
         try
         {
             var (status, docResult) = await InvoiceOcrChildBridge.ExtractForPhoneLinkAsync(
@@ -725,21 +732,36 @@ public sealed class SecureLanServerService : IDisposable
                 {
                     ApplyPhoneLinkOcrResult(row, docResult);
                     RecomputeQueueLinkAndDuplicateFlags(row.ClientId, row.FinancialYear);
+                    TryAutoLinkReadyInvoiceGroups(row.ClientId, row.FinancialYear);
+                }
+                else
+                {
+                    row.DocumentOcrState = priorState.Equals("Ready", StringComparison.OrdinalIgnoreCase) ? "Ready" : "NeedsAction";
                 }
                 MobileLinkChanged?.Invoke(this, EventArgs.Empty);
             }
         }
         catch (OperationCanceledException)
         {
+            row.DocumentOcrState = priorState.Equals("Ready", StringComparison.OrdinalIgnoreCase) ? "Ready" : "NeedsAction";
             row.ChildStage1Status = "InvoiceVision extraction stopped with AAH.";
             MobileLinkChanged?.Invoke(this, EventArgs.Empty);
         }
         catch (Exception ex)
         {
+            row.DocumentOcrState = priorState.Equals("Ready", StringComparison.OrdinalIgnoreCase) ? "Ready" : "NeedsAction";
             row.ChildStage1Status = "InvoiceVision extraction failed: " + ex.Message;
             MobileLinkChanged?.Invoke(this, EventArgs.Empty);
         }
-        finally { _mobileInvoiceChildOnlyInFlight.TryRemove(key, out _); }
+        finally
+        {
+            _mobileInvoiceChildOnlyInFlight.TryRemove(key, out _);
+            if (!row.DocumentOcrElapsedSeconds.HasValue && row.DocumentOcrStartedUtc.HasValue)
+            {
+                row.DocumentOcrElapsedSeconds = Math.Max(0.1, (DateTime.UtcNow - row.DocumentOcrStartedUtc.Value).TotalSeconds);
+                row.RaiseTimingChanged();
+            }
+        }
     }
 
     public void CompleteMobileInvoiceReview(long clientId, string financialYear, string scanId, bool confirmed, MobileInvoiceMappedResult? mappedResult)
@@ -3447,13 +3469,38 @@ public sealed class SecureLanServerService : IDisposable
         return decimal.TryParse(text, NumberStyles.Any, CultureInfo.InvariantCulture, out var d) ? Math.Abs(d) : 0m;
     }
 
+    private static (int MinPage, int MaxPage, int Total, HashSet<int> Pages) ExtractAllPageMarkersFromText(string text)
+    {
+        var pages = new HashSet<int>();
+        var totalCounts = new Dictionary<int, int>();
+        foreach (Match m in Regex.Matches(text ?? string.Empty, @"\bPage(?:\s*No\.?)?\s*[:\-]?\s*(\d{1,3})\s*(?:of|/)\s*(\d{1,3})\b", RegexOptions.IgnoreCase))
+        {
+            if (int.TryParse(m.Groups[1].Value, out var p) && int.TryParse(m.Groups[2].Value, out var t) && p >= 1 && t >= p && t <= 99)
+            {
+                pages.Add(p);
+                totalCounts[t] = totalCounts.TryGetValue(t, out var cnt) ? cnt + 1 : 1;
+            }
+        }
+        if (pages.Count == 0)
+            return (0, 0, 0, pages);
+        var maxP = pages.Max();
+        var bestTotal = totalCounts
+            .Where(kv => kv.Key >= maxP)
+            .OrderByDescending(kv => kv.Value)
+            .ThenBy(kv => kv.Key)
+            .Select(kv => kv.Key)
+            .FirstOrDefault();
+        if (bestTotal <= 0) bestTotal = maxP;
+        return (pages.Min(), maxP, bestTotal, pages);
+    }
+
+    private static (int MinPage, int MaxPage, int Total, HashSet<int> Pages) ExtractAllPageMarkers(MobileInvoiceQueueItem item) =>
+        ExtractAllPageMarkersFromText((item.RawOcr ?? "") + "\n" + (item.PhoneRawOcr ?? ""));
+
     private static (int Page, int Total) ExtractPageMarker(MobileInvoiceQueueItem item)
     {
-        var combined = (item.RawOcr ?? "") + "\n" + (item.PhoneRawOcr ?? "");
-        var m = Regex.Match(combined, @"\bPage(?:\s*No\.?)?\s*[:\-]?\s*(\d{1,3})\s*(?:of|/)\s*(\d{1,3})\b", RegexOptions.IgnoreCase);
-        if (m.Success && int.TryParse(m.Groups[1].Value, out var p) && int.TryParse(m.Groups[2].Value, out var t) && p >= 1 && t >= p)
-            return (p, t);
-        return (0, 0);
+        var all = ExtractAllPageMarkers(item);
+        return all.MinPage > 0 ? (all.MinPage, all.Total) : (0, 0);
     }
 
     private static string ExtractInvoiceNumberFallback(MobileInvoiceQueueItem item)
@@ -3523,26 +3570,32 @@ public sealed class SecureLanServerService : IDisposable
         return ta.Count > 0 && tb.Count > 0 && ta.Overlaps(tb);
     }
 
-    private static int InferPageOrderRank(MobileInvoiceQueueItem item)
+    private static int InferPageOrderRankCore(string? rawOcr, string? phoneRawOcr, string? invoiceTotal)
     {
-        var (page, _) = ExtractPageMarker(item);
-        if (page > 0) return page;
-        if (HasCarryForwardHint(item)) return 100;
-        if (HasBroughtForwardHint(item) || ParseMoneySafe(item.InvoiceTotal) > 0m) return 200;
+        var all = ExtractAllPageMarkersFromText((rawOcr ?? "") + "\n" + (phoneRawOcr ?? ""));
+        if (all.MinPage > 0) return all.MinPage;
+        if (HasCarryForwardHintText(rawOcr, phoneRawOcr)) return 100;
+        if (HasBroughtForwardHintText(rawOcr, phoneRawOcr) || ParseMoneySafe(invoiceTotal) > 0m) return 200;
         return 150;
     }
 
-    private static bool HasCarryForwardHint(MobileInvoiceQueueItem item)
-    {
-        var combined = (item.RawOcr ?? "") + "\n" + (item.PhoneRawOcr ?? "");
-        return Regex.IsMatch(combined, @"\b(?:carry\s*forward|carried\s*forward|c/f|continued\s+on|to\s+be\s+continued|contd\.?|cont\.?\s*page\s*\d+)\b", RegexOptions.IgnoreCase);
-    }
+    private static int InferPageOrderRank(MobileInvoiceQueueItem item) =>
+        InferPageOrderRankCore(item.RawOcr, item.PhoneRawOcr, item.InvoiceTotal);
 
-    private static bool HasBroughtForwardHint(MobileInvoiceQueueItem item)
-    {
-        var combined = (item.RawOcr ?? "") + "\n" + (item.PhoneRawOcr ?? "");
-        return Regex.IsMatch(combined, @"\b(?:brought\s*forward|b/f|continued\s+from)\b", RegexOptions.IgnoreCase);
-    }
+    private static int InferSnapshotPageOrderRank(MobileLinkedScanSnapshot snap) =>
+        InferPageOrderRankCore(snap.RawOcr, snap.PhoneRawOcr, snap.InvoiceTotal);
+
+    private static bool HasCarryForwardHintText(string? rawOcr, string? phoneRawOcr) =>
+        Regex.IsMatch((rawOcr ?? "") + "\n" + (phoneRawOcr ?? ""), @"\b(?:carry\s*forward|carried\s*forward|c/f|continued\s+on|to\s+be\s+continued|contd\.?|cont\.?\s*page\s*\d+)\b", RegexOptions.IgnoreCase);
+
+    private static bool HasCarryForwardHint(MobileInvoiceQueueItem item) =>
+        HasCarryForwardHintText(item.RawOcr, item.PhoneRawOcr);
+
+    private static bool HasBroughtForwardHintText(string? rawOcr, string? phoneRawOcr) =>
+        Regex.IsMatch((rawOcr ?? "") + "\n" + (phoneRawOcr ?? ""), @"\b(?:brought\s*forward|b/f|continued\s+from)\b", RegexOptions.IgnoreCase);
+
+    private static bool HasBroughtForwardHint(MobileInvoiceQueueItem item) =>
+        HasBroughtForwardHintText(item.RawOcr, item.PhoneRawOcr);
 
     private static (string SellerGstin, string CounterpartyGstin, HashSet<string> RowSignatures) ExtractMatchMetadata(MobileInvoiceQueueItem item)
     {
@@ -3666,7 +3719,7 @@ public sealed class SecureLanServerService : IDisposable
                 .ToArray();
             if (items.Length == 0) return;
 
-            var metaByScan = new Dictionary<string, (string SellerGstin, string CpGstin, HashSet<string> RowSigs, string NormInv, (int Page, int Total) Marker, decimal Total)>(StringComparer.OrdinalIgnoreCase);
+            var metaByScan = new Dictionary<string, (string SellerGstin, string CpGstin, HashSet<string> RowSigs, string NormInv, (int MinPage, int MaxPage, int Total, HashSet<int> Pages) AllMarkers, decimal Total)>(StringComparer.OrdinalIgnoreCase);
             foreach (var it in items)
             {
                 it.DuplicateKind = "None";
@@ -3680,7 +3733,7 @@ public sealed class SecureLanServerService : IDisposable
                 var invForMatch = string.IsNullOrWhiteSpace(it.InvoiceNumber) ? ExtractInvoiceNumberFallback(it) : it.InvoiceNumber;
                 if (string.IsNullOrWhiteSpace(it.InvoiceNumber) && !string.IsNullOrWhiteSpace(invForMatch))
                     it.InvoiceNumber = invForMatch;
-                metaByScan[it.ScanId] = (md.SellerGstin, md.CounterpartyGstin, md.RowSignatures, NormalizeInvNoForMatch(invForMatch), ExtractPageMarker(it), ParseMoneySafe(it.InvoiceTotal));
+                metaByScan[it.ScanId] = (md.SellerGstin, md.CounterpartyGstin, md.RowSignatures, NormalizeInvNoForMatch(invForMatch), ExtractAllPageMarkers(it), ParseMoneySafe(it.InvoiceTotal));
             }
 
             // Pass 1: Exact Photo SHA-256 duplicates (vs reconciled confirmed history and earlier queued items)
@@ -3800,8 +3853,8 @@ public sealed class SecureLanServerService : IDisposable
                     {
                         var partyMatch = (anchorGstin.Length == 15 && anchorGstin == candGstin) ||
                             SharesSupplierNameToken(anchor.Counterparty, cand.Counterparty) ||
-                            metaByScan[anchor.ScanId].Marker.Total > 1 ||
-                            metaByScan[cand.ScanId].Marker.Total > 1 ||
+                            metaByScan[anchor.ScanId].AllMarkers.Total > 1 ||
+                            metaByScan[cand.ScanId].AllMarkers.Total > 1 ||
                             HasCarryForwardHint(anchor) || HasBroughtForwardHint(cand);
                         if (!partyMatch) continue;
                     }
@@ -3817,7 +3870,7 @@ public sealed class SecureLanServerService : IDisposable
             {
                 var list = grp.Items;
                 if (list.Count < 2) continue;
-                var hasPageMarkers = list.Any(x => metaByScan[x.ScanId].Marker.Total > 1);
+                var hasPageMarkers = list.Any(x => metaByScan[x.ScanId].AllMarkers.Total > 1);
                 var hasContinuationKeywords = list.Any(x => HasCarryForwardHint(x) || HasBroughtForwardHint(x));
                 var hasContinuationRowStart = list.Any(HasContinuationRowStartHint);
                 var totals = list.Select(x => Math.Round(metaByScan[x.ScanId].Total, 2)).ToList();
@@ -3854,13 +3907,116 @@ public sealed class SecureLanServerService : IDisposable
                         .ThenBy(x => x.ReceivedUtc)
                         .ThenBy(x => x.ScanId, StringComparer.OrdinalIgnoreCase)
                         .ToList();
-                    var scanIds = ordered.Select(x => x.ScanId).ToList();
-                    var groupKey = "INV:" + grp.GroupKey;
-                    foreach (var x in ordered)
+
+                    int PageRichness(MobileInvoiceQueueItem item) =>
+                        (item.ImagePaths.Count * 1000000) +
+                        (item.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) ? 100000 : 0) +
+                        metaByScan[item.ScanId].RowSigs.Count * 1000 +
+                        Math.Min(999, (item.RawOcr ?? "").Length / 20);
+
+                    var uniquePages = new List<MobileInvoiceQueueItem>();
+                    var duplicateEntries = new List<(MobileInvoiceQueueItem Dup, int WinnerIdx, string Reason)>();
+
+                    foreach (var cand in ordered)
                     {
-                        x.MultiPageGroupKey = groupKey;
-                        x.MultiPageCandidateScanIds = scanIds.ToList();
-                        x.MultiPageHint = $"Multi-page candidate ({ordered.Count} scans share Inv {ordered[0].InvoiceNumber}) — click Link Pages";
+                        var mC = metaByScan[cand.ScanId];
+                        var matchedIdx = -1;
+                        var matchReason = string.Empty;
+
+                        for (var ui = 0; ui < uniquePages.Count; ui++)
+                        {
+                            var kept = uniquePages[ui];
+                            var mK = metaByScan[kept.ScanId];
+
+                            double jaccard = 0.0;
+                            if (mK.RowSigs.Count >= 1 && mC.RowSigs.Count >= 1)
+                            {
+                                var inter = mK.RowSigs.Intersect(mC.RowSigs, StringComparer.OrdinalIgnoreCase).Count();
+                                var union = mK.RowSigs.Union(mC.RowSigs, StringComparer.OrdinalIgnoreCase).Count();
+                                if (union > 0) jaccard = (double)inter / union;
+                            }
+
+                            var sameExplicitPage = mK.AllMarkers.Pages.Count > 0 && mC.AllMarkers.Pages.Count > 0 && mK.AllMarkers.Pages.Overlaps(mC.AllMarkers.Pages);
+                            var distinctExplicitPages = mK.AllMarkers.Pages.Count > 0 && mC.AllMarkers.Pages.Count > 0 && !mK.AllMarkers.Pages.Overlaps(mC.AllMarkers.Pages);
+                            var cfBfPair = (HasCarryForwardHint(kept) && HasBroughtForwardHint(cand)) ||
+                                           (HasCarryForwardHint(cand) && HasBroughtForwardHint(kept));
+                            var highRowDup = !distinctExplicitPages && mK.RowSigs.Count >= 2 && mC.RowSigs.Count >= 2 && jaccard >= 0.55;
+                            var sameTotalDup = !distinctExplicitPages && !cfBfPair && !kept.IsMultiPage && !cand.IsMultiPage &&
+                                               mK.Total > 0m && mC.Total > 0m &&
+                                               Math.Abs(mK.Total - mC.Total) <= 2.00m &&
+                                               ((mK.RowSigs.Count >= 1 && mC.RowSigs.Count >= 1 && jaccard >= 0.30) ||
+                                                mK.RowSigs.Count == 0 || mC.RowSigs.Count == 0);
+
+                            if (sameExplicitPage)
+                            {
+                                matchedIdx = ui;
+                                var overlapPage = mK.AllMarkers.Pages.Intersect(mC.AllMarkers.Pages).Min();
+                                matchReason = $"Page {overlapPage}";
+                                break;
+                            }
+                            if (highRowDup)
+                            {
+                                matchedIdx = ui;
+                                matchReason = $"{Math.Round(jaccard * 100)}% overlapping rows";
+                                break;
+                            }
+                            if (sameTotalDup)
+                            {
+                                matchedIdx = ui;
+                                matchReason = $"matching total ₹{mC.Total:N2}";
+                                break;
+                            }
+                        }
+
+                        if (matchedIdx < 0)
+                        {
+                            uniquePages.Add(cand);
+                        }
+                        else
+                        {
+                            var kept = uniquePages[matchedIdx];
+                            if (PageRichness(cand) > PageRichness(kept))
+                            {
+                                uniquePages[matchedIdx] = cand;
+                                duplicateEntries.Add((kept, matchedIdx, matchReason));
+                            }
+                            else
+                            {
+                                duplicateEntries.Add((cand, matchedIdx, matchReason));
+                            }
+                        }
+                    }
+
+                    foreach (var (dup, winnerIdx, reason) in duplicateEntries)
+                    {
+                        var kept = uniquePages[winnerIdx];
+                        if (!dup.IsDuplicate)
+                        {
+                            dup.DuplicateKind = "InvoiceInQueue";
+                            dup.DuplicateTargetId = kept.ScanId;
+                            dup.DuplicateDetail = $"Duplicate photo of same page in Inv {kept.InvoiceNumber} ({reason}) — excluded from multi-page merge";
+                        }
+                        dup.MultiPageGroupKey = string.Empty;
+                        dup.MultiPageCandidateScanIds.Clear();
+                        dup.MultiPageHint = string.Empty;
+                    }
+
+                    if (uniquePages.Count >= 2)
+                    {
+                        var scanIds = uniquePages.Select(x => x.ScanId).ToList();
+                        var groupKey = "INV:" + grp.GroupKey;
+                        foreach (var x in uniquePages)
+                        {
+                            x.MultiPageGroupKey = groupKey;
+                            x.MultiPageCandidateScanIds = scanIds.ToList();
+                            x.MultiPageHint = $"Multi-page candidate ({uniquePages.Count} scans share Inv {uniquePages[0].InvoiceNumber}) — click Link Pages";
+                        }
+                    }
+                    else if (uniquePages.Count == 1)
+                    {
+                        uniquePages[0].MultiPageGroupKey = string.Empty;
+                        uniquePages[0].MultiPageCandidateScanIds.Clear();
+                        uniquePages[0].MultiPageHint = string.Empty;
                     }
                 }
                 else
@@ -3892,11 +4048,13 @@ public sealed class SecureLanServerService : IDisposable
                     var mb = metaByScan[b.ScanId];
                     if (ma.NormInv.Length >= 2 && mb.NormInv.Length >= 2 && !AreInvoiceNumbersFuzzyContinuationMatch(ma.NormInv, mb.NormInv))
                         break;
-                    var sequentialMarker = ma.Marker.Total > 1 && mb.Marker.Total == ma.Marker.Total && mb.Marker.Page == ma.Marker.Page + 1;
+                    var sequentialMarker = ma.AllMarkers.Total > 1 && mb.AllMarkers.Total == ma.AllMarkers.Total &&
+                        !ma.AllMarkers.Pages.Overlaps(mb.AllMarkers.Pages) &&
+                        (mb.AllMarkers.MinPage == ma.AllMarkers.MaxPage + 1 || ma.AllMarkers.MinPage == mb.AllMarkers.MaxPage + 1);
                     var sameParty = (ma.SellerGstin.Length == 15 && mb.SellerGstin == ma.SellerGstin) ||
                                     (ma.CpGstin.Length == 15 && mb.CpGstin == ma.CpGstin) ||
                                     SharesSupplierNameToken(a.Counterparty, b.Counterparty);
-                    var carryBrought = (HasCarryForwardHint(a) || (ma.Marker.Total > 1 && ma.Marker.Page < ma.Marker.Total) ||
+                    var carryBrought = (HasCarryForwardHint(a) || (ma.AllMarkers.Total > 1 && ma.AllMarkers.MaxPage < ma.AllMarkers.Total) ||
                                         (a.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) && ma.Total <= 0m))
                         && (HasBroughtForwardHint(b) || HasContinuationRowStartHint(b) || (mb.NormInv.Length == 0 && sameParty));
                     if (!sequentialMarker && !carryBrought) break;
@@ -3958,19 +4116,18 @@ public sealed class SecureLanServerService : IDisposable
             var manifestPath = Path.Combine(linkedDir, "linked_manifest.json");
             var manifest = new MobileLinkedPagesManifest();
             var combinedImagesToCopy = new List<string>();
+            var combinedRawOcr = new List<string>();
             var combinedPhoneOcr = new List<string>();
             var cachedPages = new List<string>();
+            var flattenedEntries = new List<(MobileLinkedScanSnapshot Snap, List<string> ImageFiles, List<string>? CachedOcrs)>();
             var allCachedValid = true;
 
             foreach (var scan in ordered)
             {
                 EnsurePageSha256List(scan);
-                if (!string.IsNullOrWhiteSpace(scan.PhoneRawOcr))
-                    combinedPhoneOcr.Add(scan.PhoneRawOcr);
                 var cachedList = TryExtractCachedLightOnPages(scan);
-                if (cachedList is not null && cachedList.Count == scan.ImagePaths.Count)
-                    cachedPages.AddRange(cachedList);
-                else
+                var scanHasCached = cachedList is not null && cachedList.Count == scan.ImagePaths.Count;
+                if (!scanHasCached)
                     allCachedValid = false;
 
                 var existingManifestPath = Path.Combine(scan.EvidenceFolder, "LinkedPages", "linked_manifest.json");
@@ -3979,12 +4136,14 @@ public sealed class SecureLanServerService : IDisposable
                     var subManifest = JsonSerializer.Deserialize<MobileLinkedPagesManifest>(File.ReadAllText(existingManifestPath, Encoding.UTF8));
                     if (subManifest is { Entries.Count: > 0 })
                     {
+                        var cacheCursor = 0;
                         foreach (var snap in subManifest.Entries)
                         {
                             var dstSnapDir = Path.Combine(linkedDir, SafeMobileSegment(snap.OrigScanId));
                             Directory.CreateDirectory(dstSnapDir);
                             var srcSnapDir = Path.Combine(scan.EvidenceFolder, "LinkedPages", SafeMobileSegment(snap.OrigScanId));
                             var relNames = new List<string>();
+                            var absFiles = new List<string>();
                             foreach (var rel in snap.SavedFiles)
                             {
                                 var srcFile = Path.Combine(srcSnapDir, rel);
@@ -3994,11 +4153,21 @@ public sealed class SecureLanServerService : IDisposable
                                 if (File.Exists(dstFile))
                                 {
                                     relNames.Add(rel);
-                                    combinedImagesToCopy.Add(dstFile);
+                                    absFiles.Add(dstFile);
                                 }
                             }
                             snap.SavedFiles = relNames;
-                            manifest.Entries.Add(snap);
+                            List<string>? snapCached = null;
+                            if (scanHasCached && absFiles.Count > 0 && cacheCursor + absFiles.Count <= cachedList!.Count)
+                            {
+                                snapCached = cachedList.Skip(cacheCursor).Take(absFiles.Count).ToList();
+                                cacheCursor += absFiles.Count;
+                            }
+                            else
+                            {
+                                allCachedValid = false;
+                            }
+                            flattenedEntries.Add((snap, absFiles, snapCached));
                         }
                         continue;
                     }
@@ -4007,6 +4176,7 @@ public sealed class SecureLanServerService : IDisposable
                 var snapDir = Path.Combine(linkedDir, SafeMobileSegment(scan.ScanId));
                 Directory.CreateDirectory(snapDir);
                 var savedFiles = new List<string>();
+                var absSingleFiles = new List<string>();
                 for (var i = 0; i < scan.ImagePaths.Count; i++)
                 {
                     var srcImg = scan.ImagePaths[i];
@@ -4016,9 +4186,9 @@ public sealed class SecureLanServerService : IDisposable
                     var dstBackup = Path.Combine(snapDir, rel);
                     File.Copy(srcImg, dstBackup, true);
                     savedFiles.Add(rel);
-                    combinedImagesToCopy.Add(dstBackup);
+                    absSingleFiles.Add(dstBackup);
                 }
-                manifest.Entries.Add(new MobileLinkedScanSnapshot
+                var newSnap = new MobileLinkedScanSnapshot
                 {
                     OrigScanId = scan.ScanId,
                     UserId = scan.UserId,
@@ -4037,7 +4207,25 @@ public sealed class SecureLanServerService : IDisposable
                     RelationshipsJson = scan.RelationshipsJson,
                     SavedFiles = savedFiles,
                     PageSha256List = scan.PageSha256List.ToList()
-                });
+                };
+                flattenedEntries.Add((newSnap, absSingleFiles, scanHasCached ? cachedList : null));
+            }
+
+            foreach (var entry in flattenedEntries
+                .OrderBy(e => InferSnapshotPageOrderRank(e.Snap))
+                .ThenBy(e => e.Snap.ReceivedUtc)
+                .ThenBy(e => e.Snap.OrigScanId, StringComparer.OrdinalIgnoreCase))
+            {
+                manifest.Entries.Add(entry.Snap);
+                combinedImagesToCopy.AddRange(entry.ImageFiles);
+                if (!string.IsNullOrWhiteSpace(entry.Snap.RawOcr))
+                    combinedRawOcr.Add(entry.Snap.RawOcr);
+                if (!string.IsNullOrWhiteSpace(entry.Snap.PhoneRawOcr))
+                    combinedPhoneOcr.Add(entry.Snap.PhoneRawOcr);
+                if (entry.CachedOcrs is not null)
+                    cachedPages.AddRange(entry.CachedOcrs);
+                else
+                    allCachedValid = false;
             }
 
             WriteMobileJson(manifestPath, manifest);
@@ -4061,6 +4249,8 @@ public sealed class SecureLanServerService : IDisposable
             primary.PageSha256List.Clear();
             EnsurePageSha256List(primary);
             primary.LinkedScanIds = manifest.Entries.Select(e => e.OrigScanId).ToList();
+            if (combinedRawOcr.Count > 0)
+                primary.RawOcr = string.Join(Environment.NewLine + Environment.NewLine + "<!-- PAGE BREAK -->" + Environment.NewLine + Environment.NewLine, combinedRawOcr);
             primary.PhoneRawOcr = string.Join(Environment.NewLine + Environment.NewLine + "<!-- PAGE BREAK -->" + Environment.NewLine + Environment.NewLine, combinedPhoneOcr);
             primary.PendingCachedPageOcrTexts = (allCachedValid && cachedPages.Count == primary.ImagePaths.Count) ? cachedPages : null;
             primary.IsCheckedForLink = false;
@@ -4792,6 +4982,12 @@ public sealed class SecureLanServerService : IDisposable
         try
         {
             RecomputeQueueLinkAndDuplicateFlags(clientId, financialYear);
+            var anyQueueOcrActive = _mobileInvoiceQueue.Values.Any(x =>
+                x.ClientId == clientId &&
+                x.FinancialYear.Equals(financialYear, StringComparison.OrdinalIgnoreCase) &&
+                x.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase) &&
+                (_mobileInvoiceOcrInFlight.ContainsKey(MobileQueueKey(clientId, financialYear, x.ScanId)) ||
+                 _mobileInvoiceChildOnlyInFlight.ContainsKey(MobileQueueKey(clientId, financialYear, x.ScanId))));
             var groups = _mobileInvoiceQueue.Values
                 .Where(x => x.ClientId == clientId &&
                             x.FinancialYear.Equals(financialYear, StringComparison.OrdinalIgnoreCase) &&
@@ -4806,7 +5002,13 @@ public sealed class SecureLanServerService : IDisposable
                                list.All(x => { var k = MobileQueueKey(clientId, financialYear, x.ScanId); return !_mobileInvoiceOcrInFlight.ContainsKey(k) && !_mobileInvoiceChildOnlyInFlight.ContainsKey(k); }))
                 .ToList();
             foreach (var grp in groups)
+            {
+                var expectedTotal = grp.Select(x => ExtractAllPageMarkers(x).Total).Where(t => t > 1).DefaultIfEmpty(0).Max();
+                var havePages = grp.Sum(x => x.PageCount);
+                if (anyQueueOcrActive && expectedTotal > havePages)
+                    continue;
                 LinkMobileInvoiceScans(clientId, financialYear, grp.Select(x => x.ScanId).ToList(), triggerOcr);
+            }
         }
         catch { /* Best-effort auto-link after OCR completion */ }
     }
@@ -4818,6 +5020,9 @@ public sealed class SecureLanServerService : IDisposable
         try
         {
             row.DocumentOcrState = "Processing";
+            row.DocumentOcrStartedUtc = DateTime.UtcNow;
+            row.DocumentOcrElapsedSeconds = null;
+            row.RaiseTimingChanged();
             row.ChildStage1Archive = string.Empty;
             row.ChildStage1Status = InvoiceOcrChildBridge.IsChildInstalled()
                 ? "Original photo received by AAH; running InvoiceVision v2 (LightOnOCR-2-1B / Hybrid)..."
@@ -4900,6 +5105,13 @@ public sealed class SecureLanServerService : IDisposable
         finally
         {
             _mobileInvoiceOcrInFlight.TryRemove(attemptKey, out _);
+            if (!row.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) &&
+                row.DocumentOcrStartedUtc.HasValue &&
+                !row.DocumentOcrElapsedSeconds.HasValue)
+            {
+                row.DocumentOcrElapsedSeconds = Math.Max(0.1, (DateTime.UtcNow - row.DocumentOcrStartedUtc.Value).TotalSeconds);
+                row.RaiseTimingChanged();
+            }
             if (row.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase))
                 TryAutoLinkReadyInvoiceGroups(row.ClientId, row.FinancialYear);
             MobileLinkChanged?.Invoke(this, EventArgs.Empty);
@@ -4924,8 +5136,14 @@ public sealed class SecureLanServerService : IDisposable
         row.InvoiceTotal = result.InvoiceTotal;
         row.DocumentOcrState = "Ready";
         row.DocumentOcrCompletedUtc = DateTime.UtcNow;
+        row.DocumentOcrElapsedSeconds = result.ElapsedSeconds > 0
+            ? result.ElapsedSeconds
+            : (row.DocumentOcrStartedUtc.HasValue
+                ? Math.Max(0.1, (DateTime.UtcNow - row.DocumentOcrStartedUtc.Value).TotalSeconds)
+                : null);
         row.DocumentOcrAuthority = result.Authority;
         row.DocumentOcrMessage = result.Authority;
+        row.RaiseTimingChanged();
         row.RaiseUiPropertiesChanged();
     }
 
@@ -5929,7 +6147,11 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
     public string DocumentOcrState { get; set; } = "Pending";
     public string DocumentOcrMessage { get; set; } = string.Empty;
     public string DocumentOcrAuthority { get; set; } = string.Empty;
+    public DateTime? DocumentOcrStartedUtc { get; set; }
     public DateTime? DocumentOcrCompletedUtc { get; set; }
+    public double? DocumentOcrElapsedSeconds { get; set; }
+    [JsonIgnore] public double? EstimatedRemainingSeconds { get; set; }
+    [JsonIgnore] public double? EstimatedTotalSeconds { get; set; }
     public string CandidatesJson { get; set; } = "{}";
     public string RelationshipsJson { get; set; } = "{}";
     public string EvidenceFolder { get; set; } = string.Empty;
@@ -5978,6 +6200,49 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
         (PageCount > 1 ? $" · {PageCount}p" : string.Empty) +
         (DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) ? string.Empty : $" · OCR {DocumentOcrState}");
 
+    private static string FormatCompactDuration(double seconds)
+    {
+        var totalSec = Math.Max(0, (int)Math.Round(seconds));
+        if (totalSec < 60) return $"{totalSec}s";
+        var m = totalSec / 60;
+        var s = totalSec % 60;
+        return s == 0 ? $"{m}m" : $"{m}m {s}s";
+    }
+
+    [JsonIgnore]
+    public string TimingBadgeText
+    {
+        get
+        {
+            if (DocumentOcrState.Equals("Processing", StringComparison.OrdinalIgnoreCase))
+            {
+                var elapsedSec = DocumentOcrStartedUtc.HasValue
+                    ? Math.Max(0.0, (DateTime.UtcNow - DocumentOcrStartedUtc.Value).TotalSeconds)
+                    : 0.0;
+                if (EstimatedRemainingSeconds is { } rem && rem >= 1.0)
+                    return $"⏱ {FormatCompactDuration(elapsedSec)} elapsed · ~{FormatCompactDuration(rem)} left";
+                return $"⏱ {FormatCompactDuration(elapsedSec)} elapsed";
+            }
+            if (DocumentOcrState.Equals("Pending", StringComparison.OrdinalIgnoreCase))
+            {
+                if (EstimatedRemainingSeconds is { } est && est >= 1.0)
+                    return $"⏳ Queued · ~{FormatCompactDuration(est)} est.";
+                return "⏳ Queued for OCR";
+            }
+            if (DocumentOcrElapsedSeconds is > 0.0)
+                return $"✓ {FormatCompactDuration(DocumentOcrElapsedSeconds.Value)}";
+            return string.Empty;
+        }
+    }
+
+    internal void RaiseTimingChanged()
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(TimingBadgeText)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(EstimatedRemainingSeconds)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(EstimatedTotalSeconds)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DocumentOcrElapsedSeconds)));
+    }
+
     internal void RaiseUiPropertiesChanged()
     {
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DisplayName)));
@@ -5991,6 +6256,7 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasMultiPageHint)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(MultiPageHint)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(MultiPageHintBadgeText)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(TimingBadgeText)));
     }
 }
 

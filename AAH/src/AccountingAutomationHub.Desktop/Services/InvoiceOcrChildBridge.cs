@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -11,6 +12,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using AccountingAutomationHub.Domain.Clients;
+using Microsoft.Win32;
 
 namespace AccountingAutomationHub.Desktop.Services;
 
@@ -493,8 +495,192 @@ internal static class InvoiceOcrChildBridge
             TableCount = slabs.Count > 0 ? 2 : 1,
             ItemRowCount = rows.Count,
             SummarySlabCount = slabs.Count,
+            ElapsedSeconds = elapsed,
             Authority = $"InvoiceVision v2 ({engineUsed} · {elapsed:0.0}s · {(sourceSha256List.Count > 1 ? sourceSha256List.Count + " pages · " : "")}{rows.Count} row(s), {(blockingFlags.Count == 0 ? "math balanced" : blockingFlags.Count + " review note(s)")}{(memoryApplied ? " · AI memory" : "")})"
         };
+    }
+
+    internal sealed record ComputeSystemStatus(
+        bool IsRemoteGpu,
+        string ActiveHostName,
+        string ModeLabel,
+        string GpuName,
+        double VramGb,
+        string CpuName,
+        double RamGb,
+        string EndpointUrl,
+        string BadgeText,
+        string SpecsText);
+
+    private static readonly HttpClient HealthHttpClient = new() { Timeout = TimeSpan.FromSeconds(3.5) };
+    private static ComputeSystemStatus? _cachedComputeStatus;
+    private static DateTime _cachedComputeStatusUtc = DateTime.MinValue;
+
+    internal static async Task<ComputeSystemStatus> GetComputeSystemStatusAsync(CancellationToken ct = default)
+    {
+        if (_cachedComputeStatus is { } cached && (DateTime.UtcNow - _cachedComputeStatusUtc).TotalSeconds < 10)
+            return cached;
+
+        var exeDir = Path.GetDirectoryName(ResolveExecutable() ?? InstalledExe) ?? @"C:\AccountingAutomationHub\InvoiceVisionChild";
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        var remoteEnabled = false;
+        var remoteUrl = string.Empty;
+        var remoteApiKey = string.Empty;
+
+        var envUrl = (Environment.GetEnvironmentVariable("AAH_REMOTE_GPU_URL") ?? string.Empty).Trim();
+        if (envUrl.Length > 0)
+        {
+            remoteEnabled = true;
+            remoteUrl = envUrl.TrimEnd('/');
+            remoteApiKey = (Environment.GetEnvironmentVariable("AAH_REMOTE_GPU_KEY") ?? string.Empty).Trim();
+        }
+        else
+        {
+            var candidates = new[]
+            {
+                string.IsNullOrWhiteSpace(localAppData) ? string.Empty : Path.Combine(localAppData, "InvoiceVisionChild", "remote_gpu.json"),
+                Path.Combine(exeDir, "remote_gpu.json"),
+                Path.Combine(exeDir, "Runtime", "remote_gpu.json")
+            };
+            foreach (var cfgPath in candidates)
+            {
+                if (string.IsNullOrWhiteSpace(cfgPath) || !File.Exists(cfgPath)) continue;
+                try
+                {
+                    using var cfgDoc = JsonDocument.Parse(await File.ReadAllTextAsync(cfgPath, ct).ConfigureAwait(false));
+                    var root = cfgDoc.RootElement;
+                    remoteEnabled = root.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True;
+                    if (root.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String)
+                        remoteUrl = (u.GetString() ?? string.Empty).Trim().TrimEnd('/');
+                    if (root.TryGetProperty("apiKey", out var k) && k.ValueKind == JsonValueKind.String)
+                        remoteApiKey = (k.GetString() ?? string.Empty).Trim();
+                    if (remoteEnabled && remoteUrl.Length > 0) break;
+                }
+                catch { /* try next remote_gpu.json candidate */ }
+            }
+        }
+
+        if (remoteEnabled && !string.IsNullOrWhiteSpace(remoteUrl))
+        {
+            try
+            {
+                var healthUrl = remoteUrl + "/health";
+                using var req = new HttpRequestMessage(HttpMethod.Get, healthUrl);
+                if (remoteApiKey.Length > 0)
+                    req.Headers.TryAddWithoutValidation("X-API-Key", remoteApiKey);
+                using var resp = await HealthHttpClient.SendAsync(req, ct).ConfigureAwait(false);
+                if (resp.IsSuccessStatusCode)
+                {
+                    var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    using var doc = JsonDocument.Parse(body);
+                    var r = doc.RootElement;
+                    static string RS(JsonElement el, string prop) =>
+                        el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? string.Empty).Trim() : string.Empty;
+                    static double RD(JsonElement el, string prop) =>
+                        el.TryGetProperty(prop, out var v) && v.TryGetDouble(out var d) ? d : 0.0;
+                    static bool RB(JsonElement el, string prop) =>
+                        el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.True;
+
+                    var hostName = RS(r, "hostName");
+                    if (hostName.Length == 0 && Uri.TryCreate(remoteUrl, UriKind.Absolute, out var uri))
+                        hostName = uri.Host;
+                    if (hostName.Length == 0) hostName = "Remote GPU";
+
+                    var gpuName = RS(r, "gpuName");
+                    var vramGb = RD(r, "vramGb");
+                    var cpuName = RS(r, "cpuName");
+                    var ramGb = RD(r, "ramGb");
+                    var ocrReady = RB(r, "ocrModelReady");
+                    var qwenReady = RB(r, "qwenModelReady");
+
+                    var specParts = new List<string>();
+                    if (gpuName.Length > 0)
+                        specParts.Add(vramGb > 0 ? $"{gpuName} ({vramGb:0.#} GB VRAM)" : gpuName);
+                    if (cpuName.Length > 0) specParts.Add(cpuName);
+                    if (ramGb > 0) specParts.Add($"{ramGb:0.#} GB RAM");
+
+                    string fallbackModelStatus = (ocrReady, qwenReady) switch
+                    {
+                        (true, true) => "OCR + Qwen models ready",
+                        (true, false) => "OCR model ready",
+                        (false, true) => "Qwen model ready",
+                        _ => "worker healthy"
+                    };
+                    var specsText = specParts.Count > 0
+                        ? string.Join(" · ", specParts)
+                        : $"CUDA GPU Worker online at {remoteUrl} · {fallbackModelStatus} (restart worker to show GPU/CPU/RAM specs)";
+
+                    var remoteStatus = new ComputeSystemStatus(
+                        true,
+                        hostName,
+                        "Remote CUDA GPU",
+                        gpuName,
+                        vramGb,
+                        cpuName,
+                        ramGb,
+                        remoteUrl,
+                        $"Remote GPU Active · {hostName}",
+                        specsText);
+                    _cachedComputeStatus = remoteStatus;
+                    _cachedComputeStatusUtc = DateTime.UtcNow;
+                    return remoteStatus;
+                }
+            }
+            catch { /* Remote GPU offline or timed out; report local CPU fallback specs */ }
+        }
+
+        var localHost = Environment.MachineName;
+        var localCpu = string.Empty;
+        var localGpu = string.Empty;
+        var localRamGb = Math.Round(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes / (1024.0 * 1024.0 * 1024.0), 1);
+
+        try
+        {
+            using var cpuKey = Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+            var rawCpu = cpuKey?.GetValue("ProcessorNameString")?.ToString() ?? string.Empty;
+            localCpu = System.Text.RegularExpressions.Regex.Replace(rawCpu, @"\s+", " ").Trim();
+        }
+        catch { }
+
+        try
+        {
+            using var dispClass = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}");
+            if (dispClass is not null)
+            {
+                foreach (var sub in new[] { "0000", "0001", "0002" })
+                {
+                    using var adapter = dispClass.OpenSubKey(sub);
+                    var desc = adapter?.GetValue("DriverDesc")?.ToString()?.Trim() ?? string.Empty;
+                    if (desc.Length == 0 || desc.Contains("Basic Display", StringComparison.OrdinalIgnoreCase)) continue;
+                    localGpu = desc;
+                    break;
+                }
+            }
+        }
+        catch { }
+
+        var localSpecParts = new List<string>();
+        if (localCpu.Length > 0) localSpecParts.Add(localCpu);
+        if (localRamGb > 0) localSpecParts.Add($"{localRamGb:0.#} GB RAM");
+        if (localGpu.Length > 0) localSpecParts.Add($"Display: {localGpu}");
+        var localSpecsText = localSpecParts.Count > 0 ? string.Join(" · ", localSpecParts) : "Local CPU fallback";
+
+        var localStatus = new ComputeSystemStatus(
+            false,
+            localHost,
+            "Local CPU",
+            localGpu,
+            0.0,
+            localCpu,
+            localRamGb,
+            remoteUrl,
+            remoteEnabled && remoteUrl.Length > 0
+                ? $"Local CPU Fallback · {localHost} (Remote GPU offline)"
+                : $"Local CPU · {localHost}",
+            localSpecsText);
+        _cachedComputeStatus = localStatus;
+        _cachedComputeStatusUtc = DateTime.UtcNow;
+        return localStatus;
     }
 
     internal sealed class MobileInvoiceAiAnalysisResult
