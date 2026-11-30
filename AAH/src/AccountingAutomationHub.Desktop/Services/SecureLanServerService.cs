@@ -2496,7 +2496,7 @@ public sealed class SecureLanServerService : IDisposable
         var approvedSha256=device.DeviceType.Equals(ServerDeviceTypes.Windows,StringComparison.OrdinalIgnoreCase)
             ? policy.ApprovedSha256
             : updatePackageAvailable ? package!.Sha256 : string.Empty;
-        var updateRequired=approvedVersion.Length>0&&!approvedVersion.Equals(device.AppVersion,StringComparison.OrdinalIgnoreCase);
+        var updateRequired=approvedVersion.Length>0&&IsVersionOlder(device.AppVersion,approvedVersion);
         var posture=EvaluateDevicePosture(device,approvedVersion,updateRequired);
         var revisions=_enterpriseControl.GetRevisions();
         var lockdown=_enterpriseControl.GetEmergencyLockdown();
@@ -5828,7 +5828,7 @@ public sealed class SecureLanServerService : IDisposable
         return new WindowsUpdatePolicy(globalForced||ringForced,forcedVersion,ringOfferedVersion,offeredSha,ring.RingName,ring.IsEnabled,ring.ForceAfterUtc);
     }
 
-    private static bool IsVersionOlder(string current, string required)
+    internal static bool IsVersionOlder(string current, string required)
     {
         if (Version.TryParse(current, out var currentVersion) && Version.TryParse(required, out var requiredVersion)) return currentVersion.CompareTo(requiredVersion) < 0;
         return !current.Equals(required, StringComparison.OrdinalIgnoreCase);

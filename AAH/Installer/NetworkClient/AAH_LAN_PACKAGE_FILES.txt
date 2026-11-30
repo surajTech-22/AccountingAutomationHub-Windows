@@ -1,0 +1,16 @@
+AAH_INSTALLATION_ROLE
+AAH_LAN_DIAGNOSE_AND_START.bat
+AAH_LAN_PACKAGE_FILES.txt
+AAH_NETWORK_CLIENT_MODE
+AAH_REMOTE_ASSIST_ENDPOINT
+AccountingAutomationHub.exe
+appsettings.json
+Assets/AAH_FS_Final_Complete_Library.xlsx
+Assets/AAH_FS_Presentation_Master.xlsx
+Diagnose-And-Start-Lan.ps1
+INSTALL_OR_REPAIR_AAH_LAN.bat
+Install-Or-Repair-Lan.ps1
+Tools/AAH_LAG_MONITOR.ps1
+Tools/RUN_LAG_MONITOR.bat
+UNINSTALL_AAH_LAN.bat
+Uninstall-Lan.ps1

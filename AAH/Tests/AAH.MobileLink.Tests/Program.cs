@@ -721,7 +721,52 @@ internal static class Program
             Check(SecureLanServerService.ClassifyRateLimitBucket(new Microsoft.AspNetCore.Http.PathString("/api/v1/remote/assist/frame")) == ("assist", 900),
                 "Expected /api/v1/remote/assist/frame to map to assist bucket (limit 900).");
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, and isolated LAN rate-limit buckets.");
+            // LAN package version detection must inspect package payload rather than spoofing Main Server assembly version
+            var pkgTestDir = Path.Combine(tempRoot, "lan-pkg-tests");
+            Directory.CreateDirectory(pkgTestDir);
+            var markerOnlyZip = Path.Combine(pkgTestDir, "marker-only.zip");
+            using (var za = new System.IO.Compression.ZipArchive(File.Create(markerOnlyZip), System.IO.Compression.ZipArchiveMode.Create))
+            {
+                using (var sw = new StreamWriter(za.CreateEntry("AccountingAutomationHub.exe").Open(), Encoding.UTF8))
+                    sw.Write("NON-PE-TEST-FIXTURE");
+                using (var sw = new StreamWriter(za.CreateEntry("AAH_LAN_SHARE_PACKAGE").Open(), Encoding.UTF8))
+                    sw.Write("MainServer-4.0.0.675");
+            }
+            var markerVer = ServerStorageService.ResolvePackageVersion("Windows", markerOnlyZip);
+            Check(markerVer == "4.0.0.675",
+                $"Expected ResolvePackageVersion to read 4.0.0.675 from stale LAN package instead of server assembly version, got '{markerVer}'.");
+
+            var peSource = Environment.ProcessPath;
+            if (!string.IsNullOrWhiteSpace(peSource) && File.Exists(peSource) &&
+                Version.TryParse(System.Diagnostics.FileVersionInfo.GetVersionInfo(peSource).FileVersion?.Trim().Split(' ')[0], out var peParsed))
+            {
+                var expectedPeVer = peParsed.Revision >= 0 ? peParsed.ToString(4) : peParsed.ToString();
+                var realExeZip = Path.Combine(pkgTestDir, "real-exe.zip");
+                using (var za = new System.IO.Compression.ZipArchive(File.Create(realExeZip), System.IO.Compression.ZipArchiveMode.Create))
+                {
+                    using (var src = File.OpenRead(peSource))
+                    using (var dst = za.CreateEntry("AccountingAutomationHub.exe").Open())
+                        src.CopyTo(dst);
+                    using (var sw = new StreamWriter(za.CreateEntry("AAH_LAN_SHARE_PACKAGE").Open(), Encoding.UTF8))
+                        sw.Write("MainServer-4.0.0.1");
+                }
+                var actualPeVer = ServerStorageService.ResolvePackageVersion("Windows", realExeZip);
+                Check(actualPeVer == expectedPeVer,
+                    $"Expected zipped PE FileVersion '{expectedPeVer}' to take precedence over marker, got '{actualPeVer}'.");
+            }
+
+            Check(SecureLanServerService.IsVersionOlder("4.0.0.675", "4.0.0.677"),
+                "Expected 4.0.0.675 < 4.0.0.677.");
+            Check(!SecureLanServerService.IsVersionOlder("4.0.0.677", "4.0.0.677") &&
+                  !SecureLanServerService.IsVersionOlder("4.0.0.678", "4.0.0.677"),
+                "Expected same or newer LAN version not to trigger downgrade/update loop.");
+
+            var helperScript = NetworkClientSelfUpdateService.BuildUpdaterScript(1234, @"C:\stage", @"C:\target", @"C:\stage\done", @"C:\stage\fail", @"C:\update.log");
+            Check(helperScript.Contains("/R:15 /W:2", StringComparison.Ordinal) &&
+                  helperScript.Contains("timeout /t 1 /nobreak >NUL", StringComparison.Ordinal),
+                "Expected hardened robocopy retries (/R:15 /W:2) and settle pause in LAN self-update helper.");
+
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, and LAN package version/self-update guards.");
             return 0;
         }
         finally

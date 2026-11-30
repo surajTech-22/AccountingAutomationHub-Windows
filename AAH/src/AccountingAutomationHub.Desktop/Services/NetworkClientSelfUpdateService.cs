@@ -150,7 +150,7 @@ public static class NetworkClientSelfUpdateService
         catch { return false; }
     }
 
-    private static string BuildUpdaterScript(int pid, string stage, string target, string completeMarker, string failedMarker, string updateLog)
+    internal static string BuildUpdaterScript(int pid, string stage, string target, string completeMarker, string failedMarker, string updateLog)
     {
         static string Q(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
         var sb = new StringBuilder();
@@ -161,7 +161,8 @@ public static class NetworkClientSelfUpdateService
         sb.AppendLine($":wait_{pid}");
         sb.AppendLine($"tasklist /FI \"PID eq {pid}\" 2>NUL | find \"{pid}\" >NUL");
         sb.AppendLine($"if not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto wait_{pid})");
-        sb.AppendLine($"robocopy {Q(stage)} {Q(target)} /E /COPY:DAT /DCOPY:DAT /R:3 /W:1 /NFL /NDL /NJH /NJS >NUL");
+        sb.AppendLine("timeout /t 1 /nobreak >NUL");
+        sb.AppendLine($"robocopy {Q(stage)} {Q(target)} /E /COPY:DAT /DCOPY:DAT /R:15 /W:2 /NFL /NDL /NJH /NJS >NUL");
         sb.AppendLine("set RC=%ERRORLEVEL%");
         sb.AppendLine("if %RC% GEQ 8 goto failed");
         sb.AppendLine($">{Q(completeMarker)} echo OK");

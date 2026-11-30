@@ -298,10 +298,119 @@ public sealed class ServerStorageService
         return managedFull;
     }
 
-    private static string ResolvePackageVersion(string kind, string fullPath)
+    private static readonly object _resolvedVersionCacheGate = new();
+    private static readonly Dictionary<string, string> _resolvedVersionCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string ResolveWindowsPackageVersion(string fullPath)
+    {
+        var fallback = typeof(ServerStorageService).Assembly.GetName().Version?.ToString(4) ?? "4.0.0.410";
+        if (string.IsNullOrWhiteSpace(fullPath) || !File.Exists(fullPath))
+            return fallback;
+
+        string? cacheKey = null;
+        try
+        {
+            var info = new FileInfo(fullPath);
+            cacheKey = $"{info.FullName}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+            lock (_resolvedVersionCacheGate)
+            {
+                if (_resolvedVersionCache.TryGetValue(cacheKey, out var cached))
+                    return cached;
+            }
+        }
+        catch
+        {
+            // Continue without caching if file metadata cannot be queried.
+        }
+
+        string? resolved = TryReadWindowsPackageVersionFromArchive(fullPath);
+        if (string.IsNullOrWhiteSpace(resolved) && fullPath.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            resolved = TryReadExecutableFileVersion(fullPath);
+
+        if (string.IsNullOrWhiteSpace(resolved))
+            resolved = fallback;
+
+        if (!string.IsNullOrEmpty(cacheKey))
+        {
+            lock (_resolvedVersionCacheGate)
+            {
+                if (_resolvedVersionCache.Count >= 64)
+                    _resolvedVersionCache.Clear();
+                _resolvedVersionCache[cacheKey] = resolved;
+            }
+        }
+
+        return resolved;
+    }
+
+    private static string? TryReadWindowsPackageVersionFromArchive(string archivePath)
+    {
+        try
+        {
+            using var archive = ZipFile.OpenRead(archivePath);
+            var exeEntry = archive.Entries.FirstOrDefault(e => e.FullName.Equals("AccountingAutomationHub.exe", StringComparison.OrdinalIgnoreCase))
+                ?? archive.Entries.FirstOrDefault(e => Path.GetFileName(e.FullName).Equals("AccountingAutomationHub.exe", StringComparison.OrdinalIgnoreCase));
+            if (exeEntry is not null && exeEntry.Length > 0)
+            {
+                var tempExe = Path.Combine(Path.GetTempPath(), $"aah-pkg-ver-{Guid.NewGuid():N}.exe");
+                try
+                {
+                    exeEntry.ExtractToFile(tempExe, overwrite: true);
+                    var exeVersion = TryReadExecutableFileVersion(tempExe);
+                    if (!string.IsNullOrWhiteSpace(exeVersion))
+                        return exeVersion;
+                }
+                finally
+                {
+                    try { if (File.Exists(tempExe)) File.Delete(tempExe); } catch { }
+                }
+            }
+
+            var shareEntry = archive.Entries.FirstOrDefault(e => Path.GetFileName(e.FullName).Equals("AAH_LAN_SHARE_PACKAGE", StringComparison.OrdinalIgnoreCase));
+            if (shareEntry is not null && shareEntry.Length > 0 && shareEntry.Length <= 256)
+            {
+                using var reader = new StreamReader(shareEntry.Open(), Encoding.UTF8);
+                var marker = reader.ReadToEnd().Trim();
+                const string prefix = "MainServer-";
+                var candidate = marker.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                    ? marker[prefix.Length..].Trim()
+                    : marker;
+                if (Version.TryParse(candidate, out var parsed))
+                    return parsed.Revision >= 0 ? parsed.ToString(4) : candidate;
+            }
+        }
+        catch
+        {
+            // Fall through to executable/assembly fallback when not a readable zip package.
+        }
+
+        return null;
+    }
+
+    private static string? TryReadExecutableFileVersion(string executablePath)
+    {
+        try
+        {
+            var raw = System.Diagnostics.FileVersionInfo.GetVersionInfo(executablePath).FileVersion;
+            if (string.IsNullOrWhiteSpace(raw))
+                return null;
+
+            var candidate = raw.Trim().Split([' ', '+', '-'], StringSplitOptions.RemoveEmptyEntries)[0];
+            if (Version.TryParse(candidate, out var parsed))
+                return parsed.Revision >= 0 ? parsed.ToString(4) : parsed.ToString();
+        }
+        catch
+        {
+            // Ignore unreadable version resources on non-PE test fixtures.
+        }
+
+        return null;
+    }
+
+    internal static string ResolvePackageVersion(string kind, string fullPath)
     {
         if (!kind.Equals("Android", StringComparison.OrdinalIgnoreCase))
-            return typeof(ServerStorageService).Assembly.GetName().Version?.ToString(4) ?? "4.0.0.410";
+            return ResolveWindowsPackageVersion(fullPath);
 
         var sidecar = fullPath + ".version";
         if (File.Exists(sidecar))
