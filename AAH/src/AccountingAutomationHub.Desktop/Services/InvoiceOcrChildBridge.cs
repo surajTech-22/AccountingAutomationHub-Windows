@@ -26,8 +26,9 @@ internal static class InvoiceOcrChildBridge
     public const bool IsLinked = true;
     public const string InstalledExe = @"C:\AccountingAutomationHub\InvoiceVisionChild\InvoiceVisionChild.exe";
 
-    // Match warm daemon concurrency (-np 2) so queued scans stream smoothly without stalling on 12m wall-clock timers.
+    // Match warm daemon concurrency (-np 2) for local CPU, and serialize single-slot Remote GPU runs so two bills never thrash VRAM swaps.
     private static readonly SemaphoreSlim ExtractionQueue = new(2, 2);
+    private static readonly SemaphoreSlim RemoteGpuSingleSlotGate = new(1, 1);
     private static readonly TimeSpan ExtractionInactivityTimeout = TimeSpan.FromMinutes(8);
 
     internal sealed class Status
@@ -132,9 +133,24 @@ internal static class InvoiceOcrChildBridge
             return (new Status { Message = "Original Phone Link photo is missing; InvoiceVision skipped." }, null);
         }
 
-        await ExtractionQueue.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var acquiredRemoteSlot = false;
+        var acquiredQueue = false;
         try
         {
+            var useRemoteSingleSlot = false;
+            try
+            {
+                useRemoteSingleSlot = (await GetComputeSystemStatusAsync(cancellationToken).ConfigureAwait(false)).IsRemoteGpu;
+            }
+            catch { }
+
+            if (useRemoteSingleSlot)
+            {
+                await RemoteGpuSingleSlotGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                acquiredRemoteSlot = true;
+            }
+            await ExtractionQueue.WaitAsync(cancellationToken).ConfigureAwait(false);
+            acquiredQueue = true;
             var runDir = Path.Combine(evidenceFolder, "ChildHandoff");
             Directory.CreateDirectory(runDir);
             var requestId = Guid.NewGuid().ToString("N");
@@ -263,7 +279,8 @@ internal static class InvoiceOcrChildBridge
         }
         finally
         {
-            ExtractionQueue.Release();
+            if (acquiredQueue) ExtractionQueue.Release();
+            if (acquiredRemoteSlot) RemoteGpuSingleSlotGate.Release();
         }
     }
 
@@ -512,7 +529,7 @@ internal static class InvoiceOcrChildBridge
         string BadgeText,
         string SpecsText);
 
-    private static readonly HttpClient HealthHttpClient = new() { Timeout = TimeSpan.FromSeconds(3.5) };
+    private static readonly HttpClient HealthHttpClient = new() { Timeout = TimeSpan.FromSeconds(5.0) };
     private static ComputeSystemStatus? _cachedComputeStatus;
     private static DateTime _cachedComputeStatusUtc = DateTime.MinValue;
 
@@ -562,71 +579,82 @@ internal static class InvoiceOcrChildBridge
 
         if (remoteEnabled && !string.IsNullOrWhiteSpace(remoteUrl))
         {
-            try
+            var healthUrl = remoteUrl + "/health";
+            for (var attempt = 0; attempt < 2; attempt++)
             {
-                var healthUrl = remoteUrl + "/health";
-                using var req = new HttpRequestMessage(HttpMethod.Get, healthUrl);
-                if (remoteApiKey.Length > 0)
-                    req.Headers.TryAddWithoutValidation("X-API-Key", remoteApiKey);
-                using var resp = await HealthHttpClient.SendAsync(req, ct).ConfigureAwait(false);
-                if (resp.IsSuccessStatusCode)
+                try
                 {
-                    var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                    using var doc = JsonDocument.Parse(body);
-                    var r = doc.RootElement;
-                    static string RS(JsonElement el, string prop) =>
-                        el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? string.Empty).Trim() : string.Empty;
-                    static double RD(JsonElement el, string prop) =>
-                        el.TryGetProperty(prop, out var v) && v.TryGetDouble(out var d) ? d : 0.0;
-                    static bool RB(JsonElement el, string prop) =>
-                        el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.True;
-
-                    var hostName = RS(r, "hostName");
-                    if (hostName.Length == 0 && Uri.TryCreate(remoteUrl, UriKind.Absolute, out var uri))
-                        hostName = uri.Host;
-                    if (hostName.Length == 0) hostName = "Remote GPU";
-
-                    var gpuName = RS(r, "gpuName");
-                    var vramGb = RD(r, "vramGb");
-                    var cpuName = RS(r, "cpuName");
-                    var ramGb = RD(r, "ramGb");
-                    var ocrReady = RB(r, "ocrModelReady");
-                    var qwenReady = RB(r, "qwenModelReady");
-
-                    var specParts = new List<string>();
-                    if (gpuName.Length > 0)
-                        specParts.Add(vramGb > 0 ? $"{gpuName} ({vramGb:0.#} GB VRAM)" : gpuName);
-                    if (cpuName.Length > 0) specParts.Add(cpuName);
-                    if (ramGb > 0) specParts.Add($"{ramGb:0.#} GB RAM");
-
-                    string fallbackModelStatus = (ocrReady, qwenReady) switch
+                    using var req = new HttpRequestMessage(HttpMethod.Get, healthUrl);
+                    if (remoteApiKey.Length > 0)
+                        req.Headers.TryAddWithoutValidation("X-API-Key", remoteApiKey);
+                    using var resp = await HealthHttpClient.SendAsync(req, ct).ConfigureAwait(false);
+                    if (resp.IsSuccessStatusCode)
                     {
-                        (true, true) => "OCR + Qwen models ready",
-                        (true, false) => "OCR model ready",
-                        (false, true) => "Qwen model ready",
-                        _ => "worker healthy"
-                    };
-                    var specsText = specParts.Count > 0
-                        ? string.Join(" · ", specParts)
-                        : $"CUDA GPU Worker online at {remoteUrl} · {fallbackModelStatus} (restart worker to show GPU/CPU/RAM specs)";
+                        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                        using var doc = JsonDocument.Parse(body);
+                        var r = doc.RootElement;
+                        static string RS(JsonElement el, string prop) =>
+                            el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? string.Empty).Trim() : string.Empty;
+                        static double RD(JsonElement el, string prop) =>
+                            el.TryGetProperty(prop, out var v) && v.TryGetDouble(out var d) ? d : 0.0;
+                        static bool RB(JsonElement el, string prop) =>
+                            el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.True;
 
-                    var remoteStatus = new ComputeSystemStatus(
-                        true,
-                        hostName,
-                        "Remote CUDA GPU",
-                        gpuName,
-                        vramGb,
-                        cpuName,
-                        ramGb,
-                        remoteUrl,
-                        $"Remote GPU Active · {hostName}",
-                        specsText);
-                    _cachedComputeStatus = remoteStatus;
-                    _cachedComputeStatusUtc = DateTime.UtcNow;
-                    return remoteStatus;
+                        var hostName = RS(r, "hostName");
+                        if (hostName.Length == 0 && Uri.TryCreate(remoteUrl, UriKind.Absolute, out var uri))
+                            hostName = uri.Host;
+                        if (hostName.Length == 0) hostName = "Remote GPU";
+
+                        var gpuName = RS(r, "gpuName");
+                        var vramGb = RD(r, "vramGb");
+                        var cpuName = RS(r, "cpuName");
+                        var ramGb = RD(r, "ramGb");
+                        var ocrReady = RB(r, "ocrModelReady");
+                        var qwenReady = RB(r, "qwenModelReady");
+                        var swapping = RB(r, "swapping");
+                        var targetRole = RS(r, "targetRole");
+
+                        var specParts = new List<string>();
+                        if (gpuName.Length > 0)
+                            specParts.Add(vramGb > 0 ? $"{gpuName} ({vramGb:0.#} GB VRAM)" : gpuName);
+                        if (cpuName.Length > 0) specParts.Add(cpuName);
+                        if (ramGb > 0) specParts.Add($"{ramGb:0.#} GB RAM");
+                        if (swapping && targetRole.Length > 0)
+                            specParts.Add($"switching to {targetRole}");
+
+                        string fallbackModelStatus = (ocrReady, qwenReady) switch
+                        {
+                            (true, true) => "OCR + Qwen models ready",
+                            (true, false) => "OCR model ready",
+                            (false, true) => "Qwen model ready",
+                            _ => "worker healthy"
+                        };
+                        var specsText = specParts.Count > 0
+                            ? string.Join(" · ", specParts)
+                            : $"CUDA GPU Worker online at {remoteUrl} · {fallbackModelStatus} (restart worker to show GPU/CPU/RAM specs)";
+
+                        var remoteStatus = new ComputeSystemStatus(
+                            true,
+                            hostName,
+                            "Remote CUDA GPU",
+                            gpuName,
+                            vramGb,
+                            cpuName,
+                            ramGb,
+                            remoteUrl,
+                            $"Remote GPU Active · {hostName}",
+                            specsText);
+                        _cachedComputeStatus = remoteStatus;
+                        _cachedComputeStatusUtc = DateTime.UtcNow;
+                        return remoteStatus;
+                    }
+                }
+                catch { /* Retry once on transient timeout/swap jitter before reporting local CPU fallback */ }
+                if (attempt == 0)
+                {
+                    try { await Task.Delay(350, ct).ConfigureAwait(false); } catch { break; }
                 }
             }
-            catch { /* Remote GPU offline or timed out; report local CPU fallback specs */ }
         }
 
         var localHost = Environment.MachineName;
@@ -781,9 +809,22 @@ internal static class InvoiceOcrChildBridge
         await File.WriteAllTextAsync(reqPath, JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }),
             new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
 
-        await ExtractionQueue.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var acquiredRemoteSlot = false;
+        var acquiredQueue = false;
         try
         {
+            var useRemoteSingleSlot = false;
+            if (useLlm)
+            {
+                try { useRemoteSingleSlot = (await GetComputeSystemStatusAsync(cancellationToken).ConfigureAwait(false)).IsRemoteGpu; } catch { }
+            }
+            if (useRemoteSingleSlot)
+            {
+                await RemoteGpuSingleSlotGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                acquiredRemoteSlot = true;
+            }
+            await ExtractionQueue.WaitAsync(cancellationToken).ConfigureAwait(false);
+            acquiredQueue = true;
             var psi = new ProcessStartInfo(exe)
             {
                 UseShellExecute = false,
@@ -840,7 +881,8 @@ internal static class InvoiceOcrChildBridge
         }
         finally
         {
-            ExtractionQueue.Release();
+            if (acquiredQueue) ExtractionQueue.Release();
+            if (acquiredRemoteSlot) RemoteGpuSingleSlotGate.Release();
         }
     }
 

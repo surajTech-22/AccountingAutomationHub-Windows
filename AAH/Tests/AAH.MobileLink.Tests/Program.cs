@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using AccountingAutomationHub.Desktop.Services;
+using AccountingAutomationHub.Desktop.ViewModels;
 using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Infrastructure.Clients;
@@ -695,7 +696,22 @@ internal static class Program
                   !InvoiceVisionAutoUpdateService.IsProtocolAccepted(validIvManifest, "v2.9.4", out _, out _),
                 "InvoiceVisionAutoUpdateService.IsProtocolAccepted failed validation check.");
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, and InvoiceVisionAutoUpdateService guards.");
+            // Round Off / Other Charges / Credit Note -> Invoice Total live linkage math
+            Check(MobileLinkViewModel.ComputeInvoiceTotalForAdjustmentEdit(1000m, 90m, 90m, 0m, 0m, 0m, 0m, "+0.50", true) == 1180.50m,
+                "RoundOff +0.50 did not update Invoice Total to 1180.50.");
+            Check(MobileLinkViewModel.ComputeInvoiceTotalForAdjustmentEdit(6847.05m, 171.18m, 171.18m, 0m, 0m, 0m, 0m, "-0.41", true) == 7189.00m,
+                "RoundOff -0.41 did not update Invoice Total to 7189.00.");
+            Check(MobileLinkViewModel.ComputeInvoiceTotalForAdjustmentEdit(6847.05m, 171.18m, 171.18m, 0m, 0m, 0m, 0m, "0.41-", true) == 7189.00m,
+                "Trailing-minus RoundOff 0.41- did not update Invoice Total to 7189.00.");
+            Check(MobileLinkViewModel.ComputeInvoiceTotalForAdjustmentEdit(1000m, 90m, 90m, 0m, 0m, 0m, 0m, "", true) == 1180.00m,
+                "Cleared RoundOff did not reset Invoice Total to 1180.00.");
+            Check(MobileLinkViewModel.ComputeInvoiceTotalForAdjustmentEdit(1000m, 90m, 90m, 0m, 0m, 0m, 0m, "-", true) is null &&
+                  MobileLinkViewModel.ComputeInvoiceTotalForAdjustmentEdit(1000m, 90m, 90m, 0m, 0m, 0m, 0m, "-0.", true) is null,
+                "Intermediate RoundOff typing should preserve current text without resetting Invoice Total.");
+            Check(MobileLinkViewModel.ComputeInvoiceTotalForAdjustmentEdit(23707.81m, 1846.04m, 1846.04m, 0m, 0m, 50.00m, 1303.00m, "+0.11", false) == 26147.00m,
+                "OtherCharges +50.00 and CreditNote 1303.00 with RoundOff +0.11 did not compute 26147.00.");
+
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, and RoundOff->InvoiceTotal linkage.");
             return 0;
         }
         finally

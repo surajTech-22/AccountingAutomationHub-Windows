@@ -972,19 +972,23 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private void OnMappingValueChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
         if (_loading || _reconcilingMapping) return;
-        if (sender is MobileInvoiceFieldRow { Key: "counterpartyGstin" } gstinField &&
-            e.PropertyName == nameof(MobileInvoiceFieldRow.SelectedValue))
+        string? changedHeaderKey = null;
+        if (sender is MobileInvoiceFieldRow field && e.PropertyName == nameof(MobileInvoiceFieldRow.SelectedValue))
         {
-            var panField = HeaderFields.FirstOrDefault(x => x.Key == "counterpartyPan");
-            var derived = MobileInvoicePartyIdentityResolver.PanFromGstin(gstinField.SelectedValue);
-            if (panField is not null && derived.Length > 0)
+            changedHeaderKey = field.Key;
+            if (field.Key == "counterpartyGstin")
             {
-                _reconcilingMapping = true;
-                try { panField.SelectedValue = derived; }
-                finally { _reconcilingMapping = false; }
+                var panField = HeaderFields.FirstOrDefault(x => x.Key == "counterpartyPan");
+                var derived = MobileInvoicePartyIdentityResolver.PanFromGstin(field.SelectedValue);
+                if (panField is not null && derived.Length > 0)
+                {
+                    _reconcilingMapping = true;
+                    try { panField.SelectedValue = derived; }
+                    finally { _reconcilingMapping = false; }
+                }
             }
         }
-        ReconcileTaxEvidenceFromLines();
+        ReconcileTaxEvidenceFromLines(changedHeaderKey);
         RebuildTaxSlabs();
         UpdateValidationState();
     }
@@ -1014,13 +1018,78 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         if (!row.SelectedValue.Equals(next, StringComparison.Ordinal)) row.SelectedValue = next;
     }
 
-    private void ReconcileTaxEvidenceFromLines()
+    internal static decimal? ComputeInvoiceTotalForAdjustmentEdit(
+        decimal taxable,
+        decimal cgst,
+        decimal sgst,
+        decimal igst,
+        decimal cess,
+        decimal otherCharges,
+        decimal creditNote,
+        string? rawRoundOff,
+        bool editingRoundOff)
     {
-        if (_reconcilingMapping || Lines.Count == 0) return;
+        var trimmed = (rawRoundOff ?? string.Empty).Trim();
+        if (editingRoundOff && trimmed.Length > 0 && (trimmed.EndsWith(".", StringComparison.Ordinal) || !TryAmount(trimmed, out _)))
+            return null;
+        var roundOff = SignedAmountOrZero(trimmed);
+        return Math.Round(taxable + cgst + sgst + igst + cess + otherCharges - creditNote + roundOff, 2, MidpointRounding.AwayFromZero);
+    }
+
+    private void ReconcileTaxEvidenceFromLines(string? changedHeaderKey = null)
+    {
+        if (_reconcilingMapping) return;
+        var isRoundOffEdit = string.Equals(changedHeaderKey, "roundOff", StringComparison.OrdinalIgnoreCase);
+        var isAdjustmentEdit = isRoundOffEdit ||
+            string.Equals(changedHeaderKey, "otherCharges", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(changedHeaderKey, "creditNoteTotal", StringComparison.OrdinalIgnoreCase);
+        var isSummaryAmountEdit = isAdjustmentEdit ||
+            string.Equals(changedHeaderKey, "taxableTotal", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(changedHeaderKey, "cgstTotal", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(changedHeaderKey, "sgstTotal", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(changedHeaderKey, "igstTotal", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(changedHeaderKey, "cessTotal", StringComparison.OrdinalIgnoreCase);
+        var isInvoiceTotalEdit = string.Equals(changedHeaderKey, "invoiceTotal", StringComparison.OrdinalIgnoreCase);
+
+        if (Lines.Count == 0 && !isSummaryAmountEdit && !isInvoiceTotalEdit) return;
+
         _reconcilingMapping = true;
         try
         {
             string Header(string key) => HeaderFields.FirstOrDefault(x => x.Key.Equals(key, StringComparison.OrdinalIgnoreCase))?.SelectedValue.Trim() ?? string.Empty;
+
+            void SyncHeaderTotalOrRoundOff(decimal taxableSum, decimal cgstSum, decimal sgstSum, decimal igstSum, decimal cessSum, bool recomputeInvoiceTotal)
+            {
+                var chargesVal = AmountOrZero(Header("otherCharges"));
+                var creditNoteVal = AmountOrZero(Header("creditNoteTotal"));
+                if (recomputeInvoiceTotal)
+                {
+                    var nextTotal = ComputeInvoiceTotalForAdjustmentEdit(
+                        taxableSum, cgstSum, sgstSum, igstSum, cessSum, chargesVal, creditNoteVal, Header("roundOff"), isRoundOffEdit);
+                    if (nextTotal is > 0m)
+                        SetHeaderAmount("invoiceTotal", nextTotal.Value);
+                    return;
+                }
+                var curInvoiceTotal = AmountOrZero(Header("invoiceTotal"));
+                if (curInvoiceTotal > 0m)
+                {
+                    var residualVal = Math.Round(curInvoiceTotal - (taxableSum + cgstSum + sgstSum + igstSum + cessSum + chargesVal - creditNoteVal), 2, MidpointRounding.AwayFromZero);
+                    if (Math.Abs(residualVal) <= 2m) SetHeaderAmount("roundOff", residualVal, signed: true);
+                }
+            }
+
+            if (Lines.Count == 0)
+            {
+                SyncHeaderTotalOrRoundOff(
+                    AmountOrZero(Header("taxableTotal")),
+                    AmountOrZero(Header("cgstTotal")),
+                    AmountOrZero(Header("sgstTotal")),
+                    AmountOrZero(Header("igstTotal")),
+                    AmountOrZero(Header("cessTotal")),
+                    recomputeInvoiceTotal: isSummaryAmountEdit && !isInvoiceTotalEdit);
+                return;
+            }
+
             var headerInterstate = AmountOrZero(Header("igstTotal")) > 0m && AmountOrZero(Header("cgstTotal")) == 0m && AmountOrZero(Header("sgstTotal")) == 0m;
             foreach (var line in Lines)
             {
@@ -1079,10 +1148,22 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             }
 
             var taxableLines = Lines.Where(x => AmountOrZero(x.Taxable) > 0m).ToArray();
-            if (taxableLines.Length == 0 || taxableLines.Any(x => !IsSupportedGstRate(AmountOrZero(x.GstRate)))) return;
+            if (taxableLines.Length == 0 || taxableLines.Any(x => !IsSupportedGstRate(AmountOrZero(x.GstRate))))
+            {
+                if (isAdjustmentEdit)
+                {
+                    SyncHeaderTotalOrRoundOff(
+                        AmountOrZero(Header("taxableTotal")),
+                        AmountOrZero(Header("cgstTotal")),
+                        AmountOrZero(Header("sgstTotal")),
+                        AmountOrZero(Header("igstTotal")),
+                        AmountOrZero(Header("cessTotal")),
+                        recomputeInvoiceTotal: true);
+                }
+                return;
+            }
             if (_summaryLayoutAuthority && _authoritativeTaxSlabs.Count > 0)
             {
-                var invoiceTotalAuthority = AmountOrZero(Header("invoiceTotal"));
                 var taxableAuthority = AmountOrZero(Header("taxableTotal"));
                 var cgstAuthority = AmountOrZero(Header("cgstTotal"));
                 var sgstAuthority = AmountOrZero(Header("sgstTotal"));
@@ -1101,13 +1182,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                     SetHeaderAmount("sgstTotal", sgstAuthority);
                 }
                 var cessAuthority = AmountOrZero(Header("cessTotal"));
-                var chargesAuthority = AmountOrZero(Header("otherCharges"));
-                var creditNoteAuthority = AmountOrZero(Header("creditNoteTotal"));
-                if (invoiceTotalAuthority > 0m)
-                {
-                    var residualAuthority = Math.Round(invoiceTotalAuthority - (taxableAuthority + cgstAuthority + sgstAuthority + igstAuthority + cessAuthority + chargesAuthority - creditNoteAuthority), 2, MidpointRounding.AwayFromZero);
-                    if (Math.Abs(residualAuthority) <= 2m) SetHeaderAmount("roundOff", residualAuthority, signed: true);
-                }
+                SyncHeaderTotalOrRoundOff(taxableAuthority, cgstAuthority, sgstAuthority, igstAuthority, cessAuthority, recomputeInvoiceTotal: isAdjustmentEdit);
                 return;
             }
             var taxableTotal = taxableLines.Sum(x => AmountOrZero(x.Taxable));
@@ -1120,14 +1195,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             SetHeaderAmount("sgstTotal", sgstTotal);
             SetHeaderAmount("igstTotal", igstTotal);
             SetHeaderAmount("cessTotal", cessTotal);
-            var invoiceTotal = AmountOrZero(Header("invoiceTotal"));
-            var charges = AmountOrZero(Header("otherCharges"));
-            var creditNoteVal = AmountOrZero(Header("creditNoteTotal"));
-            if (invoiceTotal > 0m)
-            {
-                var residual = Math.Round(invoiceTotal - (taxableTotal + cgstTotal + sgstTotal + igstTotal + cessTotal + charges - creditNoteVal), 2, MidpointRounding.AwayFromZero);
-                if (Math.Abs(residual) <= 2m) SetHeaderAmount("roundOff", residual, signed: true);
-            }
+            SyncHeaderTotalOrRoundOff(taxableTotal, cgstTotal, sgstTotal, igstTotal, cessTotal, recomputeInvoiceTotal: isAdjustmentEdit);
         }
         finally { _reconcilingMapping = false; }
     }
@@ -1190,6 +1258,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private static bool TryAmount(string value, out decimal amount)
     {
         var normalized = (value ?? string.Empty).Replace(",", string.Empty).Replace("₹", string.Empty).Replace("INR", string.Empty, StringComparison.OrdinalIgnoreCase).Replace("Rs.", string.Empty, StringComparison.OrdinalIgnoreCase).Replace("Rs", string.Empty, StringComparison.OrdinalIgnoreCase).Trim();
+        if (normalized.EndsWith("-", StringComparison.Ordinal) && normalized.Length > 1)
+            normalized = "-" + normalized[..^1].Trim();
         return decimal.TryParse(normalized, System.Globalization.NumberStyles.AllowDecimalPoint | System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out amount);
     }
 
