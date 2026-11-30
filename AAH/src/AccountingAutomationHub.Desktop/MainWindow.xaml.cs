@@ -382,7 +382,7 @@ public partial class MainWindow : Window
                 MessageBox.Show(this,
                     "The current LAN login session ended. Reopen AAH; a registered PC signs in without OTP. Registration OTP is required only after 30 days of inactivity or an Administrator registration reset.",
                     "LAN Session Ended", MessageBoxButton.OK, MessageBoxImage.Information);
-                Close();
+                if (System.Windows.Application.Current is App app) app.ExitApplication(); else Close();
             }
             return false;
         }
@@ -494,7 +494,7 @@ public partial class MainWindow : Window
             {
                 NotificationHistoryService.Record(string.Empty, "Updates", "RequiredUpdateFailed", "Required LAN update failed", exception.Message);
                 MessageBox.Show(this, $"This LAN application is blocked until the required Main Server update succeeds.\n\n{exception.Message}", "AAH LAN Update Required", MessageBoxButton.OK, MessageBoxImage.Error);
-                Close();
+                if (System.Windows.Application.Current is App app) app.ExitApplication(); else Close();
             }
         }
     }
@@ -520,17 +520,24 @@ public partial class MainWindow : Window
         catch (Exception exception)
         {
             MessageBox.Show(this, $"The Main Server update could not be installed.\n\n{exception.Message}", forced ? "Required LAN Update Failed" : "LAN Update Failed", MessageBoxButton.OK, MessageBoxImage.Error);
-            if (forced) Close();
+            if (forced)
+            {
+                if (System.Windows.Application.Current is App app) app.ExitApplication(); else Close();
+            }
         }
     }
 
-    private static FullUiNetworkClientApi CreateNetworkApi() => new()
+    private static FullUiNetworkClientApi CreateNetworkApi()
     {
-        Server = NetworkClientRuntime.ResolveServerEndpoint(),
-        DeviceId = NetworkClientRuntime.DeviceId,
-        DeviceToken = NetworkClientRuntime.DeviceToken,
-        SessionToken = NetworkClientRuntime.SessionToken
-    };
+        NetworkClientRuntime.EnsureDeviceCredentialsLoaded();
+        return new()
+        {
+            Server = NetworkClientRuntime.ResolveServerEndpoint(),
+            DeviceId = NetworkClientRuntime.DeviceId,
+            DeviceToken = NetworkClientRuntime.DeviceToken,
+            SessionToken = NetworkClientRuntime.SessionToken
+        };
+    }
 
     private async void NetworkUpload_Click(object sender, RoutedEventArgs e)
     {

@@ -1439,13 +1439,17 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         catch (Exception exception) { StatusText = "Could not refresh authorised Main Server data: " + exception.Message; }
     }
 
-    private FullUiNetworkClientApi CreateNetworkApi() => new()
+    private FullUiNetworkClientApi CreateNetworkApi()
     {
-        Server = NetworkClientRuntime.ResolveServerEndpoint(),
-        DeviceId = NetworkClientRuntime.DeviceId,
-        DeviceToken = NetworkClientRuntime.DeviceToken,
-        SessionToken = NetworkClientRuntime.SessionToken
-    };
+        NetworkClientRuntime.EnsureDeviceCredentialsLoaded();
+        return new()
+        {
+            Server = NetworkClientRuntime.ResolveServerEndpoint(),
+            DeviceId = NetworkClientRuntime.DeviceId,
+            DeviceToken = NetworkClientRuntime.DeviceToken,
+            SessionToken = NetworkClientRuntime.SessionToken
+        };
+    }
 
     private async Task CheckNetworkUpdateAsync()
     {

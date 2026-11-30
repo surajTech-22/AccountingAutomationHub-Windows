@@ -67,6 +67,7 @@ public static class NetworkClientRuntime
         // if that dynamic marker was lost during an older install/update. This prevents LAN Settings,
         // Remote AAH and self-update from depending on a transient in-memory Server value.
         Server = ResolveServerEndpoint();
+        EnsureDeviceCredentialsLoaded();
 
         ApplicationDataPaths.ConfigureRootOverride(RootFolder);
         Directory.CreateDirectory(Path.Combine(RootFolder, "Data"));
@@ -190,6 +191,27 @@ public static class NetworkClientRuntime
 
     public static bool HasPermission(string permission) => PermissionSet.Contains(permission);
     public static bool HasAnyPermission(params string[] permissions) => permissions.Any(HasPermission);
+
+    public static void EnsureDeviceCredentialsLoaded()
+    {
+        if (!string.IsNullOrWhiteSpace(DeviceId) && !string.IsNullOrWhiteSpace(DeviceToken)) return;
+        try
+        {
+            var device = NetworkClientCredentialStore.LoadDevice();
+            if (string.IsNullOrWhiteSpace(DeviceId) && !string.IsNullOrWhiteSpace(device.DeviceId))
+                DeviceId = device.DeviceId;
+            if (string.IsNullOrWhiteSpace(DeviceToken) && !string.IsNullOrWhiteSpace(device.Token))
+                DeviceToken = device.Token;
+            var candidateServer = (device.Server ?? string.Empty).Trim().TrimEnd('/');
+            if (string.IsNullOrWhiteSpace(Server) &&
+                Uri.TryCreate(candidateServer, UriKind.Absolute, out var uri) &&
+                uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            {
+                Server = candidateServer;
+            }
+        }
+        catch { }
+    }
 
     public static void ClearSession()
     {

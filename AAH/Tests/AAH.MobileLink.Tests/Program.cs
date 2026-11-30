@@ -711,7 +711,17 @@ internal static class Program
             Check(MobileLinkViewModel.ComputeInvoiceTotalForAdjustmentEdit(23707.81m, 1846.04m, 1846.04m, 0m, 0m, 50.00m, 1303.00m, "+0.11", false) == 26147.00m,
                 "OtherCharges +50.00 and CreditNote 1303.00 with RoundOff +0.11 did not compute 26147.00.");
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, and RoundOff->InvoiceTotal linkage.");
+            // Isolated LAN rate-limit buckets so general traffic never exhausts auth endpoints
+            Check(SecureLanServerService.ClassifyRateLimitBucket(new Microsoft.AspNetCore.Http.PathString("/api/v1/heartbeat")) == ("general", 300),
+                "Expected /api/v1/heartbeat to map to general bucket (limit 300).");
+            Check(SecureLanServerService.ClassifyRateLimitBucket(new Microsoft.AspNetCore.Http.PathString("/api/v1/auth/session")) == ("auth-session", 120),
+                "Expected /api/v1/auth/session to map to auth-session bucket (limit 120).");
+            Check(SecureLanServerService.ClassifyRateLimitBucket(new Microsoft.AspNetCore.Http.PathString("/api/v1/auth/trusted-login")) == ("auth", 40),
+                "Expected /api/v1/auth/trusted-login to map to auth bucket (limit 40).");
+            Check(SecureLanServerService.ClassifyRateLimitBucket(new Microsoft.AspNetCore.Http.PathString("/api/v1/remote/assist/frame")) == ("assist", 900),
+                "Expected /api/v1/remote/assist/frame to map to assist bucket (limit 900).");
+
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, and isolated LAN rate-limit buckets.");
             return 0;
         }
         finally

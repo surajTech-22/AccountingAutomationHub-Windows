@@ -5743,13 +5743,31 @@ public sealed class SecureLanServerService : IDisposable
         _replicationTimer??=new Timer(async _=>{try{if(_storage is not null)await _storage.RunReplicationAsync().ConfigureAwait(false);}catch{}},null,TimeSpan.FromMinutes(2),TimeSpan.FromHours(6));
     }
 
+    internal static (string Bucket, int Limit) ClassifyRateLimitBucket(PathString path)
+    {
+        if (path.StartsWithSegments("/api/v1/auth/session"))
+            return ("auth-session", 120);
+        if (path.StartsWithSegments("/api/v1/auth") ||
+            path.StartsWithSegments("/api/v1/enroll") ||
+            path.StartsWithSegments("/api/v1/android/qr"))
+            return ("auth", 40);
+        if (path.StartsWithSegments("/api/v1/remote/assist"))
+            return ("assist", 900);
+        return ("general", 300);
+    }
+
     private bool AllowRequest(HttpContext context)
     {
-        var key=context.Connection.RemoteIpAddress?.ToString()??"unknown";var now=DateTime.UtcNow;var window=_requestWindows.GetOrAdd(key,_=>new RequestWindow(now));
+        var ip=context.Connection.RemoteIpAddress?.ToString()??"unknown";
+        var (bucket,limit)=ClassifyRateLimitBucket(context.Request.Path);
+        var key=$"{ip}|{bucket}";
+        var now=DateTime.UtcNow;
+        var window=_requestWindows.GetOrAdd(key,_=>new RequestWindow(now));
         lock(window)
         {
             if(now-window.WindowStartedUtc>TimeSpan.FromMinutes(1)){window.WindowStartedUtc=now;window.Count=0;}
-            window.Count++;var limit=context.Request.Path.StartsWithSegments("/api/v1/auth")||context.Request.Path.StartsWithSegments("/api/v1/enroll")||context.Request.Path.StartsWithSegments("/api/v1/android/qr")?20:context.Request.Path.StartsWithSegments("/api/v1/remote/assist")?900:180;return window.Count<=limit;
+            window.Count++;
+            return window.Count<=limit;
         }
     }
 
