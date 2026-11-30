@@ -766,7 +766,71 @@ internal static class Program
                   helperScript.Contains("timeout /t 1 /nobreak >NUL", StringComparison.Ordinal),
                 "Expected hardened robocopy retries (/R:15 /W:2) and settle pause in LAN self-update helper.");
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, and LAN package version/self-update guards.");
+            // MobileLinkViewModel interactive row/header editing, add/delete row, and InvoiceVision reload
+            using (var vm = new MobileLinkViewModel(new ActiveClientContext(), null))
+            {
+                var editScan = new MobileInvoiceQueueItem
+                {
+                    ScanId = "EDIT-TEST-1",
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Direction = "Purchase",
+                    InvoiceNumber = "IV-EDIT-1",
+                    DocumentOcrState = "Ready",
+                    PayloadJson = BuildPayloadJson("29AAACH1004N1ZT", buyerGstin, "IV-EDIT-1", "2026-11-28", 1000m, [Sha256Hex(dupP1)]),
+                    ImagePaths = [dupP1]
+                };
+                vm.SelectedScan = editScan;
+                Check(vm.HeaderFields.Any(x => x.Key == "taxableTotal"), "Expected HeaderFields populated when selecting Ready scan.");
+
+                vm.AddLineRow();
+                Check(vm.Lines.Count == 1 && ReferenceEquals(vm.SelectedLineRow, vm.Lines[0]),
+                    "Expected AddLineRow to insert and select a blank editable line row.");
+                var r0 = vm.Lines[0];
+                r0.Description = "Test Product";
+                r0.HsnSac = "1001";
+                r0.Taxable = "1000.00";
+                r0.GstRate = "18";
+                vm.ReconcileTaxEvidenceFromLines(editedLine: r0, editedLineProp: nameof(MobileInvoiceLineRow.Taxable));
+                Check(r0.Taxable == "1000.00" && r0.Cgst == "90.00" && r0.Sgst == "90.00",
+                    $"Expected manual line Taxable edit preserved and CGST/SGST computed (got Taxable={r0.Taxable}, CGST={r0.Cgst}, SGST={r0.Sgst}).");
+
+                // Editing a header summary amount directly must NOT overwrite back from line sums
+                var hdrTx = vm.HeaderFields.First(x => x.Key == "taxableTotal");
+                hdrTx.SelectedValue = "1005.00";
+                vm.ReconcileTaxEvidenceFromLines(changedHeaderKey: "taxableTotal");
+                Check(hdrTx.SelectedValue == "1005.00",
+                    $"Expected manual header taxableTotal edit '1005.00' to stay preserved, got '{hdrTx.SelectedValue}'.");
+
+                vm.AddLineRow();
+                Check(vm.Lines.Count == 2, "Expected second AddLineRow to produce 2 rows.");
+                vm.DeleteSelectedLineRow();
+                Check(vm.Lines.Count == 1 && ReferenceEquals(vm.SelectedLineRow, r0),
+                    "Expected DeleteSelectedLineRow to remove second row and re-select remaining row.");
+
+                var ivReloadJson = JsonSerializer.Serialize(new
+                {
+                    invoiceNumber = "IV-RELOAD-9",
+                    invoiceDate = "2026-11-28",
+                    taxableTotal = 2000.00,
+                    cgstTotal = 50.00,
+                    sgstTotal = 50.00,
+                    igstTotal = 0.00,
+                    roundOff = 0.00,
+                    invoiceTotal = 2100.00,
+                    seller = new { name = "RELOADED SUPPLIER", gstin = "29AAACH1004N1ZT" },
+                    rows = new[]
+                    {
+                        new { description = "Reloaded Item A", hsnSac = "09023020", quantity = 10.0, unit = "PCS", rate = 200.0, taxable = 2000.0, gstRate = 5.0, cgst = 50.0, sgst = 50.0, igst = 0.0, cess = 0.0, lineTotal = 2100.0 }
+                    }
+                });
+                vm.ApplyVerifiedInvoiceVisionJson(ivReloadJson);
+                Check(vm.Lines.Count == 1 && vm.Lines[0].Description == "Reloaded Item A" && vm.Lines[0].Taxable == "2000.00" &&
+                      vm.HeaderFields.First(x => x.Key == "invoiceTotal").SelectedValue == "2100.00",
+                    "Expected ApplyVerifiedInvoiceVisionJson to reload edited lines and header totals from saved JSON.");
+            }
+
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, and MobileLinkViewModel interactive editing/reload.");
             return 0;
         }
         finally

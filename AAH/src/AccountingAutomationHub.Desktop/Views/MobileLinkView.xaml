@@ -47,6 +47,8 @@
                                 ToolTip="Re-run local InvoiceVision v2 (LightOnOCR-2-1B + Qwen3-VL-4B) on this existing Phone Link photo."/>
                         <Button Content="View in InvoiceVision" Command="{Binding OpenInInvoiceOcrCommand}" Padding="9,5" Margin="0,0,6,0"
                                 ToolTip="Open the original Phone Link photo and extracted rows side-by-side in InvoiceVision Child v2."/>
+                        <Button Content="Reload IV Edits" Command="{Binding ReloadFromInvoiceVisionCommand}" Padding="9,5" Margin="0,0,6,0"
+                                ToolTip="Reload edits saved from InvoiceVision Child (Save Verified JSON) into this Mapping view."/>
                         <Button Content="AI Analyze" Command="{Binding AnalyzeWithAiCommand}" Padding="9,5" Margin="0,0,6,0"
                                 ToolTip="Run offline AI GST diagnostic + local Qwen3-VL-4B explanation on this invoice."/>
                         <Button Content="Teach AI" Command="{Binding TeachAiMemoryCommand}" Padding="9,5"
@@ -277,36 +279,45 @@
                                         </DataGrid>
                                     </StackPanel>
                                 </Border>
-                                <DataGrid ItemsSource="{Binding Lines}" AutoGenerateColumns="False" CanUserAddRows="False" Visibility="{Binding AccountingRowsVisibility}" MinHeight="150" MaxHeight="260">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,5" Visibility="{Binding AccountingRowsVisibility}">
+                                    <TextBlock Text="Accounting invoice evidence rows" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <Button Content="+ Add Row" Command="{Binding AddLineRowCommand}" Padding="8,3" Margin="10,0,4,0" FontSize="11"/>
+                                    <Button Content="- Delete Row" Command="{Binding DeleteSelectedLineRowCommand}" Padding="8,3" FontSize="11"/>
+                                </StackPanel>
+                                <DataGrid ItemsSource="{Binding Lines}" SelectedItem="{Binding SelectedLineRow, Mode=TwoWay}" AutoGenerateColumns="False" CanUserAddRows="False" Visibility="{Binding AccountingRowsVisibility}" MinHeight="150" MaxHeight="260">
                                     <DataGrid.Columns>
                                         <DataGridTextColumn Header="Item / Description" Binding="{Binding Description, UpdateSourceTrigger=PropertyChanged}" Width="2*"/>
-                                        <DataGridTextColumn Header="HSN/SAC" Binding="{Binding HsnSac, UpdateSourceTrigger=PropertyChanged}" Width="90"/>
-                                        <DataGridTextColumn Header="Taxable" Binding="{Binding Taxable, UpdateSourceTrigger=PropertyChanged}" Width="100"/>
-                                        <DataGridTextColumn Header="GST % *" Binding="{Binding GstRate, UpdateSourceTrigger=PropertyChanged}" Width="85"/>
-                                        <DataGridTextColumn Header="CGST" Binding="{Binding Cgst, UpdateSourceTrigger=PropertyChanged}" Width="90"/>
-                                        <DataGridTextColumn Header="SGST / UTGST" Binding="{Binding Sgst, UpdateSourceTrigger=PropertyChanged}" Width="110"/>
-                                        <DataGridTextColumn Header="IGST" Binding="{Binding Igst, UpdateSourceTrigger=PropertyChanged}" Width="90"/>
-                                        <DataGridTextColumn Header="Cess" Binding="{Binding Cess, UpdateSourceTrigger=PropertyChanged}" Width="85"/>
-                                        <DataGridTextColumn Header="Total" Binding="{Binding LineTotal, UpdateSourceTrigger=PropertyChanged}" Width="100"/>
+                                        <DataGridTextColumn Header="HSN/SAC" Binding="{Binding HsnSac, UpdateSourceTrigger=LostFocus}" Width="90"/>
+                                        <DataGridTextColumn Header="Taxable" Binding="{Binding Taxable, UpdateSourceTrigger=LostFocus}" Width="100"/>
+                                        <DataGridTextColumn Header="GST % *" Binding="{Binding GstRate, UpdateSourceTrigger=LostFocus}" Width="85"/>
+                                        <DataGridTextColumn Header="CGST" Binding="{Binding Cgst, UpdateSourceTrigger=LostFocus}" Width="90"/>
+                                        <DataGridTextColumn Header="SGST / UTGST" Binding="{Binding Sgst, UpdateSourceTrigger=LostFocus}" Width="110"/>
+                                        <DataGridTextColumn Header="IGST" Binding="{Binding Igst, UpdateSourceTrigger=LostFocus}" Width="90"/>
+                                        <DataGridTextColumn Header="Cess" Binding="{Binding Cess, UpdateSourceTrigger=LostFocus}" Width="85"/>
+                                        <DataGridTextColumn Header="Total" Binding="{Binding LineTotal, UpdateSourceTrigger=LostFocus}" Width="100"/>
                                     </DataGrid.Columns>
                                 </DataGrid>
 
-                                <TextBlock Text="Inventory invoice lines" FontSize="16" FontWeight="SemiBold" Margin="0,14,0,6" Visibility="{Binding InventoryRowsVisibility}"/>
-                                <DataGrid ItemsSource="{Binding Lines}" AutoGenerateColumns="False" CanUserAddRows="False" Visibility="{Binding InventoryRowsVisibility}" MinHeight="180">
+                                <StackPanel Orientation="Horizontal" Margin="0,14,0,6" Visibility="{Binding InventoryRowsVisibility}">
+                                    <TextBlock Text="Inventory invoice lines" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                    <Button Content="+ Add Row" Command="{Binding AddLineRowCommand}" Padding="8,3" Margin="10,0,4,0" FontSize="11"/>
+                                    <Button Content="- Delete Row" Command="{Binding DeleteSelectedLineRowCommand}" Padding="8,3" FontSize="11"/>
+                                </StackPanel>
+                                <DataGrid ItemsSource="{Binding Lines}" SelectedItem="{Binding SelectedLineRow, Mode=TwoWay}" AutoGenerateColumns="False" CanUserAddRows="False" Visibility="{Binding InventoryRowsVisibility}" MinHeight="180">
                                     <DataGrid.Columns>
                                         <DataGridTextColumn Header="Item / Description" Binding="{Binding Description, UpdateSourceTrigger=PropertyChanged}" Width="2*"/>
-                                        <DataGridTextColumn Header="HSN/SAC" Binding="{Binding HsnSac, UpdateSourceTrigger=PropertyChanged}" Width="85"/>
-                                        <DataGridTextColumn Header="Qty" Binding="{Binding Quantity, UpdateSourceTrigger=PropertyChanged}" Width="70"/>
-                                        <DataGridTemplateColumn Header="Unit" Width="90"><DataGridTemplateColumn.CellTemplate><DataTemplate><ComboBox IsEditable="True" Text="{Binding Unit, UpdateSourceTrigger=PropertyChanged}" ItemsSource="{Binding DataContext.UnitOptions, RelativeSource={RelativeSource AncestorType=UserControl}}"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
-                                        <DataGridTextColumn Header="Rate" Binding="{Binding Rate, UpdateSourceTrigger=PropertyChanged}" Width="90"/>
-                                        <DataGridTextColumn Header="Discount" Binding="{Binding Discount, UpdateSourceTrigger=PropertyChanged}" Width="85"/>
-                                        <DataGridTextColumn Header="Taxable" Binding="{Binding Taxable, UpdateSourceTrigger=PropertyChanged}" Width="95"/>
-                                        <DataGridTextColumn Header="GST % *" Binding="{Binding GstRate, UpdateSourceTrigger=PropertyChanged}" Width="85"/>
-                                        <DataGridTextColumn Header="CGST" Binding="{Binding Cgst, UpdateSourceTrigger=PropertyChanged}" Width="85"/>
-                                        <DataGridTextColumn Header="SGST" Binding="{Binding Sgst, UpdateSourceTrigger=PropertyChanged}" Width="85"/>
-                                        <DataGridTextColumn Header="IGST" Binding="{Binding Igst, UpdateSourceTrigger=PropertyChanged}" Width="85"/>
-                                        <DataGridTextColumn Header="Total" Binding="{Binding LineTotal, UpdateSourceTrigger=PropertyChanged}" Width="95"/>
-                                        <DataGridTemplateColumn Header="Stock Item" Width="170"><DataGridTemplateColumn.CellTemplate><DataTemplate><ComboBox IsEditable="True" Text="{Binding StockItem, UpdateSourceTrigger=PropertyChanged}" ItemsSource="{Binding DataContext.StockItemOptions, RelativeSource={RelativeSource AncestorType=UserControl}}"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                                        <DataGridTextColumn Header="HSN/SAC" Binding="{Binding HsnSac, UpdateSourceTrigger=LostFocus}" Width="85"/>
+                                        <DataGridTextColumn Header="Qty" Binding="{Binding Quantity, UpdateSourceTrigger=LostFocus}" Width="70"/>
+                                        <DataGridTemplateColumn Header="Unit" Width="90"><DataGridTemplateColumn.CellTemplate><DataTemplate><ComboBox IsEditable="True" Text="{Binding Unit, UpdateSourceTrigger=LostFocus}" ItemsSource="{Binding DataContext.UnitOptions, RelativeSource={RelativeSource AncestorType=UserControl}}"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
+                                        <DataGridTextColumn Header="Rate" Binding="{Binding Rate, UpdateSourceTrigger=LostFocus}" Width="90"/>
+                                        <DataGridTextColumn Header="Discount" Binding="{Binding Discount, UpdateSourceTrigger=LostFocus}" Width="85"/>
+                                        <DataGridTextColumn Header="Taxable" Binding="{Binding Taxable, UpdateSourceTrigger=LostFocus}" Width="95"/>
+                                        <DataGridTextColumn Header="GST % *" Binding="{Binding GstRate, UpdateSourceTrigger=LostFocus}" Width="85"/>
+                                        <DataGridTextColumn Header="CGST" Binding="{Binding Cgst, UpdateSourceTrigger=LostFocus}" Width="85"/>
+                                        <DataGridTextColumn Header="SGST" Binding="{Binding Sgst, UpdateSourceTrigger=LostFocus}" Width="85"/>
+                                        <DataGridTextColumn Header="IGST" Binding="{Binding Igst, UpdateSourceTrigger=LostFocus}" Width="85"/>
+                                        <DataGridTextColumn Header="Total" Binding="{Binding LineTotal, UpdateSourceTrigger=LostFocus}" Width="95"/>
+                                        <DataGridTemplateColumn Header="Stock Item" Width="170"><DataGridTemplateColumn.CellTemplate><DataTemplate><ComboBox IsEditable="True" Text="{Binding StockItem, UpdateSourceTrigger=LostFocus}" ItemsSource="{Binding DataContext.StockItemOptions, RelativeSource={RelativeSource AncestorType=UserControl}}"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
                             </StackPanel>
