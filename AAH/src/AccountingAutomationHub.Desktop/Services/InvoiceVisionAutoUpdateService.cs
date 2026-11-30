@@ -33,9 +33,13 @@ internal static class InvoiceVisionAutoUpdateService
     internal const string LocalGpuHealthUrl = "http://127.0.0.1:8081/health";
 
     private static readonly TimeSpan ReleaseStreamIdleTimeout = TimeSpan.FromMinutes(3);
+    internal static readonly TimeSpan PeriodicGitHubCheckInterval = TimeSpan.FromMinutes(15);
     private static readonly HttpClient Client = CreateClient();
     private static readonly HttpClient LocalHealthClient = new() { Timeout = TimeSpan.FromMilliseconds(1500) };
     private static readonly SemaphoreSlim CheckGate = new(1, 1);
+    private static readonly object EtagSync = new();
+    private static string? _lastUpToDateEtag;
+    private static string? _lastUpToDateTag;
     private static int _started;
 
     internal static void Start(string? installRoot = null)
@@ -48,6 +52,23 @@ internal static class InvoiceVisionAutoUpdateService
         if (Interlocked.Exchange(ref _started, 1) != 0)
             return;
         _ = Task.Run(() => CheckLoopAsync(root));
+        _ = Task.Run(() => PeriodicGitHubFallbackLoopAsync(root));
+    }
+
+    internal static bool ShouldSendConditionalEtag(
+        string? cachedEtag,
+        string? cachedTag,
+        string installedVersion,
+        bool workerRunning,
+        string workerVersion)
+    {
+        if (string.IsNullOrWhiteSpace(cachedEtag) || string.IsNullOrWhiteSpace(cachedTag))
+            return false;
+        if (IsNewer(cachedTag, installedVersion))
+            return false;
+        if (workerRunning && (string.IsNullOrWhiteSpace(workerVersion) || IsNewer(cachedTag, workerVersion)))
+            return false;
+        return true;
     }
 
     internal static Version? ParseNormalizedVersion(string? raw)
@@ -121,6 +142,16 @@ internal static class InvoiceVisionAutoUpdateService
         client.DefaultRequestHeaders.UserAgent.ParseAdd("AAH-InvoiceVision-AutoUpdate/1.0");
         client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
         return client;
+    }
+
+    private static async Task PeriodicGitHubFallbackLoopAsync(string installRoot)
+    {
+        while (true)
+        {
+            await Task.Delay(PeriodicGitHubCheckInterval).ConfigureAwait(false);
+            try { await CheckOnceAsync(installRoot).ConfigureAwait(false); }
+            catch (Exception ex) { Log("periodic GitHub fallback check failed: " + ex.Message); }
+        }
     }
 
     private static async Task CheckLoopAsync(string installRoot)
@@ -236,9 +267,30 @@ internal static class InvoiceVisionAutoUpdateService
 
     private static async Task CheckOnceCoreAsync(string installRoot)
     {
-        using var relResp = await Client.GetAsync(ReleaseApi).ConfigureAwait(false);
-        if (relResp.StatusCode == HttpStatusCode.NotFound) return;
+        var installedVersion = ReadInstalledVersion(installRoot);
+        var workerStatus = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
+
+        string? conditionalEtag = null;
+        lock (EtagSync)
+        {
+            if (ShouldSendConditionalEtag(_lastUpToDateEtag, _lastUpToDateTag, installedVersion, workerStatus.Running, workerStatus.WorkerVersion))
+                conditionalEtag = _lastUpToDateEtag;
+        }
+
+        using var relReq = new HttpRequestMessage(HttpMethod.Get, ReleaseApi);
+        if (!string.IsNullOrWhiteSpace(conditionalEtag))
+            relReq.Headers.TryAddWithoutValidation("If-None-Match", conditionalEtag);
+
+        using var relResp = await Client.SendAsync(relReq).ConfigureAwait(false);
+        if (relResp.StatusCode == HttpStatusCode.NotModified || relResp.StatusCode == HttpStatusCode.NotFound)
+            return;
+        if (relResp.StatusCode == HttpStatusCode.Forbidden || (int)relResp.StatusCode == 429)
+        {
+            Log($"GitHub release check deferred (HTTP {(int)relResp.StatusCode})");
+            return;
+        }
         relResp.EnsureSuccessStatusCode();
+        var responseEtag = relResp.Headers.ETag?.Tag;
         var raw = await relResp.Content.ReadAsStringAsync().ConfigureAwait(false);
         using var relDoc = JsonDocument.Parse(raw);
         var rel = relDoc.RootElement;
@@ -247,14 +299,25 @@ internal static class InvoiceVisionAutoUpdateService
         var tag = rel.GetProperty("tag_name").GetString() ?? string.Empty;
         if (ParseNormalizedVersion(tag) is null) return;
 
-        var installedVersion = ReadInstalledVersion(installRoot);
-        var workerStatus = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
         var appNeedsUpdate = IsNewer(tag, installedVersion);
         var workerNeedsUpdate = workerStatus.Running &&
             (string.IsNullOrWhiteSpace(workerStatus.WorkerVersion) || IsNewer(tag, workerStatus.WorkerVersion));
 
         if (!appNeedsUpdate && !workerNeedsUpdate)
+        {
+            lock (EtagSync)
+            {
+                _lastUpToDateEtag = responseEtag;
+                _lastUpToDateTag = tag;
+            }
             return;
+        }
+
+        lock (EtagSync)
+        {
+            _lastUpToDateEtag = null;
+            _lastUpToDateTag = null;
+        }
 
         if (!rel.TryGetProperty("assets", out var assets) || assets.ValueKind != JsonValueKind.Array)
             return;
@@ -377,6 +440,11 @@ internal static class InvoiceVisionAutoUpdateService
             }
 
             Log($"PASS: InvoiceVision-Child updated to {cleanVer} (workerRestarted={wasWorkerRunning})");
+            lock (EtagSync)
+            {
+                _lastUpToDateEtag = responseEtag;
+                _lastUpToDateTag = tag;
+            }
         }
         finally
         {

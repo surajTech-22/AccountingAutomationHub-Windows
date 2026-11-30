@@ -695,6 +695,11 @@ internal static class Program
                   ivAsset == "InvoiceVisionChild-v2.9.5-win-x64.zip" && ivSha == new string('a', 64) &&
                   !InvoiceVisionAutoUpdateService.IsProtocolAccepted(validIvManifest, "v2.9.4", out _, out _),
                 "InvoiceVisionAutoUpdateService.IsProtocolAccepted failed validation check.");
+            Check(InvoiceVisionAutoUpdateService.PeriodicGitHubCheckInterval == TimeSpan.FromMinutes(15) &&
+                  InvoiceVisionAutoUpdateService.ShouldSendConditionalEtag("\"abc\"", "v2.10.1", "2.10.1.0", true, "2.10.1") &&
+                  !InvoiceVisionAutoUpdateService.ShouldSendConditionalEtag("\"abc\"", "v2.10.1", "2.10.1.0", true, "2.9.7") &&
+                  !InvoiceVisionAutoUpdateService.ShouldSendConditionalEtag("\"abc\"", "v2.10.1", "2.10.0.0", false, ""),
+                "InvoiceVisionAutoUpdateService periodic ETag conditional cache guard mismatch.");
 
             // Round Off / Other Charges / Credit Note -> Invoice Total live linkage math
             Check(MobileLinkViewModel.ComputeInvoiceTotalForAdjustmentEdit(1000m, 90m, 90m, 0m, 0m, 0m, 0m, "+0.50", true) == 1180.50m,
