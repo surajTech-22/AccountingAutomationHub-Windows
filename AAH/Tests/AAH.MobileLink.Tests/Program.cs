@@ -866,21 +866,21 @@ internal static class Program
         {
             ClientCode = "P2TEST01",
             ClientName = "SHRI SAI ENTERPRISES",
-            Gstin = "29ABZPB5530G1ZE",
+            Gstin = "29AABCP2001A1Z5",
             FinancialYear = "2026-27"
         });
         var clientP2Restore = clientRepo.Save(new ClientProfile
         {
             ClientCode = "P2REST01",
             ClientName = "SHRI SAI RESTORE",
-            Gstin = "29ABZPB5530G1ZE",
+            Gstin = "29AABCR2002B1Z6",
             FinancialYear = "2026-27"
         });
         var clientP2Crash = clientRepo.Save(new ClientProfile
         {
             ClientCode = "P2CRSH01",
             ClientName = "SHRI SAI CRASH",
-            Gstin = "29ABZPB5530G1ZE",
+            Gstin = "29AABCC2003C1Z7",
             FinancialYear = "2026-27"
         });
 
@@ -1031,6 +1031,12 @@ internal static class Program
             var crashAutoQueued = reopenServer.GetMobileInvoiceQueue(clientP2Crash.Id, clientP2Crash.FinancialYear);
             Check(crashImpScans == 1 && crashAutoQueued.Count == 1 && crashAutoQueued[0].ImagePaths.Count == 1,
                 $"Expected crash-salvaged manifest to queue 1 scan without OCR trigger, got imported={crashImpScans}, queued={crashAutoQueued.Count}.");
+        }
+        foreach (var cleanupClient in new[] { clientP2, clientP2Restore, clientP2Crash })
+        {
+            var cleanupInbox = SecureLanServerService.MobileAutoImportInboxFolder(cleanupClient.Id, cleanupClient.FinancialYear);
+            if (Directory.Exists(cleanupInbox))
+                Directory.Delete(cleanupInbox, recursive: true);
         }
 
         // 3. ChildHandoff Auto-Reload (TryAutoReloadSelectedHandoff)
