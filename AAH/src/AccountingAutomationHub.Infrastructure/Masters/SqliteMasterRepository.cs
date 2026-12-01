@@ -159,6 +159,14 @@ public sealed class SqliteMasterRepository : IMasterRepository
         EnsureColumn(connection, "Masters", "TallyMasterId", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(connection, "Masters", "TallyGuid", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(connection, "Masters", "TallyAlterId", "INTEGER NOT NULL DEFAULT 0");
+        EnsureColumn(connection, "Masters", "Gstin", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(connection, "Masters", "Pan", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(connection, "Masters", "State", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(connection, "Masters", "Country", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(connection, "Masters", "Pincode", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(connection, "Masters", "Address1", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(connection, "Masters", "Address2", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(connection, "Masters", "Address3", "TEXT NOT NULL DEFAULT ''");
         using (var masterIdentityIndex = connection.CreateCommand())
         {
             // Fix72 stable-id schema migration runs only after the identity columns are
@@ -255,7 +263,8 @@ public sealed class SqliteMasterRepository : IMasterRepository
         command.CommandText =
             """
             SELECT Id, ClientId, FinancialYear, Name, Parent, Type, Company,
-                   Source, OpeningBalance, IsArchived, IsUserEdited, TallyMasterId, TallyGuid, TallyAlterId, CreatedUtc, UpdatedUtc
+                   Source, OpeningBalance, IsArchived, IsUserEdited, TallyMasterId, TallyGuid, TallyAlterId, CreatedUtc, UpdatedUtc,
+                   Gstin, Pan, State, Country, Pincode, Address1, Address2, Address3
             FROM Masters
             WHERE ClientId = $ClientId
               AND FinancialYear = $FinancialYear
@@ -542,12 +551,14 @@ public sealed class SqliteMasterRepository : IMasterRepository
                 INSERT INTO Masters
                 (
                     ClientId, FinancialYear, Name, Parent, Type, Company, Source, OpeningBalance,
-                    IsArchived, IsUserEdited, TallyMasterId, TallyGuid, TallyAlterId, CreatedUtc, UpdatedUtc
+                    IsArchived, IsUserEdited, TallyMasterId, TallyGuid, TallyAlterId, CreatedUtc, UpdatedUtc,
+                    Gstin, Pan, State, Country, Pincode, Address1, Address2, Address3
                 )
                 VALUES
                 (
                     $ClientId, $FinancialYear, $Name, $Parent, $Type, $Company, $Source, $OpeningBalance,
-                    $PreserveArchivedTally, $IsUserEdited, $TallyMasterId, $TallyGuid, $TallyAlterId, $CreatedUtc, $UpdatedUtc
+                    $PreserveArchivedTally, $IsUserEdited, $TallyMasterId, $TallyGuid, $TallyAlterId, $CreatedUtc, $UpdatedUtc,
+                    $Gstin, $Pan, $State, $Country, $Pincode, $Address1, $Address2, $Address3
                 );
                 """
                 :
@@ -579,6 +590,14 @@ public sealed class SqliteMasterRepository : IMasterRepository
                     TallyMasterId = CASE WHEN $IncomingTally = 1 AND $TallyMasterId<>'' THEN $TallyMasterId ELSE TallyMasterId END,
                     TallyGuid = CASE WHEN $IncomingTally = 1 AND $TallyGuid<>'' THEN $TallyGuid ELSE TallyGuid END,
                     TallyAlterId = CASE WHEN $IncomingTally = 1 AND $TallyAlterId>0 THEN $TallyAlterId ELSE TallyAlterId END,
+                    Gstin = CASE WHEN $Gstin<>'' THEN $Gstin ELSE Gstin END,
+                    Pan = CASE WHEN $Pan<>'' THEN $Pan ELSE Pan END,
+                    State = CASE WHEN $State<>'' THEN $State ELSE State END,
+                    Country = CASE WHEN $Country<>'' THEN $Country ELSE Country END,
+                    Pincode = CASE WHEN $Pincode<>'' THEN $Pincode ELSE Pincode END,
+                    Address1 = CASE WHEN $Address1<>'' THEN $Address1 ELSE Address1 END,
+                    Address2 = CASE WHEN $Address2<>'' THEN $Address2 ELSE Address2 END,
+                    Address3 = CASE WHEN $Address3<>'' THEN $Address3 ELSE Address3 END,
                     IsArchived = CASE
                         WHEN $IncomingTally = 1 AND $PreserveArchivedTally = 1 THEN 1
                         WHEN $IncomingTally = 1 THEN 0
@@ -606,6 +625,14 @@ public sealed class SqliteMasterRepository : IMasterRepository
             command.Parameters.AddWithValue("$TallyMasterId", source.TallyMasterId.Trim());
             command.Parameters.AddWithValue("$TallyGuid", source.TallyGuid.Trim());
             command.Parameters.AddWithValue("$TallyAlterId", source.TallyAlterId);
+            command.Parameters.AddWithValue("$Gstin", (source.Gstin ?? string.Empty).Trim().ToUpperInvariant());
+            command.Parameters.AddWithValue("$Pan", (source.Pan ?? string.Empty).Trim().ToUpperInvariant());
+            command.Parameters.AddWithValue("$State", (source.State ?? string.Empty).Trim());
+            command.Parameters.AddWithValue("$Country", (source.Country ?? string.Empty).Trim());
+            command.Parameters.AddWithValue("$Pincode", (source.Pincode ?? string.Empty).Trim());
+            command.Parameters.AddWithValue("$Address1", (source.Address1 ?? string.Empty).Trim());
+            command.Parameters.AddWithValue("$Address2", (source.Address2 ?? string.Empty).Trim());
+            command.Parameters.AddWithValue("$Address3", (source.Address3 ?? string.Empty).Trim());
             command.Parameters.AddWithValue("$IsUserEdited", markUserEdited || source.IsUserEdited ? 1 : 0);
             command.Parameters.AddWithValue("$IncomingTally", IsTallyMaster(source) ? 1 : 0);
             command.Parameters.AddWithValue("$PreserveArchivedTally", preserveArchivedTallyMergeSource ? 1 : 0);
@@ -703,7 +730,8 @@ public sealed class SqliteMasterRepository : IMasterRepository
                 """
                 SELECT Id, ClientId, FinancialYear, Name, Parent, Type, Company,
                        Source, OpeningBalance, IsArchived, IsUserEdited,
-                       TallyMasterId, TallyGuid, TallyAlterId, CreatedUtc, UpdatedUtc
+                       TallyMasterId, TallyGuid, TallyAlterId, CreatedUtc, UpdatedUtc,
+                       Gstin, Pan, State, Country, Pincode, Address1, Address2, Address3
                 FROM Masters WHERE ClientId=$ClientId AND FinancialYear=$Fy
                               AND IsArchived=0 AND Type='Ledger' COLLATE NOCASE;
                 """;
@@ -847,7 +875,15 @@ public sealed class SqliteMasterRepository : IMasterRepository
                 OpeningBalance = $OpeningBalance,
                 IsArchived = $IsArchived,
                 IsUserEdited = 1,
-                UpdatedUtc = $UpdatedUtc
+                UpdatedUtc = $UpdatedUtc,
+                Gstin = $Gstin,
+                Pan = $Pan,
+                State = $State,
+                Country = $Country,
+                Pincode = $Pincode,
+                Address1 = $Address1,
+                Address2 = $Address2,
+                Address3 = $Address3
             WHERE Id = $Id;
             """;
         command.Parameters.AddWithValue("$Id", record.PersistentId);
@@ -859,6 +895,14 @@ public sealed class SqliteMasterRepository : IMasterRepository
         command.Parameters.AddWithValue("$OpeningBalance", record.OpeningBalance.HasValue ? (object)(double)record.OpeningBalance.Value : DBNull.Value);
         command.Parameters.AddWithValue("$IsArchived", record.IsArchived ? 1 : 0);
         command.Parameters.AddWithValue("$UpdatedUtc", DateTime.UtcNow.ToString("O"));
+        command.Parameters.AddWithValue("$Gstin", (record.Gstin ?? string.Empty).Trim().ToUpperInvariant());
+        command.Parameters.AddWithValue("$Pan", (record.Pan ?? string.Empty).Trim().ToUpperInvariant());
+        command.Parameters.AddWithValue("$State", (record.State ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Country", (record.Country ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Pincode", (record.Pincode ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Address1", (record.Address1 ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Address2", (record.Address2 ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Address3", (record.Address3 ?? string.Empty).Trim());
         command.ExecuteNonQuery();
     }
 
@@ -3221,7 +3265,8 @@ public sealed class SqliteMasterRepository : IMasterRepository
         command.CommandText =
             """
             SELECT Id,ClientId,FinancialYear,Name,Parent,Type,Company,Source,OpeningBalance,
-                   IsArchived,IsUserEdited,TallyMasterId,TallyGuid,TallyAlterId,CreatedUtc,UpdatedUtc
+                   IsArchived,IsUserEdited,TallyMasterId,TallyGuid,TallyAlterId,CreatedUtc,UpdatedUtc,
+                   Gstin,Pan,State,Country,Pincode,Address1,Address2,Address3
             FROM Masters WHERE Id=$Id LIMIT 1;
             """;
         command.Parameters.AddWithValue("$Id", persistentId);
@@ -3347,7 +3392,15 @@ public sealed class SqliteMasterRepository : IMasterRepository
             TallyGuid = reader.GetString(12),
             TallyAlterId = reader.GetInt64(13),
             CreatedUtc = ParseDate(reader.GetString(14)),
-            UpdatedUtc = ParseDate(reader.GetString(15))
+            UpdatedUtc = ParseDate(reader.GetString(15)),
+            Gstin = reader.FieldCount > 16 && !reader.IsDBNull(16) ? reader.GetString(16) : string.Empty,
+            Pan = reader.FieldCount > 17 && !reader.IsDBNull(17) ? reader.GetString(17) : string.Empty,
+            State = reader.FieldCount > 18 && !reader.IsDBNull(18) ? reader.GetString(18) : string.Empty,
+            Country = reader.FieldCount > 19 && !reader.IsDBNull(19) ? reader.GetString(19) : string.Empty,
+            Pincode = reader.FieldCount > 20 && !reader.IsDBNull(20) ? reader.GetString(20) : string.Empty,
+            Address1 = reader.FieldCount > 21 && !reader.IsDBNull(21) ? reader.GetString(21) : string.Empty,
+            Address2 = reader.FieldCount > 22 && !reader.IsDBNull(22) ? reader.GetString(22) : string.Empty,
+            Address3 = reader.FieldCount > 23 && !reader.IsDBNull(23) ? reader.GetString(23) : string.Empty
         };
 
     private static void EnsureColumn(

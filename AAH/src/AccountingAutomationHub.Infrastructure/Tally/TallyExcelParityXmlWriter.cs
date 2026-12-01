@@ -547,6 +547,11 @@ internal static class TallyExcelParityXmlWriter
                 AppendTag(builder, "VATDEALERTYPE", "Regular", 6);
                 AppendTag(builder, "PARTYGSTIN", gstin, 6);
             }
+            var pan = !string.IsNullOrWhiteSpace(spec.Pan)
+                ? spec.Pan.Trim().ToUpperInvariant()
+                : (gstin.Length == 15 ? gstin.Substring(2, 10) : string.Empty);
+            if (pan.Length == 10)
+                AppendTag(builder, "INCOMETAXNUMBER", pan, 6);
         }
         if (spec.IsBank)
         {
@@ -574,16 +579,31 @@ internal static class TallyExcelParityXmlWriter
             builder.AppendLine("      <LEDGSTREGDETAILS.LIST>");
             AppendTag(builder, "APPLICABLEFROM", spec.ApplicableFrom.ToString("yyyyMMdd", CultureInfo.InvariantCulture), 8);
             AppendTag(builder, "GSTREGISTRATIONTYPE", gstin.Length == 15 ? "Regular" : "Unregistered/Consumer", 8);
+            if (state.Length > 0) AppendTag(builder, "STATE", state, 8);
+            if (gstin.Length == 15) AppendTag(builder, "GSTIN", gstin, 8);
             AppendTag(builder, "ISOTHTERRITORYASSESSEE", "No", 8);
             AppendTag(builder, "CONSIDERPURCHASEFOREXPORT", "No", 8);
             AppendTag(builder, "ISTRANSPORTER", "No", 8);
             AppendTag(builder, "ISCOMMONPARTY", "No", 8);
             builder.AppendLine("      </LEDGSTREGDETAILS.LIST>");
-            if (mailing.Length > 0 || country.Length > 0)
+            var mailingLines = new[] { spec.Address1, spec.Address2, spec.Address3 }
+                .Where(line => !string.IsNullOrWhiteSpace(line))
+                .Select(line => line.Trim())
+                .ToArray();
+            if (mailing.Length > 0 || country.Length > 0 || mailingLines.Length > 0 || state.Length > 0 || !string.IsNullOrWhiteSpace(spec.Pincode))
             {
                 builder.AppendLine("      <LEDMAILINGDETAILS.LIST>");
+                if (mailingLines.Length > 0)
+                {
+                    builder.AppendLine("        <ADDRESS.LIST>");
+                    foreach (var line in mailingLines)
+                        AppendTag(builder, "ADDRESS", line, 10);
+                    builder.AppendLine("        </ADDRESS.LIST>");
+                }
                 AppendTag(builder, "APPLICABLEFROM", spec.ApplicableFrom.ToString("yyyyMMdd", CultureInfo.InvariantCulture), 8);
+                AppendTag(builder, "PINCODE", spec.Pincode, 8);
                 AppendTag(builder, "MAILINGNAME", mailing, 8);
+                if (state.Length > 0) AppendTag(builder, "STATE", state, 8);
                 AppendTag(builder, "COUNTRY", country, 8);
                 builder.AppendLine("      </LEDMAILINGDETAILS.LIST>");
             }
@@ -692,4 +712,5 @@ internal sealed record TallyExcelLedgerMaster(
     string IfscCode = "",
     string AccountType = "",
     decimal? OdLimit = null,
-    decimal? DrawingPower = null);
+    decimal? DrawingPower = null,
+    string Pan = "");

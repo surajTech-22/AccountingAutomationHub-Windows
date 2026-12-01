@@ -59,6 +59,16 @@ public sealed class MasterRecord
     public string TallyGuid { get; set; } = string.Empty;
     public long TallyAlterId { get; set; }
 
+    // Optional party tax & postal metadata captured from InvoiceVision / Mobile Link / Masters.
+    public string Gstin { get; set; } = string.Empty;
+    public string Pan { get; set; } = string.Empty;
+    public string State { get; set; } = string.Empty;
+    public string Country { get; set; } = string.Empty;
+    public string Pincode { get; set; } = string.Empty;
+    public string Address1 { get; set; } = string.Empty;
+    public string Address2 { get; set; } = string.Empty;
+    public string Address3 { get; set; } = string.Empty;
+
     // Fix71 business Master identity. Ledger/Group Masters use the Tally MASTERID as
     // soon as Tally authority is known. PersistentId remains an invisible SQLite row
     // key only, because one database can contain several clients whose Tally companies

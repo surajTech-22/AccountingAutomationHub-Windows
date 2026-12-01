@@ -9,6 +9,7 @@ public sealed class SalesImportRecord
     public string Destination { get; set; } = string.Empty;
     public string CustomerGstin { get; set; } = string.Empty;
     public string CustomerName { get; set; } = string.Empty;
+    public string CustomerPan { get; set; } = string.Empty;
     // Fix125: immutable source party name for Manual/B2C grouping. CustomerName may
     // later be changed by the B2C naming panel, but this source identity must survive.
     public string OriginalCustomerName { get; set; } = string.Empty;

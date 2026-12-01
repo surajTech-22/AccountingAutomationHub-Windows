@@ -73,6 +73,12 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private static readonly Brush LocalBannerFgBrush = FreezeBrush("#92400E");
 
     private readonly DispatcherTimer _timingTimer;
+    private string _queueSearchText = string.Empty;
+    private System.IO.FileSystemWatcher? _handoffWatcher;
+    private DispatcherTimer? _handoffDebounceTimer;
+    private string _watchedHandoffDir = string.Empty;
+    private readonly object _handoffReloadLock = new();
+    private DateTime _lastAppliedHandoffWriteUtc = DateTime.MinValue;
     private string _computeSystemBadgeText = "Detecting compute engine...";
     private string _computeSystemSpecsText = "Checking local CPU / remote CUDA GPU specs...";
     private bool _isRemoteGpuActive;
@@ -91,6 +97,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         _clientContext = clientContext;
         _server = server;
         Queue = new ObservableCollection<MobileInvoiceQueueItem>();
+        QueueView = System.Windows.Data.CollectionViewSource.GetDefaultView(Queue);
+        QueueView.Filter = FilterQueueItem;
         HeaderFields = new ObservableCollection<MobileInvoiceFieldRow>();
         Lines = new ObservableCollection<MobileInvoiceLineRow>();
         TaxSlabs = new ObservableCollection<MobileInvoiceTaxSlabRow>();
@@ -124,6 +132,9 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         TeachAiMemoryCommand = new RelayCommand(TeachSelectedSupplierMemory, () => SelectedScan is not null && HeaderFields.Count > 0);
         CloseAiAnalysisCommand = new RelayCommand(() => AiAnalysisVisibility = Visibility.Collapsed);
         ImportLocalPhotosCommand = new RelayCommand(ImportLocalPhotos);
+        ClearQueueSearchCommand = new RelayCommand(() => QueueSearchText = string.Empty, () => !string.IsNullOrEmpty(_queueSearchText));
+        BackupRemainingQueueCommand = new RelayCommand(BackupRemainingQueue, () => Queue.Any(q => q.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase)));
+        ImportBackupQueueCommand = new RelayCommand(ImportBackupQueue);
         if (_server is not null)
         {
             _server.MobileLinkChanged += OnMobileLinkChanged;
@@ -138,6 +149,28 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public string InvoiceVisionFinancialYear => _clientContext.CurrentClient?.FinancialYear ?? string.Empty;
 
     public ObservableCollection<MobileInvoiceQueueItem> Queue { get; }
+    public System.ComponentModel.ICollectionView QueueView { get; }
+    public string QueueSearchText
+    {
+        get => _queueSearchText;
+        set
+        {
+            var normalized = value ?? string.Empty;
+            if (!SetProperty(ref _queueSearchText, normalized)) return;
+            QueueView.Refresh();
+            OnPropertyChanged(nameof(QueueSearchMatchSummaryText));
+            ClearQueueSearchCommand.RaiseCanExecuteChanged();
+        }
+    }
+    public string QueueSearchMatchSummaryText
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(_queueSearchText)) return string.Empty;
+            var matches = QueueView.Cast<object>().Count();
+            return $"Showing {matches} of {Queue.Count} pending invoice(s)";
+        }
+    }
     public ObservableCollection<MobileInvoiceFieldRow> HeaderFields { get; }
     public ObservableCollection<MobileInvoiceLineRow> Lines { get; }
     public ObservableCollection<MobileInvoiceTaxSlabRow> TaxSlabs { get; }
@@ -164,6 +197,9 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public RelayCommand TeachAiMemoryCommand { get; }
     public RelayCommand CloseAiAnalysisCommand { get; }
     public RelayCommand ImportLocalPhotosCommand { get; }
+    public RelayCommand ClearQueueSearchCommand { get; }
+    public RelayCommand BackupRemainingQueueCommand { get; }
+    public RelayCommand ImportBackupQueueCommand { get; }
 
     public string AutomaticMobileIdentityText { get => _automaticMobileIdentityText; private set => SetProperty(ref _automaticMobileIdentityText, value); }
     public bool ShowMappingHere
@@ -368,6 +404,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         {
             if (!SetProperty(ref _selectedScan, value)) return;
             LoadSelectedScan();
+            BindHandoffWatcher(value);
             ConfirmAndNextCommand.RaiseCanExecuteChanged();
             RejectAndNextCommand.RaiseCanExecuteChanged();
             RetryOcrCommand.RaiseCanExecuteChanged();
@@ -445,6 +482,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             PendingCount = rows.Length;
             OnPropertyChanged(nameof(QueueSummary));
             RaiseQueueActionCanExecuteChanged();
+            QueueView.Refresh();
+            OnPropertyChanged(nameof(QueueSearchMatchSummaryText));
+            ClearQueueSearchCommand.RaiseCanExecuteChanged();
+            BackupRemainingQueueCommand.RaiseCanExecuteChanged();
             // Fix137 R46 R3: Mobile Link verifies OCR/header evidence and Inventory Stock/Unit
             // choices only. Posting Ledger allocation belongs to Sales/Purchase and is not loaded here.
             StockItemOptions.ReplaceWith(_server.GetInvoiceStockItemNames(client.Id, client.FinancialYear));
@@ -571,6 +612,247 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         StatusText = "Removed selected row and recalculated totals.";
     }
 
+    private static string FirstNonEmpty(params string?[] values)
+    {
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
+        }
+        return string.Empty;
+    }
+
+    private bool FilterQueueItem(object obj)
+    {
+        if (obj is not MobileInvoiceQueueItem item) return false;
+        if (string.IsNullOrWhiteSpace(_queueSearchText)) return true;
+        var tokens = _queueSearchText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (tokens.Length == 0) return true;
+
+        var basicHaystack = string.Join(" ", new[]
+        {
+            item.Counterparty,
+            item.InvoiceNumber,
+            item.InvoiceDate,
+            item.InvoiceTotal,
+            item.ScanId,
+            item.Direction,
+            item.RecognitionMode,
+            item.DocumentOcrState,
+            string.Join(" ", item.ImagePaths.Select(p => Path.GetFileName(p) ?? string.Empty))
+        });
+        if (tokens.All(t => basicHaystack.Contains(t, StringComparison.OrdinalIgnoreCase)))
+            return true;
+
+        if (!string.IsNullOrWhiteSpace(item.PayloadJson))
+        {
+            try
+            {
+                if (JsonNode.Parse(item.PayloadJson) is JsonObject payload)
+                {
+                    var extra = string.Join(" ", new[]
+                    {
+                        payload["counterparty"]?["name"]?.ToString() ?? string.Empty,
+                        payload["counterparty"]?["gstin"]?.ToString() ?? string.Empty,
+                        payload["counterparty"]?["pan"]?.ToString() ?? string.Empty,
+                        payload["counterparty"]?["address"]?.ToString() ?? string.Empty,
+                        payload["seller"]?["name"]?.ToString() ?? string.Empty,
+                        payload["seller"]?["gstin"]?.ToString() ?? string.Empty,
+                        payload["seller"]?["pan"]?.ToString() ?? string.Empty,
+                        payload["buyer"]?["name"]?.ToString() ?? string.Empty,
+                        payload["buyer"]?["gstin"]?.ToString() ?? string.Empty,
+                        payload["buyer"]?["pan"]?.ToString() ?? string.Empty
+                    });
+                    var combined = basicHaystack + " " + extra;
+                    return tokens.All(t => combined.Contains(t, StringComparison.OrdinalIgnoreCase));
+                }
+            }
+            catch { /* Fall through when payload JSON cannot be parsed. */ }
+        }
+        return false;
+    }
+
+    private void BackupRemainingQueue()
+    {
+        if (_server is null || _clientContext.CurrentClient is not { } client)
+        {
+            StatusText = "Select an active Client/FY before backing up remaining queue photos.";
+            return;
+        }
+        var dialog = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = "Choose folder to save remaining pending queue backup",
+            Multiselect = false
+        };
+        if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.FolderName)) return;
+        try
+        {
+            var (scans, files, manifestPath) = _server.BackupRemainingQueuePhotos(client.Id, client.FinancialYear, dialog.FolderName);
+            StatusText = scans > 0
+                ? $"Backed up {scans} remaining invoice(s) ({files} photo(s)) to {Path.GetDirectoryName(manifestPath)}."
+                : "No remaining pending queue photos found to back up.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Queue backup failed: " + ex.Message;
+        }
+    }
+
+    private void ImportBackupQueue()
+    {
+        if (_server is null || _clientContext.CurrentClient is not { } client)
+        {
+            StatusText = "Select an active Client/FY before importing a backed-up queue.";
+            return;
+        }
+        var dialog = new Microsoft.Win32.OpenFolderDialog
+        {
+            Title = "Select backed-up queue folder to import",
+            Multiselect = false
+        };
+        if (dialog.ShowDialog() != true || string.IsNullOrWhiteSpace(dialog.FolderName)) return;
+        try
+        {
+            var (_, _, msg) = _server.ImportBackedUpQueuePhotos(client.Id, client.FinancialYear, dialog.FolderName, triggerOcr: true);
+            Refresh();
+            StatusText = msg;
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Backup import failed: " + ex.Message;
+        }
+    }
+
+    private void BindHandoffWatcher(MobileInvoiceQueueItem? scan)
+    {
+        lock (_handoffReloadLock)
+        {
+            _handoffDebounceTimer?.Stop();
+            if (_handoffWatcher is not null)
+            {
+                _handoffWatcher.EnableRaisingEvents = false;
+                _handoffWatcher.Dispose();
+                _handoffWatcher = null;
+            }
+            _watchedHandoffDir = string.Empty;
+            _lastAppliedHandoffWriteUtc = DateTime.MinValue;
+
+            if (_disposed || scan is null || string.IsNullOrWhiteSpace(scan.EvidenceFolder) || !Directory.Exists(scan.EvidenceFolder))
+                return;
+
+            var handoffDir = Path.Combine(scan.EvidenceFolder, "ChildHandoff");
+            _watchedHandoffDir = handoffDir;
+            var resultPath = Path.Combine(handoffDir, "result.json");
+            var flagPath = Path.Combine(handoffDir, "handoff_updated.flag");
+            if (File.Exists(resultPath))
+                _lastAppliedHandoffWriteUtc = File.GetLastWriteTimeUtc(resultPath);
+            if (File.Exists(flagPath))
+            {
+                var flagUtc = File.GetLastWriteTimeUtc(flagPath);
+                if (flagUtc > _lastAppliedHandoffWriteUtc)
+                    _lastAppliedHandoffWriteUtc = flagUtc;
+            }
+
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher is null) return;
+
+            _handoffDebounceTimer ??= new DispatcherTimer(DispatcherPriority.Background, dispatcher)
+            {
+                Interval = TimeSpan.FromMilliseconds(220)
+            };
+            _handoffDebounceTimer.Tick -= OnHandoffDebounceTick;
+            _handoffDebounceTimer.Tick += OnHandoffDebounceTick;
+
+            try
+            {
+                var watcher = new System.IO.FileSystemWatcher(scan.EvidenceFolder, "*.*")
+                {
+                    IncludeSubdirectories = true,
+                    NotifyFilter = System.IO.NotifyFilters.LastWrite | System.IO.NotifyFilters.CreationTime | System.IO.NotifyFilters.FileName
+                };
+                watcher.Changed += OnHandoffFileEvent;
+                watcher.Created += OnHandoffFileEvent;
+                watcher.EnableRaisingEvents = true;
+                _handoffWatcher = watcher;
+            }
+            catch { /* Ignore watcher setup errors on restricted paths; manual Reload remains available. */ }
+        }
+    }
+
+    private void OnHandoffFileEvent(object sender, System.IO.FileSystemEventArgs e)
+    {
+        if (_disposed) return;
+        var fileName = Path.GetFileName(e.FullPath);
+        if (!fileName.Equals("handoff_updated.flag", StringComparison.OrdinalIgnoreCase) &&
+            !fileName.Equals("result.json", StringComparison.OrdinalIgnoreCase))
+            return;
+        var parentDir = Path.GetFileName(Path.GetDirectoryName(e.FullPath) ?? string.Empty);
+        if (!parentDir.Equals("ChildHandoff", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || _disposed) return;
+        _ = dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (_disposed || _handoffDebounceTimer is null) return;
+            _handoffDebounceTimer.Stop();
+            _handoffDebounceTimer.Start();
+        }), DispatcherPriority.Background);
+    }
+
+    private void OnHandoffDebounceTick(object? sender, EventArgs e)
+    {
+        _handoffDebounceTimer?.Stop();
+        TryAutoReloadSelectedHandoff();
+    }
+
+    internal bool TryAutoReloadSelectedHandoff()
+    {
+        if (_disposed || SelectedScan is not { } scan || string.IsNullOrWhiteSpace(scan.EvidenceFolder))
+            return false;
+
+        var handoffDir = Path.Combine(scan.EvidenceFolder, "ChildHandoff");
+        if (!string.IsNullOrWhiteSpace(_watchedHandoffDir) &&
+            !handoffDir.Equals(_watchedHandoffDir, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var resultPath = Path.Combine(handoffDir, "result.json");
+        var flagPath = Path.Combine(handoffDir, "handoff_updated.flag");
+        if (!File.Exists(resultPath))
+            return false;
+
+        var latestWriteUtc = File.GetLastWriteTimeUtc(resultPath);
+        if (File.Exists(flagPath))
+        {
+            var flagUtc = File.GetLastWriteTimeUtc(flagPath);
+            if (flagUtc > latestWriteUtc) latestWriteUtc = flagUtc;
+        }
+        if (latestWriteUtc <= _lastAppliedHandoffWriteUtc)
+            return false;
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                var rawJson = File.ReadAllText(resultPath, System.Text.Encoding.UTF8);
+                if (string.IsNullOrWhiteSpace(rawJson)) return false;
+                ApplyVerifiedInvoiceVisionJson(rawJson);
+                _lastAppliedHandoffWriteUtc = latestWriteUtc;
+                StatusText = "Auto-reloaded verified edits from InvoiceVision Child.";
+                return true;
+            }
+            catch (IOException) when (attempt < 2)
+            {
+                System.Threading.Thread.Sleep(40);
+            }
+            catch (Exception ex)
+            {
+                StatusText = "Auto-reload from InvoiceVision failed: " + ex.Message;
+                return false;
+            }
+        }
+        return false;
+    }
+
     internal void ReloadFromInvoiceVision()
     {
         if (SelectedScan is not { } scan) return;
@@ -589,6 +871,17 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         {
             var rawJson = File.ReadAllText(candidatePaths[0], System.Text.Encoding.UTF8);
             ApplyVerifiedInvoiceVisionJson(rawJson);
+            var latestWriteUtc = File.GetLastWriteTimeUtc(candidatePaths[0]);
+            var handoffFlag = string.IsNullOrWhiteSpace(scan.EvidenceFolder)
+                ? string.Empty
+                : Path.Combine(scan.EvidenceFolder, "ChildHandoff", "handoff_updated.flag");
+            if (!string.IsNullOrWhiteSpace(handoffFlag) && File.Exists(handoffFlag))
+            {
+                var flagUtc = File.GetLastWriteTimeUtc(handoffFlag);
+                if (flagUtc > latestWriteUtc) latestWriteUtc = flagUtc;
+            }
+            if (latestWriteUtc > _lastAppliedHandoffWriteUtc)
+                _lastAppliedHandoffWriteUtc = latestWriteUtc;
             StatusText = "Reloaded verified edits from " + Path.GetFileName(candidatePaths[0]) + ".";
         }
         catch (Exception ex)
@@ -632,11 +925,33 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             var cp = dir.Equals("Sales", StringComparison.OrdinalIgnoreCase) ? buyer : seller;
             var cpName = JStr(cp?["name"]);
             var cpGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(JStr(cp?["gstin"]));
+            var cpPanRaw = JStr(cp?["pan"]).Trim().ToUpperInvariant();
+            var resolvedPan = cpPanRaw.Length == 10
+                ? cpPanRaw
+                : (cpGstin.Length == 15 ? MobileInvoicePartyIdentityResolver.PanFromGstin(cpGstin) : string.Empty);
+            var cpAddress = JStr(cp?["address"]);
+            var cpPincode = JStr(cp?["pincode"]);
             if (cpName.Length > 0) SetHeader("counterparty", cpName);
-            if (cpGstin.Length == 15)
+            if (cpGstin.Length == 15) SetHeader("counterpartyGstin", cpGstin);
+            if (resolvedPan.Length == 10) SetHeader("counterpartyPan", resolvedPan);
+            if (cpAddress.Length > 0) SetHeader("counterpartyAddress", cpAddress);
+            if (SelectedScan is not null && !string.IsNullOrWhiteSpace(SelectedScan.PayloadJson))
             {
-                SetHeader("counterpartyGstin", cpGstin);
-                SetHeader("counterpartyPan", MobileInvoicePartyIdentityResolver.PanFromGstin(cpGstin));
+                try
+                {
+                    if (JsonNode.Parse(SelectedScan.PayloadJson) is JsonObject payloadRoot)
+                    {
+                        var cpNode = payloadRoot["counterparty"] as JsonObject ?? new JsonObject();
+                        if (cpName.Length > 0) cpNode["name"] = cpName;
+                        if (cpGstin.Length == 15) cpNode["gstin"] = cpGstin;
+                        if (resolvedPan.Length == 10) cpNode["pan"] = resolvedPan;
+                        if (cpAddress.Length > 0) cpNode["address"] = cpAddress;
+                        if (cpPincode.Length > 0) cpNode["pincode"] = cpPincode;
+                        payloadRoot["counterparty"] = cpNode;
+                        SelectedScan.PayloadJson = payloadRoot.ToJsonString();
+                    }
+                }
+                catch { /* Keep existing payload JSON if non-JSON. */ }
             }
             if (JStr(doc["invoiceNumber"]).Length > 0) SetHeader("invoiceNo", JStr(doc["invoiceNumber"]));
             if (JStr(doc["invoiceDate"]).Length > 0) SetHeader("invoiceDate", JStr(doc["invoiceDate"]));
@@ -808,6 +1123,12 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 new Dictionary<string, IReadOnlyList<MobileInvoiceCandidate>>(StringComparer.OrdinalIgnoreCase));
             AddHeader("counterpartyGstin", "Counterparty GSTIN", sourceIdentity.CounterpartyGstin,
                 new Dictionary<string, IReadOnlyList<MobileInvoiceCandidate>>(StringComparer.OrdinalIgnoreCase));
+            var initialCpAddress = root["counterparty"]?["address"]?.ToString()?.Trim()
+                ?? (VerifiedDirection.Equals("Sales", StringComparison.OrdinalIgnoreCase)
+                    ? root["buyer"]?["address"]?.ToString()?.Trim()
+                    : root["seller"]?["address"]?.ToString()?.Trim())
+                ?? string.Empty;
+            AddHeader("counterpartyAddress", "Counterparty Address", initialCpAddress, candidates);
             SyncCounterpartyFromVerifiedIdentity();
             AddHeader("invoiceNo", "Invoice / Document Number", root["invoiceNumber"]?.ToString() ?? string.Empty, candidates);
             AddHeader("invoiceDate", "Invoice / Document Date", root["invoiceDate"]?.ToString() ?? string.Empty, candidates);
@@ -872,6 +1193,13 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             // ledger is NOT assumed from a similar name: duplicate names can have
             // different Tally MASTERIDs and this form lacks a verified GSTIN Master link.
             var partyName = identity.CounterpartyName;
+            var cpNode = VerifiedDirection.Equals("Sales", StringComparison.OrdinalIgnoreCase)
+                ? root["buyer"] as JsonObject
+                : root["seller"] as JsonObject;
+            var fallbackCp = root["counterparty"] as JsonObject;
+            var resolvedAddress = FirstNonEmpty(cpNode?["address"]?.ToString(), fallbackCp?["address"]?.ToString());
+            var rawPan = FirstNonEmpty(cpNode?["pan"]?.ToString(), fallbackCp?["pan"]?.ToString()).ToUpperInvariant();
+            var resolvedPan = rawPan.Length == 10 ? rawPan : identity.CounterpartyPan;
             void Set(string key, string value)
             {
                 var row = HeaderFields.FirstOrDefault(x => x.Key.Equals(key, StringComparison.OrdinalIgnoreCase));
@@ -884,7 +1212,9 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             {
                 Set("counterparty", partyName);
                 Set("counterpartyGstin", identity.CounterpartyGstin);
-                Set("counterpartyPan", identity.CounterpartyPan);
+                Set("counterpartyPan", resolvedPan);
+                if (!string.IsNullOrWhiteSpace(resolvedAddress))
+                    Set("counterpartyAddress", resolvedAddress);
             }
             finally { _reconcilingMapping = false; }
         }
@@ -1469,6 +1799,15 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         var counterpartyGstin = Header("counterpartyGstin");
         if (string.IsNullOrWhiteSpace(counterpartyGstin))
             counterpartyGstin = root["counterparty"]?["gstin"]?.ToString().Trim() ?? string.Empty;
+        var counterpartyPan = Header("counterpartyPan").Trim().ToUpperInvariant();
+        if (counterpartyPan.Length != 10 && counterpartyGstin.Length == 15)
+            counterpartyPan = MobileInvoicePartyIdentityResolver.PanFromGstin(counterpartyGstin);
+        var cpNodeForPin = direction.Equals("Sales", StringComparison.OrdinalIgnoreCase)
+            ? root["buyer"] as JsonObject
+            : root["seller"] as JsonObject;
+        var counterpartyPincode = FirstNonEmpty(
+            root["counterparty"]?["pincode"]?.ToString(),
+            cpNodeForPin?["pincode"]?.ToString());
         var invoiceDate = ParseInvoiceDate(Header("invoiceDate"));
         var result = new MobileInvoiceMappedResult
         {
@@ -1478,7 +1817,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             InvoiceNumber = Header("invoiceNo"),
             InvoiceDate = invoiceDate,
             CounterpartyName = Header("counterparty"),
+            CounterpartyPan = counterpartyPan,
             CounterpartyGstin = counterpartyGstin,
+            CounterpartyAddress = Header("counterpartyAddress"),
+            CounterpartyPincode = counterpartyPincode,
+            PlaceOfSupply = Header("pos"),
             InvoiceTotal = AmountOrZero(Header("invoiceTotal")),
             TaxableTotal = AmountOrZero(Header("taxableTotal")),
             CgstTotal = AmountOrZero(Header("cgstTotal")),
@@ -1544,6 +1887,9 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 case "counterpartyGstin":
                     if (root["counterparty"] is not JsonObject gstParty) { gstParty = new JsonObject(); root["counterparty"] = gstParty; }
                     gstParty["gstin"] = MobileInvoicePartyIdentityResolver.NormalizeGstin(field.SelectedValue); break;
+                case "counterpartyAddress":
+                    if (root["counterparty"] is not JsonObject addrParty) { addrParty = new JsonObject(); root["counterparty"] = addrParty; }
+                    addrParty["address"] = field.SelectedValue.Trim(); break;
                 case "invoiceNo": root["invoiceNumber"] = field.SelectedValue; break;
                 case "invoiceDate": root["invoiceDate"] = field.SelectedValue; break;
                 case "pos": root["placeOfSupply"] = field.SelectedValue; break;
@@ -1922,6 +2268,16 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     {
         if (_disposed) return; _disposed = true;
         _timingTimer.Stop();
+        lock (_handoffReloadLock)
+        {
+            _handoffDebounceTimer?.Stop();
+            if (_handoffWatcher is not null)
+            {
+                _handoffWatcher.EnableRaisingEvents = false;
+                _handoffWatcher.Dispose();
+                _handoffWatcher = null;
+            }
+        }
         foreach (var item in Queue) item.PropertyChanged -= OnQueueItemPropertyChanged;
         if (_server is not null)
         {

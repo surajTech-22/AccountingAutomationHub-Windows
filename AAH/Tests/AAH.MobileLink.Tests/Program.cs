@@ -1,20 +1,30 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Desktop.ViewModels;
 using AccountingAutomationHub.Domain.Clients;
+using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
+using AccountingAutomationHub.Domain.Tally;
+using AccountingAutomationHub.Infrastructure.Banking;
 using AccountingAutomationHub.Infrastructure.Clients;
+using AccountingAutomationHub.Infrastructure.Journals;
+using AccountingAutomationHub.Infrastructure.Masters;
 using AccountingAutomationHub.Infrastructure.Persistence;
 using AccountingAutomationHub.Infrastructure.Purchases;
 using AccountingAutomationHub.Infrastructure.Sales;
 using AccountingAutomationHub.Infrastructure.Settings;
+using AccountingAutomationHub.Infrastructure.Stocks;
+using AccountingAutomationHub.Infrastructure.Tally;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 
@@ -835,7 +845,9 @@ internal static class Program
                     "Expected ApplyVerifiedInvoiceVisionJson to reload edited lines and header totals from saved JSON.");
             }
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, and MobileLinkViewModel interactive editing/reload.");
+            RunPhase2Tests(clientRepo, prefs, tempRoot);
+
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, and Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML.");
             return 0;
         }
         finally
@@ -844,6 +856,490 @@ internal static class Program
             SqliteConnection.ClearAllPools();
             try { Directory.Delete(tempRoot, true); } catch { }
         }
+    }
+
+    private static void RunPhase2Tests(
+        SqliteClientRepository clientRepo,
+        ApplicationPreferenceService prefs,
+        string tempRoot)
+    {
+        var clientP2 = clientRepo.Save(new ClientProfile
+        {
+            ClientCode = "P2TEST01",
+            ClientName = "SHRI SAI ENTERPRISES",
+            Gstin = "29ABZPB5530G1ZE",
+            FinancialYear = "2026-27"
+        });
+        var clientP2Restore = clientRepo.Save(new ClientProfile
+        {
+            ClientCode = "P2REST01",
+            ClientName = "SHRI SAI RESTORE",
+            Gstin = "29ABZPB5530G1ZE",
+            FinancialYear = "2026-27"
+        });
+        var clientP2Crash = clientRepo.Save(new ClientProfile
+        {
+            ClientCode = "P2CRSH01",
+            ClientName = "SHRI SAI CRASH",
+            Gstin = "29ABZPB5530G1ZE",
+            FinancialYear = "2026-27"
+        });
+
+        var p2Dir = Path.Combine(tempRoot, "phase2_work");
+        Directory.CreateDirectory(p2Dir);
+
+        // 1. Queue Search Filter preserves IsCheckedForLink and SelectedScan
+        using (var searchVm = new MobileLinkViewModel(new ActiveClientContext(), null))
+        {
+            var q1 = new MobileInvoiceQueueItem
+            {
+                ScanId = "Q-SEARCH-1",
+                ClientId = clientP2.Id,
+                FinancialYear = clientP2.FinancialYear,
+                Status = "Queued",
+                Counterparty = "NILGIRI DAIRY FARMS",
+                InvoiceNumber = "NIL-001",
+                InvoiceDate = "2026-10-10",
+                InvoiceTotal = "1500.00",
+                PayloadJson = JsonSerializer.Serialize(new
+                {
+                    seller = new { name = "NILGIRI DAIRY FARMS", gstin = "29AAACN1234F1Z5", pan = "AAACN1234F" }
+                }),
+                IsCheckedForLink = true
+            };
+            var q2 = new MobileInvoiceQueueItem
+            {
+                ScanId = "Q-SEARCH-2",
+                ClientId = clientP2.Id,
+                FinancialYear = clientP2.FinancialYear,
+                Status = "Queued",
+                Counterparty = "KAVERI LOGISTICS",
+                InvoiceNumber = "KAV-002",
+                InvoiceDate = "2026-10-11",
+                InvoiceTotal = "2500.00",
+                IsCheckedForLink = true
+            };
+            var q3 = new MobileInvoiceQueueItem
+            {
+                ScanId = "Q-SEARCH-3",
+                ClientId = clientP2.Id,
+                FinancialYear = clientP2.FinancialYear,
+                Status = "Queued",
+                Counterparty = "SUNRISE TRADERS",
+                InvoiceNumber = "SUN-003",
+                InvoiceDate = "2026-10-12",
+                InvoiceTotal = "3600.00",
+                IsCheckedForLink = false
+            };
+            searchVm.Queue.Add(q1);
+            searchVm.Queue.Add(q2);
+            searchVm.Queue.Add(q3);
+
+            searchVm.QueueSearchText = "nilgiri";
+            var filtered1 = searchVm.QueueView.Cast<MobileInvoiceQueueItem>().ToArray();
+            Check(filtered1.Length == 1 && filtered1[0].ScanId == "Q-SEARCH-1",
+                $"Expected QueueView search for 'nilgiri' to return Q-SEARCH-1, got {filtered1.Length}.");
+            Check(searchVm.QueueSearchMatchSummaryText.Contains("Showing 1 of 3", StringComparison.Ordinal),
+                $"Unexpected QueueSearchMatchSummaryText: {searchVm.QueueSearchMatchSummaryText}");
+            Check(q2.IsCheckedForLink, "Expected hidden item Q-SEARCH-2 to retain IsCheckedForLink=true during search filter.");
+
+            searchVm.QueueSearchText = "29AAACN1234F1Z5";
+            Check(searchVm.QueueView.Cast<MobileInvoiceQueueItem>().Select(x => x.ScanId).SequenceEqual(["Q-SEARCH-1"]),
+                "Expected QueueView search to match seller GSTIN in PayloadJson.");
+
+            searchVm.QueueSearchText = "3600";
+            Check(searchVm.QueueView.Cast<MobileInvoiceQueueItem>().Select(x => x.ScanId).SequenceEqual(["Q-SEARCH-3"]),
+                "Expected QueueView search to match invoice total.");
+
+            searchVm.ClearQueueSearchCommand.Execute(null);
+            Check(searchVm.QueueView.Cast<object>().Count() == 3 && searchVm.QueueSearchText == string.Empty,
+                "Expected ClearQueueSearchCommand to restore all 3 queued items.");
+        }
+
+        var cleanMarkerPath = Path.Combine(
+            ApplicationDataPaths.RootFolder, "MobileLink", clientP2.Id.ToString(), clientP2.FinancialYear, "Queue", ".clean_backup_done");
+        using (var reopenServer = new SecureLanServerService(prefs))
+        {
+            reopenServer.EnsureInitializedForUi();
+
+            var mp1 = Path.Combine(p2Dir, "mp1.png");
+            var mp2 = Path.Combine(p2Dir, "mp2.png");
+            var sp1 = Path.Combine(p2Dir, "sp1.jpg");
+            File.WriteAllBytes(mp1, Encoding.UTF8.GetBytes("P2-MULTI-PAGE-1-PNG-BYTES"));
+            File.WriteAllBytes(mp2, Encoding.UTF8.GetBytes("P2-MULTI-PAGE-2-PNG-BYTES"));
+            File.WriteAllBytes(sp1, Encoding.UTF8.GetBytes("P2-SINGLE-PAGE-1-JPG-BYTES"));
+            var manualBackupFolder = Path.Combine(p2Dir, "manual_backup");
+
+            using (var backupServer = new SecureLanServerService(prefs))
+            {
+                backupServer.EnsureInitializedForUi();
+                var mpJson1 = BuildPayloadJson("29AAACS1234F1Z5", clientP2.Gstin!, "MP-101", "2026-10-15", 0m, [Sha256Hex(mp1)]);
+                var mpJson2 = BuildPayloadJson("29AAACS1234F1Z5", clientP2.Gstin!, "MP-101", "2026-10-15", 1180m, [Sha256Hex(mp2)]);
+                var spJson1 = BuildPayloadJson("29AABCC5678G1Z2", clientP2.Gstin!, "SP-202", "2026-10-16", 590m, [Sha256Hex(sp1)]);
+
+                var s1 = backupServer.RegisterQueuedMobileScanForTest(clientP2.Id, clientP2.FinancialYear, "P2-MP-1", [mp1], mpJson1, "Page 1 of 2", "Ready", DateTime.UtcNow);
+                var s2 = backupServer.RegisterQueuedMobileScanForTest(clientP2.Id, clientP2.FinancialYear, "P2-MP-2", [mp2], mpJson2, "Page 2 of 2", "Ready", DateTime.UtcNow.AddSeconds(2));
+                s1.RecognitionMode = "Item Invoice";
+                s2.RecognitionMode = "Item Invoice";
+                backupServer.LinkMobileInvoiceScans(clientP2.Id, clientP2.FinancialYear, [s1.ScanId, s2.ScanId], triggerOcr: false);
+
+                var s3 = backupServer.RegisterQueuedMobileScanForTest(clientP2.Id, clientP2.FinancialYear, "P2-SP-1", [sp1], spJson1, "Single page", "Ready", DateTime.UtcNow.AddSeconds(5));
+                s3.RecognitionMode = "Accounting Invoice";
+
+                var (bScans, bFiles, bManifest) = backupServer.BackupRemainingQueuePhotos(clientP2.Id, clientP2.FinancialYear, manualBackupFolder);
+                Check(bScans == 2 && bFiles == 3 && File.Exists(bManifest),
+                    $"Expected 2 scans (3 files) backed up with manifest, got scans={bScans}, files={bFiles}.");
+
+                var (impScans, impFiles, _) = backupServer.ImportBackedUpQueuePhotos(clientP2Restore.Id, clientP2Restore.FinancialYear, manualBackupFolder, triggerOcr: false);
+                Check(impScans == 2 && impFiles == 3, $"Expected 2 scans (3 files) restored from manual backup, got scans={impScans}, files={impFiles}.");
+
+                var restoredItems = backupServer.GetMobileInvoiceQueue(clientP2Restore.Id, clientP2Restore.FinancialYear);
+                Check(restoredItems.Count == 2 &&
+                      restoredItems.Any(x => x.ImagePaths.Count == 2 && x.RecognitionMode == "Item Invoice") &&
+                      restoredItems.Any(x => x.ImagePaths.Count == 1 && x.RecognitionMode == "Accounting Invoice"),
+                    "Expected manual backup restore to preserve 2-page grouping and per-scan RecognitionMode.");
+
+                // Disposing backupServer triggers BackupAllRemainingQueuesForAutoQueue() and writes .clean_backup_done
+            }
+
+            Check(File.Exists(cleanMarkerPath), $"Expected .clean_backup_done marker on Dispose at {cleanMarkerPath}.");
+            var sweptClean = reopenServer.SweepLocalAutoImportInbox(clientP2.Id, clientP2.FinancialYear, triggerOcr: false);
+            var cleanAutoQueued = reopenServer.GetMobileInvoiceQueue(clientP2.Id, clientP2.FinancialYear);
+            Check(sweptClean == 2 && cleanAutoQueued.Count == 2 &&
+                  cleanAutoQueued.Any(x => x.ImagePaths.Count == 2 && x.RecognitionMode == "Item Invoice"),
+                $"Expected cleanly backed-up 2 scans auto-queued via SweepLocalAutoImportInbox with multi-page grouping, got swept={sweptClean}, count={cleanAutoQueued.Count}.");
+
+            // Isolated crash salvage test (no async startup OCR trigger)
+            var isolatedSalvageRoot = Path.Combine(p2Dir, "isolated_salvage_root");
+            var cleanQueueDir = Path.Combine(isolatedSalvageRoot, clientP2.Id.ToString(), clientP2.FinancialYear, "Queue", "CLEAN-1");
+            Directory.CreateDirectory(cleanQueueDir);
+            File.WriteAllBytes(Path.Combine(cleanQueueDir, "page-001.png"), Encoding.UTF8.GetBytes("CLEAN-MARKER-SKIP"));
+            File.WriteAllText(Path.Combine(Directory.GetParent(cleanQueueDir)!.FullName, ".clean_backup_done"), "done", new UTF8Encoding(false));
+            Check(SecureLanServerService.SalvageOrphanedQueuePhotosToAutoImportInbox(isolatedSalvageRoot) == 0,
+                "Expected 0 salvaged scans when .clean_backup_done is present.");
+
+            var crashQueueDir = Path.Combine(isolatedSalvageRoot, clientP2Crash.Id.ToString(), clientP2Crash.FinancialYear, "Queue", "CRASH-SCAN-1");
+            Directory.CreateDirectory(crashQueueDir);
+            File.WriteAllBytes(Path.Combine(crashQueueDir, "page-001.png"), Encoding.UTF8.GetBytes("CRASH-SALVAGE-PAGE-1-UNIQUE"));
+            var salvagedCrash = SecureLanServerService.SalvageOrphanedQueuePhotosToAutoImportInbox(isolatedSalvageRoot);
+            Check(salvagedCrash == 1, $"Expected 1 crash-salvaged scan when .clean_backup_done is absent, got {salvagedCrash}.");
+
+            var crashIsolatedInbox = Path.Combine(isolatedSalvageRoot, clientP2Crash.Id.ToString(), clientP2Crash.FinancialYear, "AutoImportInbox");
+            var crashManifestFiles = Directory.GetFiles(crashIsolatedInbox, "autoqueue_manifest.json", SearchOption.AllDirectories);
+            Check(crashManifestFiles.Length == 1, "Expected AutoImportInbox/_CrashSalvage_*/autoqueue_manifest.json to be created.");
+            var (crashImpScans, _, _) = reopenServer.ImportBackedUpQueuePhotos(
+                clientP2Crash.Id, clientP2Crash.FinancialYear, Path.GetDirectoryName(crashManifestFiles[0])!, triggerOcr: false);
+            var crashAutoQueued = reopenServer.GetMobileInvoiceQueue(clientP2Crash.Id, clientP2Crash.FinancialYear);
+            Check(crashImpScans == 1 && crashAutoQueued.Count == 1 && crashAutoQueued[0].ImagePaths.Count == 1,
+                $"Expected crash-salvaged manifest to queue 1 scan without OCR trigger, got imported={crashImpScans}, queued={crashAutoQueued.Count}.");
+        }
+
+        // 3. ChildHandoff Auto-Reload (TryAutoReloadSelectedHandoff)
+        var handoffEvidence = Path.Combine(p2Dir, "handoff_evidence");
+        var handoffChildDir = Path.Combine(handoffEvidence, "ChildHandoff");
+        Directory.CreateDirectory(handoffChildDir);
+        var handoffImg = Path.Combine(handoffEvidence, "page-001.png");
+        File.WriteAllBytes(handoffImg, Encoding.UTF8.GetBytes("HANDOFF-PAGE-1-BYTES"));
+        var handoffResultPath = Path.Combine(handoffChildDir, "result.json");
+        var handoffFlagPath = Path.Combine(handoffChildDir, "handoff_updated.flag");
+
+        using (var vmHandoff = new MobileLinkViewModel(new ActiveClientContext(), null))
+        {
+            var handoffScan = new MobileInvoiceQueueItem
+            {
+                ScanId = "HANDOFF-TEST-1",
+                ClientId = clientP2.Id,
+                FinancialYear = clientP2.FinancialYear,
+                Direction = "Purchase",
+                InvoiceNumber = "OLD-001",
+                DocumentOcrState = "Ready",
+                EvidenceFolder = handoffEvidence,
+                PayloadJson = BuildPayloadJson("29AAACM4321D1Z5", clientP2.Gstin!, "OLD-001", "2026-10-15", 1050m, [Sha256Hex(handoffImg)]),
+                ImagePaths = [handoffImg]
+            };
+            vmHandoff.SelectedScan = handoffScan;
+
+            var updatedJson = JsonSerializer.Serialize(new
+            {
+                direction = "Purchase",
+                invoiceNumber = "MSH-2026-88",
+                invoiceDate = "2026-10-15",
+                taxableTotal = 1000.00,
+                cgstTotal = 25.00,
+                sgstTotal = 25.00,
+                igstTotal = 0.00,
+                roundOff = 0.00,
+                invoiceTotal = 1050.00,
+                seller = new
+                {
+                    name = "MYSORE SILK HOUSE",
+                    gstin = "29AAACM4321D1Z5",
+                    pan = "AAACM4321D",
+                    address = "42 MG ROAD, BENGALURU",
+                    pincode = "560001"
+                },
+                rows = new[]
+                {
+                    new { description = "Silk Saree Lot", hsnSac = "5007", quantity = 1.0, unit = "PCS", rate = 1000.0, taxable = 1000.0, gstRate = 5.0, cgst = 25.0, sgst = 25.0, igst = 0.0, cess = 0.0, lineTotal = 1050.0 }
+                }
+            });
+            File.WriteAllText(handoffResultPath, updatedJson, new UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(handoffResultPath, DateTime.UtcNow.AddSeconds(2));
+            File.WriteAllText(handoffFlagPath, "updated", new UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(handoffFlagPath, DateTime.UtcNow.AddSeconds(3));
+
+            var reloaded = vmHandoff.TryAutoReloadSelectedHandoff();
+            Check(reloaded, "Expected TryAutoReloadSelectedHandoff to reload when result.json + flag are newer.");
+            Check(vmHandoff.HeaderFields.First(x => x.Key == "counterpartyAddress").SelectedValue == "42 MG ROAD, BENGALURU" &&
+                  vmHandoff.HeaderFields.First(x => x.Key == "counterpartyPan").SelectedValue == "AAACM4321D" &&
+                  vmHandoff.HeaderFields.First(x => x.Key == "invoiceNo").SelectedValue == "MSH-2026-88",
+                "Expected ChildHandoff reload to populate seller address, PAN, and invoice number.");
+            Check(!vmHandoff.TryAutoReloadSelectedHandoff(),
+                "Expected TryAutoReloadSelectedHandoff not to reload redundantly when timestamps are unchanged.");
+        }
+
+        // 4. End-to-End Purchase + Sales + MasterRecord (Live Tally guard) + SupplierMemory (Exclusive vs Exempt 0%) + Tally XML
+        var endPurImg = Path.Combine(p2Dir, "e2e_pur.png");
+        var endLiveImg = Path.Combine(p2Dir, "e2e_live.png");
+        var endSaleImg = Path.Combine(p2Dir, "e2e_sale.png");
+        var endExemptImg = Path.Combine(p2Dir, "e2e_exempt.png");
+        File.WriteAllBytes(endPurImg, Encoding.UTF8.GetBytes("E2E-PURCHASE-PNG"));
+        File.WriteAllBytes(endLiveImg, Encoding.UTF8.GetBytes("E2E-LIVE-TALLY-PNG"));
+        File.WriteAllBytes(endSaleImg, Encoding.UTF8.GetBytes("E2E-SALES-PNG"));
+        File.WriteAllBytes(endExemptImg, Encoding.UTF8.GetBytes("E2E-EXEMPT-PNG"));
+
+        var purRepo = new SqlitePurchaseRecordRepository();
+        purRepo.Initialize();
+        var salesRepo = new SqliteSalesRecordRepository();
+        salesRepo.Initialize();
+        var masterRepo = new SqliteMasterRepository();
+        masterRepo.Initialize();
+
+        // Seed canonical Live ledgers + one Live Tally supplier that must NOT be overwritten
+        masterRepo.Upsert(clientP2.Id, clientP2.FinancialYear,
+        [
+            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "Purchase", Parent = "Purchase Accounts", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live" },
+            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "Sales", Parent = "Sales Accounts", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live" },
+            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "CGST", Parent = "Duties & Taxes", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live" },
+            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "SGST", Parent = "Duties & Taxes", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live" },
+            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "IGST", Parent = "Duties & Taxes", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live" },
+            new MasterRecord
+            {
+                ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear,
+                Name = "LIVE TALLY VENDOR PVT LTD", Parent = "Sundry Creditors", Type = "Ledger",
+                Company = clientP2.ClientName, Source = "Tally Live",
+                Gstin = "29AADCL9999K1Z1", Pan = "AADCL9999K", Address1 = "LIVE TALLY ADDRESS", Pincode = "560002", State = "Karnataka"
+            }
+        ], markUserEdited: false);
+
+        using (var e2eServer = new SecureLanServerService(prefs))
+        {
+            e2eServer.EnsureInitializedForUi();
+
+            var purSha = Sha256Hex(endPurImg);
+            var purPayload = BuildPayloadJson("29AAACS1234F1Z5", clientP2.Gstin!, "PUR-E2E-1", "2026-10-20", 1180m, [purSha]);
+            var purScan = e2eServer.RegisterQueuedMobileScanForTest(clientP2.Id, clientP2.FinancialYear, "E2E-PUR-1", [endPurImg], purPayload, "Taxable 1000", "Ready");
+            e2eServer.CompleteMobileInvoiceReview(clientP2.Id, clientP2.FinancialYear, purScan.ScanId, true, new MobileInvoiceMappedResult
+            {
+                Direction = "Purchase",
+                RecognitionMode = "Accounting Invoice",
+                DocumentType = "Tax Invoice",
+                InvoiceNumber = "PUR-E2E-1",
+                InvoiceDate = new DateTime(2026, 10, 20),
+                CounterpartyName = "KARNATAKA STEEL CORP",
+                CounterpartyGstin = "29AAACS1234F1Z5",
+                CounterpartyPan = "AAACS1234F",
+                CounterpartyAddress = "Plot 12, Peenya Indl Area, Phase 2, Bengaluru 560058",
+                CounterpartyPincode = "560058",
+                PlaceOfSupply = "Karnataka",
+                TaxableTotal = 1000m,
+                CgstTotal = 90m,
+                SgstTotal = 90m,
+                InvoiceTotal = 1180m,
+                SourceDiscrepanciesReviewed = true,
+                SourceImageSha256 = purSha,
+                Lines =
+                [
+                    new MobileInvoiceMappedLine { Description = "Steel Rods", HsnSac = "7214", Quantity = 10m, Unit = "KGS", Rate = 100m, Taxable = 1000m, GstRate = 18m, Cgst = 90m, Sgst = 90m, LineTotal = 1180m }
+                ]
+            });
+
+            // Confirm another Purchase against Live Tally Vendor -> must NOT overwrite Address1="LIVE TALLY ADDRESS"
+            var liveSha = Sha256Hex(endLiveImg);
+            var livePayload = BuildPayloadJson("29AADCL9999K1Z1", clientP2.Gstin!, "PUR-LIVE-1", "2026-10-21", 590m, [liveSha]);
+            var liveScan = e2eServer.RegisterQueuedMobileScanForTest(clientP2.Id, clientP2.FinancialYear, "E2E-LIVE-1", [endLiveImg], livePayload, "Taxable 500", "Ready");
+            e2eServer.CompleteMobileInvoiceReview(clientP2.Id, clientP2.FinancialYear, liveScan.ScanId, true, new MobileInvoiceMappedResult
+            {
+                Direction = "Purchase",
+                RecognitionMode = "Accounting Invoice",
+                DocumentType = "Tax Invoice",
+                InvoiceNumber = "PUR-LIVE-1",
+                InvoiceDate = new DateTime(2026, 10, 21),
+                CounterpartyName = "LIVE TALLY VENDOR PVT LTD",
+                CounterpartyGstin = "29AADCL9999K1Z1",
+                CounterpartyPan = "AADCL9999K",
+                CounterpartyAddress = "NEW OVERWRITE ADDRESS 560099",
+                CounterpartyPincode = "560099",
+                TaxableTotal = 500m,
+                CgstTotal = 45m,
+                SgstTotal = 45m,
+                InvoiceTotal = 590m,
+                SourceDiscrepanciesReviewed = true,
+                SourceImageSha256 = liveSha,
+                Lines = [new MobileInvoiceMappedLine { Description = "Parts", HsnSac = "8481", Quantity = 1m, Unit = "NOS", Rate = 500m, Taxable = 500m, GstRate = 18m, Cgst = 45m, Sgst = 45m, LineTotal = 590m }]
+            });
+
+            // Sales invoice end-to-end
+            var saleSha = Sha256Hex(endSaleImg);
+            var salePayload = BuildPayloadJson(clientP2.Gstin!, "29AABCC5678G1Z2", "SAL-E2E-1", "2026-10-22", 2100m, [saleSha]);
+            var saleScan = e2eServer.RegisterQueuedMobileScanForTest(clientP2.Id, clientP2.FinancialYear, "E2E-SAL-1", [endSaleImg], salePayload, "Taxable 2000", "Ready");
+            e2eServer.CompleteMobileInvoiceReview(clientP2.Id, clientP2.FinancialYear, saleScan.ScanId, true, new MobileInvoiceMappedResult
+            {
+                Direction = "Sales",
+                RecognitionMode = "Accounting Invoice",
+                DocumentType = "Tax Invoice",
+                InvoiceNumber = "SAL-E2E-1",
+                InvoiceDate = new DateTime(2026, 10, 22),
+                CounterpartyName = "COORG COFFEE EXPORTS",
+                CounterpartyGstin = "29AABCC5678G1Z2",
+                CounterpartyPan = "AABCC5678G",
+                CounterpartyAddress = "18 Palace Road, Mysuru 570001",
+                CounterpartyPincode = "570001",
+                PlaceOfSupply = "Karnataka",
+                TaxableTotal = 2000m,
+                CgstTotal = 50m,
+                SgstTotal = 50m,
+                InvoiceTotal = 2100m,
+                SourceDiscrepanciesReviewed = true,
+                SourceImageSha256 = saleSha,
+                Lines = [new MobileInvoiceMappedLine { Description = "Coffee Beans", HsnSac = "0901", Quantity = 10m, Unit = "KGS", Rate = 200m, Taxable = 2000m, GstRate = 5m, Cgst = 50m, Sgst = 50m, LineTotal = 2100m }]
+            });
+
+            // 0% GST Exempt invoice -> must NEVER be tagged as tax-inclusive in supplier memory
+            var exemptSha = Sha256Hex(endExemptImg);
+            var exemptPayload = BuildPayloadJson("29AAEEX1111M1Z8", clientP2.Gstin!, "EXM-001", "2026-10-23", 500m, [exemptSha]);
+            var exemptScan = e2eServer.RegisterQueuedMobileScanForTest(clientP2.Id, clientP2.FinancialYear, "E2E-EXM-1", [endExemptImg], exemptPayload, "Exempt Total 500", "Ready");
+            e2eServer.CompleteMobileInvoiceReview(clientP2.Id, clientP2.FinancialYear, exemptScan.ScanId, true, new MobileInvoiceMappedResult
+            {
+                Direction = "Purchase",
+                RecognitionMode = "Accounting Invoice",
+                DocumentType = "Tax Invoice",
+                InvoiceNumber = "EXM-001",
+                InvoiceDate = new DateTime(2026, 10, 23),
+                CounterpartyName = "EXEMPT GRAIN SUPPLIER",
+                CounterpartyGstin = "29AAEEX1111M1Z8",
+                CounterpartyPan = "AAEEX1111M",
+                CounterpartyAddress = "7 APMC Yard, Hubballi 580020",
+                CounterpartyPincode = "580020",
+                PlaceOfSupply = "Karnataka",
+                TaxableTotal = 500m,
+                InvoiceTotal = 500m,
+                SourceDiscrepanciesReviewed = true,
+                SourceImageSha256 = exemptSha,
+                Lines = [new MobileInvoiceMappedLine { Description = "Raw Paddy", HsnSac = "1006", Quantity = 10m, Unit = "KGS", Rate = 50m, Taxable = 500m, GstRate = 0m, LineTotal = 500m }]
+            });
+        }
+
+        // Assert Purchase & Sales SQLite metadata
+        var savedPur = purRepo.GetRecords(clientP2.Id, clientP2.FinancialYear).First(r => r.DocumentNumber == "PUR-E2E-1");
+        Check(savedPur.SupplierPan == "AAACS1234F" && savedPur.SupplierPincode == "560058" &&
+              savedPur.SupplierAddressLine1.Contains("Plot 12", StringComparison.OrdinalIgnoreCase),
+            $"Expected Purchase PAN/pincode/address persisted, got PAN={savedPur.SupplierPan}, Pin={savedPur.SupplierPincode}, Addr1={savedPur.SupplierAddressLine1}");
+
+        var savedSale = salesRepo.GetRecords(clientP2.Id, clientP2.FinancialYear).First(r => r.DocumentNumber == "SAL-E2E-1");
+        Check(savedSale.CustomerPan == "AABCC5678G" && savedSale.PartyPincode == "570001" &&
+              savedSale.PartyAddressLine1.Contains("18 Palace Road", StringComparison.OrdinalIgnoreCase),
+            $"Expected Sales PAN/pincode/address persisted, got PAN={savedSale.CustomerPan}, Pin={savedSale.PartyPincode}, Addr1={savedSale.PartyAddressLine1}");
+
+        // Assert MasterRecord upserts & Live Tally overwrite guard
+        var allMastersP2 = masterRepo.Get(clientP2.Id, clientP2.FinancialYear, includeArchived: false);
+        var localSupplier = allMastersP2.FirstOrDefault(m => m.Name.Equals("KARNATAKA STEEL CORP", StringComparison.OrdinalIgnoreCase));
+        Check(localSupplier is not null && localSupplier.Parent == "Sundry Creditors" &&
+              localSupplier.Gstin == "29AAACS1234F1Z5" && localSupplier.Pan == "AAACS1234F" &&
+              localSupplier.Pincode == "560058" && localSupplier.Address1.Contains("Plot 12", StringComparison.OrdinalIgnoreCase),
+            "Expected local Sundry Creditors MasterRecord populated with supplier GSTIN/PAN/address/pincode.");
+
+        var localCustomer = allMastersP2.FirstOrDefault(m => m.Name.Equals("COORG COFFEE EXPORTS", StringComparison.OrdinalIgnoreCase));
+        Check(localCustomer is not null && localCustomer.Parent == "Sundry Debtors" &&
+              localCustomer.Gstin == "29AABCC5678G1Z2" && localCustomer.Pan == "AABCC5678G" &&
+              localCustomer.Pincode == "570001" && localCustomer.Address1.Contains("18 Palace Road", StringComparison.OrdinalIgnoreCase),
+            "Expected local Sundry Debtors MasterRecord populated with customer GSTIN/PAN/address/pincode.");
+
+        var liveVendor = allMastersP2.First(m => m.Name == "LIVE TALLY VENDOR PVT LTD");
+        Check(liveVendor.Address1 == "LIVE TALLY ADDRESS" && liveVendor.Pincode == "560002",
+            $"Expected Live Tally master NEVER overwritten by Mobile Link confirmation, got Addr1={liveVendor.Address1}.");
+
+        // Assert Supplier Memory columns (including 0%-GST exempt non-inclusive fix)
+        using (var memConn = new SqliteConnection($"Data Source={ApplicationDataPaths.DatabasePath}"))
+        {
+            memConn.Open();
+            using var q1 = memConn.CreateCommand();
+            q1.CommandText = "SELECT seller_address, seller_pan, tax_inclusive_hint, tax_basis FROM supplier_profiles WHERE gstin = '29AAACS1234F1Z5'";
+            using (var r1 = q1.ExecuteReader())
+            {
+                Check(r1.Read() && r1.GetString(0).Contains("Plot 12", StringComparison.OrdinalIgnoreCase) &&
+                      r1.GetString(1) == "AAACS1234F" && r1.GetInt32(2) == 0 && r1.GetString(3) == "Exclusive",
+                    "Expected exclusive purchase supplier memory to store seller_address, seller_pan, and tax_basis=Exclusive.");
+            }
+            using var q2 = memConn.CreateCommand();
+            q2.CommandText = "SELECT tax_inclusive_hint, tax_basis FROM supplier_profiles WHERE gstin = '29AAEEX1111M1Z8'";
+            using (var r2 = q2.ExecuteReader())
+            {
+                Check(r2.Read() && r2.GetInt32(0) == 0 && r2.GetString(1) == "Exclusive",
+                    "Expected 0%-GST exempt invoice NEVER to be inferred as Inclusive in supplier memory.");
+            }
+        }
+
+        // Assign posting ledgers on Purchase & Sales rows as required by Tally export before GenerateLiveXml
+        savedPur.PurchaseLedger = "Purchase";
+        savedPur.CgstLedger = "CGST";
+        savedPur.SgstLedger = "SGST";
+        purRepo.UpdateRecords(clientP2.Id, [savedPur]);
+        savedSale.SalesLedger = "Sales";
+        savedSale.CgstLedger = "CGST";
+        savedSale.SgstLedger = "SGST";
+        salesRepo.UpdateRecords(clientP2.Id, [savedSale]);
+
+        // Assert Tally Master XML generated via TallyAccountingVoucherExportService.GenerateLiveXml
+        var bankRepo = new SqliteBankingRepository(); bankRepo.Initialize();
+        var jrnRepo = new SqliteJournalRepository(); jrnRepo.Initialize();
+        var stockRepo = new SqliteStockMasterRepository(); stockRepo.Initialize();
+        var tallyRepo = new SqliteTallyRepository(); tallyRepo.Initialize();
+        var exportSvc = new TallyAccountingVoucherExportService(
+            bankRepo, purRepo, salesRepo, jrnRepo, masterRepo, stockRepo, tallyRepo,
+            new TallyHttpService(), new TallyLiveMasterSynchronizationService(masterRepo, stockRepo, new TallyMasterImportService()));
+
+        var snapshot = exportSvc.GenerateLiveXml(
+            clientP2, new TallyCompanyInfo { Name = clientP2.ClientName },
+            new DateTime(2026, 4, 1), new DateTime(2027, 3, 31));
+        var xmlDoc = XDocument.Parse(snapshot.Xml);
+        var supLedgerEl = xmlDoc.Descendants("LEDGER")
+            .FirstOrDefault(e => string.Equals((string?)e.Attribute("NAME"), "KARNATAKA STEEL CORP", StringComparison.OrdinalIgnoreCase));
+        Check(supLedgerEl is not null, "Expected GenerateLiveXml to emit CREATE LEDGER master for KARNATAKA STEEL CORP.");
+        var supXml = supLedgerEl!.ToString();
+        Check(supXml.Contains("<ADDRESS.LIST", StringComparison.Ordinal) &&
+              supXml.Contains("Plot 12", StringComparison.Ordinal) &&
+              supXml.Contains("<PINCODE>560058</PINCODE>", StringComparison.Ordinal) &&
+              supXml.Contains("<PARTYGSTIN>29AAACS1234F1Z5</PARTYGSTIN>", StringComparison.Ordinal) &&
+              supXml.Contains("<INCOMETAXNUMBER>AAACS1234F</INCOMETAXNUMBER>", StringComparison.Ordinal) &&
+              supXml.Contains("<LEDMAILINGDETAILS.LIST>", StringComparison.Ordinal) &&
+              supXml.Contains("<LEDGSTREGDETAILS.LIST>", StringComparison.Ordinal) &&
+              supXml.Contains("<GSTIN>29AAACS1234F1Z5</GSTIN>", StringComparison.Ordinal),
+            $"Expected full GSTIN/PAN/Address/Pincode XML tags in generated Tally Supplier LEDGER, got:\n{supXml}");
+
+        var custLedgerEl = xmlDoc.Descendants("LEDGER")
+            .FirstOrDefault(e => string.Equals((string?)e.Attribute("NAME"), "COORG COFFEE EXPORTS", StringComparison.OrdinalIgnoreCase));
+        Check(custLedgerEl is not null, "Expected GenerateLiveXml to emit CREATE LEDGER master for COORG COFFEE EXPORTS.");
+        var custXml = custLedgerEl!.ToString();
+        Check(custXml.Contains("<ADDRESS.LIST", StringComparison.Ordinal) &&
+              custXml.Contains("18 Palace Road", StringComparison.Ordinal) &&
+              custXml.Contains("<PINCODE>570001</PINCODE>", StringComparison.Ordinal) &&
+              custXml.Contains("<PARTYGSTIN>29AABCC5678G1Z2</PARTYGSTIN>", StringComparison.Ordinal) &&
+              custXml.Contains("<INCOMETAXNUMBER>AABCC5678G</INCOMETAXNUMBER>", StringComparison.Ordinal) &&
+              custXml.Contains("<LEDMAILINGDETAILS.LIST>", StringComparison.Ordinal) &&
+              custXml.Contains("<LEDGSTREGDETAILS.LIST>", StringComparison.Ordinal) &&
+              custXml.Contains("<GSTIN>29AABCC5678G1Z2</GSTIN>", StringComparison.Ordinal),
+            $"Expected full GSTIN/PAN/Address/Pincode XML tags in generated Tally Customer LEDGER, got:\n{custXml}");
     }
 
     private static async Task<int> VerifyRealPhotosEndToEndAsync(string fixturesDir)

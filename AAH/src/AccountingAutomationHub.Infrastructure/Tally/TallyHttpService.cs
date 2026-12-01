@@ -2601,6 +2601,69 @@ public sealed class TallyHttpService : IDisposable
             builder.Append("        <NAME>").Append(XmlEscape(master.Name)).AppendLine("</NAME>");
             var expectedParent = string.IsNullOrWhiteSpace(master.Parent) ? "Primary" : master.Parent.Trim();
             builder.Append("        <PARENT>").Append(XmlEscape(expectedParent)).AppendLine("</PARENT>");
+            var normGstin = new string((master.Gstin ?? string.Empty).Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+            var normPan = !string.IsNullOrWhiteSpace(master.Pan)
+                ? master.Pan.Trim().ToUpperInvariant()
+                : (normGstin.Length == 15 ? normGstin.Substring(2, 10) : string.Empty);
+            var hasPartyMeta = expectedParent.Equals("Sundry Debtors", StringComparison.OrdinalIgnoreCase) ||
+                               expectedParent.Equals("Sundry Creditors", StringComparison.OrdinalIgnoreCase) ||
+                               normGstin.Length == 15 || normPan.Length == 10 ||
+                               !string.IsNullOrWhiteSpace(master.Address1) || !string.IsNullOrWhiteSpace(master.Pincode);
+            if (hasPartyMeta)
+            {
+                var addrLines = new[] { master.Address1, master.Address2, master.Address3 }
+                    .Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).ToArray();
+                if (addrLines.Length > 0)
+                {
+                    builder.AppendLine("        <ADDRESS.LIST>");
+                    foreach (var line in addrLines)
+                        builder.Append("          <ADDRESS>").Append(XmlEscape(line)).AppendLine("</ADDRESS>");
+                    builder.AppendLine("        </ADDRESS.LIST>");
+                }
+                if (!string.IsNullOrWhiteSpace(master.State))
+                {
+                    builder.Append("        <PRIORSTATENAME>").Append(XmlEscape(master.State.Trim())).AppendLine("</PRIORSTATENAME>");
+                    builder.Append("        <STATENAME>").Append(XmlEscape(master.State.Trim())).AppendLine("</STATENAME>");
+                }
+                var country = string.IsNullOrWhiteSpace(master.Country) ? "India" : master.Country.Trim();
+                builder.Append("        <COUNTRYOFRESIDENCE>").Append(XmlEscape(country)).AppendLine("</COUNTRYOFRESIDENCE>");
+                builder.Append("        <MAILINGNAME>").Append(XmlEscape(master.Name.Trim())).AppendLine("</MAILINGNAME>");
+                if (!string.IsNullOrWhiteSpace(master.Pincode))
+                    builder.Append("        <PINCODE>").Append(XmlEscape(master.Pincode.Trim())).AppendLine("</PINCODE>");
+                if (normPan.Length == 10)
+                    builder.Append("        <INCOMETAXNUMBER>").Append(XmlEscape(normPan)).AppendLine("</INCOMETAXNUMBER>");
+                builder.Append("        <GSTREGISTRATIONTYPE>").Append(normGstin.Length == 15 ? "Regular" : "Unregistered/Consumer").AppendLine("</GSTREGISTRATIONTYPE>");
+                if (normGstin.Length == 15)
+                {
+                    builder.AppendLine("        <VATDEALERTYPE>Regular</VATDEALERTYPE>");
+                    builder.Append("        <PARTYGSTIN>").Append(XmlEscape(normGstin)).AppendLine("</PARTYGSTIN>");
+                }
+                builder.AppendLine("        <LEDGSTREGDETAILS.LIST>");
+                builder.Append("          <GSTREGISTRATIONTYPE>").Append(normGstin.Length == 15 ? "Regular" : "Unregistered/Consumer").AppendLine("</GSTREGISTRATIONTYPE>");
+                if (!string.IsNullOrWhiteSpace(master.State))
+                    builder.Append("          <STATE>").Append(XmlEscape(master.State.Trim())).AppendLine("</STATE>");
+                if (normGstin.Length == 15)
+                    builder.Append("          <GSTIN>").Append(XmlEscape(normGstin)).AppendLine("</GSTIN>");
+                builder.AppendLine("        </LEDGSTREGDETAILS.LIST>");
+                if (addrLines.Length > 0 || !string.IsNullOrWhiteSpace(master.State) || !string.IsNullOrWhiteSpace(master.Pincode))
+                {
+                    builder.AppendLine("        <LEDMAILINGDETAILS.LIST>");
+                    if (addrLines.Length > 0)
+                    {
+                        builder.AppendLine("          <ADDRESS.LIST>");
+                        foreach (var line in addrLines)
+                            builder.Append("            <ADDRESS>").Append(XmlEscape(line)).AppendLine("</ADDRESS>");
+                        builder.AppendLine("          </ADDRESS.LIST>");
+                    }
+                    if (!string.IsNullOrWhiteSpace(master.Pincode))
+                        builder.Append("          <PINCODE>").Append(XmlEscape(master.Pincode.Trim())).AppendLine("</PINCODE>");
+                    builder.Append("          <MAILINGNAME>").Append(XmlEscape(master.Name.Trim())).AppendLine("</MAILINGNAME>");
+                    if (!string.IsNullOrWhiteSpace(master.State))
+                        builder.Append("          <STATE>").Append(XmlEscape(master.State.Trim())).AppendLine("</STATE>");
+                    builder.Append("          <COUNTRY>").Append(XmlEscape(country)).AppendLine("</COUNTRY>");
+                    builder.AppendLine("        </LEDMAILINGDETAILS.LIST>");
+                }
+            }
             if (master.OpeningBalance.HasValue)
             {
                 // AAH stores +Debit/-Credit; native Tally uses the opposite sign.

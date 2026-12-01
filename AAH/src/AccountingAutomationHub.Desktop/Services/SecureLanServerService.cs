@@ -12,8 +12,10 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using AccountingAutomationHub.Domain.Banking;
+using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Journals;
 using AccountingAutomationHub.Domain.Governance;
+using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Domain.Sales;
 using AccountingAutomationHub.Application.Purchases;
@@ -896,6 +898,92 @@ public sealed class SecureLanServerService : IDisposable
         MobileLinkChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    internal static int SalvageOrphanedQueuePhotosToAutoImportInbox(string? mobileLinkRootOverride = null)
+    {
+        var root = string.IsNullOrWhiteSpace(mobileLinkRootOverride)
+            ? Path.Combine(ApplicationDataPaths.RootFolder, "MobileLink")
+            : mobileLinkRootOverride;
+        if (!Directory.Exists(root)) return 0;
+
+        var allowedExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".pdf" };
+        var salvagedScans = 0;
+        try
+        {
+            foreach (var queueDir in Directory.EnumerateDirectories(root, "Queue", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    if (File.Exists(Path.Combine(queueDir, ".clean_backup_done")))
+                        continue;
+                    var fyDir = Directory.GetParent(queueDir);
+                    if (fyDir is null) continue;
+                    var clientDir = fyDir.Parent;
+                    if (clientDir is null || !long.TryParse(clientDir.Name, NumberStyles.Integer, CultureInfo.InvariantCulture, out var clientId))
+                        continue;
+                    var fy = fyDir.Name;
+
+                    var entries = new List<MobileQueueBackupEntry>();
+                    var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
+                    var stageDir = Path.Combine(fyDir.FullName, "AutoImportInbox", $"_CrashSalvage_{stamp}");
+
+                    var scanDirs = Directory.EnumerateDirectories(queueDir, "*", SearchOption.TopDirectoryOnly)
+                        .OrderBy(d => d, StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                    foreach (var sDir in scanDirs)
+                    {
+                        var files = Directory.EnumerateFiles(sDir, "*.*", SearchOption.TopDirectoryOnly)
+                            .Where(f => allowedExts.Contains(Path.GetExtension(f)))
+                            .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                            .ToArray();
+                        if (files.Length == 0) continue;
+
+                        Directory.CreateDirectory(stageDir);
+                        var scanSub = SafeMobileSegment(Path.GetFileName(sDir));
+                        var dstSub = Path.Combine(stageDir, scanSub);
+                        Directory.CreateDirectory(dstSub);
+                        var relPages = new List<string>(files.Length);
+                        for (var p = 0; p < files.Length; p++)
+                        {
+                            var fileName = Path.GetFileName(files[p]);
+                            var dstFile = Path.Combine(dstSub, fileName);
+                            File.Copy(files[p], dstFile, overwrite: true);
+                            relPages.Add(Path.Combine(scanSub, fileName));
+                        }
+                        entries.Add(new MobileQueueBackupEntry
+                        {
+                            ScanId = Path.GetFileName(sDir),
+                            ClientId = clientId,
+                            FinancialYear = fy,
+                            RecognitionMode = "Accounting Invoice",
+                            Direction = "Auto",
+                            PageFiles = relPages,
+                            CreatedUtc = DateTime.UtcNow
+                        });
+                        salvagedScans++;
+                    }
+
+                    if (entries.Count > 0)
+                    {
+                        var manifest = new MobileQueueBackupManifest
+                        {
+                            Schema = "AAH-MOBILE-QUEUE-BACKUP-V1",
+                            ClientId = clientId,
+                            FinancialYear = fy,
+                            CreatedUtc = DateTime.UtcNow,
+                            Source = "CrashSalvage",
+                            Entries = entries
+                        };
+                        WriteMobileJson(Path.Combine(stageDir, "autoqueue_manifest.json"), manifest);
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return salvagedScans;
+    }
+
     private static void CleanupLegacyMobileInvoiceQueueFiles()
     {
         // R26: historical R42-R25 queue folders contained per-invoice JSON evidence.
@@ -919,6 +1007,154 @@ public sealed class SecureLanServerService : IDisposable
         try { Directory.Delete(folder, true); } catch { /* temporary evidence cleanup is best-effort */ }
     }
 
+    private static string FirstNonEmptyText(params string?[] candidates) =>
+        candidates.FirstOrDefault(c => !string.IsNullOrWhiteSpace(c))?.Trim() ?? string.Empty;
+
+    private static string StateNameFromGstin(string? gstin)
+    {
+        var norm = MobileInvoicePartyIdentityResolver.NormalizeGstin(gstin ?? string.Empty);
+        if (norm.Length < 2) return string.Empty;
+        return norm[..2] switch
+        {
+            "01" => "Jammu & Kashmir", "02" => "Himachal Pradesh", "03" => "Punjab", "04" => "Chandigarh",
+            "05" => "Uttarakhand", "06" => "Haryana", "07" => "Delhi", "08" => "Rajasthan",
+            "09" => "Uttar Pradesh", "10" => "Bihar", "11" => "Sikkim", "12" => "Arunachal Pradesh",
+            "13" => "Nagaland", "14" => "Manipur", "15" => "Mizoram", "16" => "Tripura",
+            "17" => "Meghalaya", "18" => "Assam", "19" => "West Bengal", "20" => "Jharkhand",
+            "21" => "Odisha", "22" => "Chhattisgarh", "23" => "Madhya Pradesh", "24" => "Gujarat",
+            "26" => "Dadra and Nagar Haveli and Daman and Diu", "27" => "Maharashtra", "29" => "Karnataka",
+            "30" => "Goa", "31" => "Lakshadweep", "32" => "Kerala", "33" => "Tamil Nadu",
+            "34" => "Puducherry", "35" => "Andaman & Nicobar Islands", "36" => "Telangana",
+            "37" => "Andhra Pradesh", "38" => "Ladakh",
+            _ => string.Empty
+        };
+    }
+
+    internal static (string Line1, string Line2, string Line3, string Pincode) SplitAddressLines(
+        string? fullAddress,
+        string? explicitPincode = null)
+    {
+        var pincode = (explicitPincode ?? string.Empty).Trim();
+        var raw = (fullAddress ?? string.Empty).Trim();
+        if (pincode.Length != 6 && raw.Length > 0)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(raw, @"\b([1-9]\d{5})\b");
+            if (m.Success) pincode = m.Groups[1].Value;
+        }
+        if (raw.Length == 0)
+            return (string.Empty, string.Empty, string.Empty, pincode);
+
+        var rawParts = raw
+            .Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace('\r', '\n')
+            .Split(new[] { '\n', ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(p => System.Text.RegularExpressions.Regex.Replace(p, @"\s+", " ").Trim())
+            .Where(p => p.Length > 0)
+            .ToList();
+
+        var lines = new List<string>(3);
+        var current = new StringBuilder();
+        foreach (var part in rawParts)
+        {
+            if (current.Length == 0)
+            {
+                current.Append(part.Length > 80 ? part[..80] : part);
+            }
+            else if (current.Length + 2 + part.Length <= 80 || lines.Count >= 2)
+            {
+                current.Append(", ").Append(part);
+            }
+            else
+            {
+                lines.Add(current.ToString());
+                current.Clear();
+                current.Append(part.Length > 80 ? part[..80] : part);
+            }
+        }
+        if (current.Length > 0) lines.Add(current.ToString());
+        while (lines.Count > 3)
+        {
+            lines[2] = lines[2] + ", " + lines[3];
+            lines.RemoveAt(3);
+        }
+        return (
+            lines.Count > 0 ? lines[0] : string.Empty,
+            lines.Count > 1 ? lines[1] : string.Empty,
+            lines.Count > 2 ? lines[2] : string.Empty,
+            pincode);
+    }
+
+    private void UpsertLocalMobilePartyMaster(
+        long clientId,
+        string financialYear,
+        string companyName,
+        MobileInvoiceMappedResult mapped)
+    {
+        var partyName = AccountingText.DisplayName(mapped.CounterpartyName);
+        if (partyName.Length == 0) return;
+
+        var isPurchase = mapped.Direction.Equals("Purchase", StringComparison.OrdinalIgnoreCase);
+        var expectedParent = isPurchase ? "Sundry Creditors" : "Sundry Debtors";
+        var cpGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(mapped.CounterpartyGstin);
+        var cpPan = !string.IsNullOrWhiteSpace(mapped.CounterpartyPan)
+            ? mapped.CounterpartyPan.Trim().ToUpperInvariant()
+            : MobileInvoicePartyIdentityResolver.PanFromGstin(cpGstin);
+        var cpState = FirstNonEmptyText(mapped.PlaceOfSupply, StateNameFromGstin(cpGstin));
+        var (a1, a2, a3, pin) = SplitAddressLines(mapped.CounterpartyAddress, mapped.CounterpartyPincode);
+
+        try
+        {
+            var dupKey = AccountingText.DuplicateKey(partyName);
+            var existing = _invoiceMasterRepository.Get(clientId, financialYear, includeArchived: false)
+                .FirstOrDefault(m =>
+                    m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
+                    AccountingText.DuplicateKey(m.Name).Equals(dupKey, StringComparison.OrdinalIgnoreCase));
+
+            if (existing is not null)
+            {
+                if (!existing.IsLocalEditableSource)
+                    return; // Never overwrite Live Tally Master authority or create duplicate
+                var updated = false;
+                if (string.IsNullOrWhiteSpace(existing.Gstin) && cpGstin.Length == 15) { existing.Gstin = cpGstin; updated = true; }
+                if (string.IsNullOrWhiteSpace(existing.Pan) && cpPan.Length == 10) { existing.Pan = cpPan; updated = true; }
+                if (string.IsNullOrWhiteSpace(existing.State) && cpState.Length > 0) { existing.State = cpState; updated = true; }
+                if (string.IsNullOrWhiteSpace(existing.Country)) { existing.Country = "India"; updated = true; }
+                if (string.IsNullOrWhiteSpace(existing.Pincode) && pin.Length > 0) { existing.Pincode = pin; updated = true; }
+                if (string.IsNullOrWhiteSpace(existing.Address1) && a1.Length > 0) { existing.Address1 = a1; existing.Address2 = a2; existing.Address3 = a3; updated = true; }
+                if (updated)
+                {
+                    _invoiceMasterRepository.Save(existing);
+                    _liveChangeHub?.Publish(clientId, financialYear, AccountingLiveArea.Masters, $"Updated party metadata for {partyName}");
+                }
+                return;
+            }
+
+            _invoiceMasterRepository.Upsert(clientId, financialYear,
+            [
+                new MasterRecord
+                {
+                    ClientId = clientId,
+                    FinancialYear = financialYear,
+                    Name = partyName,
+                    Parent = expectedParent,
+                    Type = "Ledger",
+                    Company = companyName,
+                    Source = "Manual - Mobile Link",
+                    Gstin = cpGstin,
+                    Pan = cpPan,
+                    State = cpState,
+                    Country = "India",
+                    Pincode = pin,
+                    Address1 = a1,
+                    Address2 = a2,
+                    Address3 = a3
+                }
+            ], markUserEdited: false);
+            _liveChangeHub?.Publish(clientId, financialYear, AccountingLiveArea.Masters, $"Created local party master {partyName}");
+        }
+        catch { /* Best-effort Master enrichment must never abort confirmed voucher posting. */ }
+    }
+
     private void HandOffMobileInvoiceDirect(long clientId, string financialYear, string scanId, MobileInvoiceMappedResult mapped)
     {
         var client = _clients.GetById(clientId);
@@ -935,6 +1171,7 @@ public sealed class SecureLanServerService : IDisposable
                 PurchaseRows = records.Count
             };
             _mobilePurchaseRepository.SaveManualImport(clientId, financialYear, result, false);
+            UpsertLocalMobilePartyMaster(clientId, financialYear, companyName, mapped);
             _liveChangeHub?.Publish(clientId, financialYear, AccountingLiveArea.Purchase, $"Mobile Link confirmed {mapped.InvoiceNumber}");
         }
         else if (mapped.Direction.Equals("Sales", StringComparison.OrdinalIgnoreCase))
@@ -948,6 +1185,7 @@ public sealed class SecureLanServerService : IDisposable
                 SalesRows = records.Count
             };
             _mobileSalesRepository.SaveManualImport(clientId, financialYear, result, false);
+            UpsertLocalMobilePartyMaster(clientId, financialYear, companyName, mapped);
             _liveChangeHub?.Publish(clientId, financialYear, AccountingLiveArea.Sales, $"Mobile Link confirmed {mapped.InvoiceNumber}");
         }
         else throw new InvalidOperationException("Mobile invoice direction must be Sales or Purchase before confirmation.");
@@ -958,6 +1196,13 @@ public sealed class SecureLanServerService : IDisposable
         string clientGstin = "",
         string companyName = "")
     {
+        var cpGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(mapped.CounterpartyGstin);
+        var cpPan = !string.IsNullOrWhiteSpace(mapped.CounterpartyPan)
+            ? mapped.CounterpartyPan.Trim().ToUpperInvariant()
+            : MobileInvoicePartyIdentityResolver.PanFromGstin(cpGstin);
+        var cpState = FirstNonEmptyText(mapped.PlaceOfSupply, StateNameFromGstin(cpGstin));
+        var (addr1, addr2, addr3, cpPin) = SplitAddressLines(mapped.CounterpartyAddress, mapped.CounterpartyPincode);
+
         if (mapped.Lines.Count == 0)
             return new[]
             {
@@ -965,7 +1210,11 @@ public sealed class SecureLanServerService : IDisposable
                 {
                     ClientGstin = clientGstin, CompanyName = companyName,
                     Destination = "Purchase", ReconciliationStatus = "Manual", GstApplicability = PurchaseTreatmentPolicy.ShownInTwoB,
-                    SupplierName = mapped.CounterpartyName, SupplierGstin = mapped.CounterpartyGstin, DocumentType = mapped.DocumentType,
+                    SupplierName = mapped.CounterpartyName, SupplierGstin = cpGstin,
+                    SupplierPan = cpPan, SupplierState = cpState, SupplierPincode = cpPin,
+                    SupplierAddressLine1 = addr1, SupplierAddressLine2 = addr2, SupplierAddressLine3 = addr3,
+                    PlaceOfSupply = mapped.PlaceOfSupply,
+                    DocumentType = mapped.DocumentType,
                     DocumentNumber = mapped.InvoiceNumber, DocumentDate = mapped.InvoiceDate, GstDate = mapped.InvoiceDate,
                     SourceDocumentValue = mapped.InvoiceTotal, DocumentValue = mapped.InvoiceTotal, TaxableValue = mapped.TaxableTotal,
                     Cgst = mapped.CgstTotal, Sgst = mapped.SgstTotal, Igst = mapped.IgstTotal, Cess = mapped.CessTotal,
@@ -993,7 +1242,14 @@ public sealed class SecureLanServerService : IDisposable
                 ReconciliationStatus = "Manual",
                 GstApplicability = PurchaseTreatmentPolicy.ShownInTwoB,
                 SupplierName = mapped.CounterpartyName,
-                SupplierGstin = mapped.CounterpartyGstin,
+                SupplierGstin = cpGstin,
+                SupplierPan = cpPan,
+                SupplierState = cpState,
+                SupplierPincode = cpPin,
+                SupplierAddressLine1 = addr1,
+                SupplierAddressLine2 = addr2,
+                SupplierAddressLine3 = addr3,
+                PlaceOfSupply = mapped.PlaceOfSupply,
                 DocumentType = mapped.DocumentType,
                 DocumentNumber = mapped.InvoiceNumber,
                 DocumentDate = mapped.InvoiceDate,
@@ -1030,7 +1286,11 @@ public sealed class SecureLanServerService : IDisposable
             {
                 ClientGstin = clientGstin, CompanyName = companyName,
                 Destination = "Purchase", ReconciliationStatus = "Manual", GstApplicability = PurchaseTreatmentPolicy.ShownInTwoB,
-                SupplierName = mapped.CounterpartyName, SupplierGstin = mapped.CounterpartyGstin, DocumentType = mapped.DocumentType,
+                SupplierName = mapped.CounterpartyName, SupplierGstin = cpGstin,
+                SupplierPan = cpPan, SupplierState = cpState, SupplierPincode = cpPin,
+                SupplierAddressLine1 = addr1, SupplierAddressLine2 = addr2, SupplierAddressLine3 = addr3,
+                PlaceOfSupply = mapped.PlaceOfSupply,
+                DocumentType = mapped.DocumentType,
                 DocumentNumber = mapped.InvoiceNumber, DocumentDate = mapped.InvoiceDate, GstDate = mapped.InvoiceDate,
                 SourceDocumentValue = mapped.InvoiceTotal, DocumentValue = mapped.InvoiceTotal, Rate = r.GstRate,
                 TaxableValue = r.Taxable, Cgst = r.Cgst, Sgst = r.Sgst, Igst = r.Igst, Cess = r.Cess,
@@ -1048,6 +1308,13 @@ public sealed class SecureLanServerService : IDisposable
         string clientGstin = "",
         string companyName = "")
     {
+        var cpGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(mapped.CounterpartyGstin);
+        var cpPan = !string.IsNullOrWhiteSpace(mapped.CounterpartyPan)
+            ? mapped.CounterpartyPan.Trim().ToUpperInvariant()
+            : MobileInvoicePartyIdentityResolver.PanFromGstin(cpGstin);
+        var cpState = FirstNonEmptyText(mapped.PlaceOfSupply, StateNameFromGstin(cpGstin));
+        var (addr1, addr2, addr3, cpPin) = SplitAddressLines(mapped.CounterpartyAddress, mapped.CounterpartyPincode);
+
         if (mapped.Lines.Count == 0)
             return new[]
             {
@@ -1055,7 +1322,10 @@ public sealed class SecureLanServerService : IDisposable
                 {
                     ClientGstin = clientGstin, CompanyName = companyName,
                     Destination = "Sales", CustomerName = mapped.CounterpartyName, OriginalCustomerName = mapped.CounterpartyName,
-                    CustomerNameSource = "Mobile Link", CustomerGstin = mapped.CounterpartyGstin, DocumentType = mapped.DocumentType,
+                    CustomerNameSource = "Mobile Link", CustomerGstin = cpGstin, CustomerPan = cpPan,
+                    PartyMailingName = mapped.CounterpartyName, PartyState = cpState, PartyCountry = "India", PartyPincode = cpPin,
+                    PartyAddressLine1 = addr1, PartyAddressLine2 = addr2, PartyAddressLine3 = addr3, PlaceOfSupply = mapped.PlaceOfSupply,
+                    DocumentType = mapped.DocumentType,
                     DocumentNumber = mapped.InvoiceNumber, DocumentDate = mapped.InvoiceDate, GstDate = mapped.InvoiceDate,
                     SourceDocumentValue = mapped.InvoiceTotal, DocumentValue = mapped.InvoiceTotal, TaxableValue = mapped.TaxableTotal,
                     Cgst = mapped.CgstTotal, Sgst = mapped.SgstTotal, Igst = mapped.IgstTotal, Cess = mapped.CessTotal,
@@ -1083,7 +1353,16 @@ public sealed class SecureLanServerService : IDisposable
                 CustomerName = mapped.CounterpartyName,
                 OriginalCustomerName = mapped.CounterpartyName,
                 CustomerNameSource = "Mobile Link",
-                CustomerGstin = mapped.CounterpartyGstin,
+                CustomerGstin = cpGstin,
+                CustomerPan = cpPan,
+                PartyMailingName = mapped.CounterpartyName,
+                PartyState = cpState,
+                PartyCountry = "India",
+                PartyPincode = cpPin,
+                PartyAddressLine1 = addr1,
+                PartyAddressLine2 = addr2,
+                PartyAddressLine3 = addr3,
+                PlaceOfSupply = mapped.PlaceOfSupply,
                 DocumentType = mapped.DocumentType,
                 DocumentNumber = mapped.InvoiceNumber,
                 DocumentDate = mapped.InvoiceDate,
@@ -1122,7 +1401,10 @@ public sealed class SecureLanServerService : IDisposable
             {
                 ClientGstin = clientGstin, CompanyName = companyName,
                 Destination = "Sales", CustomerName = mapped.CounterpartyName, OriginalCustomerName = mapped.CounterpartyName,
-                CustomerNameSource = "Mobile Link", CustomerGstin = mapped.CounterpartyGstin, DocumentType = mapped.DocumentType,
+                CustomerNameSource = "Mobile Link", CustomerGstin = cpGstin, CustomerPan = cpPan,
+                PartyMailingName = mapped.CounterpartyName, PartyState = cpState, PartyCountry = "India", PartyPincode = cpPin,
+                PartyAddressLine1 = addr1, PartyAddressLine2 = addr2, PartyAddressLine3 = addr3, PlaceOfSupply = mapped.PlaceOfSupply,
+                DocumentType = mapped.DocumentType,
                 DocumentNumber = mapped.InvoiceNumber, DocumentDate = mapped.InvoiceDate, GstDate = mapped.InvoiceDate,
                 SourceDocumentValue = mapped.InvoiceTotal, DocumentValue = mapped.InvoiceTotal, Rate = r.GstRate,
                 TaxableValue = r.Taxable, Cgst = r.Cgst, Sgst = r.Sgst, Igst = r.Igst, Cess = r.Cess,
@@ -1154,6 +1436,7 @@ public sealed class SecureLanServerService : IDisposable
             _invoiceStockRepository.Initialize();
             _mobilePurchaseRepository.Initialize();
             _mobileSalesRepository.Initialize();
+            SalvageOrphanedQueuePhotosToAutoImportInbox();
             CleanupLegacyMobileInvoiceQueueFiles();
             _repositoriesInitialized = true;
         }
@@ -4630,6 +4913,271 @@ public sealed class SecureLanServerService : IDisposable
         return (addedRows.Count, dupCount, msg);
     }
 
+    internal (int ScanCount, int FileCount, string ManifestPath) BackupRemainingQueuePhotos(
+        long clientId,
+        string financialYear,
+        string targetFolder)
+    {
+        EnsureRepositoriesInitialized();
+        if (string.IsNullOrWhiteSpace(targetFolder))
+            throw new ArgumentException("Backup target folder is required.", nameof(targetFolder));
+
+        var fyNorm = financialYear.Trim().ToUpperInvariant();
+        var remaining = _mobileInvoiceQueue.Values
+            .Where(q => q.ClientId == clientId &&
+                        q.FinancialYear.Trim().Equals(fyNorm, StringComparison.OrdinalIgnoreCase) &&
+                        q.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(q => q.ReceivedUtc)
+            .ToArray();
+
+        Directory.CreateDirectory(targetFolder);
+        var entries = new List<MobileQueueBackupEntry>();
+        var fileCount = 0;
+
+        for (var i = 0; i < remaining.Length; i++)
+        {
+            var scan = remaining[i];
+            var files = scan.ImagePaths.Where(File.Exists).ToArray();
+            if (files.Length == 0) continue;
+
+            var subDirName = SafeMobileSegment($"scan_{i + 1:000}_{scan.ScanId}");
+            var subDir = Path.Combine(targetFolder, subDirName);
+            Directory.CreateDirectory(subDir);
+
+            var relFiles = new List<string>(files.Length);
+            for (var p = 0; p < files.Length; p++)
+            {
+                var ext = Path.GetExtension(files[p]);
+                if (string.IsNullOrWhiteSpace(ext)) ext = ".png";
+                var pageName = $"page-{p + 1:000}{ext}";
+                var dst = Path.Combine(subDir, pageName);
+                File.Copy(files[p], dst, overwrite: true);
+                relFiles.Add(Path.Combine(subDirName, pageName));
+                fileCount++;
+            }
+
+            entries.Add(new MobileQueueBackupEntry
+            {
+                ScanId = scan.ScanId,
+                ClientId = scan.ClientId,
+                FinancialYear = scan.FinancialYear,
+                RecognitionMode = string.IsNullOrWhiteSpace(scan.RecognitionMode) ? "Accounting Invoice" : scan.RecognitionMode,
+                Direction = string.IsNullOrWhiteSpace(scan.Direction) ? "Auto" : scan.Direction,
+                PageFiles = relFiles,
+                CreatedUtc = scan.ReceivedUtc
+            });
+        }
+
+        var manifestPath = Path.Combine(targetFolder, "backup_manifest.json");
+        var manifest = new MobileQueueBackupManifest
+        {
+            Schema = "AAH-MOBILE-QUEUE-BACKUP-V1",
+            ClientId = clientId,
+            FinancialYear = financialYear.Trim(),
+            CreatedUtc = DateTime.UtcNow,
+            Source = "ManualBackup",
+            Entries = entries
+        };
+        WriteMobileJson(manifestPath, manifest);
+        return (entries.Count, fileCount, manifestPath);
+    }
+
+    internal (int ImportedScans, int ImportedFiles, string Message) ImportBackedUpQueuePhotos(
+        long clientId,
+        string financialYear,
+        string sourceFolder,
+        bool triggerOcr = true)
+    {
+        EnsureRepositoriesInitialized();
+        if (string.IsNullOrWhiteSpace(sourceFolder) || !Directory.Exists(sourceFolder))
+            return (0, 0, "Selected backup folder does not exist.");
+
+        var allowedExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".pdf" };
+
+        var manifestCandidates = new List<string>();
+        foreach (var mf in new[] { "backup_manifest.json", "autoqueue_manifest.json" })
+        {
+            var top = Path.Combine(sourceFolder, mf);
+            if (File.Exists(top)) manifestCandidates.Add(top);
+        }
+        if (manifestCandidates.Count == 0)
+        {
+            foreach (var sub in Directory.EnumerateDirectories(sourceFolder, "*", SearchOption.TopDirectoryOnly))
+            {
+                foreach (var mf in new[] { "autoqueue_manifest.json", "backup_manifest.json" })
+                {
+                    var p = Path.Combine(sub, mf);
+                    if (File.Exists(p)) manifestCandidates.Add(p);
+                }
+            }
+        }
+
+        if (manifestCandidates.Count == 0)
+        {
+            var loose = Directory.EnumerateFiles(sourceFolder, "*.*", SearchOption.TopDirectoryOnly)
+                .Where(f => allowedExts.Contains(Path.GetExtension(f)))
+                .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (loose.Length == 0)
+                return (0, 0, "No backup manifest or supported invoice images/PDFs found in folder.");
+            var (qCount, _, msg) = ImportLocalInvoicePhotos(clientId, financialYear, loose, "Accounting Invoice", triggerOcr);
+            return (qCount, loose.Length, msg);
+        }
+
+        var client = _clients.GetById(clientId) ?? throw new InvalidOperationException("Selected client no longer exists.");
+        var queueRoot = MobileInvoiceQueueRoot(clientId, financialYear);
+        var addedRows = new List<MobileInvoiceQueueItem>();
+        var totalFiles = 0;
+
+        foreach (var manifestFile in manifestCandidates)
+        {
+            MobileQueueBackupManifest? manifest = null;
+            try
+            {
+                manifest = JsonSerializer.Deserialize<MobileQueueBackupManifest>(
+                    File.ReadAllText(manifestFile, Encoding.UTF8),
+                    new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch { }
+            if (manifest is null || manifest.Entries.Count == 0) continue;
+
+            var baseDir = Path.GetDirectoryName(manifestFile)!;
+            var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
+            for (var idx = 0; idx < manifest.Entries.Count; idx++)
+            {
+                var entry = manifest.Entries[idx];
+                var validPages = entry.PageFiles
+                    .Select(rel => Path.IsPathRooted(rel) ? rel : Path.Combine(baseDir, rel))
+                    .Where(File.Exists)
+                    .ToArray();
+                if (validPages.Length == 0) continue;
+
+                var normalizedMode = string.IsNullOrWhiteSpace(entry.RecognitionMode) ? "Accounting Invoice" : entry.RecognitionMode.Trim();
+                var stem = SafeMobileSegment(string.IsNullOrWhiteSpace(entry.ScanId) ? $"BACKUP-{idx + 1:000}" : entry.ScanId);
+                var scanId = stem.StartsWith("LOCAL-", StringComparison.OrdinalIgnoreCase) || stem.StartsWith("BACKUP-", StringComparison.OrdinalIgnoreCase)
+                    ? SafeMobileSegment($"RESTORED-{stamp}-{idx + 1:00}-{stem}")
+                    : SafeMobileSegment(stem);
+                if (scanId.Length > 72) scanId = scanId[..72];
+                while (_mobileInvoiceQueue.ContainsKey(MobileQueueKey(clientId, financialYear, scanId)))
+                    scanId = SafeMobileSegment($"RESTORED-{stamp}-{idx + 1:00}-{Guid.NewGuid().ToString("N")[..6]}");
+
+                var folder = Path.Combine(queueRoot, scanId);
+                Directory.CreateDirectory(folder);
+                var copiedPages = new List<string>(validPages.Length);
+                for (var p = 0; p < validPages.Length; p++)
+                {
+                    var ext = Path.GetExtension(validPages[p]);
+                    if (string.IsNullOrWhiteSpace(ext)) ext = ".png";
+                    var dst = Path.Combine(folder, $"page-{p + 1:000}{ext.ToLowerInvariant()}");
+                    File.Copy(validPages[p], dst, overwrite: true);
+                    copiedPages.Add(dst);
+                    totalFiles++;
+                }
+
+                var payloadJson = JsonSerializer.Serialize(new
+                {
+                    clientId,
+                    financialYear = client.FinancialYear,
+                    direction = string.IsNullOrWhiteSpace(entry.Direction) ? "Auto" : entry.Direction,
+                    recognitionMode = normalizedMode
+                });
+                var row = new MobileInvoiceQueueItem
+                {
+                    ScanId = scanId,
+                    ClientId = clientId,
+                    FinancialYear = client.FinancialYear,
+                    UserId = Environment.UserName,
+                    DeviceId = "BACKUP-RESTORE",
+                    ReceivedUtc = entry.CreatedUtc != default ? entry.CreatedUtc : DateTime.UtcNow.AddMilliseconds(idx),
+                    Status = "Queued",
+                    PayloadJson = payloadJson,
+                    RawOcr = string.Empty,
+                    PhoneRawOcr = string.Empty,
+                    CandidatesJson = "{}",
+                    RelationshipsJson = "{}",
+                    EvidenceFolder = folder,
+                    ImagePaths = copiedPages,
+                    LinkedScanIds = [scanId],
+                    RecognitionMode = normalizedMode,
+                    DocumentOcrState = triggerOcr ? "Processing" : "Pending",
+                    DocumentOcrMessage = $"Restored from backup ({copiedPages.Count} page(s)) · queued for InvoiceVision v2.",
+                    DocumentOcrAuthority = "InvoiceVision v2 pending"
+                };
+                EnsurePageSha256List(row);
+                _mobileInvoiceQueue[MobileQueueKey(clientId, client.FinancialYear, scanId)] = row;
+                addedRows.Add(row);
+            }
+        }
+
+        if (addedRows.Count == 0)
+            return (0, 0, "Backup manifest contained no readable photo files.");
+
+        RecomputeQueueLinkAndDuplicateFlags(clientId, financialYear);
+        var dupCount = 0;
+        foreach (var row in addedRows)
+        {
+            var exactPhotoDup = string.Equals(row.DuplicateKind, "ExactPhotoInQueue", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(row.DuplicateKind, "ExactPhotoConfirmed", StringComparison.OrdinalIgnoreCase);
+            if (exactPhotoDup)
+            {
+                dupCount++;
+                row.DocumentOcrState = "NeedsAction";
+                row.DocumentOcrMessage = row.DuplicateDetail + " · Remove duplicate or click Retry OCR to extract anyway.";
+                row.DocumentOcrAuthority = "Skipped automatic OCR — exact duplicate photo detected";
+                row.ChildStage1Status = "Skipped automatic OCR — exact duplicate photo detected.";
+                row.RaiseUiPropertiesChanged();
+            }
+            else if (triggerOcr)
+            {
+                _ = RunMobileInvoiceDocumentOcrAsync(row, client);
+            }
+        }
+        MobileLinkChanged?.Invoke(this, EventArgs.Empty);
+        var summary = $"Restored {addedRows.Count} invoice(s) ({totalFiles} page(s)) from backup" +
+                      (dupCount > 0 ? $" · {dupCount} duplicate(s) flagged" : "") + ".";
+        return (addedRows.Count, totalFiles, summary);
+    }
+
+    internal int BackupAllRemainingQueuesForAutoQueue()
+    {
+        var backedUpScans = 0;
+        try
+        {
+            var groups = _mobileInvoiceQueue.Values
+                .Where(q => q.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase) && q.ImagePaths.Any(File.Exists))
+                .GroupBy(q => (q.ClientId, Fy: q.FinancialYear.Trim().ToUpperInvariant()))
+                .ToArray();
+
+            var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
+            foreach (var grp in groups)
+            {
+                try
+                {
+                    var inbox = MobileAutoImportInboxFolder(grp.Key.ClientId, grp.Key.Fy);
+                    var backupSub = Path.Combine(inbox, $"_AutoQueueBackup_{stamp}");
+                    var (scanCount, _, backupManifest) = BackupRemainingQueuePhotos(grp.Key.ClientId, grp.Key.Fy, backupSub);
+                    if (scanCount > 0)
+                    {
+                        var autoManifest = Path.Combine(backupSub, "autoqueue_manifest.json");
+                        File.Move(backupManifest, autoManifest, overwrite: true);
+                        var queueRoot = MobileInvoiceQueueRoot(grp.Key.ClientId, grp.Key.Fy);
+                        Directory.CreateDirectory(queueRoot);
+                        File.WriteAllText(Path.Combine(queueRoot, ".clean_backup_done"), DateTime.UtcNow.ToString("O"), new UTF8Encoding(false));
+                        backedUpScans += scanCount;
+                    }
+                    else
+                    {
+                        try { if (Directory.Exists(backupSub)) Directory.Delete(backupSub, true); } catch { }
+                    }
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return backedUpScans;
+    }
+
     internal int SweepLocalAutoImportInbox(long clientId, string financialYear, bool triggerOcr = true)
     {
         if (_disposed) return 0;
@@ -4638,27 +5186,59 @@ public sealed class SecureLanServerService : IDisposable
 
         lock (_mobileAutoImportLock)
         {
+            var totalQueued = 0;
+
+            // 1. Auto-queue backed-up / crash-salvaged multi-page invoice manifests first
+            var manifestDirs = Directory.EnumerateDirectories(inbox, "*", SearchOption.TopDirectoryOnly)
+                .Where(d => !Path.GetFileName(d).Equals("_Imported", StringComparison.OrdinalIgnoreCase))
+                .Where(d => File.Exists(Path.Combine(d, "autoqueue_manifest.json")) || File.Exists(Path.Combine(d, "backup_manifest.json")))
+                .OrderBy(d => d, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            foreach (var mDir in manifestDirs)
+            {
+                try
+                {
+                    var (impScans, _, _) = ImportBackedUpQueuePhotos(clientId, financialYear, mDir, triggerOcr);
+                    totalQueued += impScans;
+                    var importedArchive = Path.Combine(inbox, "_Imported", Path.GetFileName(mDir));
+                    try
+                    {
+                        Directory.CreateDirectory(Path.Combine(inbox, "_Imported"));
+                        if (Directory.Exists(importedArchive)) Directory.Delete(importedArchive, true);
+                        Directory.Move(mDir, importedArchive);
+                    }
+                    catch
+                    {
+                        try { Directory.Delete(mDir, true); } catch { }
+                    }
+                }
+                catch { }
+            }
+
+            // 2. Sweep any loose standalone invoice photos/PDFs dropped into AutoImportInbox
             var allowedExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tif", ".tiff", ".pdf" };
             var pending = Directory.EnumerateFiles(inbox, "*.*", SearchOption.TopDirectoryOnly)
                 .Where(f => allowedExts.Contains(Path.GetExtension(f)))
                 .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
-            if (pending.Length == 0) return 0;
-
-            var (queued, _, _) = ImportLocalInvoicePhotos(clientId, financialYear, pending, "Accounting Invoice", triggerOcr);
-            var archiveDir = Path.Combine(inbox, "_Imported");
-            Directory.CreateDirectory(archiveDir);
-            var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
-            foreach (var src in pending)
+            if (pending.Length > 0)
             {
-                try
+                var (queued, _, _) = ImportLocalInvoicePhotos(clientId, financialYear, pending, "Accounting Invoice", triggerOcr);
+                totalQueued += queued;
+                var archiveDir = Path.Combine(inbox, "_Imported");
+                Directory.CreateDirectory(archiveDir);
+                var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmss", CultureInfo.InvariantCulture);
+                foreach (var src in pending)
                 {
-                    var dest = Path.Combine(archiveDir, $"{stamp}_{Path.GetFileName(src)}");
-                    File.Move(src, dest, overwrite: true);
+                    try
+                    {
+                        var dest = Path.Combine(archiveDir, $"{stamp}_{Path.GetFileName(src)}");
+                        File.Move(src, dest, overwrite: true);
+                    }
+                    catch { }
                 }
-                catch { }
             }
-            return queued;
+            return totalQueued;
         }
     }
 
@@ -5951,6 +6531,7 @@ public sealed class SecureLanServerService : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        BackupAllRemainingQueuesForAutoQueue();
         _disposed = true;
         try { _mobileInvoiceOcrCancellation.Cancel(); } catch { }
         if (_liveChangeHub is not null) _liveChangeHub.Changed -= OnAccountingLiveChanged;
@@ -6107,6 +6688,10 @@ public sealed class MobileInvoiceMappedResult
     public DateTime? InvoiceDate { get; set; }
     public string CounterpartyName { get; set; } = string.Empty;
     public string CounterpartyGstin { get; set; } = string.Empty;
+    public string CounterpartyPan { get; set; } = string.Empty;
+    public string CounterpartyAddress { get; set; } = string.Empty;
+    public string CounterpartyPincode { get; set; } = string.Empty;
+    public string PlaceOfSupply { get; set; } = string.Empty;
     public decimal InvoiceTotal { get; set; }
     public decimal TaxableTotal { get; set; }
     public decimal CgstTotal { get; set; }
@@ -6138,6 +6723,27 @@ public sealed class MobileInvoiceMappedLine
     public decimal Cess { get; set; }
     public decimal LineTotal { get; set; }
     public string StockItem { get; set; } = string.Empty;
+}
+
+public sealed class MobileQueueBackupManifest
+{
+    public string Schema { get; set; } = "AAH-MOBILE-QUEUE-BACKUP-V1";
+    public long ClientId { get; set; }
+    public string FinancialYear { get; set; } = string.Empty;
+    public DateTime CreatedUtc { get; set; }
+    public string Source { get; set; } = string.Empty;
+    public List<MobileQueueBackupEntry> Entries { get; set; } = new();
+}
+
+public sealed class MobileQueueBackupEntry
+{
+    public string ScanId { get; set; } = string.Empty;
+    public long ClientId { get; set; }
+    public string FinancialYear { get; set; } = string.Empty;
+    public string RecognitionMode { get; set; } = "Accounting Invoice";
+    public string Direction { get; set; } = "Auto";
+    public List<string> PageFiles { get; set; } = new();
+    public DateTime CreatedUtc { get; set; }
 }
 
 public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged

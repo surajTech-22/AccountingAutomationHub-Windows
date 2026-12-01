@@ -161,6 +161,12 @@ public sealed class PurchaseImportRecord : INotifyPropertyChanged
 
     public string SupplierGstin { get; set; } = string.Empty;
     public string SupplierName { get; set; } = string.Empty;
+    public string SupplierPan { get; set; } = string.Empty;
+    public string SupplierState { get; set; } = string.Empty;
+    public string SupplierPincode { get; set; } = string.Empty;
+    public string SupplierAddressLine1 { get; set; } = string.Empty;
+    public string SupplierAddressLine2 { get; set; } = string.Empty;
+    public string SupplierAddressLine3 { get; set; } = string.Empty;
     public string DocumentType { get; set; } = string.Empty;
     public string DocumentNumber { get; set; } = string.Empty;
     public DateTime? DocumentDate { get; set; }

@@ -58,7 +58,10 @@ internal static class MobileSupplierMemoryStore
                 tax_inclusive_hint INTEGER NOT NULL DEFAULT 0,
                 confirmed_count INTEGER NOT NULL DEFAULT 0,
                 last_confirmed_utc TEXT NOT NULL DEFAULT '',
-                best_example_json TEXT NOT NULL DEFAULT '{}'
+                best_example_json TEXT NOT NULL DEFAULT '{}',
+                seller_address TEXT NOT NULL DEFAULT '',
+                seller_pan TEXT NOT NULL DEFAULT '',
+                tax_basis TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS supplier_hsn_rates (
                 gstin TEXT NOT NULL,
@@ -93,6 +96,21 @@ internal static class MobileSupplierMemoryStore
             );
             """;
         cmd.ExecuteNonQuery();
+        foreach (var colSql in new[]
+        {
+            "ALTER TABLE supplier_profiles ADD COLUMN seller_address TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE supplier_profiles ADD COLUMN seller_pan TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE supplier_profiles ADD COLUMN tax_basis TEXT NOT NULL DEFAULT ''"
+        })
+        {
+            try
+            {
+                using var alter = conn.CreateCommand();
+                alter.CommandText = colSql;
+                alter.ExecuteNonQuery();
+            }
+            catch { }
+        }
     }
 
     public static SupplierMemoryInfo GetSupplierSummary(string? gstin)
@@ -190,9 +208,21 @@ internal static class MobileSupplierMemoryStore
             if (aliases.Count > 20)
                 aliases = aliases.Skip(aliases.Count - 20).ToList();
 
-            var rowLtSum = mapped.Lines.Sum(l => l.LineTotal);
             var taxSum = mapped.CgstTotal + mapped.SgstTotal + mapped.IgstTotal;
-            var inferredInclusive = (prevTaxInclusive != 0 || (mapped.Lines.Count > 0 && mapped.InvoiceTotal > 0 && taxSum > 0 && Math.Abs(rowLtSum - mapped.InvoiceTotal) <= Math.Max(2m, mapped.InvoiceTotal * 0.015m))) ? 1 : 0;
+            var hasExplicitInclusive = taxSum > 0m && mapped.Lines.Any(l =>
+                l.Rate > 0m && l.Quantity > 0m &&
+                Math.Abs(l.Rate * l.Quantity - l.LineTotal) <= 1.00m &&
+                Math.Abs(l.Rate * l.Quantity - l.Taxable) > 1.00m);
+            var hasExplicitExclusive = taxSum > 0m && mapped.Lines.Any(l =>
+                l.Rate > 0m && l.Quantity > 0m &&
+                Math.Abs(l.Rate * l.Quantity - l.Taxable) <= 1.00m &&
+                l.LineTotal > l.Taxable + 0.50m);
+            var inferredInclusive = hasExplicitInclusive ? 1 : (hasExplicitExclusive ? 0 : (prevTaxInclusive != 0 ? 1 : 0));
+
+            var sellerAddress = (mapped.CounterpartyAddress ?? string.Empty).Trim();
+            var sellerPan = (mapped.CounterpartyPan ?? string.Empty).Trim().ToUpperInvariant();
+            if (sellerPan.Length != 10 && gstin.Length == 15)
+                sellerPan = gstin.Substring(2, 10);
 
             var compactExample = BuildCompactExampleJson(mapped);
             using (var upsert = conn.CreateCommand())
@@ -202,8 +232,8 @@ internal static class MobileSupplierMemoryStore
                     INSERT INTO supplier_profiles(
                         gstin, canonical_name, aliases_json, preferred_direction,
                         preferred_recognition_mode, tax_inclusive_hint, confirmed_count,
-                        last_confirmed_utc, best_example_json
-                    ) VALUES ($g, $name, $aliases, $dir, $mode, $incl, $cnt, $utc, $ex)
+                        last_confirmed_utc, best_example_json, seller_address, seller_pan, tax_basis
+                    ) VALUES ($g, $name, $aliases, $dir, $mode, $incl, $cnt, $utc, $ex, $addr, $pan, $basis)
                     ON CONFLICT(gstin) DO UPDATE SET
                         canonical_name = excluded.canonical_name,
                         aliases_json = excluded.aliases_json,
@@ -212,7 +242,10 @@ internal static class MobileSupplierMemoryStore
                         tax_inclusive_hint = excluded.tax_inclusive_hint,
                         confirmed_count = excluded.confirmed_count,
                         last_confirmed_utc = excluded.last_confirmed_utc,
-                        best_example_json = excluded.best_example_json;
+                        best_example_json = excluded.best_example_json,
+                        seller_address = CASE WHEN excluded.seller_address <> '' THEN excluded.seller_address ELSE supplier_profiles.seller_address END,
+                        seller_pan = CASE WHEN excluded.seller_pan <> '' THEN excluded.seller_pan ELSE supplier_profiles.seller_pan END,
+                        tax_basis = CASE WHEN excluded.tax_basis <> '' THEN excluded.tax_basis ELSE supplier_profiles.tax_basis END;
                     """;
                 upsert.Parameters.AddWithValue("$g", gstin);
                 upsert.Parameters.AddWithValue("$name", canonicalName);
@@ -223,6 +256,9 @@ internal static class MobileSupplierMemoryStore
                 upsert.Parameters.AddWithValue("$cnt", prevCount + 1);
                 upsert.Parameters.AddWithValue("$utc", nowUtc);
                 upsert.Parameters.AddWithValue("$ex", compactExample);
+                upsert.Parameters.AddWithValue("$addr", sellerAddress);
+                upsert.Parameters.AddWithValue("$pan", sellerPan);
+                upsert.Parameters.AddWithValue("$basis", inferredInclusive != 0 ? "Inclusive" : "Exclusive");
                 upsert.ExecuteNonQuery();
             }
 

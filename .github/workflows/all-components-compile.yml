@@ -227,3 +227,28 @@ jobs:
             throw "Runtime regression did not reach mandatory completion marker: $env:REQUIRED_MARKER"
           }
           Write-Host "PASS: fully executed $env:PROJECT"
+
+  mobilelink-regression:
+    name: Runtime regression - AAH.MobileLink.Tests
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build and run AAH.MobileLink.Tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $proj = 'AAH/Tests/AAH.MobileLink.Tests/AAH.MobileLink.Tests.csproj'
+          dotnet build $proj --configuration Release -p:ContinuousIntegrationBuild=true
+          if ($LASTEXITCODE -ne 0) { throw 'AAH.MobileLink.Tests compile failed.' }
+          $result = & dotnet run --project $proj --configuration Release --no-build 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $result
+          if ($code -ne 0) { throw "AAH.MobileLink.Tests returned exit code $code" }
+          if (-not $result.Contains('PASS AAH.MobileLink.Tests:')) {
+            throw 'AAH.MobileLink.Tests did not reach mandatory completion marker.'
+          }
+          Write-Host 'PASS: fully executed AAH.MobileLink.Tests'

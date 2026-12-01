@@ -1280,13 +1280,15 @@ public sealed class TallyAccountingVoucherExportService
                 : group.Key.IsDebitNoteReverse
                     ? $"Supplier Debit Note - Tally Credit Note - Purchase/Input GST increase - {documentNumber}"
                     : $"{group.Key.VoucherType} {documentNumber}";
+            var purchaseBusiness = rows.FirstOrDefault(HasPurchaseBusinessData) ?? rows[0];
             AddPrepared(client, company, target, result, new PreparedVoucher(
                 "Purchase Voucher", sourceKey, string.Empty, group.Key.VoucherDate,
                 group.Key.ReferenceDate, group.Key.VoucherType, documentNumber,
                 documentNumber, party, group.Key.Gstin,
                 rows.Select(row => row.PlaceOfSupply.Trim()).FirstOrDefault(value => value.Length > 0) ?? string.Empty,
                 narration, entries, InventoryEntries: inventoryEntries, IsReverseCharge: group.Key.IsRcm,
-                SourceAnchor: BuildStableRecordAnchor("PURCHASE", client, rows.Select(row => row.PersistentId))), skipTallyDuplicateChecks,
+                SourceAnchor: BuildStableRecordAnchor("PURCHASE", client, rows.Select(row => row.PersistentId)),
+                PurchaseBusinessRecord: purchaseBusiness), skipTallyDuplicateChecks,
                 explicitRestoreSourceAnchors: explicitRestoreSourceAnchors);
         }
     }
@@ -3215,6 +3217,10 @@ public sealed class TallyAccountingVoucherExportService
         return result;
     }
 
+    private static bool HasPurchaseBusinessData(PurchaseImportRecord row) =>
+        row.SupplierAddressLine1.Length > 0 || row.SupplierPincode.Length > 0 ||
+        row.SupplierPan.Length > 0 || row.SupplierState.Length > 0;
+
     private static bool HasSalesBusinessData(SalesImportRecord row) =>
         row.PartyMailingName.Length > 0 || row.BuyerName.Length > 0 || row.ConsigneeName.Length > 0 ||
         row.Irn.Length > 0 || row.EWayBillNumber.Length > 0 || row.DispatchThrough.Length > 0 ||
@@ -4650,26 +4656,47 @@ public sealed class TallyAccountingVoucherExportService
                 var parent = deterministicGeneratedParent.Length > 0
                     ? deterministicGeneratedParent
                     : ResolveRequiredLedgerParent(voucher, entry);
-                if (deterministicGeneratedParent.Length == 0 &&
-                    ledgerMasters.TryGetValue(TallyMasterKey(entry.LedgerName), out var stored) &&
-                    stored.Parent.Trim().Length > 0)
+                var stored = ledgerMasters.GetValueOrDefault(TallyMasterKey(entry.LedgerName));
+                if (deterministicGeneratedParent.Length == 0 && stored is not null && stored.Parent.Trim().Length > 0)
                 {
                     parent = stored.Parent.Trim();
                 }
-                var business = entry.IsParty ? voucher.BusinessRecord : null;
-                var state = business?.PartyState?.Trim();
-                if (string.IsNullOrWhiteSpace(state)) state = entry.IsParty ? voucher.PlaceOfSupply : string.Empty;
+                var salesRec = entry.IsParty ? voucher.BusinessRecord : null;
+                var purchRec = entry.IsParty ? voucher.PurchaseBusinessRecord : null;
+                var partyGstin = entry.IsParty
+                    ? FirstNonEmpty(voucher.PartyGstin, purchRec?.SupplierGstin, salesRec?.CustomerGstin, stored?.Gstin)
+                    : string.Empty;
+                var normPartyGstin = NormalizeGstin(partyGstin);
+                var partyPan = entry.IsParty
+                    ? FirstNonEmpty(purchRec?.SupplierPan, salesRec?.CustomerPan, stored?.Pan, normPartyGstin.Length == 15 ? normPartyGstin.Substring(2, 10) : string.Empty).ToUpperInvariant()
+                    : string.Empty;
+                var state = entry.IsParty
+                    ? FirstNonEmpty(salesRec?.PartyState, purchRec?.SupplierState, stored?.State, voucher.PlaceOfSupply)
+                    : string.Empty;
+                var country = entry.IsParty
+                    ? FirstNonEmpty(salesRec?.PartyCountry, stored?.Country)
+                    : string.Empty;
+                var pincode = entry.IsParty
+                    ? FirstNonEmpty(salesRec?.PartyPincode, purchRec?.SupplierPincode, stored?.Pincode)
+                    : string.Empty;
+                var mailingName = entry.IsParty
+                    ? FirstNonEmpty(salesRec?.PartyMailingName)
+                    : string.Empty;
+                var addr1 = entry.IsParty ? FirstNonEmpty(salesRec?.PartyAddressLine1, purchRec?.SupplierAddressLine1, stored?.Address1) : string.Empty;
+                var addr2 = entry.IsParty ? FirstNonEmpty(salesRec?.PartyAddressLine2, purchRec?.SupplierAddressLine2, stored?.Address2) : string.Empty;
+                var addr3 = entry.IsParty ? FirstNonEmpty(salesRec?.PartyAddressLine3, purchRec?.SupplierAddressLine3, stored?.Address3) : string.Empty;
                 var incoming = new RequiredLedger(
                     entry.LedgerName,
                     parent,
-                    entry.IsParty ? voucher.PartyGstin : string.Empty,
-                    state ?? string.Empty,
-                    business?.PartyCountry?.Trim() ?? string.Empty,
-                    business?.PartyPincode?.Trim() ?? string.Empty,
-                    business?.PartyMailingName?.Trim() ?? string.Empty,
-                    business?.PartyAddressLine1?.Trim() ?? string.Empty,
-                    business?.PartyAddressLine2?.Trim() ?? string.Empty,
-                    business?.PartyAddressLine3?.Trim() ?? string.Empty);
+                    partyGstin,
+                    state,
+                    country,
+                    pincode,
+                    mailingName,
+                    addr1,
+                    addr2,
+                    addr3,
+                    partyPan);
                 var key = TallyMasterKey(entry.LedgerName);
                 if (!ledgers.TryGetValue(key, out var existing) || LedgerInformationScore(incoming) > LedgerInformationScore(existing))
                     ledgers[key] = incoming;
@@ -4678,8 +4705,8 @@ public sealed class TallyAccountingVoucherExportService
             {
                 if (inventory.AccountingLedger.Length == 0) continue;
                 var key = TallyMasterKey(inventory.AccountingLedger);
-                var parent = ledgerMasters.TryGetValue(key, out var stored) && stored.Parent.Trim().Length > 0
-                    ? stored.Parent.Trim()
+                var parent = ledgerMasters.TryGetValue(key, out var storedInv) && storedInv.Parent.Trim().Length > 0
+                    ? storedInv.Parent.Trim()
                     : voucher.SourceType.Equals("Purchase Voucher", StringComparison.OrdinalIgnoreCase)
                         ? "Purchase Accounts"
                         : "Sales Accounts";
@@ -4691,8 +4718,11 @@ public sealed class TallyAccountingVoucherExportService
         return ledgers.Values.ToArray();
     }
 
+    private static string FirstNonEmpty(params string?[] candidates) =>
+        candidates.FirstOrDefault(c => !string.IsNullOrWhiteSpace(c))?.Trim() ?? string.Empty;
+
     private static int LedgerInformationScore(RequiredLedger ledger) =>
-        new[] { ledger.Gstin, ledger.State, ledger.Country, ledger.Pincode, ledger.MailingName,
+        new[] { ledger.Gstin, ledger.Pan, ledger.State, ledger.Country, ledger.Pincode, ledger.MailingName,
             ledger.Address1, ledger.Address2, ledger.Address3 }.Count(value => !string.IsNullOrWhiteSpace(value));
 
     private static string ResolveRequiredLedgerParent(
@@ -4769,7 +4799,7 @@ public sealed class TallyAccountingVoucherExportService
             ledger.Pincode, ledger.MailingName, ledger.Address1, ledger.Address2, ledger.Address3,
             IsBank: bank is not null, BankName: bank?.BankName ?? string.Empty, BankBranchName: bank?.BranchName ?? string.Empty,
             AccountNumber: bank?.AccountNumber ?? string.Empty, IfscCode: bank?.IfscCode ?? string.Empty,
-            AccountType: bank?.AccountType ?? string.Empty, OdLimit: bank?.OdLimit, DrawingPower: bank?.DrawingPower));
+            AccountType: bank?.AccountType ?? string.Empty, OdLimit: bank?.OdLimit, DrawingPower: bank?.DrawingPower, Pan: ledger.Pan));
     }
 
     private static void AppendGeneratedLedgerParentAlter(
@@ -4954,7 +4984,8 @@ public sealed class TallyAccountingVoucherExportService
         bool IsReverseCharge = false,
         bool HasRcmAdjustment = false,
         string ExistingTallyMasterId = "",
-        string SourceAnchor = "");
+        string SourceAnchor = "",
+        PurchaseImportRecord? PurchaseBusinessRecord = null);
     private sealed record PreparedInventoryEntry(
         string ItemName, string Unit, decimal ActualQuantity, decimal BilledQuantity, decimal Rate, decimal Amount,
         string AccountingLedger, decimal AccountingAmount, string Godown, string BatchName,
@@ -4964,7 +4995,7 @@ public sealed class TallyAccountingVoucherExportService
         long StockItemPersistentId, string TallyStockMasterId, string RateUnit);
     private sealed record RequiredLedger(
         string Name, string Parent, string Gstin, string State, string Country, string Pincode, string MailingName,
-        string Address1, string Address2, string Address3);
+        string Address1, string Address2, string Address3, string Pan = "");
     private sealed record VoucherLedgerEntry(
         string LedgerName, decimal Amount, bool IsDebit, bool IsParty,
         string PreferredParent = "");

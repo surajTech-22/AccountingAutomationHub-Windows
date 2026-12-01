@@ -97,8 +97,55 @@
                         </UniformGrid>
                         <Button Content="Import Photos..." Command="{Binding ImportLocalPhotosCommand}" Padding="6,4" Margin="0,2,0,0" FontSize="11"
                                 ToolTip="Import local invoice photos/PDFs into the Mobile Link queue in Accounting Invoice mode."/>
+                        <UniformGrid Columns="2" Rows="1" Margin="0,2,0,0">
+                            <Button Content="Backup Remaining" Command="{Binding BackupRemainingQueueCommand}" Padding="5,4" Margin="0,0,2,0" FontSize="11"
+                                    ToolTip="Export remaining pending queue photos and multi-page manifests to a folder so you can close and resume later."/>
+                            <Button Content="Import Backup..." Command="{Binding ImportBackupQueueCommand}" Padding="5,4" Margin="2,0,0,0" FontSize="11"
+                                    ToolTip="Re-import a previously saved queue backup folder (restoring multi-page grouping and scan modes)."/>
+                        </UniformGrid>
+                        <Grid Margin="0,6,0,0">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid Grid.Column="0">
+                                <TextBox x:Name="QueueSearchBox"
+                                         Text="{Binding QueueSearchText, UpdateSourceTrigger=PropertyChanged}"
+                                         Padding="6,4" FontSize="11"
+                                         ToolTip="Search queue by counterparty, invoice number, file name, GSTIN, PAN, date, or total."/>
+                                <TextBlock Text="Search queue (name, inv #, total)..."
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                           Margin="8,5,6,4" FontSize="11" IsHitTestVisible="False" Opacity="0.7">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding QueueSearchText}" Value="">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+                            <Button Grid.Column="1" Content="✕" Command="{Binding ClearQueueSearchCommand}"
+                                    Padding="7,4" Margin="4,0,0,0" FontSize="11" ToolTip="Clear queue search filter"/>
+                        </Grid>
+                        <TextBlock Text="{Binding QueueSearchMatchSummaryText}" Foreground="{DynamicResource TextSecondaryBrush}"
+                                   Margin="2,3,0,0" FontSize="10.5" TextWrapping="Wrap">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding QueueSearchMatchSummaryText}" Value="">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                     </StackPanel>
-                    <ListBox Grid.Row="1" ItemsSource="{Binding Queue}" SelectedItem="{Binding SelectedScan}" BorderThickness="0">
+                    <ListBox Grid.Row="1" ItemsSource="{Binding QueueView}" SelectedItem="{Binding SelectedScan}" BorderThickness="0">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Grid Margin="2,4">

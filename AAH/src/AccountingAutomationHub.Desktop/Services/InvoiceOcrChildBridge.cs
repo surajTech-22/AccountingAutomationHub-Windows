@@ -325,14 +325,33 @@ internal static class InvoiceOcrChildBridge
         var buyerEl = src.TryGetProperty("buyer", out var be) ? be : default;
         var sellerName = S(sellerEl, "name");
         var sellerGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(S(sellerEl, "gstin"));
+        var sellerAddress = S(sellerEl, "address");
+        var sellerPincode = S(sellerEl, "pincode");
+        var sellerState = S(sellerEl, "stateName");
+        var sellerPan = S(sellerEl, "pan").ToUpperInvariant();
+        if (sellerPan.Length != 10) sellerPan = MobileInvoicePartyIdentityResolver.PanFromGstin(sellerGstin);
+
         var buyerName = S(buyerEl, "name");
         var buyerGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(S(buyerEl, "gstin"));
+        var buyerAddress = S(buyerEl, "address");
+        var buyerPincode = S(buyerEl, "pincode");
+        var buyerState = S(buyerEl, "stateName");
+        var buyerPan = S(buyerEl, "pan").ToUpperInvariant();
+        if (buyerPan.Length != 10) buyerPan = MobileInvoicePartyIdentityResolver.PanFromGstin(buyerGstin);
+
         var clientGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(client.Gstin ?? string.Empty);
 
         var identity = MobileInvoicePartyIdentityResolver.Select(clientGstin, sellerName, sellerGstin, buyerName, buyerGstin, S(src, "direction"));
         var direction = identity.Direction;
         var counterpartyName = identity.CounterpartyName;
         var counterpartyGstin = identity.CounterpartyGstin;
+        var cpIsBuyer = direction.Equals("Sales", StringComparison.OrdinalIgnoreCase);
+        var counterpartyPan = !string.IsNullOrWhiteSpace(identity.CounterpartyPan)
+            ? identity.CounterpartyPan
+            : (cpIsBuyer ? buyerPan : sellerPan);
+        var counterpartyAddress = cpIsBuyer ? buyerAddress : sellerAddress;
+        var counterpartyPincode = cpIsBuyer ? buyerPincode : sellerPincode;
+        var counterpartyState = cpIsBuyer ? buyerState : sellerState;
 
         var invoiceNumber = S(src, "invoiceNumber");
         var invoiceDate = NormalizeDateForAah(S(src, "invoiceDate"));
@@ -361,9 +380,33 @@ internal static class InvoiceOcrChildBridge
         root["financialYear"] = client.FinancialYear;
         root["direction"] = direction;
         root["directionConfidence"] = identity.ClientIdentityMatched ? 100 : 50;
-        root["seller"] = new JsonObject { ["name"] = sellerName, ["gstin"] = sellerGstin, ["pan"] = MobileInvoicePartyIdentityResolver.PanFromGstin(sellerGstin) };
-        root["buyer"] = new JsonObject { ["name"] = buyerName, ["gstin"] = buyerGstin, ["pan"] = MobileInvoicePartyIdentityResolver.PanFromGstin(buyerGstin) };
-        root["counterparty"] = new JsonObject { ["name"] = counterpartyName, ["gstin"] = counterpartyGstin, ["pan"] = identity.CounterpartyPan };
+        root["seller"] = new JsonObject
+        {
+            ["name"] = sellerName,
+            ["gstin"] = sellerGstin,
+            ["pan"] = sellerPan,
+            ["address"] = sellerAddress,
+            ["pincode"] = sellerPincode,
+            ["state"] = sellerState
+        };
+        root["buyer"] = new JsonObject
+        {
+            ["name"] = buyerName,
+            ["gstin"] = buyerGstin,
+            ["pan"] = buyerPan,
+            ["address"] = buyerAddress,
+            ["pincode"] = buyerPincode,
+            ["state"] = buyerState
+        };
+        root["counterparty"] = new JsonObject
+        {
+            ["name"] = counterpartyName,
+            ["gstin"] = counterpartyGstin,
+            ["pan"] = counterpartyPan,
+            ["address"] = counterpartyAddress,
+            ["pincode"] = counterpartyPincode,
+            ["state"] = counterpartyState
+        };
         root["documentType"] = documentType;
         root["invoiceNumber"] = invoiceNumber;
         root["invoiceDate"] = invoiceDate;
