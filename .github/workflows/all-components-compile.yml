@@ -184,7 +184,7 @@ jobs:
           - project: AAH.BankXmlValidator.Tests
             marker: 'PASS: 43/43 Bank XML scenarios.'
           - project: AAH.CacheLifecycle.Tests
-            marker: 'PASS: 12/12 cache lifecycle scenarios.'
+            marker: 'PASS: 13/13 cache lifecycle scenarios.'
           - project: AAH.FeatureAudit.Tests
             marker: 'PASS actual SQLite Sales migration'
           - project: AAH.StockIdentity.Tests
