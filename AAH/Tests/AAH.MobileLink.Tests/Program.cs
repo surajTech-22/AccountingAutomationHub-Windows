@@ -1123,16 +1123,16 @@ internal static class Program
         // Seed canonical Live ledgers + one Live Tally supplier that must NOT be overwritten
         masterRepo.Upsert(clientP2.Id, clientP2.FinancialYear,
         [
-            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "Purchase", Parent = "Purchase Accounts", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live" },
-            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "Sales", Parent = "Sales Accounts", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live" },
-            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "CGST", Parent = "Duties & Taxes", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live" },
-            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "SGST", Parent = "Duties & Taxes", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live" },
-            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "IGST", Parent = "Duties & Taxes", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live" },
+            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "Purchase", Parent = "Purchase Accounts", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live", TallyMasterId = "TM-PUR-1" },
+            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "Sales", Parent = "Sales Accounts", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live", TallyMasterId = "TM-SAL-1" },
+            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "CGST", Parent = "Duties & Taxes", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live", TallyMasterId = "TM-CGST-1" },
+            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "SGST", Parent = "Duties & Taxes", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live", TallyMasterId = "TM-SGST-1" },
+            new MasterRecord { ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear, Name = "IGST", Parent = "Duties & Taxes", Type = "Ledger", Company = clientP2.ClientName, Source = "Tally Live", TallyMasterId = "TM-IGST-1" },
             new MasterRecord
             {
                 ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear,
                 Name = "LIVE TALLY VENDOR PVT LTD", Parent = "Sundry Creditors", Type = "Ledger",
-                Company = clientP2.ClientName, Source = "Tally Live",
+                Company = clientP2.ClientName, Source = "Tally Live", TallyMasterId = "TM-LIVE-99",
                 Gstin = "29AADCL9999K1ZD", Pan = "AADCL9999K", Address1 = "LIVE TALLY ADDRESS", Pincode = "560002", State = "Karnataka"
             }
         ], markUserEdited: false);
@@ -1270,9 +1270,10 @@ internal static class Program
               localCustomer.Pincode == "570001" && localCustomer.Address1.Contains("18 Palace Road", StringComparison.OrdinalIgnoreCase),
             "Expected local Sundry Debtors MasterRecord populated with customer GSTIN/PAN/address/pincode.");
 
-        var liveVendor = allMastersP2.First(m => m.Name == "LIVE TALLY VENDOR PVT LTD");
-        Check(liveVendor.Address1 == "LIVE TALLY ADDRESS" && liveVendor.Pincode == "560002",
-            $"Expected Live Tally master NEVER overwritten by Mobile Link confirmation, got Addr1={liveVendor.Address1}.");
+        var liveVendor = allMastersP2.First(m => m.Name.Equals("LIVE TALLY VENDOR PVT LTD", StringComparison.OrdinalIgnoreCase));
+        Check(liveVendor.Name == "LIVE TALLY VENDOR PVT LTD" && liveVendor.Source == "Live Tally" &&
+              liveVendor.Address1 == "LIVE TALLY ADDRESS" && liveVendor.Pincode == "560002",
+            $"Expected Live Tally master NEVER overwritten by Mobile Link confirmation, got Name={liveVendor.Name}, Source={liveVendor.Source}, Addr1={liveVendor.Address1}.");
 
         // Assert Supplier Memory columns (including 0%-GST exempt non-inclusive fix)
         using (var memConn = new SqliteConnection($"Data Source={ApplicationDataPaths.DatabasePath}"))
@@ -1317,7 +1318,7 @@ internal static class Program
         var snapshot = exportSvc.GenerateLiveXml(
             clientP2, new TallyCompanyInfo { Name = clientP2.ClientName },
             new DateTime(2026, 4, 1), new DateTime(2027, 3, 31));
-        var xmlDoc = XDocument.Parse(snapshot.Xml);
+        var xmlDoc = XDocument.Parse(snapshot.Xml.Replace("&#4;", string.Empty, StringComparison.Ordinal));
         var supLedgerEl = xmlDoc.Descendants("LEDGER")
             .FirstOrDefault(e => string.Equals((string?)e.Attribute("NAME"), "KARNATAKA STEEL CORP", StringComparison.OrdinalIgnoreCase));
         Check(supLedgerEl is not null, "Expected GenerateLiveXml to emit CREATE LEDGER master for KARNATAKA STEEL CORP.");
