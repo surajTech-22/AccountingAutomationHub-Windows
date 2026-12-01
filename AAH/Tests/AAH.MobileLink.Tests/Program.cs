@@ -866,21 +866,21 @@ internal static class Program
         {
             ClientCode = "P2TEST01",
             ClientName = "SHRI SAI ENTERPRISES",
-            Gstin = "29AABCP2001A1Z5",
+            Gstin = "29AABCP2001A1Z9",
             FinancialYear = "2026-27"
         });
         var clientP2Restore = clientRepo.Save(new ClientProfile
         {
             ClientCode = "P2REST01",
             ClientName = "SHRI SAI RESTORE",
-            Gstin = "29AABCR2002B1Z6",
+            Gstin = "29AABCR2002B1Z4",
             FinancialYear = "2026-27"
         });
         var clientP2Crash = clientRepo.Save(new ClientProfile
         {
             ClientCode = "P2CRSH01",
             ClientName = "SHRI SAI CRASH",
-            Gstin = "29AABCC2003C1Z7",
+            Gstin = "29AABCC2003C1ZG",
             FinancialYear = "2026-27"
         });
 
@@ -902,7 +902,7 @@ internal static class Program
                 InvoiceTotal = "1500.00",
                 PayloadJson = JsonSerializer.Serialize(new
                 {
-                    seller = new { name = "NILGIRI DAIRY FARMS", gstin = "29AAACN1234F1Z5", pan = "AAACN1234F" }
+                    seller = new { name = "NILGIRI DAIRY FARMS", gstin = "29AAACN1234F1ZT", pan = "AAACN1234F" }
                 }),
                 IsCheckedForLink = true
             };
@@ -942,7 +942,7 @@ internal static class Program
                 $"Unexpected QueueSearchMatchSummaryText: {searchVm.QueueSearchMatchSummaryText}");
             Check(q2.IsCheckedForLink, "Expected hidden item Q-SEARCH-2 to retain IsCheckedForLink=true during search filter.");
 
-            searchVm.QueueSearchText = "29AAACN1234F1Z5";
+            searchVm.QueueSearchText = "29AAACN1234F1ZT";
             Check(searchVm.QueueView.Cast<MobileInvoiceQueueItem>().Select(x => x.ScanId).SequenceEqual(["Q-SEARCH-1"]),
                 "Expected QueueView search to match seller GSTIN in PayloadJson.");
 
@@ -972,9 +972,9 @@ internal static class Program
             using (var backupServer = new SecureLanServerService(prefs))
             {
                 backupServer.EnsureInitializedForUi();
-                var mpJson1 = BuildPayloadJson("29AAACS1234F1Z5", clientP2.Gstin!, "MP-101", "2026-10-15", 0m, [Sha256Hex(mp1)]);
-                var mpJson2 = BuildPayloadJson("29AAACS1234F1Z5", clientP2.Gstin!, "MP-101", "2026-10-15", 1180m, [Sha256Hex(mp2)]);
-                var spJson1 = BuildPayloadJson("29AABCC5678G1Z2", clientP2.Gstin!, "SP-202", "2026-10-16", 590m, [Sha256Hex(sp1)]);
+                var mpJson1 = BuildPayloadJson("29AAACS1234F1ZO", clientP2.Gstin!, "MP-101", "2026-10-15", 0m, [Sha256Hex(mp1)]);
+                var mpJson2 = BuildPayloadJson("29AAACS1234F1ZO", clientP2.Gstin!, "MP-101", "2026-10-15", 1180m, [Sha256Hex(mp2)]);
+                var spJson1 = BuildPayloadJson("29AABCC5678G1ZD", clientP2.Gstin!, "SP-202", "2026-10-16", 590m, [Sha256Hex(sp1)]);
 
                 var s1 = backupServer.RegisterQueuedMobileScanForTest(clientP2.Id, clientP2.FinancialYear, "P2-MP-1", [mp1], mpJson1, "Page 1 of 2", "Ready", DateTime.UtcNow);
                 var s2 = backupServer.RegisterQueuedMobileScanForTest(clientP2.Id, clientP2.FinancialYear, "P2-MP-2", [mp2], mpJson2, "Page 2 of 2", "Ready", DateTime.UtcNow.AddSeconds(2));
@@ -1059,7 +1059,7 @@ internal static class Program
                 InvoiceNumber = "OLD-001",
                 DocumentOcrState = "Ready",
                 EvidenceFolder = handoffEvidence,
-                PayloadJson = BuildPayloadJson("29AAACM4321D1Z5", clientP2.Gstin!, "OLD-001", "2026-10-15", 1050m, [Sha256Hex(handoffImg)]),
+                PayloadJson = BuildPayloadJson("29AAACM4321D1ZW", clientP2.Gstin!, "OLD-001", "2026-10-15", 1050m, [Sha256Hex(handoffImg)]),
                 ImagePaths = [handoffImg]
             };
             vmHandoff.SelectedScan = handoffScan;
@@ -1078,7 +1078,7 @@ internal static class Program
                 seller = new
                 {
                     name = "MYSORE SILK HOUSE",
-                    gstin = "29AAACM4321D1Z5",
+                    gstin = "29AAACM4321D1ZW",
                     pan = "AAACM4321D",
                     address = "42 MG ROAD, BENGALURU",
                     pincode = "560001"
@@ -1133,7 +1133,7 @@ internal static class Program
                 ClientId = clientP2.Id, FinancialYear = clientP2.FinancialYear,
                 Name = "LIVE TALLY VENDOR PVT LTD", Parent = "Sundry Creditors", Type = "Ledger",
                 Company = clientP2.ClientName, Source = "Tally Live",
-                Gstin = "29AADCL9999K1Z1", Pan = "AADCL9999K", Address1 = "LIVE TALLY ADDRESS", Pincode = "560002", State = "Karnataka"
+                Gstin = "29AADCL9999K1ZD", Pan = "AADCL9999K", Address1 = "LIVE TALLY ADDRESS", Pincode = "560002", State = "Karnataka"
             }
         ], markUserEdited: false);
 
@@ -1142,7 +1142,7 @@ internal static class Program
             e2eServer.EnsureInitializedForUi();
 
             var purSha = Sha256Hex(endPurImg);
-            var purPayload = BuildPayloadJson("29AAACS1234F1Z5", clientP2.Gstin!, "PUR-E2E-1", "2026-10-20", 1180m, [purSha]);
+            var purPayload = BuildPayloadJson("29AAACS1234F1ZO", clientP2.Gstin!, "PUR-E2E-1", "2026-10-20", 1180m, [purSha]);
             var purScan = e2eServer.RegisterQueuedMobileScanForTest(clientP2.Id, clientP2.FinancialYear, "E2E-PUR-1", [endPurImg], purPayload, "Taxable 1000", "Ready");
             e2eServer.CompleteMobileInvoiceReview(clientP2.Id, clientP2.FinancialYear, purScan.ScanId, true, new MobileInvoiceMappedResult
             {
@@ -1152,7 +1152,7 @@ internal static class Program
                 InvoiceNumber = "PUR-E2E-1",
                 InvoiceDate = new DateTime(2026, 10, 20),
                 CounterpartyName = "KARNATAKA STEEL CORP",
-                CounterpartyGstin = "29AAACS1234F1Z5",
+                CounterpartyGstin = "29AAACS1234F1ZO",
                 CounterpartyPan = "AAACS1234F",
                 CounterpartyAddress = "Plot 12, Peenya Indl Area, Phase 2, Bengaluru 560058",
                 CounterpartyPincode = "560058",
@@ -1171,7 +1171,7 @@ internal static class Program
 
             // Confirm another Purchase against Live Tally Vendor -> must NOT overwrite Address1="LIVE TALLY ADDRESS"
             var liveSha = Sha256Hex(endLiveImg);
-            var livePayload = BuildPayloadJson("29AADCL9999K1Z1", clientP2.Gstin!, "PUR-LIVE-1", "2026-10-21", 590m, [liveSha]);
+            var livePayload = BuildPayloadJson("29AADCL9999K1ZD", clientP2.Gstin!, "PUR-LIVE-1", "2026-10-21", 590m, [liveSha]);
             var liveScan = e2eServer.RegisterQueuedMobileScanForTest(clientP2.Id, clientP2.FinancialYear, "E2E-LIVE-1", [endLiveImg], livePayload, "Taxable 500", "Ready");
             e2eServer.CompleteMobileInvoiceReview(clientP2.Id, clientP2.FinancialYear, liveScan.ScanId, true, new MobileInvoiceMappedResult
             {
@@ -1181,7 +1181,7 @@ internal static class Program
                 InvoiceNumber = "PUR-LIVE-1",
                 InvoiceDate = new DateTime(2026, 10, 21),
                 CounterpartyName = "LIVE TALLY VENDOR PVT LTD",
-                CounterpartyGstin = "29AADCL9999K1Z1",
+                CounterpartyGstin = "29AADCL9999K1ZD",
                 CounterpartyPan = "AADCL9999K",
                 CounterpartyAddress = "NEW OVERWRITE ADDRESS 560099",
                 CounterpartyPincode = "560099",
@@ -1196,7 +1196,7 @@ internal static class Program
 
             // Sales invoice end-to-end
             var saleSha = Sha256Hex(endSaleImg);
-            var salePayload = BuildPayloadJson(clientP2.Gstin!, "29AABCC5678G1Z2", "SAL-E2E-1", "2026-10-22", 2100m, [saleSha]);
+            var salePayload = BuildPayloadJson(clientP2.Gstin!, "29AABCC5678G1ZD", "SAL-E2E-1", "2026-10-22", 2100m, [saleSha]);
             var saleScan = e2eServer.RegisterQueuedMobileScanForTest(clientP2.Id, clientP2.FinancialYear, "E2E-SAL-1", [endSaleImg], salePayload, "Taxable 2000", "Ready");
             e2eServer.CompleteMobileInvoiceReview(clientP2.Id, clientP2.FinancialYear, saleScan.ScanId, true, new MobileInvoiceMappedResult
             {
@@ -1206,7 +1206,7 @@ internal static class Program
                 InvoiceNumber = "SAL-E2E-1",
                 InvoiceDate = new DateTime(2026, 10, 22),
                 CounterpartyName = "COORG COFFEE EXPORTS",
-                CounterpartyGstin = "29AABCC5678G1Z2",
+                CounterpartyGstin = "29AABCC5678G1ZD",
                 CounterpartyPan = "AABCC5678G",
                 CounterpartyAddress = "18 Palace Road, Mysuru 570001",
                 CounterpartyPincode = "570001",
@@ -1222,7 +1222,7 @@ internal static class Program
 
             // 0% GST Exempt invoice -> must NEVER be tagged as tax-inclusive in supplier memory
             var exemptSha = Sha256Hex(endExemptImg);
-            var exemptPayload = BuildPayloadJson("29AAEEX1111M1Z8", clientP2.Gstin!, "EXM-001", "2026-10-23", 500m, [exemptSha]);
+            var exemptPayload = BuildPayloadJson("29AAEEX1111M1Z4", clientP2.Gstin!, "EXM-001", "2026-10-23", 500m, [exemptSha]);
             var exemptScan = e2eServer.RegisterQueuedMobileScanForTest(clientP2.Id, clientP2.FinancialYear, "E2E-EXM-1", [endExemptImg], exemptPayload, "Exempt Total 500", "Ready");
             e2eServer.CompleteMobileInvoiceReview(clientP2.Id, clientP2.FinancialYear, exemptScan.ScanId, true, new MobileInvoiceMappedResult
             {
@@ -1232,7 +1232,7 @@ internal static class Program
                 InvoiceNumber = "EXM-001",
                 InvoiceDate = new DateTime(2026, 10, 23),
                 CounterpartyName = "EXEMPT GRAIN SUPPLIER",
-                CounterpartyGstin = "29AAEEX1111M1Z8",
+                CounterpartyGstin = "29AAEEX1111M1Z4",
                 CounterpartyPan = "AAEEX1111M",
                 CounterpartyAddress = "7 APMC Yard, Hubballi 580020",
                 CounterpartyPincode = "580020",
@@ -1260,13 +1260,13 @@ internal static class Program
         var allMastersP2 = masterRepo.Get(clientP2.Id, clientP2.FinancialYear, includeArchived: false);
         var localSupplier = allMastersP2.FirstOrDefault(m => m.Name.Equals("KARNATAKA STEEL CORP", StringComparison.OrdinalIgnoreCase));
         Check(localSupplier is not null && localSupplier.Parent == "Sundry Creditors" &&
-              localSupplier.Gstin == "29AAACS1234F1Z5" && localSupplier.Pan == "AAACS1234F" &&
+              localSupplier.Gstin == "29AAACS1234F1ZO" && localSupplier.Pan == "AAACS1234F" &&
               localSupplier.Pincode == "560058" && localSupplier.Address1.Contains("Plot 12", StringComparison.OrdinalIgnoreCase),
             "Expected local Sundry Creditors MasterRecord populated with supplier GSTIN/PAN/address/pincode.");
 
         var localCustomer = allMastersP2.FirstOrDefault(m => m.Name.Equals("COORG COFFEE EXPORTS", StringComparison.OrdinalIgnoreCase));
         Check(localCustomer is not null && localCustomer.Parent == "Sundry Debtors" &&
-              localCustomer.Gstin == "29AABCC5678G1Z2" && localCustomer.Pan == "AABCC5678G" &&
+              localCustomer.Gstin == "29AABCC5678G1ZD" && localCustomer.Pan == "AABCC5678G" &&
               localCustomer.Pincode == "570001" && localCustomer.Address1.Contains("18 Palace Road", StringComparison.OrdinalIgnoreCase),
             "Expected local Sundry Debtors MasterRecord populated with customer GSTIN/PAN/address/pincode.");
 
@@ -1279,7 +1279,7 @@ internal static class Program
         {
             memConn.Open();
             using var q1 = memConn.CreateCommand();
-            q1.CommandText = "SELECT seller_address, seller_pan, tax_inclusive_hint, tax_basis FROM supplier_profiles WHERE gstin = '29AAACS1234F1Z5'";
+            q1.CommandText = "SELECT seller_address, seller_pan, tax_inclusive_hint, tax_basis FROM supplier_profiles WHERE gstin = '29AAACS1234F1ZO'";
             using (var r1 = q1.ExecuteReader())
             {
                 Check(r1.Read() && r1.GetString(0).Contains("Plot 12", StringComparison.OrdinalIgnoreCase) &&
@@ -1287,7 +1287,7 @@ internal static class Program
                     "Expected exclusive purchase supplier memory to store seller_address, seller_pan, and tax_basis=Exclusive.");
             }
             using var q2 = memConn.CreateCommand();
-            q2.CommandText = "SELECT tax_inclusive_hint, tax_basis FROM supplier_profiles WHERE gstin = '29AAEEX1111M1Z8'";
+            q2.CommandText = "SELECT tax_inclusive_hint, tax_basis FROM supplier_profiles WHERE gstin = '29AAEEX1111M1Z4'";
             using (var r2 = q2.ExecuteReader())
             {
                 Check(r2.Read() && r2.GetInt32(0) == 0 && r2.GetString(1) == "Exclusive",
@@ -1325,11 +1325,11 @@ internal static class Program
         Check(supXml.Contains("<ADDRESS.LIST", StringComparison.Ordinal) &&
               supXml.Contains("Plot 12", StringComparison.Ordinal) &&
               supXml.Contains("<PINCODE>560058</PINCODE>", StringComparison.Ordinal) &&
-              supXml.Contains("<PARTYGSTIN>29AAACS1234F1Z5</PARTYGSTIN>", StringComparison.Ordinal) &&
+              supXml.Contains("<PARTYGSTIN>29AAACS1234F1ZO</PARTYGSTIN>", StringComparison.Ordinal) &&
               supXml.Contains("<INCOMETAXNUMBER>AAACS1234F</INCOMETAXNUMBER>", StringComparison.Ordinal) &&
               supXml.Contains("<LEDMAILINGDETAILS.LIST>", StringComparison.Ordinal) &&
               supXml.Contains("<LEDGSTREGDETAILS.LIST>", StringComparison.Ordinal) &&
-              supXml.Contains("<GSTIN>29AAACS1234F1Z5</GSTIN>", StringComparison.Ordinal),
+              supXml.Contains("<GSTIN>29AAACS1234F1ZO</GSTIN>", StringComparison.Ordinal),
             $"Expected full GSTIN/PAN/Address/Pincode XML tags in generated Tally Supplier LEDGER, got:\n{supXml}");
 
         var custLedgerEl = xmlDoc.Descendants("LEDGER")
@@ -1339,11 +1339,11 @@ internal static class Program
         Check(custXml.Contains("<ADDRESS.LIST", StringComparison.Ordinal) &&
               custXml.Contains("18 Palace Road", StringComparison.Ordinal) &&
               custXml.Contains("<PINCODE>570001</PINCODE>", StringComparison.Ordinal) &&
-              custXml.Contains("<PARTYGSTIN>29AABCC5678G1Z2</PARTYGSTIN>", StringComparison.Ordinal) &&
+              custXml.Contains("<PARTYGSTIN>29AABCC5678G1ZD</PARTYGSTIN>", StringComparison.Ordinal) &&
               custXml.Contains("<INCOMETAXNUMBER>AABCC5678G</INCOMETAXNUMBER>", StringComparison.Ordinal) &&
               custXml.Contains("<LEDMAILINGDETAILS.LIST>", StringComparison.Ordinal) &&
               custXml.Contains("<LEDGSTREGDETAILS.LIST>", StringComparison.Ordinal) &&
-              custXml.Contains("<GSTIN>29AABCC5678G1Z2</GSTIN>", StringComparison.Ordinal),
+              custXml.Contains("<GSTIN>29AABCC5678G1ZD</GSTIN>", StringComparison.Ordinal),
             $"Expected full GSTIN/PAN/Address/Pincode XML tags in generated Tally Customer LEDGER, got:\n{custXml}");
     }
 
