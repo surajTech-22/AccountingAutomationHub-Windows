@@ -1276,7 +1276,7 @@ internal static class Program
             $"Expected Live Tally master NEVER overwritten by Mobile Link confirmation, got Name={liveVendor.Name}, Source={liveVendor.Source}, Addr1={liveVendor.Address1}.");
 
         // Assert Supplier Memory columns (including 0%-GST exempt non-inclusive fix)
-        using (var memConn = new SqliteConnection($"Data Source={ApplicationDataPaths.DatabasePath}"))
+        using (var memConn = new SqliteConnection($"Data Source={MobileSupplierMemoryStore.DatabasePath};Pooling=False;"))
         {
             memConn.Open();
             using var q1 = memConn.CreateCommand();
