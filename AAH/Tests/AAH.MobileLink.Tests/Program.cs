@@ -23,7 +23,6 @@ using AccountingAutomationHub.Infrastructure.Persistence;
 using AccountingAutomationHub.Infrastructure.Purchases;
 using AccountingAutomationHub.Infrastructure.Sales;
 using AccountingAutomationHub.Infrastructure.Settings;
-using AccountingAutomationHub.Infrastructure.Stocks;
 using AccountingAutomationHub.Infrastructure.Tally;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
