@@ -84,49 +84,52 @@ public sealed class SqliteClientPreferenceRepository :
         string preferenceKey,
         string preferenceValue)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
 
-        command.CommandText =
-            """
-            INSERT INTO ClientPreferences
-            (
-                ClientId,
-                PreferenceKey,
-                PreferenceValue,
-                UpdatedUtc
-            )
-            VALUES
-            (
-                $ClientId,
-                $PreferenceKey,
-                $PreferenceValue,
-                $UpdatedUtc
-            )
-            ON CONFLICT(ClientId, PreferenceKey)
-            DO UPDATE SET
-                PreferenceValue = excluded.PreferenceValue,
-                UpdatedUtc = excluded.UpdatedUtc
-            WHERE ClientPreferences.PreferenceValue <> excluded.PreferenceValue;
-            """;
+            command.CommandText =
+                """
+                INSERT INTO ClientPreferences
+                (
+                    ClientId,
+                    PreferenceKey,
+                    PreferenceValue,
+                    UpdatedUtc
+                )
+                VALUES
+                (
+                    $ClientId,
+                    $PreferenceKey,
+                    $PreferenceValue,
+                    $UpdatedUtc
+                )
+                ON CONFLICT(ClientId, PreferenceKey)
+                DO UPDATE SET
+                    PreferenceValue = excluded.PreferenceValue,
+                    UpdatedUtc = excluded.UpdatedUtc
+                WHERE ClientPreferences.PreferenceValue <> excluded.PreferenceValue;
+                """;
 
-        command.Parameters.AddWithValue(
-            "$ClientId",
-            clientId);
+            command.Parameters.AddWithValue(
+                "$ClientId",
+                clientId);
 
-        command.Parameters.AddWithValue(
-            "$PreferenceKey",
-            preferenceKey.Trim());
+            command.Parameters.AddWithValue(
+                "$PreferenceKey",
+                preferenceKey.Trim());
 
-        command.Parameters.AddWithValue(
-            "$PreferenceValue",
-            preferenceValue.Trim());
+            command.Parameters.AddWithValue(
+                "$PreferenceValue",
+                preferenceValue.Trim());
 
-        command.Parameters.AddWithValue(
-            "$UpdatedUtc",
-            DateTime.UtcNow.ToString("O"));
+            command.Parameters.AddWithValue(
+                "$UpdatedUtc",
+                DateTime.UtcNow.ToString("O"));
 
-        command.ExecuteNonQuery();
+            command.ExecuteNonQuery();
+        });
     }
 
     private SqliteConnection OpenConnection()

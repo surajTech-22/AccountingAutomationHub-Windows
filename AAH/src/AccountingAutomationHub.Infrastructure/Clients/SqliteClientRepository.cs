@@ -171,12 +171,16 @@ public sealed class SqliteClientRepository :
 
     public void RecordWorkspaceOpened(long clientId, string financialYear)
     {
-        using var connection = OpenConnection();
-        using var transaction = connection.BeginTransaction();
-        WriteSetting(connection, transaction, WorkspaceSettingKey(WorkspaceLastOpenedPrefix, clientId, financialYear), DateTime.UtcNow.ToString("O"));
-        WriteSetting(connection, transaction, WorkspaceSettingKey(WorkspaceValidationPrefix, clientId, financialYear), "1");
-        DeleteSetting(connection, transaction, WorkspaceSettingKey(WorkspaceFrozenPrefix, clientId, financialYear));
-        transaction.Commit();
+        var dbPath = new SqliteConnectionStringBuilder(_connectionString).DataSource;
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(dbPath, () =>
+        {
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            WriteSetting(connection, transaction, WorkspaceSettingKey(WorkspaceLastOpenedPrefix, clientId, financialYear), DateTime.UtcNow.ToString("O"));
+            WriteSetting(connection, transaction, WorkspaceSettingKey(WorkspaceValidationPrefix, clientId, financialYear), "1");
+            DeleteSetting(connection, transaction, WorkspaceSettingKey(WorkspaceFrozenPrefix, clientId, financialYear));
+            transaction.Commit();
+        });
     }
 
     public bool IsWorkspaceCacheValidationActive(long clientId, string financialYear)
@@ -188,12 +192,16 @@ public sealed class SqliteClientRepository :
 
     public void SetWorkspaceCacheValidationActive(long clientId, string financialYear, bool active)
     {
-        using var connection = OpenConnection();
-        using var transaction = connection.BeginTransaction();
-        WriteSetting(connection, transaction, WorkspaceSettingKey(WorkspaceValidationPrefix, clientId, financialYear), active ? "1" : "0");
-        if (!active)
-            WriteSetting(connection, transaction, WorkspaceSettingKey(WorkspaceFrozenPrefix, clientId, financialYear), DateTime.UtcNow.ToString("O"));
-        transaction.Commit();
+        var dbPath = new SqliteConnectionStringBuilder(_connectionString).DataSource;
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(dbPath, () =>
+        {
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            WriteSetting(connection, transaction, WorkspaceSettingKey(WorkspaceValidationPrefix, clientId, financialYear), active ? "1" : "0");
+            if (!active)
+                WriteSetting(connection, transaction, WorkspaceSettingKey(WorkspaceFrozenPrefix, clientId, financialYear), DateTime.UtcNow.ToString("O"));
+            transaction.Commit();
+        });
     }
 
     public DateTime GetWorkspaceFrozenSnapshotUtc(long clientId, string financialYear)

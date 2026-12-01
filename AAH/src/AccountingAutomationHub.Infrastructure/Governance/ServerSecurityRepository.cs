@@ -1,4 +1,5 @@
-﻿using System.Globalization;
+﻿using System.Collections.Concurrent;
+using System.Globalization;
 using AccountingAutomationHub.Domain.Governance;
 using AccountingAutomationHub.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
@@ -12,6 +13,9 @@ namespace AccountingAutomationHub.Infrastructure.Governance;
 /// </summary>
 public sealed class ServerSecurityRepository
 {
+    private static readonly TimeSpan HeartbeatThrottleWindow = TimeSpan.FromSeconds(30);
+    private readonly ConcurrentDictionary<long, (string Signature, DateTime WrittenUtc)> _recentDeviceTouches = new();
+    private readonly ConcurrentDictionary<string, DateTime> _recentSessionTouches = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _connectionString;
 
     public ServerSecurityRepository()
@@ -408,16 +412,30 @@ public sealed class ServerSecurityRepository
 
     public void TouchDevice(long id, string appVersion = "", bool validated = false)
     {
-        var now = DateTime.UtcNow.ToString("O");
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText = validated
-            ? "UPDATE LanDevices SET LastSeenUtc=$Now,LastValidatedUtc=$Now,UpdatedUtc=$Now,AppVersion=CASE WHEN $Version='' THEN AppVersion ELSE $Version END WHERE Id=$Id;"
-            : "UPDATE LanDevices SET LastSeenUtc=$Now,UpdatedUtc=$Now,AppVersion=CASE WHEN $Version='' THEN AppVersion ELSE $Version END WHERE Id=$Id;";
-        command.Parameters.AddWithValue("$Now", now);
-        command.Parameters.AddWithValue("$Version", appVersion.Trim());
-        command.Parameters.AddWithValue("$Id", id);
-        command.ExecuteNonQuery();
+        var utcNow = DateTime.UtcNow;
+        var trimmedVersion = appVersion.Trim();
+        var signature = $"{trimmedVersion}|{(validated ? '1' : '0')}";
+        if (_recentDeviceTouches.TryGetValue(id, out var cached) &&
+            string.Equals(cached.Signature, signature, StringComparison.Ordinal) &&
+            (utcNow - cached.WrittenUtc) < HeartbeatThrottleWindow)
+        {
+            return;
+        }
+
+        var now = utcNow.ToString("O");
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = validated
+                ? "UPDATE LanDevices SET LastSeenUtc=$Now,LastValidatedUtc=$Now,UpdatedUtc=$Now,AppVersion=CASE WHEN $Version='' THEN AppVersion ELSE $Version END WHERE Id=$Id;"
+                : "UPDATE LanDevices SET LastSeenUtc=$Now,UpdatedUtc=$Now,AppVersion=CASE WHEN $Version='' THEN AppVersion ELSE $Version END WHERE Id=$Id;";
+            command.Parameters.AddWithValue("$Now", now);
+            command.Parameters.AddWithValue("$Version", trimmedVersion);
+            command.Parameters.AddWithValue("$Id", id);
+            command.ExecuteNonQuery();
+        });
+        _recentDeviceTouches[id] = (signature, utcNow);
     }
 
     public void MarkRegistrationOtpVerified(long id)
@@ -574,12 +592,15 @@ public sealed class ServerSecurityRepository
 
     public void PurgeExpiredLoginChallenges()
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE NetworkLoginChallenges SET IsActive=0,Code='' WHERE IsActive=1 AND ExpiresUtc<=$Now; DELETE FROM NetworkLoginChallenges WHERE ExpiresUtc<$DeleteBefore;";
-        command.Parameters.AddWithValue("$Now", DateTime.UtcNow.ToString("O"));
-        command.Parameters.AddWithValue("$DeleteBefore", DateTime.UtcNow.AddDays(-1).ToString("O"));
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE NetworkLoginChallenges SET IsActive=0,Code='' WHERE IsActive=1 AND ExpiresUtc<=$Now; DELETE FROM NetworkLoginChallenges WHERE ExpiresUtc<$DeleteBefore;";
+            command.Parameters.AddWithValue("$Now", DateTime.UtcNow.ToString("O"));
+            command.Parameters.AddWithValue("$DeleteBefore", DateTime.UtcNow.AddDays(-1).ToString("O"));
+            command.ExecuteNonQuery();
+        });
     }
 
     public string CreateSession(string userName, string deviceId, TimeSpan lifetime)
@@ -684,25 +705,46 @@ public sealed class ServerSecurityRepository
 
     public void TouchSession(string sessionHash)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE NetworkSessions SET LastSeenUtc=$Now WHERE SessionHash=$Hash COLLATE NOCASE;";
-        command.Parameters.AddWithValue("$Now", DateTime.UtcNow.ToString("O"));
-        command.Parameters.AddWithValue("$Hash", sessionHash.Trim());
-        command.ExecuteNonQuery();
+        var utcNow = DateTime.UtcNow;
+        var hash = sessionHash.Trim();
+        if (_recentSessionTouches.TryGetValue(hash, out var lastUtc) && (utcNow - lastUtc) < HeartbeatThrottleWindow)
+            return;
+
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE NetworkSessions SET LastSeenUtc=$Now WHERE SessionHash=$Hash COLLATE NOCASE;";
+            command.Parameters.AddWithValue("$Now", utcNow.ToString("O"));
+            command.Parameters.AddWithValue("$Hash", hash);
+            command.ExecuteNonQuery();
+        });
+        _recentSessionTouches[hash] = utcNow;
     }
 
     public DateTime TouchSession(string sessionHash, TimeSpan slidingLifetime)
     {
         var now = DateTime.UtcNow;
         var expires = now.Add(slidingLifetime);
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE NetworkSessions SET LastSeenUtc=$Now,ExpiresUtc=$Expires WHERE SessionHash=$Hash COLLATE NOCASE;";
-        command.Parameters.AddWithValue("$Now", now.ToString("O"));
-        command.Parameters.AddWithValue("$Expires", expires.ToString("O"));
-        command.Parameters.AddWithValue("$Hash", sessionHash.Trim());
-        command.ExecuteNonQuery();
+        var hash = sessionHash.Trim();
+        if (slidingLifetime > TimeSpan.FromMinutes(2) &&
+            _recentSessionTouches.TryGetValue(hash, out var lastUtc) &&
+            (now - lastUtc) < HeartbeatThrottleWindow)
+        {
+            return expires;
+        }
+
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE NetworkSessions SET LastSeenUtc=$Now,ExpiresUtc=$Expires WHERE SessionHash=$Hash COLLATE NOCASE;";
+            command.Parameters.AddWithValue("$Now", now.ToString("O"));
+            command.Parameters.AddWithValue("$Expires", expires.ToString("O"));
+            command.Parameters.AddWithValue("$Hash", hash);
+            command.ExecuteNonQuery();
+        });
+        _recentSessionTouches[hash] = now;
         return expires;
     }
 
@@ -829,9 +871,15 @@ public sealed class ServerSecurityRepository
 
     public void TouchFolderLink(long id)
     {
-        using var connection = OpenConnection(); using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE FolderLinks SET LastSeenUtc=$Now,UpdatedUtc=$Now WHERE Id=$Id;";
-        command.Parameters.AddWithValue("$Now", DateTime.UtcNow.ToString("O")); command.Parameters.AddWithValue("$Id", id); command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE FolderLinks SET LastSeenUtc=$Now,UpdatedUtc=$Now WHERE Id=$Id;";
+            command.Parameters.AddWithValue("$Now", DateTime.UtcNow.ToString("O"));
+            command.Parameters.AddWithValue("$Id", id);
+            command.ExecuteNonQuery();
+        });
     }
 
     public void ExpireFolderLink(long id)
@@ -965,11 +1013,19 @@ public sealed class ServerSecurityRepository
 
     public void LogEvent(string eventType, string userName, string deviceId, string detail, bool success)
     {
-        using var connection = OpenConnection(); using var command = connection.CreateCommand();
-        command.CommandText = "INSERT INTO ServerSecurityEvents(EventType,UserName,DeviceId,Detail,Success,CreatedUtc) VALUES($Type,$User,$Device,$Detail,$Success,$Utc);";
-        command.Parameters.AddWithValue("$Type", eventType.Trim()); command.Parameters.AddWithValue("$User", userName?.Trim() ?? string.Empty);
-        command.Parameters.AddWithValue("$Device", deviceId?.Trim() ?? string.Empty); command.Parameters.AddWithValue("$Detail", detail?.Trim() ?? string.Empty);
-        command.Parameters.AddWithValue("$Success", success ? 1 : 0); command.Parameters.AddWithValue("$Utc", DateTime.UtcNow.ToString("O")); command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "INSERT INTO ServerSecurityEvents(EventType,UserName,DeviceId,Detail,Success,CreatedUtc) VALUES($Type,$User,$Device,$Detail,$Success,$Utc);";
+            command.Parameters.AddWithValue("$Type", eventType.Trim());
+            command.Parameters.AddWithValue("$User", userName?.Trim() ?? string.Empty);
+            command.Parameters.AddWithValue("$Device", deviceId?.Trim() ?? string.Empty);
+            command.Parameters.AddWithValue("$Detail", detail?.Trim() ?? string.Empty);
+            command.Parameters.AddWithValue("$Success", success ? 1 : 0);
+            command.Parameters.AddWithValue("$Utc", DateTime.UtcNow.ToString("O"));
+            command.ExecuteNonQuery();
+        });
     }
 
     public static string HashOpaqueToken(string rawToken)

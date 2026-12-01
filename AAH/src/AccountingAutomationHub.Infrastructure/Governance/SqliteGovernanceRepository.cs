@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using AccountingAutomationHub.Domain.Governance;
 using AccountingAutomationHub.Infrastructure.Persistence;
@@ -7,6 +8,8 @@ namespace AccountingAutomationHub.Infrastructure.Governance;
 
 public sealed class SqliteGovernanceRepository
 {
+    private static readonly TimeSpan LanDeviceTouchThrottleWindow = TimeSpan.FromSeconds(30);
+    private readonly ConcurrentDictionary<long, DateTime> _recentLanDeviceTouches = new();
     private readonly string _connectionString;
 
     public SqliteGovernanceRepository()
@@ -773,12 +776,20 @@ public sealed class SqliteGovernanceRepository
 
     public void TouchLanDevice(long id)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE LanDevices SET LastSeenUtc=$Utc,UpdatedUtc=$Utc WHERE Id=$Id;";
-        command.Parameters.AddWithValue("$Utc", DateTime.UtcNow.ToString("O"));
-        command.Parameters.AddWithValue("$Id", id);
-        command.ExecuteNonQuery();
+        var utcNow = DateTime.UtcNow;
+        if (_recentLanDeviceTouches.TryGetValue(id, out var lastUtc) && (utcNow - lastUtc) < LanDeviceTouchThrottleWindow)
+            return;
+
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE LanDevices SET LastSeenUtc=$Utc,UpdatedUtc=$Utc WHERE Id=$Id;";
+            command.Parameters.AddWithValue("$Utc", utcNow.ToString("O"));
+            command.Parameters.AddWithValue("$Id", id);
+            command.ExecuteNonQuery();
+        });
+        _recentLanDeviceTouches[id] = utcNow;
     }
 
     public void SetLanDeviceActive(long id, bool isActive)

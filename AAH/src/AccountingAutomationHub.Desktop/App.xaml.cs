@@ -1,8 +1,10 @@
 using System.ComponentModel;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
+using System.Windows.Interop;
 using System.Windows.Threading;
 using AccountingAutomationHub.Desktop.Behaviors;
 using AccountingAutomationHub.Desktop.Services;
@@ -163,6 +165,7 @@ public partial class App : System.Windows.Application
             // ownership is known. Slow startup must not look like a legacy process
             // with no graceful-update protocol.
             StartUpdateShutdownListener();
+            StartActivationListener();
 
             if (networkClientMode)
             {
@@ -540,14 +543,55 @@ public partial class App : System.Windows.Application
         catch { }
     }
 
+    private const int AsfwAny = -1;
+    private const int SwShow = 5;
+    private const int SwRestore = 9;
+
+    [DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int dwProcessId);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hWnd);
+
     private static void BringWindowToForeground(Window window)
     {
         try
         {
+            if (!window.IsVisible)
+                window.Show();
             if (window.WindowState == WindowState.Minimized)
                 window.WindowState = WindowState.Normal;
+            if (window.WindowState == WindowState.Normal)
+            {
+                var work = SystemParameters.WorkArea;
+                var vx = SystemParameters.VirtualScreenLeft;
+                var vy = SystemParameters.VirtualScreenTop;
+                var vw = SystemParameters.VirtualScreenWidth;
+                var vh = SystemParameters.VirtualScreenHeight;
+                var w = double.IsNaN(window.Width) || window.Width <= 0 ? Math.Max(800, window.ActualWidth) : window.Width;
+                var h = double.IsNaN(window.Height) || window.Height <= 0 ? Math.Max(600, window.ActualHeight) : window.Height;
+                if (double.IsNaN(window.Left) || double.IsNaN(window.Top) ||
+                    window.Left + w < vx + 60 || window.Left > vx + vw - 60 ||
+                    window.Top + h < vy + 60 || window.Top > vy + vh - 60)
+                {
+                    window.Left = work.Left + Math.Max(0, (work.Width - Math.Min(w, work.Width)) / 2);
+                    window.Top = work.Top + Math.Max(0, (work.Height - Math.Min(h, work.Height)) / 2);
+                }
+            }
             if (!window.ShowInTaskbar)
                 window.ShowInTaskbar = true;
+            var hwnd = new WindowInteropHelper(window).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                ShowWindow(hwnd, IsIconic(hwnd) ? SwRestore : SwShow);
+                SetForegroundWindow(hwnd);
+            }
             var wasTopmost = window.Topmost;
             if (!wasTopmost)
                 window.Topmost = true;
@@ -1253,6 +1297,7 @@ public partial class App : System.Windows.Application
 
             try
             {
+                try { AllowSetForegroundWindow(AsfwAny); } catch { }
                 using var activation = EventWaitHandle.OpenExisting(SingleInstanceActivationEventName);
                 activation.Set();
             }
@@ -1526,11 +1571,21 @@ public partial class App : System.Windows.Application
                 try
                 {
                     if (_activationEvent.WaitOne(TimeSpan.FromSeconds(1)))
+                    {
+                        var waitTicks = 0;
+                        while (!_isExiting && Preferences is null && waitTicks < 133)
+                        {
+                            System.Threading.Thread.Sleep(150);
+                            waitTicks++;
+                        }
+                        if (_isExiting) break;
+                        WriteStartupDiagnostic("Activation signal received; surfacing active workspace window.");
                         Dispatcher.BeginInvoke(new Action(() =>
                         {
                             ShowActiveWorkspace();
                             HandlePendingPortalCredentialPrompt();
-                        }));
+                        }), DispatcherPriority.Send);
+                    }
                 }
                 catch (ObjectDisposedException)
                 {

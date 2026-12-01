@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics;
 using AccountingAutomationHub.Desktop.Services;
+using AccountingAutomationHub.Infrastructure.Persistence;
 
 namespace AccountingAutomationHub.Infrastructure.Persistence
 {
@@ -48,7 +49,8 @@ internal static class Program
             await Run("A failing notification cannot stop preparation", SubscriberIsolation);
             await Run("Source monitoring stops independently of a page", SourceMonitorLifecycle);
             await Run("Closed presentation continues receiving committed source changes", ClosedPresentationKeepsCurrent);
-            Console.WriteLine($"PASS: {_passed}/12 cache lifecycle scenarios.");
+            await Run("Non-accounting SQLite writes do not invalidate source monitor", NonAccountingWritesDoNotInvalidateMonitor);
+            Console.WriteLine($"PASS: {_passed}/13 cache lifecycle scenarios.");
         }
         finally
         {
@@ -256,6 +258,46 @@ internal static class Program
         Volatile.Write(ref source, "two");
         await Until(() => cache.IsAuthoritative(key) && cache.TryGet(key, out var current) && current.Value == "two",
             "A closed page was required for the projection to become current.");
+    }
+
+    private static async Task NonAccountingWritesDoNotInvalidateMonitor()
+    {
+        var dbDir = Path.Combine(Root, "non-accounting");
+        Directory.CreateDirectory(dbDir);
+        var dbPath = Path.Combine(dbDir, "accounting-hub.db");
+        var walPath = dbPath + "-wal";
+        File.WriteAllText(dbPath, "sqlite-main-v1");
+        File.WriteAllText(walPath, "wal-v1");
+        ApplicationDataPaths.DatabasePath = dbPath;
+
+        var changes = 0;
+        using var monitor = new WorkspaceSourceChangeMonitor(
+            WorkspaceCacheRevisionStore.AccountingSourceStamp,
+            () => Interlocked.Increment(ref changes),
+            TimeSpan.FromMilliseconds(30));
+
+        await Task.Delay(100);
+        Check(Volatile.Read(ref changes) == 0, "Initial clean database triggered unexpected change.");
+
+        for (var i = 0; i < 4; i++)
+        {
+            SqliteNonAccountingWriteTracker.RunNonAccountingWrite(dbPath, () =>
+            {
+                File.AppendAllText(walPath, $"\nheartbeat-{i}");
+            });
+            await Task.Delay(50);
+        }
+        await Task.Delay(120);
+        Check(Volatile.Read(ref changes) == 0, "Non-accounting SQLite writes invalidated accounting workspace cache monitor.");
+
+        File.AppendAllText(walPath, "\nexternal-accounting-edit");
+        await Until(() => Volatile.Read(ref changes) > 0, "External accounting SQLite write was not detected by monitor.");
+
+        var beforeNotify = WorkspaceCacheRevisionStore.AccountingSourceStamp();
+        SqliteNonAccountingWriteTracker.NotifyAccountingWrite(dbPath);
+        var afterNotify = WorkspaceCacheRevisionStore.AccountingSourceStamp();
+        Check(!string.Equals(beforeNotify, afterNotify, StringComparison.Ordinal),
+            "NotifyAccountingWrite did not advance the logical source stamp.");
     }
 
 }

@@ -248,6 +248,7 @@ public sealed class ClientWorkspaceStateCache : IDisposable
         // The normal in-process commit already tells us exactly which Client/FY and dependency
         // streams changed. Acknowledge its SQLite/WAL watermark before the one-second external
         // safety monitor sees the same write and invalidates every registered workspace.
+        SqliteNonAccountingWriteTracker.NotifyAccountingWrite(ApplicationDataPaths.DatabasePath);
         _sourceChangeMonitor.AcknowledgeCurrentSourceStamp();
         var modules = change.Area switch
         {
@@ -453,7 +454,7 @@ public sealed class ClientWorkspaceStateCache : IDisposable
         foreach (var module in modules.Distinct())
         {
             var moduleKey = ModuleKey(clientId, financialYear, module);
-            try { _moduleGenerations[moduleKey] = _revisions.MarkDirty(moduleKey); }
+            try { _moduleGenerations[moduleKey] = _revisions.MarkDirty(moduleKey, flushToDisk: false); }
             catch (Exception exception)
             {
                 PipelineRuntimeDiagnostics.NavigationFailed("Cold cache change checkpoint", exception);
@@ -716,7 +717,7 @@ public sealed class ClientWorkspaceStateCache : IDisposable
         foreach (var module in requested)
         {
             var moduleKey = ModuleKey(clientId, financialYear, module);
-            try { _moduleGenerations[moduleKey] = _revisions.MarkDirty(moduleKey); }
+            try { _moduleGenerations[moduleKey] = _revisions.MarkDirty(moduleKey, flushToDisk: false); }
             catch (Exception exception)
             {
                 // A failed cache checkpoint must never undo the committed SQLite write.

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -12,6 +13,10 @@ namespace AccountingAutomationHub.Infrastructure.Governance;
 /// </summary>
 public sealed class EnterpriseControlRepository
 {
+    private static readonly TimeSpan PresenceThrottleWindow = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan PostureThrottleWindow = TimeSpan.FromSeconds(30);
+    private readonly ConcurrentDictionary<string, (string Signature, DateTime WrittenUtc)> _recentPresenceWrites = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (string Signature, DateTime WrittenUtc)> _recentPostureWrites = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _connectionString;
 
     public EnterpriseControlRepository()
@@ -248,10 +253,32 @@ public sealed class EnterpriseControlRepository
 
     public void TouchDevicePresence(DevicePresenceRecord record)
     {
-        record.LastSeenUtc=record.LastSeenUtc==default?DateTime.UtcNow:record.LastSeenUtc.ToUniversalTime();
-        using var connection=Open();using var command=connection.CreateCommand();
-        command.CommandText="INSERT INTO DevicePresence(DeviceId,UserName,ClientId,FinancialYear,Module,AppVersion,LastSeenUtc) VALUES($Device,$User,$Client,$Fy,$Module,$Version,$Now) ON CONFLICT(DeviceId) DO UPDATE SET UserName=excluded.UserName,ClientId=excluded.ClientId,FinancialYear=excluded.FinancialYear,Module=excluded.Module,AppVersion=excluded.AppVersion,LastSeenUtc=excluded.LastSeenUtc;";
-        command.Parameters.AddWithValue("$Device",record.DeviceId.Trim());command.Parameters.AddWithValue("$User",record.UserName.Trim());command.Parameters.AddWithValue("$Client",record.ClientId);command.Parameters.AddWithValue("$Fy",record.FinancialYear.Trim());command.Parameters.AddWithValue("$Module",record.Module.Trim());command.Parameters.AddWithValue("$Version",record.AppVersion.Trim());command.Parameters.AddWithValue("$Now",record.LastSeenUtc.ToString("O"));command.ExecuteNonQuery();
+        var nowUtc = record.LastSeenUtc == default ? DateTime.UtcNow : record.LastSeenUtc.ToUniversalTime();
+        record.LastSeenUtc = nowUtc;
+        var deviceKey = record.DeviceId.Trim();
+        var signature = $"{record.UserName.Trim()}|{record.ClientId}|{record.FinancialYear.Trim()}|{record.Module.Trim()}|{record.AppVersion.Trim()}";
+        if (_recentPresenceWrites.TryGetValue(deviceKey, out var cached) &&
+            string.Equals(cached.Signature, signature, StringComparison.Ordinal) &&
+            (nowUtc - cached.WrittenUtc) < PresenceThrottleWindow)
+        {
+            return;
+        }
+
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = "INSERT INTO DevicePresence(DeviceId,UserName,ClientId,FinancialYear,Module,AppVersion,LastSeenUtc) VALUES($Device,$User,$Client,$Fy,$Module,$Version,$Now) ON CONFLICT(DeviceId) DO UPDATE SET UserName=excluded.UserName,ClientId=excluded.ClientId,FinancialYear=excluded.FinancialYear,Module=excluded.Module,AppVersion=excluded.AppVersion,LastSeenUtc=excluded.LastSeenUtc;";
+            command.Parameters.AddWithValue("$Device", deviceKey);
+            command.Parameters.AddWithValue("$User", record.UserName.Trim());
+            command.Parameters.AddWithValue("$Client", record.ClientId);
+            command.Parameters.AddWithValue("$Fy", record.FinancialYear.Trim());
+            command.Parameters.AddWithValue("$Module", record.Module.Trim());
+            command.Parameters.AddWithValue("$Version", record.AppVersion.Trim());
+            command.Parameters.AddWithValue("$Now", nowUtc.ToString("O"));
+            command.ExecuteNonQuery();
+        });
+        _recentPresenceWrites[deviceKey] = (signature, nowUtc);
     }
 
     public IReadOnlyList<DevicePresenceRecord> GetDevicePresence()
@@ -277,29 +304,45 @@ public sealed class EnterpriseControlRepository
 
     public void SavePosture(DevicePostureRecord record)
     {
-        record.EvaluatedUtc = record.EvaluatedUtc == default ? DateTime.UtcNow : record.EvaluatedUtc;
-        using var connection = Open();
-        using var command = connection.CreateCommand();
-        command.CommandText =
-            """
-            INSERT INTO DevicePosture(DeviceId,HealthState,RiskScore,RiskReasons,AppVersionCurrent,RegistrationTrusted,CertificateValid,SnapshotHealthy,IsQuarantined,QuarantineReason,EvaluatedUtc)
-            VALUES($Id,$State,$Risk,$Reasons,$Version,$Trust,$Certificate,$Snapshot,$Quarantine,$QuarantineReason,$Utc)
-            ON CONFLICT(DeviceId) DO UPDATE SET HealthState=excluded.HealthState,RiskScore=excluded.RiskScore,RiskReasons=excluded.RiskReasons,
-            AppVersionCurrent=excluded.AppVersionCurrent,RegistrationTrusted=excluded.RegistrationTrusted,CertificateValid=excluded.CertificateValid,
-            SnapshotHealthy=excluded.SnapshotHealthy,IsQuarantined=excluded.IsQuarantined,QuarantineReason=excluded.QuarantineReason,EvaluatedUtc=excluded.EvaluatedUtc;
-            """;
-        command.Parameters.AddWithValue("$Id", record.DeviceId.Trim());
-        command.Parameters.AddWithValue("$State", record.HealthState);
-        command.Parameters.AddWithValue("$Risk", Math.Clamp(record.RiskScore,0,100));
-        command.Parameters.AddWithValue("$Reasons", record.RiskReasons);
-        command.Parameters.AddWithValue("$Version", record.AppVersionCurrent?1:0);
-        command.Parameters.AddWithValue("$Trust", record.RegistrationTrusted?1:0);
-        command.Parameters.AddWithValue("$Certificate", record.CertificateValid?1:0);
-        command.Parameters.AddWithValue("$Snapshot", record.SnapshotHealthy?1:0);
-        command.Parameters.AddWithValue("$Quarantine", record.IsQuarantined?1:0);
-        command.Parameters.AddWithValue("$QuarantineReason", record.QuarantineReason);
-        command.Parameters.AddWithValue("$Utc", record.EvaluatedUtc.ToString("O"));
-        command.ExecuteNonQuery();
+        var evaluatedUtc = record.EvaluatedUtc == default ? DateTime.UtcNow : record.EvaluatedUtc.ToUniversalTime();
+        record.EvaluatedUtc = evaluatedUtc;
+        var deviceKey = record.DeviceId.Trim();
+        var riskScore = Math.Clamp(record.RiskScore, 0, 100);
+        var signature = $"{record.HealthState}|{riskScore}|{record.RiskReasons}|{record.AppVersionCurrent}|{record.RegistrationTrusted}|{record.CertificateValid}|{record.SnapshotHealthy}|{record.IsQuarantined}|{record.QuarantineReason}";
+        var nowUtc = DateTime.UtcNow;
+        if (_recentPostureWrites.TryGetValue(deviceKey, out var cached) &&
+            string.Equals(cached.Signature, signature, StringComparison.Ordinal) &&
+            (nowUtc - cached.WrittenUtc) < PostureThrottleWindow)
+        {
+            return;
+        }
+
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = Open();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                INSERT INTO DevicePosture(DeviceId,HealthState,RiskScore,RiskReasons,AppVersionCurrent,RegistrationTrusted,CertificateValid,SnapshotHealthy,IsQuarantined,QuarantineReason,EvaluatedUtc)
+                VALUES($Id,$State,$Risk,$Reasons,$Version,$Trust,$Certificate,$Snapshot,$Quarantine,$QuarantineReason,$Utc)
+                ON CONFLICT(DeviceId) DO UPDATE SET HealthState=excluded.HealthState,RiskScore=excluded.RiskScore,RiskReasons=excluded.RiskReasons,
+                AppVersionCurrent=excluded.AppVersionCurrent,RegistrationTrusted=excluded.RegistrationTrusted,CertificateValid=excluded.CertificateValid,
+                SnapshotHealthy=excluded.SnapshotHealthy,IsQuarantined=excluded.IsQuarantined,QuarantineReason=excluded.QuarantineReason,EvaluatedUtc=excluded.EvaluatedUtc;
+                """;
+            command.Parameters.AddWithValue("$Id", deviceKey);
+            command.Parameters.AddWithValue("$State", record.HealthState);
+            command.Parameters.AddWithValue("$Risk", riskScore);
+            command.Parameters.AddWithValue("$Reasons", record.RiskReasons);
+            command.Parameters.AddWithValue("$Version", record.AppVersionCurrent ? 1 : 0);
+            command.Parameters.AddWithValue("$Trust", record.RegistrationTrusted ? 1 : 0);
+            command.Parameters.AddWithValue("$Certificate", record.CertificateValid ? 1 : 0);
+            command.Parameters.AddWithValue("$Snapshot", record.SnapshotHealthy ? 1 : 0);
+            command.Parameters.AddWithValue("$Quarantine", record.IsQuarantined ? 1 : 0);
+            command.Parameters.AddWithValue("$QuarantineReason", record.QuarantineReason);
+            command.Parameters.AddWithValue("$Utc", evaluatedUtc.ToString("O"));
+            command.ExecuteNonQuery();
+        });
+        _recentPostureWrites[deviceKey] = (signature, nowUtc);
     }
 
     public IReadOnlyList<DeviceTagRecord> GetDeviceTags(string deviceId)

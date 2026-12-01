@@ -87,35 +87,38 @@ public sealed class SqliteApplicationPreferenceRepository :
         string settingKey,
         string settingValue)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
 
-        command.CommandText =
-            """
-            INSERT INTO AppSettings
-            (
-                SettingKey,
-                SettingValue
-            )
-            VALUES
-            (
-                $SettingKey,
-                $SettingValue
-            )
-            ON CONFLICT(SettingKey)
-            DO UPDATE SET
-                SettingValue = excluded.SettingValue;
-            """;
+            command.CommandText =
+                """
+                INSERT INTO AppSettings
+                (
+                    SettingKey,
+                    SettingValue
+                )
+                VALUES
+                (
+                    $SettingKey,
+                    $SettingValue
+                )
+                ON CONFLICT(SettingKey)
+                DO UPDATE SET
+                    SettingValue = excluded.SettingValue;
+                """;
 
-        command.Parameters.AddWithValue(
-            "$SettingKey",
-            settingKey.Trim());
+            command.Parameters.AddWithValue(
+                "$SettingKey",
+                settingKey.Trim());
 
-        command.Parameters.AddWithValue(
-            "$SettingValue",
-            settingValue.Trim());
+            command.Parameters.AddWithValue(
+                "$SettingValue",
+                settingValue.Trim());
 
-        command.ExecuteNonQuery();
+            command.ExecuteNonQuery();
+        });
         SettingChanged?.Invoke(settingKey.Trim(), settingValue.Trim());
     }
 
@@ -123,22 +126,25 @@ public sealed class SqliteApplicationPreferenceRepository :
     public void SetMany(IReadOnlyDictionary<string, string> values)
     {
         if (values.Count == 0) return;
-        using var connection = OpenConnection();
-        using var transaction = connection.BeginTransaction();
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText =
-            "INSERT INTO AppSettings(SettingKey,SettingValue) VALUES($SettingKey,$SettingValue) " +
-            "ON CONFLICT(SettingKey) DO UPDATE SET SettingValue=excluded.SettingValue;";
-        var key = command.Parameters.Add("$SettingKey", SqliteType.Text);
-        var value = command.Parameters.Add("$SettingValue", SqliteType.Text);
-        foreach (var pair in values)
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
         {
-            key.Value = pair.Key.Trim();
-            value.Value = (pair.Value ?? string.Empty).Trim();
-            command.ExecuteNonQuery();
-        }
-        transaction.Commit();
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText =
+                "INSERT INTO AppSettings(SettingKey,SettingValue) VALUES($SettingKey,$SettingValue) " +
+                "ON CONFLICT(SettingKey) DO UPDATE SET SettingValue=excluded.SettingValue;";
+            var key = command.Parameters.Add("$SettingKey", SqliteType.Text);
+            var value = command.Parameters.Add("$SettingValue", SqliteType.Text);
+            foreach (var pair in values)
+            {
+                key.Value = pair.Key.Trim();
+                value.Value = (pair.Value ?? string.Empty).Trim();
+                command.ExecuteNonQuery();
+            }
+            transaction.Commit();
+        });
         foreach (var pair in values)
             SettingChanged?.Invoke(pair.Key.Trim(), (pair.Value ?? string.Empty).Trim());
     }
@@ -148,23 +154,26 @@ public sealed class SqliteApplicationPreferenceRepository :
         var candidates = defaults.Where(pair => pair.Value.Length > 0).ToArray();
         if (candidates.Length == 0) return;
 
-        using var connection = OpenConnection();
-        using var transaction = connection.BeginTransaction();
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText =
-            "INSERT INTO AppSettings(SettingKey,SettingValue) VALUES($SettingKey,$SettingValue) " +
-            "ON CONFLICT(SettingKey) DO UPDATE SET SettingValue=excluded.SettingValue " +
-            "WHERE AppSettings.SettingValue='';";
-        var key = command.Parameters.Add("$SettingKey", SqliteType.Text);
-        var value = command.Parameters.Add("$SettingValue", SqliteType.Text);
-        foreach (var pair in candidates)
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
         {
-            key.Value = pair.Key.Trim();
-            value.Value = pair.Value.Trim();
-            command.ExecuteNonQuery();
-        }
-        transaction.Commit();
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText =
+                "INSERT INTO AppSettings(SettingKey,SettingValue) VALUES($SettingKey,$SettingValue) " +
+                "ON CONFLICT(SettingKey) DO UPDATE SET SettingValue=excluded.SettingValue " +
+                "WHERE AppSettings.SettingValue='';";
+            var key = command.Parameters.Add("$SettingKey", SqliteType.Text);
+            var value = command.Parameters.Add("$SettingValue", SqliteType.Text);
+            foreach (var pair in candidates)
+            {
+                key.Value = pair.Key.Trim();
+                value.Value = pair.Value.Trim();
+                command.ExecuteNonQuery();
+            }
+            transaction.Commit();
+        });
     }
 
     private SqliteConnection OpenConnection()

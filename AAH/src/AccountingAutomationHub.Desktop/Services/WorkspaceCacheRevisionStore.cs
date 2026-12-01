@@ -102,14 +102,14 @@ public sealed class WorkspaceCacheRevisionStore
 
     public string CaptureSourceStamp() => _sourceStamp();
 
-    public long MarkDirty(string key)
+    public long MarkDirty(string key, bool flushToDisk = true)
     {
         var state = Get(key);
         lock (state.Gate)
         {
             checked { state.Revision++; }
             state.Dirty = true;
-            WriteCheckpoint(key, state);
+            WriteCheckpoint(key, state, flushToDisk);
             return state.Revision;
         }
     }
@@ -167,25 +167,12 @@ public sealed class WorkspaceCacheRevisionStore
 
     // A failed or interrupted read invalidates its generation, not the last good
     // payload. Restoring that payload remains possible, but it is provisional.
-    public static string AccountingSourceStamp() => SourceStamp(ApplicationDataPaths.DatabasePath);
-    public static string AuditSourceStamp() => SourceStamp(ApplicationDataPaths.AuditDatabasePath);
+    public static string AccountingSourceStamp() =>
+        SqliteNonAccountingWriteTracker.GetLogicalSourceStamp(ApplicationDataPaths.DatabasePath);
+    public static string AuditSourceStamp() =>
+        SqliteNonAccountingWriteTracker.RawSourceStamp(ApplicationDataPaths.AuditDatabasePath);
 
-    private static string SourceStamp(string databasePath)
-    {
-        // A checkpoint, external Tally import, network replacement or a write from an
-        // older AAH build can change SQLite without passing through this process's hub.
-        // The file/WAL watermark makes such a saved projection provisional on next launch.
-        var builder = new StringBuilder();
-        foreach (var path in new[] { databasePath, databasePath + "-wal" })
-        {
-            var file = new FileInfo(path);
-            builder.Append(file.Exists ? file.Length : -1L).Append(':')
-                .Append(file.Exists ? file.LastWriteTimeUtc.Ticks : 0L).Append('|');
-        }
-        return builder.ToString();
-    }
-
-    private void WriteCheckpoint(string key, State state)
+    private void WriteCheckpoint(string key, State state, bool flushToDisk = true)
     {
         Directory.CreateDirectory(_folder);
         var path = PathFor(key);
@@ -202,9 +189,21 @@ public sealed class WorkspaceCacheRevisionStore
                     Dirty = state.Dirty,
                     SourceStamp = state.SourceStamp
                 });
-                stream.Flush(flushToDisk: true);
+                stream.Flush(flushToDisk: flushToDisk);
             }
-            File.Move(temporary, path, true);
+            var delaysMs = new[] { 15, 35, 70, 120 };
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    File.Move(temporary, path, true);
+                    break;
+                }
+                catch (Exception ex) when ((ex is UnauthorizedAccessException || ex is IOException) && attempt < delaysMs.Length)
+                {
+                    System.Threading.Thread.Sleep(delaysMs[attempt]);
+                }
+            }
         }
         finally { try { if (File.Exists(temporary)) File.Delete(temporary); } catch { } }
     }
