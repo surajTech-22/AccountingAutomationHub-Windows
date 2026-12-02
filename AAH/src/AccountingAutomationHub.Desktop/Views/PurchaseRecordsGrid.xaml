@@ -314,6 +314,27 @@
             <DataGridTextColumn Header="Reverse Charge"
                                 Binding="{Binding ReverseCharge, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
                                 Width="105" />
+            <DataGridTextColumn Header="IRN"
+                                Binding="{Binding Irn, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                Width="220" />
+            <DataGridTextColumn Header="IRN Ack No"
+                                Binding="{Binding IrnAcknowledgementNumber, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
+                                Width="145" />
+            <DataGridTemplateColumn Header="IRN Ack Date" SortMemberPath="IrnAcknowledgementDate"
+                                    Width="115">
+                <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                        <TextBlock Text="{Binding IrnAcknowledgementDate, StringFormat={}{0:dd-MM-yyyy}}"
+                                   VerticalAlignment="Center" />
+                    </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+                <DataGridTemplateColumn.CellEditingTemplate>
+                    <DataTemplate>
+                        <DatePicker SelectedDate="{Binding IrnAcknowledgementDate, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                    SelectedDateFormat="Short" />
+                    </DataTemplate>
+                </DataGridTemplateColumn.CellEditingTemplate>
+            </DataGridTemplateColumn>
             <DataGridTextColumn Header="2B Taxable"
                                 behaviors:DataGridColumnFilterBehavior.TotalPath="TwoBTaxableValue"
                                 Binding="{Binding TwoBTaxableValue, Mode=OneWay, StringFormat=N2}"

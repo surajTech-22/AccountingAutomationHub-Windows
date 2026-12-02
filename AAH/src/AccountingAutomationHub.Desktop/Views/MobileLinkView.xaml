@@ -2,7 +2,9 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:behaviors="clr-namespace:AccountingAutomationHub.Desktop.Behaviors"
-             Background="{DynamicResource AppBackgroundBrush}">
+             Background="{DynamicResource AppBackgroundBrush}"
+             Focusable="True"
+             PreviewKeyDown="MobileLinkView_PreviewKeyDown">
     <Grid Margin="10">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -145,7 +147,8 @@
                             </TextBlock.Style>
                         </TextBlock>
                     </StackPanel>
-                    <ListBox Grid.Row="1" ItemsSource="{Binding QueueView}" SelectedItem="{Binding SelectedScan}" BorderThickness="0">
+                    <ListBox x:Name="QueueListBox" Grid.Row="1" ItemsSource="{Binding QueueView}" SelectedItem="{Binding SelectedScan}"
+                             SelectionChanged="QueueListBox_SelectionChanged" BorderThickness="0">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Grid Margin="2,4">
@@ -259,7 +262,7 @@
                             <Button Grid.Column="1" Content="Link Suggested Pages" Command="{Binding LinkSuggestedGroupCommand}" Padding="9,3" Margin="8,0,0,0" FontSize="11"/>
                         </Grid>
                     </Border>
-                <TabControl>
+                <TabControl x:Name="ReviewTabControl">
                     <TabItem Header="Mapping">
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <StackPanel Margin="3">
@@ -296,14 +299,45 @@
                                             Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
                                     <!-- R46 historical proof: PP-StructureV3/PP-DocLayout preserve 2D words; real wired/wireless table cells; Banking OCR is not used; Phone ML Kit remains secondary preview/text-repair evidence only. -->
                                 </StackPanel>
-                                <ItemsControl ItemsSource="{Binding HeaderFields}">
+                                <!-- Merged single-line Counterparty Name + GSTIN + PAN row -->
+                                <Grid Margin="0,1,0,3" Visibility="{Binding CounterpartyRowVisibility}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="148"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="168"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="112"/>
+                                        <ColumnDefinition Width="34"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Counterparty" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                    <ComboBox Grid.Column="1" IsEditable="True" MinWidth="150"
+                                              ItemsSource="{Binding CounterpartyField.Candidates}"
+                                              Text="{Binding CounterpartyField.SelectedValue, UpdateSourceTrigger=PropertyChanged}"
+                                              Padding="5,3"/>
+                                    <TextBlock Grid.Column="2" Text="GSTIN" VerticalAlignment="Center" Margin="8,0,4,0"
+                                               FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                    <ComboBox Grid.Column="3" IsEditable="True"
+                                              ItemsSource="{Binding CounterpartyGstinField.Candidates}"
+                                              Text="{Binding CounterpartyGstinField.SelectedValue, UpdateSourceTrigger=PropertyChanged}"
+                                              Padding="5,3"/>
+                                    <TextBlock Grid.Column="4" Text="PAN" VerticalAlignment="Center" Margin="8,0,4,0"
+                                               FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                    <ComboBox Grid.Column="5" IsEditable="True"
+                                              ItemsSource="{Binding CounterpartyPanField.Candidates}"
+                                              Text="{Binding CounterpartyPanField.SelectedValue, UpdateSourceTrigger=PropertyChanged}"
+                                              Padding="5,3"/>
+                                    <Button Grid.Column="6" Content="ⓘ" Width="26" Height="23" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center"
+                                            Tag="{Binding CounterpartyIdentityInfoText}" Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
+                                </Grid>
+                                <ItemsControl ItemsSource="{Binding PrimaryHeaderFields}" Margin="0,0,0,6">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <Grid Margin="0,2">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="170"/><ColumnDefinition Width="*"/><ColumnDefinition Width="38"/></Grid.ColumnDefinitions>
+                                            <Grid Margin="0,1.5">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="148"/><ColumnDefinition Width="*"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
                                                 <TextBlock Text="{Binding Label}" VerticalAlignment="Center"/>
-                                                <ComboBox Grid.Column="1" IsEditable="True" ItemsSource="{Binding Candidates}" Text="{Binding SelectedValue, UpdateSourceTrigger=PropertyChanged}" Padding="6"/>
-                                                <Button Grid.Column="2" Content="ⓘ" Width="28" Height="24" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center" Tag="{Binding RelationshipText}" Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
+                                                <ComboBox Grid.Column="1" IsEditable="True" ItemsSource="{Binding Candidates}" Text="{Binding SelectedValue, UpdateSourceTrigger=PropertyChanged}" Padding="5,3"/>
+                                                <Button Grid.Column="2" Content="ⓘ" Width="26" Height="23" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center" Tag="{Binding RelationshipText}" Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
                                             </Grid>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
@@ -367,6 +401,30 @@
                                         <DataGridTemplateColumn Header="Stock Item" Width="170"><DataGridTemplateColumn.CellTemplate><DataTemplate><ComboBox IsEditable="True" Text="{Binding StockItem, UpdateSourceTrigger=LostFocus}" ItemsSource="{Binding DataContext.StockItemOptions, RelativeSource={RelativeSource AncestorType=UserControl}}"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
                                     </DataGrid.Columns>
                                 </DataGrid>
+
+                                <!-- Bottom Additional Information: Place of Supply, Cess, Other Charges & e-Invoice IRN/Ack -->
+                                <Border BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Background="#F8FAFC" Padding="8,6" Margin="0,10,0,4"
+                                        Visibility="{Binding AdditionalInfoVisibility}">
+                                    <StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                            <TextBlock Text="Additional Information" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Place of Supply · Cess · Other Charges · e-Invoice IRN / Ack (flows directly to Purchase / Sales &amp; Tally)"
+                                                       FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="8,0,0,0" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                        <ItemsControl ItemsSource="{Binding AdditionalInfoFields}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid Margin="0,1.5">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="148"/><ColumnDefinition Width="*"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding Label}" VerticalAlignment="Center"/>
+                                                        <ComboBox Grid.Column="1" IsEditable="True" ItemsSource="{Binding Candidates}" Text="{Binding SelectedValue, UpdateSourceTrigger=PropertyChanged}" Padding="5,3"/>
+                                                        <Button Grid.Column="2" Content="ⓘ" Width="26" Height="23" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center" Tag="{Binding RelationshipText}" Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
                             </StackPanel>
                         </ScrollViewer>
                     </TabItem>
@@ -382,7 +440,7 @@
                                     <Button Content="Unlink Pages" Command="{Binding UnlinkSelectedScanCommand}" Padding="10,3"/>
                                 </StackPanel>
                             </Border>
-                            <TabControl Background="#111827">
+                            <TabControl x:Name="ScanImageSubTabControl" Background="#111827">
                                 <TabItem Header="Fit page">
                                     <Grid Background="#111827">
                                         <TextBlock Text="No image evidence is available for this queued scan." Foreground="#9CA3AF" HorizontalAlignment="Center" VerticalAlignment="Center"/>
@@ -456,13 +514,22 @@
             </StackPanel>
             <Grid Grid.Row="2">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <StackPanel VerticalAlignment="Center">
-                    <TextBlock Text="{Binding MappingValidationText}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Margin="0,0,0,3"/>
-                    <TextBlock Text="{Binding StatusText}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                    <TextBlock Text="{Binding MappingValidationText}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Margin="0,0,0,2"/>
+                    <TextBlock Text="{Binding StatusText}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,2"/>
+                    <TextBlock Text="Shortcuts (everywhere): Ctrl+Enter Confirm · Alt+R Reject · Alt+N/P Next/Prev Invoice · Alt+←/→ Pages · Alt+1–4 Tabs · Alt+A Agent Photo · Alt+Q Search"
+                               FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" Opacity="0.85" TextTrimming="CharacterEllipsis"
+                               ToolTip="Universal shortcuts work from Mapping fields, Grids, Queue, Scan Image, Raw OCR, and Structured Payload: Ctrl+Enter = Confirm &amp; Next | Alt+R or Ctrl+Shift+R = Reject &amp; Next | Alt+N / Ctrl+PgDn = Next Invoice | Alt+P / Ctrl+PgUp = Prev Invoice | Alt+Left/Right = Prev/Next Page | Alt+1..4 = Switch Review Tabs | Alt+A = Agent Photo | Alt+Q = Queue Search"/>
                 </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal">
-                    <Button Content="Reject &amp; Next" Command="{Binding RejectAndNextCommand}" Padding="13,7" Margin="0,0,8,0"/>
-                    <Button Content="Confirm Mapping &amp; Next" Command="{Binding ConfirmAndNextCommand}" Padding="13,7"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="◀ Prev (Alt+P)" Command="{Binding PrevInvoiceCommand}" Padding="10,7" Margin="0,0,6,0"
+                            ToolTip="Previous invoice in queue (Alt+P or Ctrl+PgUp)"/>
+                    <Button Content="Next (Alt+N) ▶" Command="{Binding NextInvoiceCommand}" Padding="10,7" Margin="0,0,10,0"
+                            ToolTip="Next invoice in queue (Alt+N or Ctrl+PgDn)"/>
+                    <Button Content="Reject &amp; Next (Alt+R)" Command="{Binding RejectAndNextCommand}" Padding="12,7" Margin="0,0,8,0"
+                            ToolTip="Reject selected scan and open next invoice (Alt+R or Ctrl+Shift+R)"/>
+                    <Button Content="Confirm &amp; Next (Ctrl+Enter)" Command="{Binding ConfirmAndNextCommand}" Padding="13,7" FontWeight="SemiBold"
+                            ToolTip="Verify and import this invoice into Sales/Purchase and open next invoice (Ctrl+Enter)"/>
                 </StackPanel>
             </Grid>
         </Grid>

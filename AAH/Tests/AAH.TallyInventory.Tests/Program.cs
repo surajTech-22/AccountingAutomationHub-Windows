@@ -176,6 +176,44 @@ internal static class Program
             }
         });
 
+        Run("Purchase voucher emits e-Invoice IRN, Ack No, and Ack Date XML tags when present", () =>
+        {
+            var type = typeof(TallyAccountingVoucherExportService);
+            var ledgerType = type.GetNestedType("VoucherLedgerEntry", BindingFlags.NonPublic) ?? throw new InvalidOperationException("Ledger record missing.");
+            var voucherType = type.GetNestedType("PreparedVoucher", BindingFlags.NonPublic) ?? throw new InvalidOperationException("Voucher record missing.");
+            var entries = Array.CreateInstance(ledgerType, 2);
+            entries.SetValue(Record(ledgerType, new() { ["LedgerName"] = "Supplier Co", ["Amount"] = -1180m, ["IsDebit"] = false, ["IsParty"] = true }), 0);
+            entries.SetValue(Record(ledgerType, new() { ["LedgerName"] = "Purchase", ["Amount"] = 1180m, ["IsDebit"] = true, ["IsParty"] = false }), 1);
+            var purchaseBiz = new AccountingAutomationHub.Domain.Purchases.PurchaseImportRecord
+            {
+                SupplierName = "Supplier Co",
+                SupplierGstin = "29AAACS1234F1ZO",
+                DocumentNumber = "INV-IRN-1",
+                Irn = "532957155a3992bccdae178b2d2224add6de063feac9ebba7afd9578604a0395",
+                IrnAcknowledgementNumber = "112632873254738",
+                IrnAcknowledgementDate = new DateTime(2026, 10, 8)
+            };
+            var voucher = Record(voucherType, new()
+            {
+                ["SourceType"] = "Purchase Voucher",
+                ["VoucherType"] = "Purchase",
+                ["Date"] = new DateTime(2026, 10, 8),
+                ["VoucherNumber"] = "INV-IRN-1",
+                ["ReferenceNumber"] = "INV-IRN-1",
+                ["PartyLedger"] = "Supplier Co",
+                ["Entries"] = entries,
+                ["PurchaseBusinessRecord"] = purchaseBiz
+            });
+            var method = type.GetMethod("AppendVoucher", BindingFlags.Static | BindingFlags.NonPublic) ?? throw new InvalidOperationException("Voucher writer missing.");
+            var output = new StringBuilder();
+            method.Invoke(null, new object[] { output, voucher });
+            var xml = output.ToString();
+            Check(xml.Contains("<IRN>532957155a3992bccdae178b2d2224add6de063feac9ebba7afd9578604a0395</IRN>", StringComparison.Ordinal) &&
+                  xml.Contains("<IRNACKNO>112632873254738</IRNACKNO>", StringComparison.Ordinal) &&
+                  xml.Contains("<IRNACKDATE>20261008</IRNACKDATE>", StringComparison.Ordinal),
+                $"Expected e-Invoice IRN tags in Purchase voucher XML, got:\n{xml}");
+        });
+
         Run("Stock export spelling uses durable identity with canonical whitespace", () =>
         {
             var item = new StockItemRecord { PersistentId = 42, Name = "BROKEN RICE", TallyMasterId = "321", BaseUnit = "QTL" };

@@ -780,7 +780,7 @@ internal static class Program
                   helperScript.Contains("timeout /t 1 /nobreak >NUL", StringComparison.Ordinal),
                 "Expected hardened robocopy retries (/R:15 /W:2) and settle pause in LAN self-update helper.");
 
-            // MobileLinkViewModel interactive row/header editing, add/delete row, and InvoiceVision reload
+            // MobileLinkViewModel interactive row/header editing, add/delete row, layout grouping, next/prev navigation, and InvoiceVision reload
             using (var vm = new MobileLinkViewModel(new ActiveClientContext(), null))
             {
                 var editScan = new MobileInvoiceQueueItem
@@ -794,8 +794,42 @@ internal static class Program
                     PayloadJson = BuildPayloadJson("29AAACH1004N1ZT", buyerGstin, "IV-EDIT-1", "2026-11-28", 1000m, [Sha256Hex(dupP1)]),
                     ImagePaths = [dupP1]
                 };
+                var secondScan = new MobileInvoiceQueueItem
+                {
+                    ScanId = "EDIT-TEST-2",
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Direction = "Purchase",
+                    InvoiceNumber = "IV-EDIT-2",
+                    DocumentOcrState = "Ready",
+                    PayloadJson = BuildPayloadJson("29AAACH1004N1ZT", buyerGstin, "IV-EDIT-2", "2026-11-29", 500m, [Sha256Hex(dupP1)]),
+                    ImagePaths = [dupP1]
+                };
+                vm.Queue.Add(editScan);
+                vm.Queue.Add(secondScan);
                 vm.SelectedScan = editScan;
                 Check(vm.HeaderFields.Any(x => x.Key == "taxableTotal"), "Expected HeaderFields populated when selecting Ready scan.");
+                Check(vm.CounterpartyField is not null &&
+                      vm.CounterpartyGstinField is not null &&
+                      vm.CounterpartyPanField is not null &&
+                      !vm.PrimaryHeaderFields.Any(x => x.Key is "counterparty" or "counterpartyGstin" or "counterpartyPan"),
+                    "Expected Counterparty Name, GSTIN and PAN merged into dedicated row fields and excluded from PrimaryHeaderFields.");
+                foreach (var addKey in new[] { "pos", "cessTotal", "otherCharges", "irn", "ackNo", "ackDate" })
+                {
+                    Check(vm.AdditionalInfoFields.Any(x => x.Key == addKey) &&
+                          vm.HeaderFields.Any(x => x.Key == addKey) &&
+                          !vm.PrimaryHeaderFields.Any(x => x.Key == addKey),
+                        $"Expected '{addKey}' moved to bottom AdditionalInfoFields (not PrimaryHeaderFields) while remaining in HeaderFields.");
+                }
+                Check(vm.NextInvoiceCommand.CanExecute(null) && !vm.PrevInvoiceCommand.CanExecute(null),
+                    "Expected NextInvoiceCommand enabled and PrevInvoiceCommand disabled on first scan.");
+                vm.NextInvoiceCommand.Execute(null);
+                Check(ReferenceEquals(vm.SelectedScan, secondScan) &&
+                      !vm.NextInvoiceCommand.CanExecute(null) && vm.PrevInvoiceCommand.CanExecute(null),
+                    "Expected NextInvoiceCommand to step to second scan and flip navigation CanExecute.");
+                vm.PrevInvoiceCommand.Execute(null);
+                Check(ReferenceEquals(vm.SelectedScan, editScan),
+                    "Expected PrevInvoiceCommand to step back to first scan.");
 
                 vm.AddLineRow();
                 Check(vm.Lines.Count == 1 && ReferenceEquals(vm.SelectedLineRow, vm.Lines[0]),
@@ -1159,6 +1193,9 @@ internal static class Program
                 CounterpartyAddress = "Plot 12, Peenya Indl Area, Phase 2, Bengaluru 560058",
                 CounterpartyPincode = "560058",
                 PlaceOfSupply = "Karnataka",
+                Irn = "532957155a3992bccdae178b2d2224add6de063feac9ebba7afd9578604a0395",
+                IrnAcknowledgementNumber = "112632873254738",
+                IrnAcknowledgementDate = new DateTime(2026, 10, 8),
                 TaxableTotal = 1000m,
                 CgstTotal = 90m,
                 SgstTotal = 90m,
@@ -1213,6 +1250,9 @@ internal static class Program
                 CounterpartyAddress = "18 Palace Road, Mysuru 570001",
                 CounterpartyPincode = "570001",
                 PlaceOfSupply = "Karnataka",
+                Irn = "08e18bddcda8294c0a2dc5122dbd5c5b05e2ba37246e3cb53e8726529a2e91a1",
+                IrnAcknowledgementNumber = "112632897763375",
+                IrnAcknowledgementDate = new DateTime(2026, 10, 9),
                 TaxableTotal = 2000m,
                 CgstTotal = 50m,
                 SgstTotal = 50m,
@@ -1250,13 +1290,19 @@ internal static class Program
         // Assert Purchase & Sales SQLite metadata
         var savedPur = purRepo.GetRecords(clientP2.Id, clientP2.FinancialYear).First(r => r.DocumentNumber == "PUR-E2E-1");
         Check(savedPur.SupplierPan == "AAACS1234F" && savedPur.SupplierPincode == "560058" &&
-              savedPur.SupplierAddressLine1.Contains("Plot 12", StringComparison.OrdinalIgnoreCase),
-            $"Expected Purchase PAN/pincode/address persisted, got PAN={savedPur.SupplierPan}, Pin={savedPur.SupplierPincode}, Addr1={savedPur.SupplierAddressLine1}");
+              savedPur.SupplierAddressLine1.Contains("Plot 12", StringComparison.OrdinalIgnoreCase) &&
+              savedPur.Irn == "532957155a3992bccdae178b2d2224add6de063feac9ebba7afd9578604a0395" &&
+              savedPur.IrnAcknowledgementNumber == "112632873254738" &&
+              savedPur.IrnAcknowledgementDate == new DateTime(2026, 10, 8),
+            $"Expected Purchase PAN/pincode/address/IRN persisted, got PAN={savedPur.SupplierPan}, Pin={savedPur.SupplierPincode}, IRN={savedPur.Irn}, Ack={savedPur.IrnAcknowledgementNumber}");
 
         var savedSale = salesRepo.GetRecords(clientP2.Id, clientP2.FinancialYear).First(r => r.DocumentNumber == "SAL-E2E-1");
         Check(savedSale.CustomerPan == "AABCC5678G" && savedSale.PartyPincode == "570001" &&
-              savedSale.PartyAddressLine1.Contains("18 Palace Road", StringComparison.OrdinalIgnoreCase),
-            $"Expected Sales PAN/pincode/address persisted, got PAN={savedSale.CustomerPan}, Pin={savedSale.PartyPincode}, Addr1={savedSale.PartyAddressLine1}");
+              savedSale.PartyAddressLine1.Contains("18 Palace Road", StringComparison.OrdinalIgnoreCase) &&
+              savedSale.Irn == "08e18bddcda8294c0a2dc5122dbd5c5b05e2ba37246e3cb53e8726529a2e91a1" &&
+              savedSale.IrnAcknowledgementNumber == "112632897763375" &&
+              savedSale.IrnAcknowledgementDate == new DateTime(2026, 10, 9),
+            $"Expected Sales PAN/pincode/address/IRN persisted, got PAN={savedSale.CustomerPan}, Pin={savedSale.PartyPincode}, IRN={savedSale.Irn}, Ack={savedSale.IrnAcknowledgementNumber}");
 
         // Assert MasterRecord upserts & Live Tally overwrite guard
         var allMastersP2 = masterRepo.Get(clientP2.Id, clientP2.FinancialYear, includeArchived: false);
@@ -1348,6 +1394,24 @@ internal static class Program
               custXml.Contains("<LEDGSTREGDETAILS.LIST>", StringComparison.Ordinal) &&
               custXml.Contains("<GSTIN>29AABCC5678G1ZD</GSTIN>", StringComparison.Ordinal),
             $"Expected full GSTIN/PAN/Address/Pincode XML tags in generated Tally Customer LEDGER, got:\n{custXml}");
+
+        var purVoucherEl = xmlDoc.Descendants("VOUCHER")
+            .FirstOrDefault(v => string.Equals((string?)v.Element("REFERENCE"), "PUR-E2E-1", StringComparison.OrdinalIgnoreCase));
+        Check(purVoucherEl is not null, "Expected GenerateLiveXml to emit Purchase VOUCHER for PUR-E2E-1.");
+        var purVchXml = purVoucherEl!.ToString();
+        Check(purVchXml.Contains("<IRN>532957155a3992bccdae178b2d2224add6de063feac9ebba7afd9578604a0395</IRN>", StringComparison.Ordinal) &&
+              purVchXml.Contains("<IRNACKNO>112632873254738</IRNACKNO>", StringComparison.Ordinal) &&
+              purVchXml.Contains("<IRNACKDATE>20261008</IRNACKDATE>", StringComparison.Ordinal),
+            $"Expected e-Invoice IRN/Ack tags in generated Tally Purchase VOUCHER, got:\n{purVchXml}");
+
+        var saleVoucherEl = xmlDoc.Descendants("VOUCHER")
+            .FirstOrDefault(v => string.Equals((string?)v.Element("REFERENCE"), "SAL-E2E-1", StringComparison.OrdinalIgnoreCase));
+        Check(saleVoucherEl is not null, "Expected GenerateLiveXml to emit Sales VOUCHER for SAL-E2E-1.");
+        var saleVchXml = saleVoucherEl!.ToString();
+        Check(saleVchXml.Contains("<IRN>08e18bddcda8294c0a2dc5122dbd5c5b05e2ba37246e3cb53e8726529a2e91a1</IRN>", StringComparison.Ordinal) &&
+              saleVchXml.Contains("<IRNACKNO>112632897763375</IRNACKNO>", StringComparison.Ordinal) &&
+              saleVchXml.Contains("<IRNACKDATE>20261009</IRNACKDATE>", StringComparison.Ordinal),
+            $"Expected e-Invoice IRN/Ack tags in generated Tally Sales VOUCHER, got:\n{saleVchXml}");
     }
 
     private static async Task<int> VerifyRealPhotosEndToEndAsync(string fixturesDir)

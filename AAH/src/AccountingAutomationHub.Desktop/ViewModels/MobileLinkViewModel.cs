@@ -88,6 +88,13 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private string _computeSystemSpecsText = "Checking local CPU / remote CUDA GPU specs...";
     private bool _isRemoteGpuActive;
     private int _computeRefreshInFlight;
+    private MobileInvoiceFieldRow? _counterpartyField;
+    private MobileInvoiceFieldRow? _counterpartyGstinField;
+    private MobileInvoiceFieldRow? _counterpartyPanField;
+    private static readonly HashSet<string> AdditionalInfoKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "pos", "cessTotal", "otherCharges", "irn", "ackNo", "ackDate"
+    };
 
     private static Brush FreezeBrush(string hex)
     {
@@ -105,6 +112,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         QueueView = System.Windows.Data.CollectionViewSource.GetDefaultView(Queue);
         QueueView.Filter = FilterQueueItem;
         HeaderFields = new ObservableCollection<MobileInvoiceFieldRow>();
+        PrimaryHeaderFields = new ObservableCollection<MobileInvoiceFieldRow>();
+        AdditionalInfoFields = new ObservableCollection<MobileInvoiceFieldRow>();
         Lines = new ObservableCollection<MobileInvoiceLineRow>();
         TaxSlabs = new ObservableCollection<MobileInvoiceTaxSlabRow>();
         LedgerOptions = new ObservableCollection<string>();
@@ -126,6 +135,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             !scan.DocumentOcrState.Equals("Processing", StringComparison.OrdinalIgnoreCase));
         ConfirmAndNextCommand = new RelayCommand(() => CompleteCurrent(true), CanConfirmCurrent);
         RejectAndNextCommand = new RelayCommand(() => CompleteCurrent(false), () => SelectedScan is not null);
+        NextInvoiceCommand = new RelayCommand(() => NavigateInvoice(1), () => CanNavigateInvoice(1));
+        PrevInvoiceCommand = new RelayCommand(() => NavigateInvoice(-1), () => CanNavigateInvoice(-1));
         LinkSelectedScansCommand = new RelayCommand(LinkCheckedScans, () => Queue.Count(x => x.IsCheckedForLink) >= 2);
         AutoLinkMultiPageCommand = new RelayCommand(AutoLinkMultiPage, () => Queue.Any(x => x.HasMultiPageHint));
         LinkSuggestedGroupCommand = new RelayCommand(LinkSuggestedGroup, () => SelectedScan is { HasMultiPageHint: true });
@@ -165,6 +176,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             QueueView.Refresh();
             OnPropertyChanged(nameof(QueueSearchMatchSummaryText));
             ClearQueueSearchCommand.RaiseCanExecuteChanged();
+            PrevInvoiceCommand.RaiseCanExecuteChanged();
+            NextInvoiceCommand.RaiseCanExecuteChanged();
         }
     }
     public string QueueSearchMatchSummaryText
@@ -177,6 +190,54 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         }
     }
     public ObservableCollection<MobileInvoiceFieldRow> HeaderFields { get; }
+    public ObservableCollection<MobileInvoiceFieldRow> PrimaryHeaderFields { get; }
+    public ObservableCollection<MobileInvoiceFieldRow> AdditionalInfoFields { get; }
+    public MobileInvoiceFieldRow? CounterpartyField
+    {
+        get => _counterpartyField;
+        private set
+        {
+            if (!SetProperty(ref _counterpartyField, value)) return;
+            OnPropertyChanged(nameof(CounterpartyRowVisibility));
+            OnPropertyChanged(nameof(CounterpartyIdentityInfoText));
+        }
+    }
+    public MobileInvoiceFieldRow? CounterpartyGstinField
+    {
+        get => _counterpartyGstinField;
+        private set
+        {
+            if (!SetProperty(ref _counterpartyGstinField, value)) return;
+            OnPropertyChanged(nameof(CounterpartyIdentityInfoText));
+        }
+    }
+    public MobileInvoiceFieldRow? CounterpartyPanField
+    {
+        get => _counterpartyPanField;
+        private set
+        {
+            if (!SetProperty(ref _counterpartyPanField, value)) return;
+            OnPropertyChanged(nameof(CounterpartyIdentityInfoText));
+        }
+    }
+    public Visibility CounterpartyRowVisibility => CounterpartyField is not null ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility AdditionalInfoVisibility => AdditionalInfoFields.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public string CounterpartyIdentityInfoText
+    {
+        get
+        {
+            var notes = new List<string>();
+            if (!string.IsNullOrWhiteSpace(CounterpartyField?.RelationshipText))
+                notes.Add("Counterparty: " + CounterpartyField.RelationshipText);
+            if (!string.IsNullOrWhiteSpace(CounterpartyGstinField?.RelationshipText))
+                notes.Add("GSTIN: " + CounterpartyGstinField.RelationshipText);
+            if (!string.IsNullOrWhiteSpace(CounterpartyPanField?.RelationshipText))
+                notes.Add("PAN: " + CounterpartyPanField.RelationshipText);
+            return notes.Count > 0
+                ? string.Join("\n\n", notes)
+                : "Verified opposite-party name, GSTIN, and PAN. Changing GSTIN automatically derives the 10-character PAN.";
+        }
+    }
     public ObservableCollection<MobileInvoiceLineRow> Lines { get; }
     public ObservableCollection<MobileInvoiceTaxSlabRow> TaxSlabs { get; }
     public ObservableCollection<string> LedgerOptions { get; }
@@ -191,6 +252,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public RelayCommand RetryOcrCommand { get; }
     public RelayCommand ConfirmAndNextCommand { get; }
     public RelayCommand RejectAndNextCommand { get; }
+    public RelayCommand NextInvoiceCommand { get; }
+    public RelayCommand PrevInvoiceCommand { get; }
     public RelayCommand LinkSelectedScansCommand { get; }
     public RelayCommand AutoLinkMultiPageCommand { get; }
     public RelayCommand LinkSuggestedGroupCommand { get; }
@@ -416,6 +479,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             BindHandoffWatcher(value);
             ConfirmAndNextCommand.RaiseCanExecuteChanged();
             RejectAndNextCommand.RaiseCanExecuteChanged();
+            PrevInvoiceCommand.RaiseCanExecuteChanged();
+            NextInvoiceCommand.RaiseCanExecuteChanged();
             RetryOcrCommand.RaiseCanExecuteChanged();
             OpenInInvoiceOcrCommand.RaiseCanExecuteChanged();
             ReloadFromInvoiceVisionCommand.RaiseCanExecuteChanged();
@@ -975,6 +1040,15 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             SetHeader("creditNoteTotal", JAmt(doc["creditNoteTotal"]));
             SetHeader("roundOff", JAmt(doc["roundOff"]));
             SetHeader("invoiceTotal", JAmt(doc["invoiceTotal"]));
+            var qrObj = doc["qrEvidence"] as JsonObject;
+            var reloadedIrn = FirstNonEmpty(JStr(doc["irn"]), JStr(qrObj?["irn"]));
+            var reloadedAckNo = FirstNonEmpty(JStr(doc["ackNo"]), JStr(qrObj?["ackNo"]));
+            var reloadedAckDateRaw = FirstNonEmpty(JStr(doc["ackDate"]), JStr(qrObj?["ackDate"]));
+            var parsedAckDate = ParseInvoiceDate(reloadedAckDateRaw);
+            var reloadedAckDate = parsedAckDate?.ToString("dd-MM-yyyy", System.Globalization.CultureInfo.InvariantCulture) ?? reloadedAckDateRaw;
+            SetHeader("irn", reloadedIrn);
+            SetHeader("ackNo", reloadedAckNo);
+            SetHeader("ackDate", reloadedAckDate);
 
             if (doc["rows"] is JsonArray rowsArr)
             {
@@ -1020,7 +1094,14 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     {
         foreach (var oldLine in Lines) oldLine.PropertyChanged -= OnMappingValueChanged;
         SelectedLineRow = null;
-        HeaderFields.Clear(); Lines.Clear(); TaxSlabs.Clear(); _recognizedSlabRates.Clear(); _authoritativeTaxSlabs.Clear(); _summaryLayoutAuthority = false; RawOcr = string.Empty; PayloadPreview = string.Empty; ScanImagePath = string.Empty; ScanImageSource = null; _currentScanPageIndex = 0;
+        HeaderFields.Clear();
+        PrimaryHeaderFields.Clear();
+        AdditionalInfoFields.Clear();
+        CounterpartyField = null;
+        CounterpartyGstinField = null;
+        CounterpartyPanField = null;
+        OnPropertyChanged(nameof(AdditionalInfoVisibility));
+        Lines.Clear(); TaxSlabs.Clear(); _recognizedSlabRates.Clear(); _authoritativeTaxSlabs.Clear(); _summaryLayoutAuthority = false; RawOcr = string.Empty; PayloadPreview = string.Empty; ScanImagePath = string.Empty; ScanImageSource = null; _currentScanPageIndex = 0;
         _ocrSourceFlags.Clear(); _reviewedOcrDiscrepancies = false; _allowDuplicateOverride = false; _isOnnxReview = false;
         OnPropertyChanged(nameof(ReviewedOcrDiscrepancies));
         OnPropertyChanged(nameof(AllowDuplicateOverride));
@@ -1160,6 +1241,18 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             AddHeader("creditNoteTotal", "Discount / Credit Note Deduction", root["creditNoteTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("roundOff", "Round Off", root["roundOff"]?.ToString() ?? string.Empty, candidates);
             AddHeader("invoiceTotal", "Invoice Total", root["invoiceTotal"]?.ToString() ?? string.Empty, candidates);
+            var qrObj = root["qrEvidence"] as JsonObject;
+            var initialIrn = FirstNonEmpty(root["irn"]?.ToString(), qrObj?["irn"]?.ToString());
+            var initialAckNo = FirstNonEmpty(root["ackNo"]?.ToString(), qrObj?["ackNo"]?.ToString());
+            var initialAckDateRaw = FirstNonEmpty(root["ackDate"]?.ToString(), qrObj?["ackDate"]?.ToString());
+            var parsedInitialAckDate = ParseInvoiceDate(initialAckDateRaw);
+            var initialAckDate = parsedInitialAckDate?.ToString("dd-MM-yyyy", System.Globalization.CultureInfo.InvariantCulture) ?? initialAckDateRaw;
+            AddHeader("irn", "e-Invoice IRN", initialIrn, candidates);
+            AddHeader("ackNo", "e-Invoice Ack No.", initialAckNo, candidates);
+            AddHeader("ackDate", "e-Invoice Ack Date", initialAckDate, candidates);
+            OnPropertyChanged(nameof(CounterpartyRowVisibility));
+            OnPropertyChanged(nameof(AdditionalInfoVisibility));
+            OnPropertyChanged(nameof(CounterpartyIdentityInfoText));
             if (root["rows"] is JsonArray rows)
             {
                 foreach (var node in rows.OfType<JsonObject>())
@@ -1237,6 +1330,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                     _verifiedCounterpartyPincode = resolvedPincode ?? string.Empty;
             }
             finally { _reconcilingMapping = false; }
+            OnPropertyChanged(nameof(CounterpartyIdentityInfoText));
         }
         catch (JsonException) { /* invalid source remains blocked by review validation */ }
         catch (InvalidOperationException) { /* data unavailable: do not guess a master */ }
@@ -1257,6 +1351,16 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         row.AddCandidate(value, "Recognized value", "Current recognition", 100);
         row.PropertyChanged += OnMappingValueChanged;
         HeaderFields.Add(row);
+        if (key.Equals("counterparty", StringComparison.OrdinalIgnoreCase))
+            CounterpartyField = row;
+        else if (key.Equals("counterpartyGstin", StringComparison.OrdinalIgnoreCase))
+            CounterpartyGstinField = row;
+        else if (key.Equals("counterpartyPan", StringComparison.OrdinalIgnoreCase))
+            CounterpartyPanField = row;
+        else if (AdditionalInfoKeys.Contains(key))
+            AdditionalInfoFields.Add(row);
+        else
+            PrimaryHeaderFields.Add(row);
     }
 
     private static IReadOnlyDictionary<string, IReadOnlyList<MobileInvoiceCandidate>> LoadCandidates(string candidatesJson)
@@ -1512,6 +1616,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                     finally { _reconcilingMapping = false; }
                 }
             }
+            if (field.Key is "counterparty" or "counterpartyGstin" or "counterpartyPan")
+                OnPropertyChanged(nameof(CounterpartyIdentityInfoText));
         }
         ReconcileTaxEvidenceFromLines(changedHeaderKey, editedLine, editedLineProp);
         RebuildTaxSlabs();
@@ -1834,6 +1940,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             root["counterparty"]?["address"]?.ToString(),
             cpNodeForPin?["address"]?.ToString());
         var invoiceDate = ParseInvoiceDate(Header("invoiceDate"));
+        var qrObj = root["qrEvidence"] as JsonObject;
+        var irn = FirstNonEmpty(Header("irn"), root["irn"]?.ToString(), qrObj?["irn"]?.ToString());
+        var ackNo = FirstNonEmpty(Header("ackNo"), root["ackNo"]?.ToString(), qrObj?["ackNo"]?.ToString());
+        var ackDateStr = FirstNonEmpty(Header("ackDate"), root["ackDate"]?.ToString(), qrObj?["ackDate"]?.ToString());
         var result = new MobileInvoiceMappedResult
         {
             Direction = direction,
@@ -1847,6 +1957,9 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             CounterpartyAddress = counterpartyAddress,
             CounterpartyPincode = counterpartyPincode,
             PlaceOfSupply = Header("pos"),
+            Irn = irn,
+            IrnAcknowledgementNumber = ackNo,
+            IrnAcknowledgementDate = ParseInvoiceDate(ackDateStr),
             InvoiceTotal = AmountOrZero(Header("invoiceTotal")),
             TaxableTotal = AmountOrZero(Header("taxableTotal")),
             CgstTotal = AmountOrZero(Header("cgstTotal")),
@@ -1991,6 +2104,39 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         RemoveDuplicateCommand.RaiseCanExecuteChanged();
         PrevScanPageCommand.RaiseCanExecuteChanged();
         NextScanPageCommand.RaiseCanExecuteChanged();
+        PrevInvoiceCommand.RaiseCanExecuteChanged();
+        NextInvoiceCommand.RaiseCanExecuteChanged();
+    }
+
+    private bool CanNavigateInvoice(int delta)
+    {
+        var visible = QueueView.Cast<MobileInvoiceQueueItem>().ToList();
+        if (visible.Count == 0) return false;
+        if (SelectedScan is null) return delta > 0;
+        var idx = visible.IndexOf(SelectedScan);
+        if (idx < 0) return true;
+        var target = idx + delta;
+        return target >= 0 && target < visible.Count;
+    }
+
+    private void NavigateInvoice(int delta)
+    {
+        var visible = QueueView.Cast<MobileInvoiceQueueItem>().ToList();
+        if (visible.Count == 0) return;
+        if (SelectedScan is null)
+        {
+            SelectedScan = delta > 0 ? visible[0] : visible[^1];
+            return;
+        }
+        var idx = visible.IndexOf(SelectedScan);
+        if (idx < 0)
+        {
+            SelectedScan = visible[0];
+            return;
+        }
+        var target = idx + delta;
+        if (target >= 0 && target < visible.Count)
+            SelectedScan = visible[target];
     }
 
     private void NavigateScanPage(int delta) => LoadScanPageAt(_currentScanPageIndex + delta);

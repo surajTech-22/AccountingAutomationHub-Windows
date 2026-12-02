@@ -3219,7 +3219,8 @@ public sealed class TallyAccountingVoucherExportService
 
     private static bool HasPurchaseBusinessData(PurchaseImportRecord row) =>
         row.SupplierAddressLine1.Length > 0 || row.SupplierPincode.Length > 0 ||
-        row.SupplierPan.Length > 0 || row.SupplierState.Length > 0;
+        row.SupplierPan.Length > 0 || row.SupplierState.Length > 0 ||
+        row.Irn.Length > 0 || row.IrnAcknowledgementNumber.Length > 0 || row.IrnAcknowledgementDate.HasValue;
 
     private static bool HasSalesBusinessData(SalesImportRecord row) =>
         row.PartyMailingName.Length > 0 || row.BuyerName.Length > 0 || row.ConsigneeName.Length > 0 ||
@@ -4321,6 +4322,8 @@ public sealed class TallyAccountingVoucherExportService
             builder.Append("      <STATENAME>").Append(Xml(voucher.PlaceOfSupply)).AppendLine("</STATENAME>");
         }
         AppendSalesBusinessFields(builder, voucher.BusinessRecord);
+        if (voucher.BusinessRecord is null)
+            AppendPurchaseBusinessFields(builder, voucher.PurchaseBusinessRecord);
         var eWayExcluded = voucher.BusinessRecord is null ? (bool?)null : voucher.BusinessRecord.ExcludeFromEWayBill;
         var eWayApplicable = voucher.BusinessRecord is not null && !voucher.BusinessRecord.ExcludeFromEWayBill &&
                              voucher.BusinessRecord.EWayBillNumber.Trim().Length > 0;
@@ -4427,6 +4430,15 @@ public sealed class TallyAccountingVoucherExportService
             AppendTag(builder, "PARTYLEDGERNAME", partyLedger, 6);
             AppendTag(builder, "BASICBASEPARTYNAME", partyLedger, 6);
         }
+    }
+
+    private static void AppendPurchaseBusinessFields(StringBuilder builder, PurchaseImportRecord? row)
+    {
+        if (row is null) return;
+        AppendTag(builder, "IRN", row.Irn);
+        AppendTag(builder, "IRNACKNO", row.IrnAcknowledgementNumber);
+        if (row.IrnAcknowledgementDate is DateTime ack)
+            AppendTag(builder, "IRNACKDATE", ack.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
     }
 
     private static void AppendSalesBusinessFields(StringBuilder builder, SalesImportRecord? row)

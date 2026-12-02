@@ -1214,6 +1214,9 @@ public sealed class SecureLanServerService : IDisposable
                     SupplierPan = cpPan, SupplierState = cpState, SupplierPincode = cpPin,
                     SupplierAddressLine1 = addr1, SupplierAddressLine2 = addr2, SupplierAddressLine3 = addr3,
                     PlaceOfSupply = mapped.PlaceOfSupply,
+                    Irn = mapped.Irn,
+                    IrnAcknowledgementNumber = mapped.IrnAcknowledgementNumber,
+                    IrnAcknowledgementDate = mapped.IrnAcknowledgementDate,
                     DocumentType = mapped.DocumentType,
                     DocumentNumber = mapped.InvoiceNumber, DocumentDate = mapped.InvoiceDate, GstDate = mapped.InvoiceDate,
                     SourceDocumentValue = mapped.InvoiceTotal, DocumentValue = mapped.InvoiceTotal, TaxableValue = mapped.TaxableTotal,
@@ -1250,6 +1253,9 @@ public sealed class SecureLanServerService : IDisposable
                 SupplierAddressLine2 = addr2,
                 SupplierAddressLine3 = addr3,
                 PlaceOfSupply = mapped.PlaceOfSupply,
+                Irn = mapped.Irn,
+                IrnAcknowledgementNumber = mapped.IrnAcknowledgementNumber,
+                IrnAcknowledgementDate = mapped.IrnAcknowledgementDate,
                 DocumentType = mapped.DocumentType,
                 DocumentNumber = mapped.InvoiceNumber,
                 DocumentDate = mapped.InvoiceDate,
@@ -1290,6 +1296,9 @@ public sealed class SecureLanServerService : IDisposable
                 SupplierPan = cpPan, SupplierState = cpState, SupplierPincode = cpPin,
                 SupplierAddressLine1 = addr1, SupplierAddressLine2 = addr2, SupplierAddressLine3 = addr3,
                 PlaceOfSupply = mapped.PlaceOfSupply,
+                Irn = mapped.Irn,
+                IrnAcknowledgementNumber = mapped.IrnAcknowledgementNumber,
+                IrnAcknowledgementDate = mapped.IrnAcknowledgementDate,
                 DocumentType = mapped.DocumentType,
                 DocumentNumber = mapped.InvoiceNumber, DocumentDate = mapped.InvoiceDate, GstDate = mapped.InvoiceDate,
                 SourceDocumentValue = mapped.InvoiceTotal, DocumentValue = mapped.InvoiceTotal, Rate = r.GstRate,
@@ -1325,6 +1334,7 @@ public sealed class SecureLanServerService : IDisposable
                     CustomerNameSource = "Mobile Link", CustomerGstin = cpGstin, CustomerPan = cpPan,
                     PartyMailingName = mapped.CounterpartyName, PartyState = cpState, PartyCountry = "India", PartyPincode = cpPin,
                     PartyAddressLine1 = addr1, PartyAddressLine2 = addr2, PartyAddressLine3 = addr3, PlaceOfSupply = mapped.PlaceOfSupply,
+                    Irn = mapped.Irn, IrnAcknowledgementNumber = mapped.IrnAcknowledgementNumber, IrnAcknowledgementDate = mapped.IrnAcknowledgementDate,
                     DocumentType = mapped.DocumentType,
                     DocumentNumber = mapped.InvoiceNumber, DocumentDate = mapped.InvoiceDate, GstDate = mapped.InvoiceDate,
                     SourceDocumentValue = mapped.InvoiceTotal, DocumentValue = mapped.InvoiceTotal, TaxableValue = mapped.TaxableTotal,
@@ -1363,6 +1373,9 @@ public sealed class SecureLanServerService : IDisposable
                 PartyAddressLine2 = addr2,
                 PartyAddressLine3 = addr3,
                 PlaceOfSupply = mapped.PlaceOfSupply,
+                Irn = mapped.Irn,
+                IrnAcknowledgementNumber = mapped.IrnAcknowledgementNumber,
+                IrnAcknowledgementDate = mapped.IrnAcknowledgementDate,
                 DocumentType = mapped.DocumentType,
                 DocumentNumber = mapped.InvoiceNumber,
                 DocumentDate = mapped.InvoiceDate,
@@ -1404,6 +1417,7 @@ public sealed class SecureLanServerService : IDisposable
                 CustomerNameSource = "Mobile Link", CustomerGstin = cpGstin, CustomerPan = cpPan,
                 PartyMailingName = mapped.CounterpartyName, PartyState = cpState, PartyCountry = "India", PartyPincode = cpPin,
                 PartyAddressLine1 = addr1, PartyAddressLine2 = addr2, PartyAddressLine3 = addr3, PlaceOfSupply = mapped.PlaceOfSupply,
+                Irn = mapped.Irn, IrnAcknowledgementNumber = mapped.IrnAcknowledgementNumber, IrnAcknowledgementDate = mapped.IrnAcknowledgementDate,
                 DocumentType = mapped.DocumentType,
                 DocumentNumber = mapped.InvoiceNumber, DocumentDate = mapped.InvoiceDate, GstDate = mapped.InvoiceDate,
                 SourceDocumentValue = mapped.InvoiceTotal, DocumentValue = mapped.InvoiceTotal, Rate = r.GstRate,
@@ -6692,6 +6706,9 @@ public sealed class MobileInvoiceMappedResult
     public string CounterpartyAddress { get; set; } = string.Empty;
     public string CounterpartyPincode { get; set; } = string.Empty;
     public string PlaceOfSupply { get; set; } = string.Empty;
+    public string Irn { get; set; } = string.Empty;
+    public string IrnAcknowledgementNumber { get; set; } = string.Empty;
+    public DateTime? IrnAcknowledgementDate { get; set; }
     public decimal InvoiceTotal { get; set; }
     public decimal TaxableTotal { get; set; }
     public decimal CgstTotal { get; set; }

@@ -307,6 +307,9 @@ public sealed class PurchaseImportRecord : INotifyPropertyChanged
     public string OriginalDocumentNumber { get; set; } = string.Empty;
     public DateTime? OriginalDocumentDate { get; set; }
     public string PlaceOfSupply { get; set; } = string.Empty;
+    public string Irn { get; set; } = string.Empty;
+    public string IrnAcknowledgementNumber { get; set; } = string.Empty;
+    public DateTime? IrnAcknowledgementDate { get; set; }
     public string ReverseCharge { get; set; } = string.Empty;
     public string InvoiceType { get; set; } = string.Empty;
     public string ItcAvailability { get; set; } = string.Empty;

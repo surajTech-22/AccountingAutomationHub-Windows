@@ -26,8 +26,8 @@ internal static class InvoiceOcrChildBridge
     public const bool IsLinked = true;
     public const string InstalledExe = @"C:\AccountingAutomationHub\InvoiceVisionChild\InvoiceVisionChild.exe";
 
-    // Allow 3 concurrent scans into InvoiceVisionChild's warm pipelined daemon (PrepQR / OCR / GLM TableAnalyzer / Stage3-5 overlap cleanly).
-    private static readonly SemaphoreSlim ExtractionQueue = new(3, 3);
+    // Allow 2 concurrent scans into InvoiceVisionChild so LightOnOCR / GLM-OCR / Qwen3-VL don't thrash 6 GB VRAM alongside the role-grouped worker scheduler.
+    private static readonly SemaphoreSlim ExtractionQueue = new(2, 2);
     private static readonly TimeSpan ExtractionInactivityTimeout = TimeSpan.FromMinutes(8);
 
     internal sealed class Status
@@ -342,6 +342,14 @@ internal static class InvoiceOcrChildBridge
         var invoiceDate = NormalizeDateForAah(S(src, "invoiceDate"));
         var documentType = S(src, "documentType", "Tax Invoice");
         var placeOfSupply = S(src, "placeOfSupply");
+        var qrEl = src.TryGetProperty("qrEvidence", out var qe) && qe.ValueKind == JsonValueKind.Object ? qe : default;
+        var irn = S(src, "irn");
+        if (irn.Length == 0 && qrEl.ValueKind == JsonValueKind.Object) irn = S(qrEl, "irn");
+        var ackNo = S(src, "ackNo");
+        if (ackNo.Length == 0 && qrEl.ValueKind == JsonValueKind.Object) ackNo = S(qrEl, "ackNo");
+        var ackDateRaw = S(src, "ackDate");
+        if (ackDateRaw.Length == 0 && qrEl.ValueKind == JsonValueKind.Object) ackDateRaw = S(qrEl, "ackDate");
+        var ackDate = ackDateRaw.Length > 0 ? NormalizeDateForAah(ackDateRaw) : string.Empty;
         var taxableTotal = D(src, "taxableTotal");
         var discountTotal = D(src, "discountTotal");
         var cgstTotal = D(src, "cgstTotal");
@@ -396,6 +404,9 @@ internal static class InvoiceOcrChildBridge
         root["invoiceNumber"] = invoiceNumber;
         root["invoiceDate"] = invoiceDate;
         root["placeOfSupply"] = placeOfSupply;
+        root["irn"] = irn;
+        root["ackNo"] = ackNo;
+        root["ackDate"] = ackDate;
         root["taxableTotal"] = Money(taxableTotal);
         root["discountTotal"] = discountTotal > 0m ? Money(discountTotal) : string.Empty;
         root["cgstTotal"] = Money(cgstTotal);
@@ -519,6 +530,10 @@ internal static class InvoiceOcrChildBridge
         rawDisplay.AppendLine("Seller: " + sellerName + " / " + sellerGstin);
         rawDisplay.AppendLine("Buyer: " + buyerName + " / " + buyerGstin);
         rawDisplay.AppendLine($"Invoice: {invoiceNumber} / {invoiceDate} / Total {invoiceTotal:N2}");
+        if (irn.Length > 0)
+            rawDisplay.AppendLine($"e-Invoice IRN: {irn}" +
+                (ackNo.Length > 0 ? $" | Ack No: {ackNo}" : string.Empty) +
+                (ackDate.Length > 0 ? $" | Ack Date: {ackDate}" : string.Empty));
         if (blockingFlags.Count > 0)
             rawDisplay.AppendLine("Review notes: " + string.Join("; ", blockingFlags.Distinct()));
         rawDisplay.AppendLine();

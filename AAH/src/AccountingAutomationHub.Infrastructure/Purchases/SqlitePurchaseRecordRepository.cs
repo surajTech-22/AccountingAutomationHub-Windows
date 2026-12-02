@@ -2169,6 +2169,9 @@ public sealed class SqlitePurchaseRecordRepository :
         target.OriginalDocumentDate = saved.OriginalDocumentDate;
         target.PlaceOfSupply = saved.PlaceOfSupply;
         target.ReverseCharge = saved.ReverseCharge;
+        if (!string.IsNullOrWhiteSpace(saved.Irn)) target.Irn = saved.Irn;
+        if (!string.IsNullOrWhiteSpace(saved.IrnAcknowledgementNumber)) target.IrnAcknowledgementNumber = saved.IrnAcknowledgementNumber;
+        if (saved.IrnAcknowledgementDate.HasValue) target.IrnAcknowledgementDate = saved.IrnAcknowledgementDate;
         target.IsUserEdited = true;
     }
 
