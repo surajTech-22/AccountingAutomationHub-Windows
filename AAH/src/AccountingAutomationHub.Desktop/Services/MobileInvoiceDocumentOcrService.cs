@@ -278,9 +278,10 @@ internal static class InvoiceDocumentLayoutParser
         var text = NormalizeUpper(windowsText + "\n" + phoneText);
         var documentType = "Invoice";
         var confidence = 55;
+        var hasGstEvidence = summary.Slabs.Count > 0 || items.Any(x => x.Cgst > 0m || x.Sgst > 0m || x.Igst > 0m);
         if (text.Contains("CREDIT NOTE")) { documentType = "Credit Note"; confidence = 98; }
         else if (text.Contains("DEBIT NOTE")) { documentType = "Debit Note"; confidence = 98; }
-        else if (text.Contains("BILL OF SUPPLY")) { documentType = "Bill of Supply"; confidence = 98; }
+        else if (text.Contains("BILL OF SUPPLY") && !text.Contains("TAX INVOICE") && !hasGstEvidence) { documentType = "Bill of Supply"; confidence = 98; }
         else if (text.Contains("DELIVERY CHALLAN")) { documentType = "Delivery Challan"; confidence = 97; }
         else if (text.Contains("PROFORMA")) { documentType = "Proforma Invoice"; confidence = 96; }
         else if (text.Contains("PURCHASE ORDER") || Regex.IsMatch(text, @"\bPO\s*(?:NO|NUMBER)\b")) { documentType = "Purchase Order"; confidence = 94; }

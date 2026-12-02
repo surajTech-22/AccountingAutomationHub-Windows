@@ -1011,7 +1011,73 @@ internal static class Program
 
             RunPhase2Tests(clientRepo, prefs, tempRoot);
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, and Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML.");
+            // v4.0.0.687: URP buyer direction inference via confirmed supplier memory, Bill of Supply + GST upgrade, PAN sync, and Unknown direction rule fill
+            {
+                const string sreeGstin = "29AEIPK0028E1ZT";
+                var urpChildJson = JsonSerializer.Serialize(new
+                {
+                    status = "Verified",
+                    engineUsed = "LightOnOCR-2-1B-P2",
+                    elapsedSeconds = 1.5,
+                    documentType = "Bill of Supply",
+                    direction = "Unknown",
+                    invoiceNumber = "IN14461427005156",
+                    invoiceDate = "2026-09-08",
+                    taxableTotal = 884.52m,
+                    cgstTotal = 22.11m,
+                    sgstTotal = 22.11m,
+                    igstTotal = 0.00m,
+                    roundOff = 0.26m,
+                    invoiceTotal = 929.00m,
+                    seller = new { name = "Sree General Agencies", gstin = sreeGstin, pan = "WRONGPAN99" },
+                    buyer = new { name = "BALAJI TRADERS BH", gstin = string.Empty, pan = "AEIPK0028E" },
+                    supplierMemory = new
+                    {
+                        profileFound = true,
+                        gstin = sreeGstin,
+                        canonicalName = "Sree General Agencies",
+                        confirmedCount = 11,
+                        preferredDirection = "Purchase",
+                        preferredRecognitionMode = "Accounting Invoice"
+                    },
+                    verification = new { isBalanced = true, errors = Array.Empty<string>(), warnings = Array.Empty<string>() },
+                    rows = new[]
+                    {
+                        new { description = "KD Green 250g", hsnSac = "09023020", quantity = 12m, unit = "PCS", rate = 73.71m, taxable = 884.52m, gstRate = 5m, cgst = 22.11m, sgst = 22.11m, igst = 0m, lineTotal = 928.75m }
+                    }
+                });
+                var urpRes = InvoiceOcrChildBridge.ConvertResultJsonToMobileOcrResult(urpChildJson, client, "{}", ["SHA-URP-1"], "result.json");
+                Check(urpRes.WasSuccessful && urpRes.Direction == "Purchase",
+                    $"Expected URP buyer with confirmed supplierMemory to resolve Purchase direction (got '{urpRes.Direction}').");
+                var urpRoot = JsonNode.Parse(urpRes.PayloadJson)!.AsObject();
+                Check(urpRoot["documentType"]?.ToString() == "Tax Invoice",
+                    $"Expected Bill of Supply with CGST/SGST > 0 to upgrade to Tax Invoice (got '{urpRoot["documentType"]}').");
+                Check(urpRoot["seller"]?["pan"]?.ToString() == "AEIPK0028E",
+                    $"Expected valid sellerGstin to override stale seller PAN (got '{urpRoot["seller"]?["pan"]}').");
+                Check(string.IsNullOrEmpty(urpRoot["buyer"]?["pan"]?.ToString()),
+                    $"Expected empty buyerGstin not to inherit seller PAN (got '{urpRoot["buyer"]?["pan"]}').");
+                var urpFlags = urpRoot["ocrBlockingFlags"]?.AsArray()?.Select(x => x?.ToString() ?? string.Empty).ToArray() ?? [];
+                Check(!urpFlags.Contains("CLIENT_GSTIN_DIRECTION_REQUIRES_MANUAL_VERIFICATION", StringComparer.OrdinalIgnoreCase),
+                    "Expected URP buyer with confirmed supplierMemory NOT to raise CLIENT_GSTIN_DIRECTION_REQUIRES_MANUAL_VERIFICATION.");
+
+                // ApplyClientSupplierRules must overwrite "Unknown" direction with confirmed supplier rule
+                MobileSupplierMemoryStore.RecordConfirmedInvoice(
+                    new MobileInvoiceQueueItem { ScanId = "DIR-RULE-1", ClientId = client.Id, FinancialYear = client.FinancialYear, Direction = "Purchase", PayloadJson = "{}" },
+                    new MobileInvoiceMappedResult
+                    {
+                        Direction = "Purchase", RecognitionMode = "Accounting Invoice", DocumentType = "Tax Invoice",
+                        InvoiceNumber = "DR-1", InvoiceDate = new DateTime(2026, 9, 8),
+                        CounterpartyName = "Sree General Agencies", CounterpartyGstin = sreeGstin,
+                        TaxableTotal = 100m, CgstTotal = 2.5m, SgstTotal = 2.5m, InvoiceTotal = 105m
+                    },
+                    client.Gstin);
+                var unkNode = new JsonObject { ["direction"] = "Unknown" };
+                MobileSupplierMemoryStore.ApplyClientSupplierRules(unkNode, client.Gstin, sreeGstin);
+                Check(unkNode["direction"]?.ToString() == "Purchase",
+                    $"Expected ApplyClientSupplierRules to replace 'Unknown' with 'Purchase', got '{unkNode["direction"]}'.");
+            }
+
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, and v4.0.0.687 URP-direction/Bill-of-Supply/PAN guards.");
             return 0;
         }
         finally

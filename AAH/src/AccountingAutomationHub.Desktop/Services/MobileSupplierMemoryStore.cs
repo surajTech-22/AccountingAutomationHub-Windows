@@ -426,7 +426,9 @@ internal static class MobileSupplierMemoryStore
             if (ruleNode is null) return;
 
             var prefDir = ruleNode["preferredDirection"]?.ToString().Trim();
-            if (!string.IsNullOrWhiteSpace(prefDir) && string.IsNullOrWhiteSpace(root["direction"]?.ToString()))
+            var curDir = root["direction"]?.ToString().Trim() ?? string.Empty;
+            if (!string.IsNullOrWhiteSpace(prefDir) &&
+                (string.IsNullOrWhiteSpace(curDir) || curDir.Equals("Unknown", StringComparison.OrdinalIgnoreCase)))
                 root["direction"] = prefDir;
 
             var prefMode = ruleNode["preferredRecognitionMode"]?.ToString().Trim();

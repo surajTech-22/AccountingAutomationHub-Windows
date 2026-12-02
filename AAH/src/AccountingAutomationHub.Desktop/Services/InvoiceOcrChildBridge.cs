@@ -273,7 +273,7 @@ internal static class InvoiceOcrChildBridge
         }
     }
 
-    private static MobileInvoiceDocumentOcrResult ConvertResultJsonToMobileOcrResult(
+    internal static MobileInvoiceDocumentOcrResult ConvertResultJsonToMobileOcrResult(
         string resultJson,
         ClientProfile client,
         string originalPayloadJson,
@@ -317,18 +317,28 @@ internal static class InvoiceOcrChildBridge
         var sellerAddress = S(sellerEl, "address");
         var sellerPincode = S(sellerEl, "pincode");
         var sellerState = S(sellerEl, "stateName");
-        var sellerPan = S(sellerEl, "pan").ToUpperInvariant();
-        if (sellerPan.Length != 10) sellerPan = MobileInvoicePartyIdentityResolver.PanFromGstin(sellerGstin);
+        var sellerPan = MobileInvoicePartyIdentityResolver.ValidGstin(sellerGstin)
+            ? MobileInvoicePartyIdentityResolver.PanFromGstin(sellerGstin)
+            : S(sellerEl, "pan").ToUpperInvariant();
 
         var buyerName = S(buyerEl, "name");
         var buyerGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(S(buyerEl, "gstin"));
         var buyerAddress = S(buyerEl, "address");
         var buyerPincode = S(buyerEl, "pincode");
         var buyerState = S(buyerEl, "stateName");
-        var buyerPan = S(buyerEl, "pan").ToUpperInvariant();
-        if (buyerPan.Length != 10) buyerPan = MobileInvoicePartyIdentityResolver.PanFromGstin(buyerGstin);
+        var rawBuyerPan = S(buyerEl, "pan").ToUpperInvariant();
+        var buyerPan = MobileInvoicePartyIdentityResolver.ValidGstin(buyerGstin)
+            ? MobileInvoicePartyIdentityResolver.PanFromGstin(buyerGstin)
+            : (!string.IsNullOrEmpty(sellerPan) && string.IsNullOrEmpty(buyerGstin) && rawBuyerPan == sellerPan ? string.Empty : rawBuyerPan);
 
         var clientGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(client.Gstin ?? string.Empty);
+
+        var memoryApplied = src.TryGetProperty("supplierMemory", out var memEl) && memEl.ValueKind == JsonValueKind.Object &&
+                            memEl.TryGetProperty("profileFound", out var pfEl) && pfEl.ValueKind == JsonValueKind.True;
+        var preferredModeFromMemory = memEl.ValueKind == JsonValueKind.Object ? S(memEl, "preferredRecognitionMode") : string.Empty;
+        var preferredDirFromMemory = memEl.ValueKind == JsonValueKind.Object ? S(memEl, "preferredDirection") : string.Empty;
+        var confirmedCountFromMemory = memEl.ValueKind == JsonValueKind.Object &&
+            memEl.TryGetProperty("confirmedCount", out var ccEl) && ccEl.TryGetInt32(out var ccVal) ? ccVal : 0;
 
         var identity = MobileInvoicePartyIdentityResolver.Select(clientGstin, sellerName, sellerGstin, buyerName, buyerGstin, S(src, "direction"));
         var direction = identity.Direction;
@@ -341,6 +351,45 @@ internal static class InvoiceOcrChildBridge
         var counterpartyAddress = cpIsBuyer ? buyerAddress : sellerAddress;
         var counterpartyPincode = cpIsBuyer ? buyerPincode : sellerPincode;
         var counterpartyState = cpIsBuyer ? buyerState : sellerState;
+
+        var urpInferredFromMemory = false;
+        var urpInfoNote = string.Empty;
+        var clientIsSellerPre = clientGstin.Length == 15 && MobileInvoicePartyIdentityResolver.ValidGstin(sellerGstin) && clientGstin == sellerGstin;
+        var clientIsBuyerPre = clientGstin.Length == 15 && MobileInvoicePartyIdentityResolver.ValidGstin(buyerGstin) && clientGstin == buyerGstin;
+        if (!clientIsSellerPre && !clientIsBuyerPre &&
+            string.IsNullOrEmpty(buyerGstin) &&
+            MobileInvoicePartyIdentityResolver.ValidGstin(sellerGstin) &&
+            !sellerGstin.Equals(clientGstin, StringComparison.OrdinalIgnoreCase))
+        {
+            if (!memoryApplied || confirmedCountFromMemory <= 0 ||
+                (!preferredDirFromMemory.Equals("Purchase", StringComparison.OrdinalIgnoreCase) &&
+                 !preferredDirFromMemory.Equals("Sales", StringComparison.OrdinalIgnoreCase)))
+            {
+                var memFallback = MobileSupplierMemoryStore.GetSupplierSummary(sellerGstin);
+                if (memFallback.Found && memFallback.ConfirmedCount > 0 &&
+                    (memFallback.PreferredDirection.Equals("Purchase", StringComparison.OrdinalIgnoreCase) ||
+                     memFallback.PreferredDirection.Equals("Sales", StringComparison.OrdinalIgnoreCase)))
+                {
+                    memoryApplied = true;
+                    confirmedCountFromMemory = memFallback.ConfirmedCount;
+                    preferredDirFromMemory = memFallback.PreferredDirection;
+                }
+            }
+            if (confirmedCountFromMemory > 0 &&
+                (preferredDirFromMemory.Equals("Purchase", StringComparison.OrdinalIgnoreCase) ||
+                 preferredDirFromMemory.Equals("Sales", StringComparison.OrdinalIgnoreCase)))
+            {
+                direction = preferredDirFromMemory.Equals("Sales", StringComparison.OrdinalIgnoreCase) ? "Sales" : "Purchase";
+                counterpartyName = sellerName;
+                counterpartyGstin = sellerGstin;
+                counterpartyPan = sellerPan;
+                counterpartyAddress = sellerAddress;
+                counterpartyPincode = sellerPincode;
+                counterpartyState = sellerState;
+                urpInferredFromMemory = true;
+                urpInfoNote = $"Direction inferred as {direction} from confirmed supplier memory ({confirmedCountFromMemory} confirmed bill(s); Buyer GSTIN URP/unregistered).";
+            }
+        }
 
         var invoiceNumber = S(src, "invoiceNumber");
         var invoiceDate = NormalizeDateForAah(S(src, "invoiceDate"));
@@ -363,11 +412,13 @@ internal static class InvoiceOcrChildBridge
         var creditNoteTotal = D(src, "creditNoteTotal");
         var roundOff = D(src, "roundOff");
         var invoiceTotal = D(src, "invoiceTotal");
+        if (documentType.Equals("Bill of Supply", StringComparison.OrdinalIgnoreCase) &&
+            (cgstTotal + sgstTotal + igstTotal) > 0m)
+        {
+            documentType = "Tax Invoice";
+        }
         var engineUsed = S(src, "engineUsed", "LightOnOCR-2-1B");
         var elapsed = src.TryGetProperty("elapsedSeconds", out var elSec) && elSec.TryGetDouble(out var eVal) ? eVal : 0.0;
-        var memoryApplied = src.TryGetProperty("supplierMemory", out var memEl) && memEl.ValueKind == JsonValueKind.Object &&
-                            memEl.TryGetProperty("profileFound", out var pfEl) && pfEl.ValueKind == JsonValueKind.True;
-        var preferredModeFromMemory = memEl.ValueKind == JsonValueKind.Object ? S(memEl, "preferredRecognitionMode") : string.Empty;
 
         JsonObject root;
         try { root = (JsonNode.Parse(originalPayloadJson) as JsonObject)?.DeepClone().AsObject() ?? new JsonObject(); }
@@ -376,7 +427,7 @@ internal static class InvoiceOcrChildBridge
         root["clientId"] = client.Id;
         root["financialYear"] = client.FinancialYear;
         root["direction"] = direction;
-        root["directionConfidence"] = identity.ClientIdentityMatched ? 100 : 50;
+        root["directionConfidence"] = identity.ClientIdentityMatched ? 100 : (urpInferredFromMemory ? 85 : 50);
         root["seller"] = new JsonObject
         {
             ["name"] = sellerName,
@@ -502,7 +553,7 @@ internal static class InvoiceOcrChildBridge
         var blockingFlags = new List<string>();
         var clientIsSeller = clientGstin.Length == 15 && MobileInvoicePartyIdentityResolver.ValidGstin(sellerGstin) && clientGstin == sellerGstin;
         var clientIsBuyer = clientGstin.Length == 15 && MobileInvoicePartyIdentityResolver.ValidGstin(buyerGstin) && clientGstin == buyerGstin;
-        if (clientIsSeller == clientIsBuyer)
+        if (clientIsSeller == clientIsBuyer && !urpInferredFromMemory)
             blockingFlags.Add("CLIENT_GSTIN_DIRECTION_REQUIRES_MANUAL_VERIFICATION");
         var netReconOk = Math.Abs(invoiceTotal - (taxableTotal + cgstTotal + sgstTotal + igstTotal + cessTotal + roundOff - creditNoteTotal)) <= 0.25m;
         if (creditNoteTotal > 0m && !netReconOk)
@@ -540,6 +591,8 @@ internal static class InvoiceOcrChildBridge
                 (ackDate.Length > 0 ? $" | Ack Date: {ackDate}" : string.Empty));
         if (blockingFlags.Count > 0)
             rawDisplay.AppendLine("Review notes: " + string.Join("; ", blockingFlags.Distinct()));
+        if (!string.IsNullOrEmpty(urpInfoNote))
+            rawDisplay.AppendLine("Info: " + urpInfoNote);
         rawDisplay.AppendLine();
         rawDisplay.AppendLine(S(src, "rawOcrText"));
 
