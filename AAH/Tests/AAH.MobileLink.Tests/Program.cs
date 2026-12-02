@@ -1095,10 +1095,12 @@ internal static class Program
 
             var reloaded = vmHandoff.TryAutoReloadSelectedHandoff();
             Check(reloaded, "Expected TryAutoReloadSelectedHandoff to reload when result.json + flag are newer.");
-            Check(vmHandoff.HeaderFields.First(x => x.Key == "counterpartyAddress").SelectedValue == "42 MG ROAD, BENGALURU" &&
+            Check(!vmHandoff.HeaderFields.Any(x => x.Key.Equals("counterpartyAddress", StringComparison.OrdinalIgnoreCase)) &&
+                  vmHandoff.VerifiedCounterpartyAddress == "42 MG ROAD, BENGALURU" &&
+                  vmHandoff.VerifiedCounterpartyPincode == "560001" &&
                   vmHandoff.HeaderFields.First(x => x.Key == "counterpartyPan").SelectedValue == "AAACM4321D" &&
                   vmHandoff.HeaderFields.First(x => x.Key == "invoiceNo").SelectedValue == "MSH-2026-88",
-                "Expected ChildHandoff reload to populate seller address, PAN, and invoice number.");
+                "Expected ChildHandoff reload to hide counterpartyAddress from review while routing address/pincode for Master Creation along with PAN and invoice number.");
             Check(!vmHandoff.TryAutoReloadSelectedHandoff(),
                 "Expected TryAutoReloadSelectedHandoff not to reload redundantly when timestamps are unchanged.");
         }

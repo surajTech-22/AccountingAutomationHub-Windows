@@ -295,6 +295,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public ImageSource? ScanImageSource { get => _scanImageSource; private set => SetProperty(ref _scanImageSource, value); }
     public ImageSource? AgentPhotoSource { get => _agentPhotoSource; private set => SetProperty(ref _agentPhotoSource, value); }
     public string AgentPhotoStatusText { get => _agentPhotoStatusText; private set => SetProperty(ref _agentPhotoStatusText, value); }
+    internal string VerifiedCounterpartyAddress => _verifiedCounterpartyAddress;
+    internal string VerifiedCounterpartyPincode => _verifiedCounterpartyPincode;
     public int SelectedScanPageCount => SelectedScan?.ImagePaths.Count ?? 0;
     public int CurrentScanPageNumber => SelectedScanPageCount > 0 ? _currentScanPageIndex + 1 : 0;
     public string ScanPageIndicatorText => SelectedScanPageCount > 1
