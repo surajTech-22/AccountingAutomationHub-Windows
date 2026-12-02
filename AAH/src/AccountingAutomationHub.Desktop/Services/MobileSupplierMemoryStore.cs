@@ -22,6 +22,14 @@ internal static class MobileSupplierMemoryStore
 
     public static string DatabasePath => Path.Combine(ApplicationDataPaths.RootFolder, "MobileLink", "supplier_memory.db");
 
+    public sealed record PendingLearnedLabelEntry(
+        string AgentName,
+        string FieldRole,
+        string LabelText,
+        string LabelNorm,
+        string UserHint,
+        string DiscountMode);
+
     public sealed record SupplierMemoryInfo(
         bool Found,
         string Gstin,
@@ -94,6 +102,23 @@ internal static class MobileSupplierMemoryStore
                 updated_at TEXT NOT NULL,
                 UNIQUE(supplier_gstin, layout_hash)
             );
+            CREATE TABLE IF NOT EXISTS learned_region_labels (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope TEXT NOT NULL DEFAULT 'global',
+                supplier_gstin TEXT NOT NULL DEFAULT '',
+                agent_name TEXT NOT NULL,
+                field_role TEXT NOT NULL DEFAULT '',
+                label_text TEXT NOT NULL,
+                label_norm TEXT NOT NULL,
+                user_hint TEXT NOT NULL DEFAULT '',
+                discount_mode TEXT NOT NULL DEFAULT '',
+                hit_count INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE(scope, supplier_gstin, agent_name, field_role, label_norm)
+            );
+            CREATE INDEX IF NOT EXISTS idx_learned_region_labels_lookup
+                ON learned_region_labels(scope, supplier_gstin, agent_name);
             """;
         cmd.ExecuteNonQuery();
         foreach (var colSql in new[]
@@ -156,15 +181,31 @@ internal static class MobileSupplierMemoryStore
 
     public static string RecordConfirmedInvoice(MobileInvoiceQueueItem scan, MobileInvoiceMappedResult mapped, string? clientGstin = null)
     {
+        var pendingLabels = ExtractPendingLearnedLabels(scan?.PayloadJson);
         var gstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(mapped.CounterpartyGstin);
         var normClient = MobileInvoicePartyIdentityResolver.NormalizeGstin(clientGstin ?? string.Empty);
         if (!string.IsNullOrEmpty(normClient) && gstin.Equals(normClient, StringComparison.OrdinalIgnoreCase))
             return "Supplier memory skipped: counterparty GSTIN matches client's own GSTIN.";
         if (!MobileInvoicePartyIdentityResolver.ValidGstin(gstin))
+        {
+            if (pendingLabels.Count > 0)
+            {
+                var nowGlobal = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+                lock (Gate)
+                {
+                    using var gConn = OpenConnection();
+                    using var gTx = gConn.BeginTransaction();
+                    var savedGlobal = UpsertLearnedRegionLabels(gConn, gTx, pendingLabels, string.Empty, nowGlobal);
+                    gTx.Commit();
+                    if (savedGlobal > 0)
+                        return $"Supplier memory skipped (invalid GSTIN); committed {savedGlobal} global learned label(s).";
+                }
+            }
             return "Supplier memory skipped: counterparty GSTIN is missing or invalid.";
+        }
 
         var canonicalName = (mapped.CounterpartyName ?? string.Empty).Trim();
-        var originalOcrName = ExtractOriginalPartyName(scan.PayloadJson, mapped.Direction);
+        var originalOcrName = ExtractOriginalPartyName(scan?.PayloadJson ?? string.Empty, mapped.Direction);
         var mode = mapped.IsInventoryInvoiceMode ? "Item Invoice" : "Accounting Invoice";
         var nowUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
 
@@ -357,8 +398,11 @@ internal static class MobileSupplierMemoryStore
                 ruleCmd.ExecuteNonQuery();
             }
 
+            var savedLabels = UpsertLearnedRegionLabels(conn, tx, pendingLabels, gstin, nowUtc);
             tx.Commit();
-            return $"AI Memory learned {canonicalName} ({gstin}) · {prevCount + 1} confirmation(s), {learnedHsn} HSN, {lineRules.Count} line rule(s), mode: {mode}.";
+            return savedLabels > 0
+                ? $"AI Memory learned {canonicalName} ({gstin}) · {prevCount + 1} confirmation(s), {learnedHsn} HSN, {lineRules.Count} line rule(s), {savedLabels} learned label(s) (supplier + global), mode: {mode}."
+                : $"AI Memory learned {canonicalName} ({gstin}) · {prevCount + 1} confirmation(s), {learnedHsn} HSN, {lineRules.Count} line rule(s), mode: {mode}.";
         }
     }
 
@@ -634,6 +678,234 @@ internal static class MobileSupplierMemoryStore
         catch
         {
             return string.Empty;
+        }
+    }
+
+    private static string CanonicalizeAgentName(string? agentName)
+    {
+        var raw = (agentName ?? string.Empty).Trim().ToLowerInvariant();
+        return raw switch
+        {
+            "supplier" or "supplieridentity" or "supplier_identity" => "supplier_identity",
+            "buyer" or "buyerdirection" or "buyer_direction" => "buyer_direction",
+            "header" or "invoiceheader" or "invoice_header" => "invoice_header",
+            "qr" or "qrauthority" or "qr_authority" => "qr_authority",
+            "lineitems" or "line_items" or "items" => "line_items",
+            "hsn" or "hsnclassification" or "hsn_classification" => "hsn_classification",
+            "tax" or "taxsummary" or "tax_summary_slab" => "tax_summary_slab",
+            "discount" or "discountcharges" or "discount_charges" => "discount_charges",
+            "totals" or "totalswords" or "totals_words" => "totals_words",
+            _ => raw
+        };
+    }
+
+    private static string NormalizeLabelNorm(string? labelText)
+    {
+        if (string.IsNullOrWhiteSpace(labelText)) return string.Empty;
+        return new string(labelText.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+    }
+
+    private static string PadLabelTokens(string? labelText)
+    {
+        if (string.IsNullOrWhiteSpace(labelText)) return "  ";
+        var chars = labelText.ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) ? c : ' ').ToArray();
+        var collapsed = string.Join(' ', new string(chars).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        return $" {collapsed} ";
+    }
+
+    internal static bool IsConflictingCanonicalOwner(string labelText, string requestedAgent, out string ownerAgent)
+    {
+        ownerAgent = string.Empty;
+        var req = CanonicalizeAgentName(requestedAgent);
+        var padded = PadLabelTokens(labelText);
+        if (string.IsNullOrWhiteSpace(padded))
+            return false;
+
+        if (padded.Contains(" round off ", StringComparison.Ordinal) ||
+            padded.Contains(" roundoff ", StringComparison.Ordinal) ||
+            padded.Contains(" rounding ", StringComparison.Ordinal))
+        {
+            return !(req.Equals("discount_charges", StringComparison.Ordinal) || req.Equals("totals_words", StringComparison.Ordinal));
+        }
+
+        string[] totalsTokens =
+        [
+            " net payable ", " net amount payable ", " grand total ", " invoice total ",
+            " total invoice value ", " total amount payable ", " amount in words ", " amount chargeable "
+        ];
+        if (totalsTokens.Any(t => padded.Contains(t, StringComparison.Ordinal)))
+        {
+            ownerAgent = "totals_words";
+            return !req.Equals(ownerAgent, StringComparison.Ordinal);
+        }
+
+        string[] taxTokens =
+        [
+            " taxable value ", " taxable amt ", " taxable amount ",
+            " cgst ", " sgst ", " igst ", " utgst ", " tax amount ", " total tax "
+        ];
+        if (taxTokens.Any(t => padded.Contains(t, StringComparison.Ordinal)))
+        {
+            ownerAgent = "tax_summary_slab";
+            return !(req.Equals("tax_summary_slab", StringComparison.Ordinal) || req.Equals("line_items", StringComparison.Ordinal));
+        }
+
+        string[] headerTokens =
+        [
+            " invoice no ", " invoice number ", " bill no ", " bill number ", " invoice date ", " bill date "
+        ];
+        if (headerTokens.Any(t => padded.Contains(t, StringComparison.Ordinal)))
+        {
+            ownerAgent = "invoice_header";
+            return !req.Equals(ownerAgent, StringComparison.Ordinal);
+        }
+
+        string[] qrTokens = [" irn ", " ack no ", " ack number ", " ack date "];
+        if (qrTokens.Any(t => padded.Contains(t, StringComparison.Ordinal)))
+        {
+            ownerAgent = "qr_authority";
+            return !req.Equals(ownerAgent, StringComparison.Ordinal);
+        }
+
+        string[] hsnTokens = [" hsn ", " hsn sac ", " sac "];
+        if (hsnTokens.Any(t => padded.Contains(t, StringComparison.Ordinal)))
+        {
+            ownerAgent = "hsn_classification";
+            return !(req.Equals("hsn_classification", StringComparison.Ordinal) ||
+                     req.Equals("tax_summary_slab", StringComparison.Ordinal) ||
+                     req.Equals("line_items", StringComparison.Ordinal));
+        }
+
+        return false;
+    }
+
+    public static List<PendingLearnedLabelEntry> ExtractPendingLearnedLabels(string? payloadJson)
+    {
+        var result = new List<PendingLearnedLabelEntry>();
+        if (string.IsNullOrWhiteSpace(payloadJson))
+            return result;
+
+        try
+        {
+            if (JsonNode.Parse(payloadJson) is not JsonObject root || root["pendingLearnedLabels"] is not JsonArray arr)
+                return result;
+
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var item in arr.OfType<JsonObject>())
+            {
+                var agent = CanonicalizeAgentName(item["agentName"]?.ToString());
+                var labelText = (item["labelText"]?.ToString() ?? string.Empty).Trim();
+                var labelNorm = NormalizeLabelNorm(item["labelNorm"]?.ToString());
+                if (string.IsNullOrEmpty(labelNorm))
+                    labelNorm = NormalizeLabelNorm(labelText);
+
+                if (string.IsNullOrWhiteSpace(agent) || string.IsNullOrWhiteSpace(labelText) || labelNorm.Length < 3)
+                    continue;
+                if (labelNorm.All(char.IsDigit))
+                    continue;
+
+                var fieldRole = (item["fieldRole"]?.ToString() ?? string.Empty).Trim();
+                var userHint = (item["userHint"]?.ToString() ?? string.Empty).Trim();
+                var discountMode = (item["discountMode"]?.ToString() ?? string.Empty).Trim();
+                var dedupKey = $"{agent}|{fieldRole}|{labelNorm}";
+                if (seen.Add(dedupKey))
+                    result.Add(new PendingLearnedLabelEntry(agent, fieldRole, labelText, labelNorm, userHint, discountMode));
+            }
+        }
+        catch { /* Ignore malformed pending labels payload. */ }
+
+        return result;
+    }
+
+    private static int UpsertLearnedRegionLabels(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        IReadOnlyList<PendingLearnedLabelEntry> pending,
+        string supplierGstin,
+        string nowUtc)
+    {
+        if (pending.Count == 0)
+            return 0;
+
+        var normSupplier = MobileInvoicePartyIdentityResolver.NormalizeGstin(supplierGstin ?? string.Empty);
+        var hasValidSupplier = MobileInvoicePartyIdentityResolver.ValidGstin(normSupplier);
+        var committed = 0;
+
+        foreach (var entry in pending)
+        {
+            if (IsConflictingCanonicalOwner(entry.LabelText, entry.AgentName, out _))
+                continue;
+
+            var scopes = hasValidSupplier
+                ? new[] { ("global", string.Empty), ("supplier", normSupplier) }
+                : new[] { ("global", string.Empty) };
+
+            foreach (var (scope, sGstin) in scopes)
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO learned_region_labels(
+                        scope, supplier_gstin, agent_name, field_role, label_text, label_norm,
+                        user_hint, discount_mode, hit_count, created_at, updated_at
+                    ) VALUES ($sc, $sg, $ag, $fr, $lt, $ln, $uh, $dm, 1, $utc, $utc)
+                    ON CONFLICT(scope, supplier_gstin, agent_name, field_role, label_norm) DO UPDATE SET
+                        label_text = excluded.label_text,
+                        user_hint = CASE WHEN excluded.user_hint <> '' THEN excluded.user_hint ELSE learned_region_labels.user_hint END,
+                        discount_mode = CASE WHEN excluded.discount_mode <> '' THEN excluded.discount_mode ELSE learned_region_labels.discount_mode END,
+                        hit_count = learned_region_labels.hit_count + 1,
+                        updated_at = excluded.updated_at;
+                    """;
+                cmd.Parameters.AddWithValue("$sc", scope);
+                cmd.Parameters.AddWithValue("$sg", sGstin);
+                cmd.Parameters.AddWithValue("$ag", entry.AgentName);
+                cmd.Parameters.AddWithValue("$fr", entry.FieldRole);
+                cmd.Parameters.AddWithValue("$lt", entry.LabelText);
+                cmd.Parameters.AddWithValue("$ln", entry.LabelNorm);
+                cmd.Parameters.AddWithValue("$uh", entry.UserHint);
+                cmd.Parameters.AddWithValue("$dm", entry.DiscountMode);
+                cmd.Parameters.AddWithValue("$utc", nowUtc);
+                cmd.ExecuteNonQuery();
+            }
+
+            committed++;
+        }
+
+        return committed;
+    }
+
+    public static (int SupplierRows, int GlobalRows) GetLearnedRegionLabelCounts(string? supplierGstin = null)
+    {
+        if (!File.Exists(DatabasePath))
+            return (0, 0);
+
+        var norm = MobileInvoicePartyIdentityResolver.NormalizeGstin(supplierGstin ?? string.Empty);
+        try
+        {
+            lock (Gate)
+            {
+                using var conn = OpenConnection();
+                using var sCmd = conn.CreateCommand();
+                if (!string.IsNullOrEmpty(norm))
+                {
+                    sCmd.CommandText = "SELECT COUNT(*) FROM learned_region_labels WHERE scope = 'supplier' AND supplier_gstin = $g;";
+                    sCmd.Parameters.AddWithValue("$g", norm);
+                }
+                else
+                {
+                    sCmd.CommandText = "SELECT COUNT(*) FROM learned_region_labels WHERE scope = 'supplier';";
+                }
+                var supCnt = Convert.ToInt32(sCmd.ExecuteScalar() ?? 0, CultureInfo.InvariantCulture);
+
+                using var gCmd = conn.CreateCommand();
+                gCmd.CommandText = "SELECT COUNT(*) FROM learned_region_labels WHERE scope = 'global';";
+                var globCnt = Convert.ToInt32(gCmd.ExecuteScalar() ?? 0, CultureInfo.InvariantCulture);
+                return (supCnt, globCnt);
+            }
+        }
+        catch
+        {
+            return (0, 0);
         }
     }
 

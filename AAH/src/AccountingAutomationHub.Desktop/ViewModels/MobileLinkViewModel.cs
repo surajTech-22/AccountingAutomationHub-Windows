@@ -1011,11 +1011,12 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             if (cpAddress.Length > 0) _verifiedCounterpartyAddress = cpAddress;
             if (cpPincode.Length > 0) _verifiedCounterpartyPincode = cpPincode;
             RenderAgentPhotoForCurrentPage();
-            if (SelectedScan is not null && !string.IsNullOrWhiteSpace(SelectedScan.PayloadJson))
+            if (SelectedScan is not null)
             {
                 try
                 {
-                    if (JsonNode.Parse(SelectedScan.PayloadJson) is JsonObject payloadRoot)
+                    var existingPayload = string.IsNullOrWhiteSpace(SelectedScan.PayloadJson) ? "{}" : SelectedScan.PayloadJson;
+                    if (JsonNode.Parse(existingPayload) is JsonObject payloadRoot)
                     {
                         var cpNode = payloadRoot["counterparty"] as JsonObject ?? new JsonObject();
                         if (cpName.Length > 0) cpNode["name"] = cpName;
@@ -1024,6 +1025,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                         if (cpAddress.Length > 0) cpNode["address"] = cpAddress;
                         if (cpPincode.Length > 0) cpNode["pincode"] = cpPincode;
                         payloadRoot["counterparty"] = cpNode;
+                        if (doc["pendingLearnedLabels"] is JsonArray pendingArr && pendingArr.Count > 0)
+                            payloadRoot["pendingLearnedLabels"] = JsonNode.Parse(pendingArr.ToJsonString());
+                        else
+                            payloadRoot.Remove("pendingLearnedLabels");
                         SelectedScan.PayloadJson = payloadRoot.ToJsonString();
                     }
                 }
@@ -1033,6 +1038,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             if (JStr(doc["invoiceDate"]).Length > 0) SetHeader("invoiceDate", JStr(doc["invoiceDate"]));
             SetHeader("pos", JStr(doc["placeOfSupply"]));
             SetHeader("taxableTotal", JAmt(doc["taxableTotal"]));
+            if (doc["discountTotal"] is not null) SetHeader("discountTotal", JAmt(doc["discountTotal"]));
             SetHeader("cgstTotal", JAmt(doc["cgstTotal"]));
             SetHeader("sgstTotal", JAmt(doc["sgstTotal"]));
             SetHeader("igstTotal", JAmt(doc["igstTotal"]));
@@ -1087,6 +1093,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         }
         OnPropertyChanged(nameof(VerifiedDirection));
         RebuildTaxSlabs();
+        RefreshAiMemoryBadge();
         UpdateValidationState();
     }
 
@@ -2209,19 +2216,27 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             var root = doc.RootElement;
 
             var renderImagePath = ScanImagePath;
-            if (root.TryGetProperty("preprocessedImages", out var preArr) && preArr.ValueKind == JsonValueKind.Array)
+            foreach (var propName in new[] { "preprocessedPageImages", "preprocessedImages", "renderedPageImages" })
             {
-                var idx = 0;
-                foreach (var item in preArr.EnumerateArray())
+                if (root.TryGetProperty(propName, out var preArr) && preArr.ValueKind == JsonValueKind.Array)
                 {
-                    if (idx == _currentScanPageIndex && item.ValueKind == JsonValueKind.String)
+                    var idx = 0;
+                    var resolved = false;
+                    foreach (var item in preArr.EnumerateArray())
                     {
-                        var p = item.GetString();
-                        if (!string.IsNullOrWhiteSpace(p) && File.Exists(p))
-                            renderImagePath = p;
-                        break;
+                        if (idx == _currentScanPageIndex && item.ValueKind == JsonValueKind.String)
+                        {
+                            var p = item.GetString();
+                            if (!string.IsNullOrWhiteSpace(p) && File.Exists(p))
+                            {
+                                renderImagePath = p;
+                                resolved = true;
+                            }
+                            break;
+                        }
+                        idx++;
                     }
-                    idx++;
+                    if (resolved) break;
                 }
             }
 
@@ -2419,9 +2434,15 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     {
         var gstin = HeaderFields.FirstOrDefault(x => x.Key.Equals("counterpartyGstin", StringComparison.OrdinalIgnoreCase))?.SelectedValue;
         var mem = MobileSupplierMemoryStore.GetSupplierSummary(gstin);
-        AiMemoryBadgeText = mem.Found
+        var baseBadge = mem.Found
             ? $"AI Memory Active: {mem.CanonicalName} ({mem.ConfirmedCount} confirmed bill(s), {mem.HsnRateCount} HSN rule(s), pref: {(string.IsNullOrWhiteSpace(mem.PreferredRecognitionMode) ? "Accounting Invoice" : mem.PreferredRecognitionMode)})"
             : "AI Memory: new supplier — confirming or clicking 'Teach AI' learns rules in 1 shot.";
+        var pendingLabels = MobileSupplierMemoryStore.ExtractPendingLearnedLabels(SelectedScan?.PayloadJson)
+            .Where(p => !MobileSupplierMemoryStore.IsConflictingCanonicalOwner(p.LabelText, p.AgentName, out _))
+            .ToList();
+        AiMemoryBadgeText = pendingLabels.Count > 0
+            ? $"{baseBadge} · Pending AI labels ({pendingLabels.Count}): {string.Join(", ", pendingLabels.Select(p => p.LabelText))} (saved on Confirm)"
+            : baseBadge;
     }
 
     private void TeachSelectedSupplierMemory()

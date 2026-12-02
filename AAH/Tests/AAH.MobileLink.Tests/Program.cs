@@ -878,6 +878,129 @@ internal static class Program
                     "Expected ApplyVerifiedInvoiceVisionJson to reload edited lines and header totals from saved JSON.");
             }
 
+            // Confirmation-gated supplier + global learned_region_labels & peer conflict guard
+            using (var learnVm = new MobileLinkViewModel(new ActiveClientContext(), null))
+            {
+                const string sidGstin = "29BVZPC3601A1ZR";
+                var countsBefore = MobileSupplierMemoryStore.GetLearnedRegionLabelCounts(sidGstin);
+                Check(countsBefore.SupplierRows == 0 && countsBefore.GlobalRows == 0,
+                    $"Expected 0 learned_region_labels rows initially, got ({countsBefore.SupplierRows}, {countsBefore.GlobalRows}).");
+
+                var learnScan = new MobileInvoiceQueueItem
+                {
+                    ScanId = "LEARN-LABEL-1",
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Direction = "Purchase",
+                    InvoiceNumber = "2603004307",
+                    DocumentOcrState = "Ready",
+                    PayloadJson = BuildPayloadJson(sidGstin, buyerGstin, "2603004307", "2026-10-08", 635m, [Sha256Hex(dupP1)]),
+                    ImagePaths = [dupP1]
+                };
+                learnVm.Queue.Add(learnScan);
+                learnVm.SelectedScan = learnScan;
+
+                var stagedJson = JsonSerializer.Serialize(new
+                {
+                    invoiceNumber = "2603004307",
+                    invoiceDate = "2026-10-08",
+                    discountTotal = 16.64,
+                    taxableTotal = 538.06,
+                    cgstTotal = 48.43,
+                    sgstTotal = 48.43,
+                    igstTotal = 0.00,
+                    roundOff = 0.08,
+                    invoiceTotal = 635.00,
+                    seller = new { name = "SIDDAGANGA AGENCIES", gstin = sidGstin },
+                    buyer = new { name = "BALAJI TRADING CO", gstin = buyerGstin },
+                    pendingLearnedLabels = new[]
+                    {
+                        new { agentName = "discount_charges", fieldRole = "disc", labelText = "Total Sch(INR)", labelNorm = "totalschinr", userHint = "Scheme discount", discountMode = "PreTax" },
+                        new { agentName = "discount_charges", fieldRole = "disc", labelText = "Net Payable Amt (INR)", labelNorm = "netpayableamtinr", userHint = "", discountMode = "PreTax" }
+                    },
+                    rows = new[]
+                    {
+                        new { description = "SAH MEN BR.CHARGE", hsnSac = "33049910", quantity = 72.0, unit = "PCS", rate = 7.70, discount = 16.64, taxable = 538.06, gstRate = 18.0, cgst = 48.43, sgst = 48.43, igst = 0.0, cess = 0.0, lineTotal = 634.92 }
+                    }
+                });
+                learnVm.ApplyVerifiedInvoiceVisionJson(stagedJson);
+                Check(learnVm.HeaderFields.First(x => x.Key == "discountTotal").SelectedValue == "16.64",
+                    "Expected ApplyVerifiedInvoiceVisionJson to update discountTotal header field.");
+                Check(learnVm.AiMemoryBadgeText.Contains("Pending AI labels (1): Total Sch(INR)", StringComparison.Ordinal),
+                    $"Expected AiMemoryBadgeText to show pending non-conflicting label, got '{learnVm.AiMemoryBadgeText}'.");
+                Check(MobileSupplierMemoryStore.ExtractPendingLearnedLabels(learnScan.PayloadJson).Count == 2,
+                    "Expected pendingLearnedLabels staged onto SelectedScan.PayloadJson.");
+
+                var countsAfterStage = MobileSupplierMemoryStore.GetLearnedRegionLabelCounts(sidGstin);
+                Check(countsAfterStage.SupplierRows == 0 && countsAfterStage.GlobalRows == 0,
+                    "Drawing/Re-OCR staging must NOT write any learned_region_labels rows before confirmation.");
+
+                // Rejecting scan must also leave 0 learned_region_labels rows
+                server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "LEARN-REJ-1", [dupP1], learnScan.PayloadJson, "Total Sch(INR)", "Ready");
+                server.CompleteMobileInvoiceReview(client.Id, client.FinancialYear, "LEARN-REJ-1", false, new MobileInvoiceMappedResult
+                {
+                    Direction = "Purchase",
+                    DocumentType = "Tax Invoice",
+                    InvoiceNumber = "2603004307",
+                    InvoiceDate = new DateTime(2026, 10, 8),
+                    CounterpartyName = "SIDDAGANGA AGENCIES",
+                    CounterpartyGstin = sidGstin,
+                    TaxableTotal = 538.06m,
+                    InvoiceTotal = 635.00m,
+                    SourceImageSha256 = Sha256Hex(dupP1)
+                });
+                var countsAfterReject = MobileSupplierMemoryStore.GetLearnedRegionLabelCounts(sidGstin);
+                Check(countsAfterReject.SupplierRows == 0 && countsAfterReject.GlobalRows == 0,
+                    "Rejecting a staged scan must write 0 rows to learned_region_labels.");
+
+                // Explicit confirmation writes BOTH supplier + global rows and blocks conflicting canonical peer label
+                var confirmMsg = MobileSupplierMemoryStore.RecordConfirmedInvoice(learnScan, new MobileInvoiceMappedResult
+                {
+                    Direction = "Purchase",
+                    DocumentType = "Tax Invoice",
+                    InvoiceNumber = "2603004307",
+                    InvoiceDate = new DateTime(2026, 10, 8),
+                    CounterpartyName = "SIDDAGANGA AGENCIES",
+                    CounterpartyGstin = sidGstin,
+                    TaxableTotal = 538.06m,
+                    CgstTotal = 48.43m,
+                    SgstTotal = 48.43m,
+                    RoundOff = 0.08m,
+                    InvoiceTotal = 635.00m,
+                    SourceImageSha256 = Sha256Hex(dupP1)
+                }, buyerGstin);
+                var countsAfterConfirm = MobileSupplierMemoryStore.GetLearnedRegionLabelCounts(sidGstin);
+                Check(countsAfterConfirm.SupplierRows == 1 && countsAfterConfirm.GlobalRows == 1,
+                    $"Expected 1 supplier + 1 global row after confirm (peer conflict blocked), got ({countsAfterConfirm.SupplierRows}, {countsAfterConfirm.GlobalRows}) · {confirmMsg}");
+
+                // Unregistered supplier (empty GSTIN) commits global row only without creating supplier row
+                var unregScan = new MobileInvoiceQueueItem
+                {
+                    ScanId = "LEARN-UNREG-1",
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Direction = "Purchase",
+                    PayloadJson = JsonSerializer.Serialize(new
+                    {
+                        pendingLearnedLabels = new[]
+                        {
+                            new { agentName = "discount_charges", fieldRole = "disc", labelText = "Special Depot Sch", labelNorm = "specialdepotsch", discountMode = "PreTax" }
+                        }
+                    })
+                };
+                MobileSupplierMemoryStore.RecordConfirmedInvoice(unregScan, new MobileInvoiceMappedResult
+                {
+                    Direction = "Purchase",
+                    CounterpartyName = "UNREG SUPPLIER",
+                    CounterpartyGstin = string.Empty,
+                    TaxableTotal = 100m,
+                    InvoiceTotal = 100m
+                }, buyerGstin);
+                var countsAfterUnreg = MobileSupplierMemoryStore.GetLearnedRegionLabelCounts(sidGstin);
+                Check(countsAfterUnreg.SupplierRows == 1 && countsAfterUnreg.GlobalRows == 2,
+                    $"Expected unregistered supplier confirm to add only global row (1, 2), got ({countsAfterUnreg.SupplierRows}, {countsAfterUnreg.GlobalRows}).");
+            }
+
             RunPhase2Tests(clientRepo, prefs, tempRoot);
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, and Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML.");
