@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -37,7 +38,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private string _payloadPreview = string.Empty;
     private string _scanImagePath = string.Empty;
     private ImageSource? _scanImageSource;
+    private ImageSource? _agentPhotoSource;
+    private string _agentPhotoStatusText = "No Agent Photo zones loaded yet.";
     private int _currentScanPageIndex;
+    private string _verifiedCounterpartyAddress = string.Empty;
+    private string _verifiedCounterpartyPincode = string.Empty;
     // R76: Review stays in the authenticated Phone/Mobile Link FIFO. No second
     // Purchase/Sales scanner, ZIP selector, XLSX intermediary or import exit.
     private string _verifiedDirection = string.Empty;
@@ -288,6 +293,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public string PayloadPreview { get => _payloadPreview; private set => SetProperty(ref _payloadPreview, value); }
     public string ScanImagePath { get => _scanImagePath; private set => SetProperty(ref _scanImagePath, value); }
     public ImageSource? ScanImageSource { get => _scanImageSource; private set => SetProperty(ref _scanImageSource, value); }
+    public ImageSource? AgentPhotoSource { get => _agentPhotoSource; private set => SetProperty(ref _agentPhotoSource, value); }
+    public string AgentPhotoStatusText { get => _agentPhotoStatusText; private set => SetProperty(ref _agentPhotoStatusText, value); }
     public int SelectedScanPageCount => SelectedScan?.ImagePaths.Count ?? 0;
     public int CurrentScanPageNumber => SelectedScanPageCount > 0 ? _currentScanPageIndex + 1 : 0;
     public string ScanPageIndicatorText => SelectedScanPageCount > 1
@@ -934,7 +941,9 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             if (cpName.Length > 0) SetHeader("counterparty", cpName);
             if (cpGstin.Length == 15) SetHeader("counterpartyGstin", cpGstin);
             if (resolvedPan.Length == 10) SetHeader("counterpartyPan", resolvedPan);
-            if (cpAddress.Length > 0) SetHeader("counterpartyAddress", cpAddress);
+            if (cpAddress.Length > 0) _verifiedCounterpartyAddress = cpAddress;
+            if (cpPincode.Length > 0) _verifiedCounterpartyPincode = cpPincode;
+            RenderAgentPhotoForCurrentPage();
             if (SelectedScan is not null && !string.IsNullOrWhiteSpace(SelectedScan.PayloadJson))
             {
                 try
@@ -1128,7 +1137,13 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                     ? root["buyer"]?["address"]?.ToString()?.Trim()
                     : root["seller"]?["address"]?.ToString()?.Trim())
                 ?? string.Empty;
-            AddHeader("counterpartyAddress", "Counterparty Address", initialCpAddress, candidates);
+            _verifiedCounterpartyAddress = initialCpAddress ?? string.Empty;
+            _verifiedCounterpartyPincode = FirstNonEmpty(
+                root["counterparty"]?["pincode"]?.ToString(),
+                (VerifiedDirection.Equals("Sales", StringComparison.OrdinalIgnoreCase)
+                    ? root["buyer"]?["pincode"]?.ToString()
+                    : root["seller"]?["pincode"]?.ToString())) ?? string.Empty;
+            // Counterparty Address is routed silently straight to Master Creation without cluttering Mobile Link review.
             SyncCounterpartyFromVerifiedIdentity();
             AddHeader("invoiceNo", "Invoice / Document Number", root["invoiceNumber"]?.ToString() ?? string.Empty, candidates);
             AddHeader("invoiceDate", "Invoice / Document Date", root["invoiceDate"]?.ToString() ?? string.Empty, candidates);
@@ -1198,6 +1213,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 : root["seller"] as JsonObject;
             var fallbackCp = root["counterparty"] as JsonObject;
             var resolvedAddress = FirstNonEmpty(cpNode?["address"]?.ToString(), fallbackCp?["address"]?.ToString());
+            var resolvedPincode = FirstNonEmpty(cpNode?["pincode"]?.ToString(), fallbackCp?["pincode"]?.ToString());
             var rawPan = FirstNonEmpty(cpNode?["pan"]?.ToString(), fallbackCp?["pan"]?.ToString()).ToUpperInvariant();
             var resolvedPan = rawPan.Length == 10 ? rawPan : identity.CounterpartyPan;
             void Set(string key, string value)
@@ -1214,7 +1230,9 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 Set("counterpartyGstin", identity.CounterpartyGstin);
                 Set("counterpartyPan", resolvedPan);
                 if (!string.IsNullOrWhiteSpace(resolvedAddress))
-                    Set("counterpartyAddress", resolvedAddress);
+                    _verifiedCounterpartyAddress = resolvedAddress ?? string.Empty;
+                if (!string.IsNullOrWhiteSpace(resolvedPincode))
+                    _verifiedCounterpartyPincode = resolvedPincode ?? string.Empty;
             }
             finally { _reconcilingMapping = false; }
         }
@@ -1806,8 +1824,13 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             ? root["buyer"] as JsonObject
             : root["seller"] as JsonObject;
         var counterpartyPincode = FirstNonEmpty(
+            _verifiedCounterpartyPincode,
             root["counterparty"]?["pincode"]?.ToString(),
             cpNodeForPin?["pincode"]?.ToString());
+        var counterpartyAddress = FirstNonEmpty(
+            _verifiedCounterpartyAddress,
+            root["counterparty"]?["address"]?.ToString(),
+            cpNodeForPin?["address"]?.ToString());
         var invoiceDate = ParseInvoiceDate(Header("invoiceDate"));
         var result = new MobileInvoiceMappedResult
         {
@@ -1819,7 +1842,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             CounterpartyName = Header("counterparty"),
             CounterpartyPan = counterpartyPan,
             CounterpartyGstin = counterpartyGstin,
-            CounterpartyAddress = Header("counterpartyAddress"),
+            CounterpartyAddress = counterpartyAddress,
             CounterpartyPincode = counterpartyPincode,
             PlaceOfSupply = Header("pos"),
             InvoiceTotal = AmountOrZero(Header("invoiceTotal")),
@@ -1895,6 +1918,14 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 case "pos": root["placeOfSupply"] = field.SelectedValue; break;
                 default: root[field.Key] = field.SelectedValue; break;
             }
+        }
+        if (!string.IsNullOrWhiteSpace(_verifiedCounterpartyAddress) || !string.IsNullOrWhiteSpace(_verifiedCounterpartyPincode))
+        {
+            if (root["counterparty"] is not JsonObject cpOut) { cpOut = new JsonObject(); root["counterparty"] = cpOut; }
+            if (!string.IsNullOrWhiteSpace(_verifiedCounterpartyAddress))
+                cpOut["address"] = _verifiedCounterpartyAddress.Trim();
+            if (!string.IsNullOrWhiteSpace(_verifiedCounterpartyPincode))
+                cpOut["pincode"] = _verifiedCounterpartyPincode.Trim();
         }
         var rows = new JsonArray();
         foreach (var line in Lines)
@@ -1986,6 +2017,178 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         OnPropertyChanged(nameof(MultiPageViewerToolbarVisibility));
         PrevScanPageCommand.RaiseCanExecuteChanged();
         NextScanPageCommand.RaiseCanExecuteChanged();
+        RenderAgentPhotoForCurrentPage();
+    }
+
+    private void RenderAgentPhotoForCurrentPage()
+    {
+        try
+        {
+            var scan = SelectedScan;
+            if (scan is null || string.IsNullOrWhiteSpace(ScanImagePath))
+            {
+                AgentPhotoSource = null;
+                AgentPhotoStatusText = "No scan image selected.";
+                return;
+            }
+
+            var handoffJsonPath = string.Empty;
+            if (!string.IsNullOrWhiteSpace(scan.EvidenceFolder))
+            {
+                var resJson = Path.Combine(scan.EvidenceFolder, "ChildHandoff", "result.json");
+                if (File.Exists(resJson))
+                    handoffJsonPath = resJson;
+                else
+                {
+                    var workRoot = Path.Combine(scan.EvidenceFolder, "ChildHandoff", "Work");
+                    if (Directory.Exists(workRoot))
+                    {
+                        handoffJsonPath = Directory.GetFiles(workRoot, "worker_output.json", SearchOption.AllDirectories)
+                            .OrderByDescending(File.GetLastWriteTimeUtc)
+                            .FirstOrDefault() ?? string.Empty;
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(handoffJsonPath) || !File.Exists(handoffJsonPath))
+            {
+                AgentPhotoSource = ScanImageSource;
+                AgentPhotoStatusText = "Agent zones not generated yet — run InvoiceVision OCR or click Open in InvoiceVision to Edit.";
+                return;
+            }
+
+            using var doc = JsonDocument.Parse(File.ReadAllText(handoffJsonPath));
+            var root = doc.RootElement;
+
+            var renderImagePath = ScanImagePath;
+            if (root.TryGetProperty("preprocessedImages", out var preArr) && preArr.ValueKind == JsonValueKind.Array)
+            {
+                var idx = 0;
+                foreach (var item in preArr.EnumerateArray())
+                {
+                    if (idx == _currentScanPageIndex && item.ValueKind == JsonValueKind.String)
+                    {
+                        var p = item.GetString();
+                        if (!string.IsNullOrWhiteSpace(p) && File.Exists(p))
+                            renderImagePath = p;
+                        break;
+                    }
+                    idx++;
+                }
+            }
+
+            if (LoadBitmapNoLock(renderImagePath) is not BitmapSource baseBmp)
+            {
+                AgentPhotoSource = ScanImageSource;
+                AgentPhotoStatusText = "Could not load page image for Agent Photo overlay.";
+                return;
+            }
+
+            var regionsToDraw = new List<(string Name, double X1, double Y1, double X2, double Y2, bool Passed, bool IsModified, int OrientDeg)>();
+            var pageOrientDeg = 0;
+            if (root.TryGetProperty("agentRegions", out var regArr) && regArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var r in regArr.EnumerateArray())
+                {
+                    if (r.ValueKind != JsonValueKind.Object) continue;
+                    var hasRegion = r.TryGetProperty("hasRegion", out var hr) && hr.ValueKind == JsonValueKind.True;
+                    if (!hasRegion) continue;
+                    var pIdx = r.TryGetProperty("pageIndex", out var pi) && pi.TryGetInt32(out var piVal) ? piVal : 0;
+                    if (pIdx != _currentScanPageIndex) continue;
+
+                    var deg = r.TryGetProperty("detectedOrientationDeg", out var dEl) && dEl.TryGetInt32(out var dVal) ? dVal : 0;
+                    if (deg != 0 && pageOrientDeg == 0) pageOrientDeg = deg;
+
+                    var name = r.TryGetProperty("agentName", out var nm) ? (nm.GetString() ?? "agent") : "agent";
+                    var x1 = r.TryGetProperty("x1", out var x1e) ? x1e.GetDouble() : 0.0;
+                    var y1 = r.TryGetProperty("y1", out var y1e) ? y1e.GetDouble() : 0.0;
+                    var x2 = r.TryGetProperty("x2", out var x2e) ? x2e.GetDouble() : 0.0;
+                    var y2 = r.TryGetProperty("y2", out var y2e) ? y2e.GetDouble() : 0.0;
+                    var passed = !r.TryGetProperty("passed", out var pe) || pe.ValueKind != JsonValueKind.False;
+                    var isMod = r.TryGetProperty("isModified", out var me) && me.ValueKind == JsonValueKind.True;
+                    regionsToDraw.Add((name, x1, y1, x2, y2, passed, isMod, deg));
+                }
+            }
+
+            var rotNorm = ((pageOrientDeg % 360) + 360) % 360;
+            BitmapSource uprightBmp = rotNorm != 0
+                ? new TransformedBitmap(baseBmp, new RotateTransform(rotNorm))
+                : baseBmp;
+
+            var maxDim = Math.Max(1, Math.Max(uprightBmp.PixelWidth, uprightBmp.PixelHeight));
+            var scale = Math.Min(1.0, 1600.0 / maxDim);
+            var outW = Math.Max(64, (int)Math.Round(uprightBmp.PixelWidth * scale));
+            var outH = Math.Max(64, (int)Math.Round(uprightBmp.PixelHeight * scale));
+
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawImage(uprightBmp, new Rect(0, 0, outW, outH));
+                var placedPills = new List<Rect>();
+                var typeface = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+
+                foreach (var reg in regionsToDraw)
+                {
+                    var deg = ((reg.OrientDeg % 360) + 360) % 360;
+                    double ux1, uy1, ux2, uy2;
+                    if (deg == 90)
+                        (ux1, uy1, ux2, uy2) = (1.0 - reg.Y2, reg.X1, 1.0 - reg.Y1, reg.X2);
+                    else if (deg == 180)
+                        (ux1, uy1, ux2, uy2) = (1.0 - reg.X2, 1.0 - reg.Y2, 1.0 - reg.X1, 1.0 - reg.Y1);
+                    else if (deg == 270)
+                        (ux1, uy1, ux2, uy2) = (reg.Y1, 1.0 - reg.X2, reg.Y2, 1.0 - reg.X1);
+                    else
+                        (ux1, uy1, ux2, uy2) = (reg.X1, reg.Y1, reg.X2, reg.Y2);
+
+                    var px1 = Math.Clamp(ux1, 0.0, 1.0) * outW;
+                    var py1 = Math.Clamp(uy1, 0.0, 1.0) * outH;
+                    var px2 = Math.Clamp(ux2, 0.0, 1.0) * outW;
+                    var py2 = Math.Clamp(uy2, 0.0, 1.0) * outH;
+                    if (px2 - px1 < 4 || py2 - py1 < 4) continue;
+
+                    var col = reg.IsModified
+                        ? Color.FromRgb(217, 119, 6)
+                        : (reg.Passed ? Color.FromRgb(22, 163, 74) : Color.FromRgb(220, 38, 38));
+                    var fillBrush = new SolidColorBrush(Color.FromArgb(26, col.R, col.G, col.B));
+                    fillBrush.Freeze();
+                    var strokeBrush = new SolidColorBrush(col);
+                    strokeBrush.Freeze();
+                    var pen = new Pen(strokeBrush, 2.2);
+                    pen.Freeze();
+
+                    dc.DrawRectangle(fillBrush, pen, new Rect(px1, py1, px2 - px1, py2 - py1));
+
+                    var ft = new FormattedText(reg.Name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 11.5, Brushes.White, 1.0);
+                    var pillW = ft.Width + 10.0;
+                    var pillH = ft.Height + 4.0;
+                    var lx = Math.Clamp(px1 + 2.0, 2.0, Math.Max(2.0, outW - pillW - 2.0));
+                    var ly = Math.Max(2.0, py1 - pillH - 1.0);
+                    for (var attempt = 0; attempt < 10; attempt++)
+                    {
+                        var cand = new Rect(lx, ly, pillW, pillH);
+                        if (!placedPills.Any(p => p.IntersectsWith(cand))) break;
+                        ly = Math.Clamp(ly + pillH + 2.0, 2.0, Math.Max(2.0, outH - pillH - 2.0));
+                    }
+                    var pillRect = new Rect(lx, ly, pillW, pillH);
+                    placedPills.Add(pillRect);
+                    dc.DrawRoundedRectangle(strokeBrush, null, pillRect, 3.0, 3.0);
+                    dc.DrawText(ft, new Point(lx + 5.0, ly + 2.0));
+                }
+            }
+
+            var rtb = new RenderTargetBitmap(outW, outH, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            rtb.Freeze();
+            AgentPhotoSource = rtb;
+            AgentPhotoStatusText = regionsToDraw.Count > 0
+                ? $"Page {_currentScanPageIndex + 1}: {regionsToDraw.Count} agent zones rendered (upright {rotNorm}°). Use Open in InvoiceVision to adjust boxes."
+                : $"Page {_currentScanPageIndex + 1}: 0 agent zones on this page (upright {rotNorm}°). Click Open in InvoiceVision to draw/edit zones.";
+        }
+        catch (Exception ex)
+        {
+            AgentPhotoSource = ScanImageSource;
+            AgentPhotoStatusText = "Agent Photo render fallback: " + ex.Message;
+        }
     }
 
     private static ImageSource? LoadBitmapNoLock(string path)

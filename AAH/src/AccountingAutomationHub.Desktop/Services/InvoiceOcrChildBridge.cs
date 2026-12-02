@@ -26,9 +26,8 @@ internal static class InvoiceOcrChildBridge
     public const bool IsLinked = true;
     public const string InstalledExe = @"C:\AccountingAutomationHub\InvoiceVisionChild\InvoiceVisionChild.exe";
 
-    // Match warm daemon concurrency (-np 2) for local CPU, and serialize single-slot Remote GPU runs so two bills never thrash VRAM swaps.
-    private static readonly SemaphoreSlim ExtractionQueue = new(2, 2);
-    private static readonly SemaphoreSlim RemoteGpuSingleSlotGate = new(1, 1);
+    // Allow 3 concurrent scans into InvoiceVisionChild's warm pipelined daemon (PrepQR / OCR / GLM TableAnalyzer / Stage3-5 overlap cleanly).
+    private static readonly SemaphoreSlim ExtractionQueue = new(3, 3);
     private static readonly TimeSpan ExtractionInactivityTimeout = TimeSpan.FromMinutes(8);
 
     internal sealed class Status
@@ -133,22 +132,9 @@ internal static class InvoiceOcrChildBridge
             return (new Status { Message = "Original Phone Link photo is missing; InvoiceVision skipped." }, null);
         }
 
-        var acquiredRemoteSlot = false;
         var acquiredQueue = false;
         try
         {
-            var useRemoteSingleSlot = false;
-            try
-            {
-                useRemoteSingleSlot = (await GetComputeSystemStatusAsync(cancellationToken).ConfigureAwait(false)).IsRemoteGpu;
-            }
-            catch { }
-
-            if (useRemoteSingleSlot)
-            {
-                await RemoteGpuSingleSlotGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                acquiredRemoteSlot = true;
-            }
             await ExtractionQueue.WaitAsync(cancellationToken).ConfigureAwait(false);
             acquiredQueue = true;
             var runDir = Path.Combine(evidenceFolder, "ChildHandoff");
@@ -280,7 +266,6 @@ internal static class InvoiceOcrChildBridge
         finally
         {
             if (acquiredQueue) ExtractionQueue.Release();
-            if (acquiredRemoteSlot) RemoteGpuSingleSlotGate.Release();
         }
     }
 
@@ -852,20 +837,9 @@ internal static class InvoiceOcrChildBridge
         await File.WriteAllTextAsync(reqPath, JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }),
             new UTF8Encoding(false), cancellationToken).ConfigureAwait(false);
 
-        var acquiredRemoteSlot = false;
         var acquiredQueue = false;
         try
         {
-            var useRemoteSingleSlot = false;
-            if (useLlm)
-            {
-                try { useRemoteSingleSlot = (await GetComputeSystemStatusAsync(cancellationToken).ConfigureAwait(false)).IsRemoteGpu; } catch { }
-            }
-            if (useRemoteSingleSlot)
-            {
-                await RemoteGpuSingleSlotGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                acquiredRemoteSlot = true;
-            }
             await ExtractionQueue.WaitAsync(cancellationToken).ConfigureAwait(false);
             acquiredQueue = true;
             var psi = new ProcessStartInfo(exe)
@@ -925,7 +899,6 @@ internal static class InvoiceOcrChildBridge
         finally
         {
             if (acquiredQueue) ExtractionQueue.Release();
-            if (acquiredRemoteSlot) RemoteGpuSingleSlotGate.Release();
         }
     }
 

@@ -395,6 +395,27 @@
                                                RenderOptions.BitmapScalingMode="HighQuality" Margin="8"/>
                                     </ScrollViewer>
                                 </TabItem>
+                                <TabItem Header="Agent Photo">
+                                    <Grid Background="#111827">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="*"/>
+                                        </Grid.RowDefinitions>
+                                        <Border Grid.Row="0" Background="#1E293B" Padding="8,6" BorderBrush="#334155" BorderThickness="0,0,0,1">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding AgentPhotoStatusText}" Foreground="#E2E8F0" FontSize="11.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                <Button Grid.Column="1" Content="Open in InvoiceVision to Edit" Command="{Binding OpenInInvoiceOcrCommand}" Padding="10,4" Margin="8,0,0,0"/>
+                                            </Grid>
+                                        </Border>
+                                        <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Background="#111827">
+                                            <Image Source="{Binding AgentPhotoSource}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Margin="8"/>
+                                        </ScrollViewer>
+                                    </Grid>
+                                </TabItem>
                             </TabControl>
                         </DockPanel>
                     </TabItem>
