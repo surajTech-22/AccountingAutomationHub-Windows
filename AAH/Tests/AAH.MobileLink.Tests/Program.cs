@@ -916,7 +916,10 @@ internal static class Program
                     pendingLearnedLabels = new[]
                     {
                         new { agentName = "discount_charges", fieldRole = "disc", labelText = "Total Sch(INR)", labelNorm = "totalschinr", userHint = "Scheme discount", discountMode = "PreTax" },
-                        new { agentName = "discount_charges", fieldRole = "disc", labelText = "Net Payable Amt (INR)", labelNorm = "netpayableamtinr", userHint = "", discountMode = "PreTax" }
+                        new { agentName = "discount_charges", fieldRole = "disc", labelText = "Net Payable Amt (INR)", labelNorm = "netpayableamtinr", userHint = "", discountMode = "PreTax" },
+                        new { agentName = "discount_charges", fieldRole = "disc", labelText = "Discount / Scheme / Credit Note / Round-Off", labelNorm = "discountschemecreditnoteroundoff", userHint = "", discountMode = "PreTax" },
+                        new { agentName = "round_off", fieldRole = "round_off", labelText = "Round Off", labelNorm = "roundoff", userHint = "", discountMode = "" },
+                        new { agentName = "discount_charges", fieldRole = "disc", labelText = "Round Off", labelNorm = "roundoff", userHint = "", discountMode = "PreTax" }
                     },
                     rows = new[]
                     {
@@ -926,10 +929,14 @@ internal static class Program
                 learnVm.ApplyVerifiedInvoiceVisionJson(stagedJson);
                 Check(learnVm.HeaderFields.First(x => x.Key == "discountTotal").SelectedValue == "16.64",
                     "Expected ApplyVerifiedInvoiceVisionJson to update discountTotal header field.");
-                Check(learnVm.AiMemoryBadgeText.Contains("Pending AI labels (1): Total Sch(INR)", StringComparison.Ordinal),
-                    $"Expected AiMemoryBadgeText to show pending non-conflicting label, got '{learnVm.AiMemoryBadgeText}'.");
-                Check(MobileSupplierMemoryStore.ExtractPendingLearnedLabels(learnScan.PayloadJson).Count == 2,
-                    "Expected pendingLearnedLabels staged onto SelectedScan.PayloadJson.");
+                Check(learnVm.AiMemoryBadgeText.Contains("Pending AI labels (2): Total Sch(INR), Round Off", StringComparison.Ordinal),
+                    $"Expected AiMemoryBadgeText to show pending non-conflicting discount + round_off labels, got '{learnVm.AiMemoryBadgeText}'.");
+                Check(MobileSupplierMemoryStore.ExtractPendingLearnedLabels(learnScan.PayloadJson).Count == 4,
+                    "Expected ExtractPendingLearnedLabels to reject prompt-echo label while keeping 4 non-noise labels.");
+                Check(MobileSupplierMemoryStore.IsConflictingCanonicalOwner("Round Off", "discount_charges", out var roOwner) && roOwner == "round_off",
+                    "Expected 'Round Off' under discount_charges to report round_off canonical owner conflict.");
+                Check(!MobileSupplierMemoryStore.IsConflictingCanonicalOwner("Round Off", "round_off", out _),
+                    "Expected 'Round Off' under round_off agent to be accepted cleanly.");
 
                 var countsAfterStage = MobileSupplierMemoryStore.GetLearnedRegionLabelCounts(sidGstin);
                 Check(countsAfterStage.SupplierRows == 0 && countsAfterStage.GlobalRows == 0,
@@ -953,7 +960,7 @@ internal static class Program
                 Check(countsAfterReject.SupplierRows == 0 && countsAfterReject.GlobalRows == 0,
                     "Rejecting a staged scan must write 0 rows to learned_region_labels.");
 
-                // Explicit confirmation writes BOTH supplier + global rows and blocks conflicting canonical peer label
+                // Explicit confirmation writes BOTH supplier + global rows (discount_charges + round_off) and blocks conflicting canonical peer labels
                 var confirmMsg = MobileSupplierMemoryStore.RecordConfirmedInvoice(learnScan, new MobileInvoiceMappedResult
                 {
                     Direction = "Purchase",
@@ -970,8 +977,8 @@ internal static class Program
                     SourceImageSha256 = Sha256Hex(dupP1)
                 }, buyerGstin);
                 var countsAfterConfirm = MobileSupplierMemoryStore.GetLearnedRegionLabelCounts(sidGstin);
-                Check(countsAfterConfirm.SupplierRows == 1 && countsAfterConfirm.GlobalRows == 1,
-                    $"Expected 1 supplier + 1 global row after confirm (peer conflict blocked), got ({countsAfterConfirm.SupplierRows}, {countsAfterConfirm.GlobalRows}) · {confirmMsg}");
+                Check(countsAfterConfirm.SupplierRows == 2 && countsAfterConfirm.GlobalRows == 2,
+                    $"Expected 2 supplier + 2 global rows after confirm (Total Sch(INR) + Round Off; conflicts/noise blocked), got ({countsAfterConfirm.SupplierRows}, {countsAfterConfirm.GlobalRows}) · {confirmMsg}");
 
                 // Unregistered supplier (empty GSTIN) commits global row only without creating supplier row
                 var unregScan = new MobileInvoiceQueueItem
@@ -997,8 +1004,8 @@ internal static class Program
                     InvoiceTotal = 100m
                 }, buyerGstin);
                 var countsAfterUnreg = MobileSupplierMemoryStore.GetLearnedRegionLabelCounts(sidGstin);
-                Check(countsAfterUnreg.SupplierRows == 1 && countsAfterUnreg.GlobalRows == 2,
-                    $"Expected unregistered supplier confirm to add only global row (1, 2), got ({countsAfterUnreg.SupplierRows}, {countsAfterUnreg.GlobalRows}).");
+                Check(countsAfterUnreg.SupplierRows == 2 && countsAfterUnreg.GlobalRows == 3,
+                    $"Expected unregistered supplier confirm to add only global row (2, 3), got ({countsAfterUnreg.SupplierRows}, {countsAfterUnreg.GlobalRows}).");
             }
 
             RunPhase2Tests(clientRepo, prefs, tempRoot);

@@ -694,9 +694,25 @@ internal static class MobileSupplierMemoryStore
             "hsn" or "hsnclassification" or "hsn_classification" => "hsn_classification",
             "tax" or "taxsummary" or "tax_summary_slab" => "tax_summary_slab",
             "discount" or "discountcharges" or "discount_charges" => "discount_charges",
+            "roundoff" or "round_off" or "rounding" => "round_off",
             "totals" or "totalswords" or "totals_words" => "totals_words",
             _ => raw
         };
+    }
+
+    private static bool IsNoisePromptLabel(string? labelText)
+    {
+        var raw = (labelText ?? string.Empty).Trim();
+        if (raw.Length < 2 || raw.Length > 70)
+            return true;
+        if (raw.Count(c => c == '/') >= 2)
+            return true;
+        var low = raw.ToLowerInvariant();
+        return low.Contains("discount / scheme", StringComparison.Ordinal)
+            || low.Contains("credit note / round", StringComparison.Ordinal)
+            || low.Contains("discount / round", StringComparison.Ordinal)
+            || low.Contains("tax summary /", StringComparison.Ordinal)
+            || low.Contains("totals / words", StringComparison.Ordinal);
     }
 
     private static string NormalizeLabelNorm(string? labelText)
@@ -725,7 +741,8 @@ internal static class MobileSupplierMemoryStore
             padded.Contains(" roundoff ", StringComparison.Ordinal) ||
             padded.Contains(" rounding ", StringComparison.Ordinal))
         {
-            return !(req.Equals("discount_charges", StringComparison.Ordinal) || req.Equals("totals_words", StringComparison.Ordinal));
+            ownerAgent = "round_off";
+            return !req.Equals("round_off", StringComparison.Ordinal);
         }
 
         string[] totalsTokens =
@@ -801,7 +818,7 @@ internal static class MobileSupplierMemoryStore
 
                 if (string.IsNullOrWhiteSpace(agent) || string.IsNullOrWhiteSpace(labelText) || labelNorm.Length < 3)
                     continue;
-                if (labelNorm.All(char.IsDigit))
+                if (IsNoisePromptLabel(labelText) || labelNorm.All(char.IsDigit))
                     continue;
 
                 var fieldRole = (item["fieldRole"]?.ToString() ?? string.Empty).Trim();
@@ -833,7 +850,7 @@ internal static class MobileSupplierMemoryStore
 
         foreach (var entry in pending)
         {
-            if (IsConflictingCanonicalOwner(entry.LabelText, entry.AgentName, out _))
+            if (IsNoisePromptLabel(entry.LabelText) || IsConflictingCanonicalOwner(entry.LabelText, entry.AgentName, out _))
                 continue;
 
             var scopes = hasValidSupplier
