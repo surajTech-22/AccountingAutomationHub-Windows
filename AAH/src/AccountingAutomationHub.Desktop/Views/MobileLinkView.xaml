@@ -12,7 +12,7 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- R94 one-line mobile controls; historical authenticated Client/FY authority unchanged. -->
+        <!-- Responsive 2-row header controls so buttons wrap gracefully when restored/narrower -->
         <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,7" Padding="8,5">
             <StackPanel>
                 <Grid>
@@ -20,9 +20,6 @@
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock Text="Mobile Link" FontWeight="SemiBold" FontSize="16" VerticalAlignment="Center" Margin="0,0,4,0"/>
@@ -41,25 +38,25 @@
                                 Tag="Authenticated mobile session: AAH automatically matches the signed-in Android heartbeat to this authorised Client/FY. No manual User ID link is required. When Show Mapping Here is enabled, scans go to the authenticated FIFO queue."
                                 Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
                     </StackPanel>
-                    <Button Grid.Column="3" Content="Refresh" Command="{Binding RefreshCommand}" Padding="10,5" Margin="10,0,6,0"/>
-                    <Button Grid.Column="4" Content="Retry OCR" Command="{Binding RetryOcrCommand}" Padding="10,5"
-                            ToolTip="Retry the selected queued scan using the existing independent ONNX invoice OCR runtime; no duplicate import."/>
-                    <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center" Margin="7,0,0,0" Visibility="Visible">
-                        <Button Content="Run InvoiceVision OCR" Command="{Binding RetryChildStage1Command}" Padding="9,5" Margin="0,0,6,0"
-                                ToolTip="Re-run local InvoiceVision v2 (LightOnOCR-2-1B + Qwen3-VL-4B) on this existing Phone Link photo."/>
-                        <Button Content="View in InvoiceVision" Command="{Binding OpenInInvoiceOcrCommand}" Padding="9,5" Margin="0,0,6,0"
-                                ToolTip="Open the original Phone Link photo and extracted rows side-by-side in InvoiceVision Child v2."/>
-                        <Button Content="Reload IV Edits" Command="{Binding ReloadFromInvoiceVisionCommand}" Padding="9,5" Margin="0,0,6,0"
-                                ToolTip="Reload edits saved from InvoiceVision Child (Save Verified JSON) into this Mapping view."/>
-                        <Button Content="AI Analyze" Command="{Binding AnalyzeWithAiCommand}" Padding="9,5" Margin="0,0,6,0"
-                                ToolTip="Run offline AI GST diagnostic + local Qwen3-VL-4B explanation on this invoice."/>
-                        <Button Content="Teach AI" Command="{Binding TeachAiMemoryCommand}" Padding="9,5"
-                                ToolTip="Save verified supplier name, GSTIN, mode &amp; HSN rates into local Self-Learning AI Memory."/>
-                        <Button Content="ⓘ" Width="22" Height="22" Padding="0" Margin="6,0,0,0"
-                                Tag="AAH sends the authenticated Phone Link photo to InvoiceVision Child v2 (LightOnOCR-2-1B + Qwen3-VL-4B hybrid) and uses Offline AI Memory + AI Analyst for 1-shot supplier learning."
-                                Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
-                    </StackPanel>
                 </Grid>
+                <WrapPanel Orientation="Horizontal" Margin="0,5,0,0" Visibility="Visible">
+                    <Button Content="Refresh" Command="{Binding RefreshCommand}" Padding="10,4" Margin="0,0,6,2"/>
+                    <Button Content="Retry OCR" Command="{Binding RetryOcrCommand}" Padding="10,4" Margin="0,0,6,2"
+                            ToolTip="Retry the selected queued scan using the existing independent ONNX invoice OCR runtime; no duplicate import."/>
+                    <Button Content="Run InvoiceVision OCR" Command="{Binding RetryChildStage1Command}" Padding="9,4" Margin="0,0,6,2"
+                            ToolTip="Re-run local InvoiceVision v2 (LightOnOCR-2-1B + Qwen3-VL-4B) on this existing Phone Link photo."/>
+                    <Button Content="View in InvoiceVision" Command="{Binding OpenInInvoiceOcrCommand}" Padding="9,4" Margin="0,0,6,2"
+                            ToolTip="Open the original Phone Link photo and extracted rows side-by-side in InvoiceVision Child v2."/>
+                    <Button Content="Reload IV Edits" Command="{Binding ReloadFromInvoiceVisionCommand}" Padding="9,4" Margin="0,0,6,2"
+                            ToolTip="Reload edits saved from InvoiceVision Child (Save &amp; Pass to AAH / Save Verified JSON) into this Mapping view."/>
+                    <Button Content="AI Analyze" Command="{Binding AnalyzeWithAiCommand}" Padding="9,4" Margin="0,0,6,2"
+                            ToolTip="Run offline AI GST diagnostic + local Qwen3-VL-4B explanation on this invoice."/>
+                    <Button Content="Teach AI" Command="{Binding TeachAiMemoryCommand}" Padding="9,4" Margin="0,0,6,2"
+                            ToolTip="Save verified supplier name, GSTIN, mode &amp; HSN rates into local Self-Learning AI Memory."/>
+                    <Button Content="ⓘ" Width="22" Height="22" Padding="0" Margin="0,0,0,2" VerticalAlignment="Center"
+                            Tag="AAH sends the authenticated Phone Link photo to InvoiceVision Child v2 (LightOnOCR-2-1B + Qwen3-VL-4B hybrid) and uses Offline AI Memory + AI Analyst for 1-shot supplier learning."
+                            Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
+                </WrapPanel>
                 <Border Margin="0,5,0,0" Padding="8,4" CornerRadius="4"
                         Background="{Binding ComputeBannerBackground}"
                         BorderBrush="{Binding ComputeBannerBorder}" BorderThickness="1">
@@ -226,13 +223,12 @@
             <Border Grid.Column="2" Style="{StaticResource CardBorderStyle}">
                 <DockPanel LastChildFill="True">
                     <Border DockPanel.Dock="Top" Background="#EDF4FF" CornerRadius="5" Padding="8,5" Margin="0,0,0,5" Visibility="Visible">
-                        <Grid>
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <StackPanel>
                             <TextBlock Text="{Binding ChildStage1StatusText}" FontWeight="SemiBold" Foreground="#194A76"
                                        FontSize="11" TextTrimming="CharacterEllipsis" ToolTip="{Binding ChildStage1StatusText}"/>
-                            <TextBlock Grid.Column="1" Text="{Binding AiMemoryBadgeText}" FontSize="10" FontWeight="SemiBold" Foreground="#0F766E"
-                                       Margin="10,0,0,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding AiMemoryBadgeText}"/>
-                        </Grid>
+                            <TextBlock Text="{Binding AiMemoryBadgeText}" FontSize="10" FontWeight="SemiBold" Foreground="#0F766E"
+                                       Margin="0,2,0,0" TextWrapping="Wrap" ToolTip="{Binding AiMemoryBadgeText}"/>
+                        </StackPanel>
                     </Border>
                     <Border DockPanel.Dock="Top" Background="#F5F3FF" BorderBrush="#C4B5FD" BorderThickness="1" CornerRadius="5" Padding="8,6" Margin="0,0,0,5"
                             Visibility="{Binding AiAnalysisVisibility}">
@@ -267,24 +263,24 @@
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <StackPanel Margin="3">
                                 <!-- R94 compact mapping: actual editable fields first, guides behind info. -->
-                                <Grid Margin="0,0,0,5">
-                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <TextBlock Text="Direction:" VerticalAlignment="Center" Margin="0,0,6,0" FontWeight="SemiBold"/>
-                                    <ComboBox Grid.Column="1" Width="118" ItemsSource="{Binding InvoiceDirectionOptions}"
-                                              SelectedItem="{Binding VerifiedDirection, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,12,0"/>
-                                    <TextBlock Grid.Column="2" Text="Mode:" VerticalAlignment="Center" Margin="0,0,6,0" FontWeight="SemiBold"/>
-                                    <ComboBox Grid.Column="3" Width="154" ItemsSource="{Binding InvoiceModeOptions}"
-                                              SelectedItem="{Binding VerifiedRecognitionMode, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,12,0"
-                                              ToolTip="Accounting Invoice imports GST-slab ledger rows with ZERO inventory items. Item Invoice imports per-item Qty/Unit/Rate inventory entries."/>
-                                    <TextBlock Grid.Column="4" Text="{Binding InvoiceSourceParties}" VerticalAlignment="Center"
+                                <StackPanel Margin="0,0,0,5">
+                                    <WrapPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                        <TextBlock Text="Direction:" VerticalAlignment="Center" Margin="0,0,6,2" FontWeight="SemiBold"/>
+                                        <ComboBox Width="118" ItemsSource="{Binding InvoiceDirectionOptions}"
+                                                  SelectedItem="{Binding VerifiedDirection, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,12,2"/>
+                                        <TextBlock Text="Mode:" VerticalAlignment="Center" Margin="0,0,6,2" FontWeight="SemiBold"/>
+                                        <ComboBox Width="154" ItemsSource="{Binding InvoiceModeOptions}"
+                                                  SelectedItem="{Binding VerifiedRecognitionMode, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,2"
+                                                  ToolTip="Accounting Invoice imports GST-slab ledger rows with ZERO inventory items. Item Invoice imports per-item Qty/Unit/Rate inventory entries."/>
+                                        <Button Content="ⓘ" Width="25" Height="23" Padding="0" Margin="0,0,0,2" VerticalAlignment="Center"
+                                                Tag="Android camera → authorised Client/FY queue → Windows invoice OCR → manual verification → existing Purchase/Sales import. No Excel staging or alternate accounting exit."
+                                                Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
+                                    </WrapPanel>
+                                    <TextBlock Text="{Binding InvoiceSourceParties}" FontSize="11.5"
                                                TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                    <Button Grid.Column="5" Content="ⓘ" Width="25" Height="23" Padding="0" Margin="6,0,0,0"
-                                            Tag="Android camera → authorised Client/FY queue → Windows invoice OCR → manual verification → existing Purchase/Sales import. No Excel staging or alternate accounting exit."
-                                            Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
-                                    <TextBlock Grid.Row="1" Grid.ColumnSpan="6" Text="{Binding PostingModePreviewText}" FontSize="11" FontWeight="SemiBold"
-                                               Foreground="#1D4ED8" Margin="0,3,0,0" TextTrimming="CharacterEllipsis"/>
-                                </Grid>
+                                    <TextBlock Text="{Binding PostingModePreviewText}" FontSize="11" FontWeight="SemiBold"
+                                               Foreground="#1D4ED8" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
                                 <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
                                     <TextBlock Text="OCR status" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,5,0"/>
                                     <Button Content="ⓘ" Width="24" Height="22" Padding="0" Tag="{Binding DocumentOcrStatusText}"
@@ -299,43 +295,48 @@
                                             Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
                                     <!-- R46 historical proof: PP-StructureV3/PP-DocLayout preserve 2D words; real wired/wireless table cells; Banking OCR is not used; Phone ML Kit remains secondary preview/text-repair evidence only. -->
                                 </StackPanel>
-                                <!-- Merged single-line Counterparty Name + GSTIN + PAN row -->
-                                <Grid Margin="0,1,0,3" Visibility="{Binding CounterpartyRowVisibility}">
+                                <!-- Responsive 2-row Counterparty Name + GSTIN / PAN block so PAN never clips off-screen -->
+                                <Grid Margin="0,1,0,4" Visibility="{Binding CounterpartyRowVisibility}">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="148"/>
+                                        <ColumnDefinition Width="172"/>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="168"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="112"/>
                                         <ColumnDefinition Width="34"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Counterparty" VerticalAlignment="Center" FontWeight="SemiBold"/>
-                                    <ComboBox Grid.Column="1" IsEditable="True" MinWidth="150"
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Counterparty" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                    <ComboBox Grid.Row="0" Grid.Column="1" IsEditable="True" MinWidth="150"
                                               ItemsSource="{Binding CounterpartyField.Candidates}"
                                               Text="{Binding CounterpartyField.SelectedValue, UpdateSourceTrigger=PropertyChanged}"
                                               Padding="5,3"/>
-                                    <TextBlock Grid.Column="2" Text="GSTIN" VerticalAlignment="Center" Margin="8,0,4,0"
-                                               FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                    <ComboBox Grid.Column="3" IsEditable="True"
-                                              ItemsSource="{Binding CounterpartyGstinField.Candidates}"
-                                              Text="{Binding CounterpartyGstinField.SelectedValue, UpdateSourceTrigger=PropertyChanged}"
-                                              Padding="5,3"/>
-                                    <TextBlock Grid.Column="4" Text="PAN" VerticalAlignment="Center" Margin="8,0,4,0"
-                                               FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                    <ComboBox Grid.Column="5" IsEditable="True"
-                                              ItemsSource="{Binding CounterpartyPanField.Candidates}"
-                                              Text="{Binding CounterpartyPanField.SelectedValue, UpdateSourceTrigger=PropertyChanged}"
-                                              Padding="5,3"/>
-                                    <Button Grid.Column="6" Content="ⓘ" Width="26" Height="23" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center"
+                                    <Button Grid.Row="0" Grid.Column="2" Content="ⓘ" Width="26" Height="23" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center"
                                             Tag="{Binding CounterpartyIdentityInfoText}" Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
+
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="GSTIN / PAN" VerticalAlignment="Center" Margin="0,4,0,0"
+                                               Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                    <WrapPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,4,0,0">
+                                        <TextBlock Text="GSTIN" VerticalAlignment="Center" Margin="0,0,6,2"
+                                                   FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                        <ComboBox IsEditable="True" Width="190" Margin="0,0,14,2"
+                                                  ItemsSource="{Binding CounterpartyGstinField.Candidates}"
+                                                  Text="{Binding CounterpartyGstinField.SelectedValue, UpdateSourceTrigger=PropertyChanged}"
+                                                  Padding="5,3"/>
+                                        <TextBlock Text="PAN" VerticalAlignment="Center" Margin="0,0,6,2"
+                                                   FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                        <ComboBox IsEditable="True" Width="140" Margin="0,0,0,2"
+                                                  ItemsSource="{Binding CounterpartyPanField.Candidates}"
+                                                  Text="{Binding CounterpartyPanField.SelectedValue, UpdateSourceTrigger=PropertyChanged}"
+                                                  Padding="5,3"/>
+                                    </WrapPanel>
                                 </Grid>
                                 <ItemsControl ItemsSource="{Binding PrimaryHeaderFields}" Margin="0,0,0,6">
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
                                             <Grid Margin="0,1.5">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="148"/><ColumnDefinition Width="*"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
-                                                <TextBlock Text="{Binding Label}" VerticalAlignment="Center"/>
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="172"/><ColumnDefinition Width="*"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Label}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}"/>
                                                 <ComboBox Grid.Column="1" IsEditable="True" ItemsSource="{Binding Candidates}" Text="{Binding SelectedValue, UpdateSourceTrigger=PropertyChanged}" Padding="5,3"/>
                                                 <Button Grid.Column="2" Content="ⓘ" Width="26" Height="23" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center" Tag="{Binding RelationshipText}" Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
                                             </Grid>
@@ -415,8 +416,8 @@
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate>
                                                     <Grid Margin="0,1.5">
-                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="148"/><ColumnDefinition Width="*"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
-                                                        <TextBlock Text="{Binding Label}" VerticalAlignment="Center"/>
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="172"/><ColumnDefinition Width="*"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding Label}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}"/>
                                                         <ComboBox Grid.Column="1" IsEditable="True" ItemsSource="{Binding Candidates}" Text="{Binding SelectedValue, UpdateSourceTrigger=PropertyChanged}" Padding="5,3"/>
                                                         <Button Grid.Column="2" Content="ⓘ" Width="26" Height="23" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center" Tag="{Binding RelationshipText}" Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
                                                     </Grid>
@@ -513,7 +514,7 @@
                           Foreground="#991B1B" VerticalAlignment="Center"/>
             </StackPanel>
             <Grid Grid.Row="2">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*" MinWidth="180"/><ColumnDefinition Width="1.35*"/></Grid.ColumnDefinitions>
                 <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                     <TextBlock Text="{Binding MappingValidationText}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Margin="0,0,0,2"/>
                     <TextBlock Text="{Binding StatusText}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,2"/>
@@ -521,16 +522,16 @@
                                FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" Opacity="0.85" TextTrimming="CharacterEllipsis"
                                ToolTip="Universal shortcuts work from Mapping fields, Grids, Queue, Scan Image, Raw OCR, and Structured Payload: Ctrl+Enter = Confirm &amp; Next | Alt+R or Ctrl+Shift+R = Reject &amp; Next | Alt+N / Ctrl+PgDn = Next Invoice | Alt+P / Ctrl+PgUp = Prev Invoice | Alt+Left/Right = Prev/Next Page | Alt+1..4 = Switch Review Tabs | Alt+A = Agent Photo | Alt+Q = Queue Search"/>
                 </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <Button Content="◀ Prev (Alt+P)" Command="{Binding PrevInvoiceCommand}" Padding="10,7" Margin="0,0,6,0"
+                <WrapPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <Button Content="◀ Prev (Alt+P)" Command="{Binding PrevInvoiceCommand}" Padding="10,6" Margin="0,2,6,2"
                             ToolTip="Previous invoice in queue (Alt+P or Ctrl+PgUp)"/>
-                    <Button Content="Next (Alt+N) ▶" Command="{Binding NextInvoiceCommand}" Padding="10,7" Margin="0,0,10,0"
+                    <Button Content="Next (Alt+N) ▶" Command="{Binding NextInvoiceCommand}" Padding="10,6" Margin="0,2,10,2"
                             ToolTip="Next invoice in queue (Alt+N or Ctrl+PgDn)"/>
-                    <Button Content="Reject &amp; Next (Alt+R)" Command="{Binding RejectAndNextCommand}" Padding="12,7" Margin="0,0,8,0"
+                    <Button Content="Reject &amp; Next (Alt+R)" Command="{Binding RejectAndNextCommand}" Padding="11,6" Margin="0,2,8,2"
                             ToolTip="Reject selected scan and open next invoice (Alt+R or Ctrl+Shift+R)"/>
-                    <Button Content="Confirm &amp; Next (Ctrl+Enter)" Command="{Binding ConfirmAndNextCommand}" Padding="13,7" FontWeight="SemiBold"
+                    <Button Content="Confirm &amp; Next (Ctrl+Enter)" Command="{Binding ConfirmAndNextCommand}" Padding="12,6" Margin="0,2,0,2" FontWeight="SemiBold"
                             ToolTip="Verify and import this invoice into Sales/Purchase and open next invoice (Ctrl+Enter)"/>
-                </StackPanel>
+                </WrapPanel>
             </Grid>
         </Grid>
     </Grid>

@@ -1214,6 +1214,19 @@ internal static class Program
 
         using (var vmHandoff = new MobileLinkViewModel(new ActiveClientContext(), null))
         {
+            var staleArchivePath = Path.Combine(p2Dir, "stale_stage1_archive.json");
+            File.WriteAllText(staleArchivePath, JsonSerializer.Serialize(new
+            {
+                direction = "Purchase",
+                invoiceNumber = "STALE-STAGE1",
+                invoiceDate = "2026-10-10",
+                taxableTotal = 100.00,
+                invoiceTotal = 100.00
+            }), new UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(staleArchivePath, DateTime.UtcNow.AddMinutes(-5));
+
+            var payloadWithBlockingFlags = JsonNode.Parse(BuildPayloadJson("29AAACM4321D1ZW", clientP2.Gstin!, "OLD-001", "2026-10-15", 1050m, [Sha256Hex(handoffImg)]))!.AsObject();
+            payloadWithBlockingFlags["ocrBlockingFlags"] = new JsonArray("R89 residual mismatch");
             var handoffScan = new MobileInvoiceQueueItem
             {
                 ScanId = "HANDOFF-TEST-1",
@@ -1223,22 +1236,28 @@ internal static class Program
                 InvoiceNumber = "OLD-001",
                 DocumentOcrState = "Ready",
                 EvidenceFolder = handoffEvidence,
-                PayloadJson = BuildPayloadJson("29AAACM4321D1ZW", clientP2.Gstin!, "OLD-001", "2026-10-15", 1050m, [Sha256Hex(handoffImg)]),
+                ChildStage1Archive = staleArchivePath,
+                PayloadJson = payloadWithBlockingFlags.ToJsonString(),
                 ImagePaths = [handoffImg]
             };
             vmHandoff.SelectedScan = handoffScan;
+            Check(vmHandoff.OcrDiscrepancyVisibility == System.Windows.Visibility.Visible,
+                "Expected pre-handoff scan with ocrBlockingFlags to display OcrDiscrepancyVisibility.");
 
             var updatedJson = JsonSerializer.Serialize(new
             {
+                status = "Verified",
+                userApproved = true,
                 direction = "Purchase",
                 invoiceNumber = "MSH-2026-88",
                 invoiceDate = "2026-10-15",
                 taxableTotal = 1000.00,
+                discountTotal = 16.72,
                 cgstTotal = 25.00,
                 sgstTotal = 25.00,
                 igstTotal = 0.00,
-                roundOff = 0.00,
-                invoiceTotal = 1050.00,
+                roundOff = 0.10,
+                invoiceTotal = 1050.10,
                 seller = new
                 {
                     name = "MYSORE SILK HOUSE",
@@ -1247,12 +1266,19 @@ internal static class Program
                     address = "42 MG ROAD, BENGALURU",
                     pincode = "560001"
                 },
+                buyer = new
+                {
+                    name = clientP2.ClientName,
+                    gstin = clientP2.Gstin
+                },
                 rows = new[]
                 {
                     new { description = "Silk Saree Lot", hsnSac = "5007", quantity = 1.0, unit = "PCS", rate = 1000.0, taxable = 1000.0, gstRate = 5.0, cgst = 25.0, sgst = 25.0, igst = 0.0, cess = 0.0, lineTotal = 1050.0 }
                 }
             });
-            File.WriteAllText(handoffResultPath, updatedJson, new UTF8Encoding(false));
+            var tmpHandoffPath = handoffResultPath + ".tmp";
+            File.WriteAllText(tmpHandoffPath, updatedJson, new UTF8Encoding(false));
+            File.Move(tmpHandoffPath, handoffResultPath, overwrite: true);
             File.SetLastWriteTimeUtc(handoffResultPath, DateTime.UtcNow.AddSeconds(2));
             File.WriteAllText(handoffFlagPath, "updated", new UTF8Encoding(false));
             File.SetLastWriteTimeUtc(handoffFlagPath, DateTime.UtcNow.AddSeconds(3));
@@ -1263,10 +1289,38 @@ internal static class Program
                   vmHandoff.VerifiedCounterpartyAddress == "42 MG ROAD, BENGALURU" &&
                   vmHandoff.VerifiedCounterpartyPincode == "560001" &&
                   vmHandoff.HeaderFields.First(x => x.Key == "counterpartyPan").SelectedValue == "AAACM4321D" &&
-                  vmHandoff.HeaderFields.First(x => x.Key == "invoiceNo").SelectedValue == "MSH-2026-88",
-                "Expected ChildHandoff reload to hide counterpartyAddress from review while routing address/pincode for Master Creation along with PAN and invoice number.");
+                  vmHandoff.HeaderFields.First(x => x.Key == "invoiceNo").SelectedValue == "MSH-2026-88" &&
+                  vmHandoff.HeaderFields.First(x => x.Key == "discountTotal").SelectedValue == "16.72" &&
+                  vmHandoff.HeaderFields.First(x => x.Key == "roundOff").SelectedValue == "0.10" &&
+                  vmHandoff.HeaderFields.First(x => x.Key == "invoiceTotal").SelectedValue == "1050.10",
+                "Expected ChildHandoff reload to hide counterpartyAddress from review while routing address/pincode, PAN, discount, roundOff, and invoiceTotal.");
+            Check(vmHandoff.OcrDiscrepancyVisibility == System.Windows.Visibility.Collapsed,
+                "Expected verified userApproved ChildHandoff reload to clear R89 discrepancy warning flag.");
             Check(!vmHandoff.TryAutoReloadSelectedHandoff(),
                 "Expected TryAutoReloadSelectedHandoff not to reload redundantly when timestamps are unchanged.");
+
+            // Manual ReloadFromInvoiceVision must pick newer ChildHandoff\result.json over stale ChildStage1Archive
+            vmHandoff.ReloadFromInvoiceVision();
+            Check(vmHandoff.HeaderFields.First(x => x.Key == "invoiceNo").SelectedValue == "MSH-2026-88",
+                "Expected ReloadFromInvoiceVision to load newer ChildHandoff\\result.json instead of older ChildStage1Archive.");
+
+            // Re-selecting/reloading scan with original unedited PayloadJson retains userApproved ChildHandoff edits
+            var freshScan = new MobileInvoiceQueueItem
+            {
+                ScanId = "HANDOFF-TEST-1",
+                ClientId = clientP2.Id,
+                FinancialYear = clientP2.FinancialYear,
+                Direction = "Purchase",
+                InvoiceNumber = "OLD-001",
+                DocumentOcrState = "Ready",
+                EvidenceFolder = handoffEvidence,
+                PayloadJson = payloadWithBlockingFlags.ToJsonString(),
+                ImagePaths = [handoffImg]
+            };
+            vmHandoff.SelectedScan = freshScan;
+            Check(vmHandoff.HeaderFields.First(x => x.Key == "invoiceNo").SelectedValue == "MSH-2026-88" &&
+                  vmHandoff.OcrDiscrepancyVisibility == System.Windows.Visibility.Collapsed,
+                "Expected LoadSelectedScan to preserve saved userApproved ChildHandoff edits when re-selecting or refreshing scan.");
         }
 
         // 4. End-to-End Purchase + Sales + MasterRecord (Live Tally guard) + SupplierMemory (Exclusive vs Exempt 0%) + Tally XML

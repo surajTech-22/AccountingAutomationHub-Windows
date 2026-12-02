@@ -98,15 +98,19 @@ internal static class InvoiceOcrChildBridge
         start.ArgumentList.Add("--scan-id");
         start.ArgumentList.Add(scanId);
 
-        var hasVerifiedResult = !string.IsNullOrWhiteSpace(resultJsonPath) && File.Exists(resultJsonPath);
-        if (hasVerifiedResult)
+        var effectiveResultPath = (!string.IsNullOrWhiteSpace(resultJsonPath) && File.Exists(resultJsonPath))
+            ? resultJsonPath
+            : (!string.IsNullOrWhiteSpace(evidenceFolder)
+                ? Path.Combine(evidenceFolder, "ChildHandoff", "result.json")
+                : resultJsonPath);
+        if (!string.IsNullOrWhiteSpace(effectiveResultPath))
         {
             start.ArgumentList.Add("--result");
-            start.ArgumentList.Add(Path.GetFullPath(resultJsonPath));
+            start.ArgumentList.Add(Path.GetFullPath(effectiveResultPath));
         }
         if (Process.Start(start) is null)
             throw new IOException("InvoiceVision Child v2 process failed to start.");
-        return hasVerifiedResult;
+        return !string.IsNullOrWhiteSpace(effectiveResultPath) && File.Exists(effectiveResultPath);
     }
 
     public static async Task<(Status ChildStatus, MobileInvoiceDocumentOcrResult? DocumentResult)> ExtractForPhoneLinkAsync(

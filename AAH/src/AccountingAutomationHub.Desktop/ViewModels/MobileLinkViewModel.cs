@@ -81,6 +81,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private string _queueSearchText = string.Empty;
     private System.IO.FileSystemWatcher? _handoffWatcher;
     private DispatcherTimer? _handoffDebounceTimer;
+    private DispatcherTimer? _handoffPollTimer;
     private string _watchedHandoffDir = string.Empty;
     private readonly object _handoffReloadLock = new();
     private DateTime _lastAppliedHandoffWriteUtc = DateTime.MinValue;
@@ -645,6 +646,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     {
         if (SelectedScan is not { } scan) return;
         try {
+            if (_handoffWatcher is null || _handoffPollTimer is null || !_handoffPollTimer.IsEnabled)
+                BindHandoffWatcher(scan);
             var active = _clientContext.CurrentClient;
             var verified = InvoiceOcrChildBridge.OpenReview(
                 scan.ImagePaths, scan.ClientId, scan.FinancialYear, scan.ScanId,
@@ -801,6 +804,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         lock (_handoffReloadLock)
         {
             _handoffDebounceTimer?.Stop();
+            _handoffPollTimer?.Stop();
             if (_handoffWatcher is not null)
             {
                 _handoffWatcher.EnableRaisingEvents = false;
@@ -836,6 +840,16 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             _handoffDebounceTimer.Tick -= OnHandoffDebounceTick;
             _handoffDebounceTimer.Tick += OnHandoffDebounceTick;
 
+            if (_handoffPollTimer is null)
+            {
+                _handoffPollTimer = new DispatcherTimer(DispatcherPriority.Background, dispatcher)
+                {
+                    Interval = TimeSpan.FromMilliseconds(1200)
+                };
+                _handoffPollTimer.Tick += (_, _) => TryAutoReloadSelectedHandoff();
+            }
+            _handoffPollTimer.Start();
+
             try
             {
                 var watcher = new System.IO.FileSystemWatcher(scan.EvidenceFolder, "*.*")
@@ -845,10 +859,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 };
                 watcher.Changed += OnHandoffFileEvent;
                 watcher.Created += OnHandoffFileEvent;
+                watcher.Renamed += OnHandoffFileEvent;
                 watcher.EnableRaisingEvents = true;
                 _handoffWatcher = watcher;
             }
-            catch { /* Ignore watcher setup errors on restricted paths; manual Reload remains available. */ }
+            catch { /* Ignore watcher setup errors on restricted paths; poll timer + manual Reload remain active. */ }
         }
     }
 
@@ -930,15 +945,22 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     internal void ReloadFromInvoiceVision()
     {
         if (SelectedScan is not { } scan) return;
+        var handoffPath = string.IsNullOrWhiteSpace(scan.EvidenceFolder)
+            ? string.Empty
+            : Path.Combine(scan.EvidenceFolder, "ChildHandoff", "result.json");
         var candidatePaths = new[]
         {
-            scan.ChildStage1Archive,
-            string.IsNullOrWhiteSpace(scan.EvidenceFolder) ? string.Empty : Path.Combine(scan.EvidenceFolder, "ChildHandoff", "result.json")
-        }.Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            handoffPath,
+            scan.ChildStage1Archive
+        }
+            .Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(p => File.GetLastWriteTimeUtc(p))
+            .ToArray();
 
         if (candidatePaths.Length == 0)
         {
-            StatusText = "No saved InvoiceVision result JSON found for this scan yet. Click 'Save Verified JSON' in InvoiceVision Child first.";
+            StatusText = "No saved InvoiceVision result JSON found for this scan yet. Click 'Save & Pass to AAH' in InvoiceVision Child first.";
             return;
         }
         try
@@ -972,6 +994,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         _summaryLayoutAuthority = false;
         _authoritativeTaxSlabs.Clear();
         _reconcilingMapping = true;
+        var clearOcrFlags = false;
         try
         {
             static string JStr(JsonNode? node) => node is null ? string.Empty : (node.ToString() ?? string.Empty).Trim();
@@ -1010,33 +1033,20 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             if (resolvedPan.Length == 10) SetHeader("counterpartyPan", resolvedPan);
             if (cpAddress.Length > 0) _verifiedCounterpartyAddress = cpAddress;
             if (cpPincode.Length > 0) _verifiedCounterpartyPincode = cpPincode;
-            RenderAgentPhotoForCurrentPage();
-            if (SelectedScan is not null)
+            if (seller is not null && buyer is not null)
             {
-                try
-                {
-                    var existingPayload = string.IsNullOrWhiteSpace(SelectedScan.PayloadJson) ? "{}" : SelectedScan.PayloadJson;
-                    if (JsonNode.Parse(existingPayload) is JsonObject payloadRoot)
-                    {
-                        var cpNode = payloadRoot["counterparty"] as JsonObject ?? new JsonObject();
-                        if (cpName.Length > 0) cpNode["name"] = cpName;
-                        if (cpGstin.Length == 15) cpNode["gstin"] = cpGstin;
-                        if (resolvedPan.Length == 10) cpNode["pan"] = resolvedPan;
-                        if (cpAddress.Length > 0) cpNode["address"] = cpAddress;
-                        if (cpPincode.Length > 0) cpNode["pincode"] = cpPincode;
-                        payloadRoot["counterparty"] = cpNode;
-                        if (doc["pendingLearnedLabels"] is JsonArray pendingArr && pendingArr.Count > 0)
-                            payloadRoot["pendingLearnedLabels"] = JsonNode.Parse(pendingArr.ToJsonString());
-                        else
-                            payloadRoot.Remove("pendingLearnedLabels");
-                        SelectedScan.PayloadJson = payloadRoot.ToJsonString();
-                    }
-                }
-                catch { /* Keep existing payload JSON if non-JSON. */ }
+                var sDesc = $"{JStr(seller["name"])} / {MobileInvoicePartyIdentityResolver.NormalizeGstin(JStr(seller["gstin"]))}".Trim(' ', '/');
+                var bDesc = $"{JStr(buyer["name"])} / {MobileInvoicePartyIdentityResolver.NormalizeGstin(JStr(buyer["gstin"]))}".Trim(' ', '/');
+                InvoiceSourceParties = $"Supplier: {sDesc}     Buyer: {bDesc}";
             }
-            if (JStr(doc["invoiceNumber"]).Length > 0) SetHeader("invoiceNo", JStr(doc["invoiceNumber"]));
-            if (JStr(doc["invoiceDate"]).Length > 0) SetHeader("invoiceDate", JStr(doc["invoiceDate"]));
-            SetHeader("pos", JStr(doc["placeOfSupply"]));
+            RenderAgentPhotoForCurrentPage();
+
+            var invNo = JStr(doc["invoiceNumber"]);
+            var invDate = JStr(doc["invoiceDate"]);
+            var pos = JStr(doc["placeOfSupply"]);
+            if (invNo.Length > 0) SetHeader("invoiceNo", invNo);
+            if (invDate.Length > 0) SetHeader("invoiceDate", invDate);
+            SetHeader("pos", pos);
             SetHeader("taxableTotal", JAmt(doc["taxableTotal"]));
             if (doc["discountTotal"] is not null) SetHeader("discountTotal", JAmt(doc["discountTotal"]));
             SetHeader("cgstTotal", JAmt(doc["cgstTotal"]));
@@ -1055,6 +1065,55 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             SetHeader("irn", reloadedIrn);
             SetHeader("ackNo", reloadedAckNo);
             SetHeader("ackDate", reloadedAckDate);
+
+            var isVerifiedPass = JStr(doc["status"]).Equals("Verified", StringComparison.OrdinalIgnoreCase)
+                || (bool.TryParse(doc["userApproved"]?.ToString(), out var userApprovedFlag) && userApprovedFlag);
+            var hasVerifErrors = doc["verification"]?["errors"] is JsonArray verr && verr.Count > 0;
+            clearOcrFlags = isVerifiedPass && !hasVerifErrors;
+
+            if (SelectedScan is not null)
+            {
+                try
+                {
+                    var existingPayload = string.IsNullOrWhiteSpace(SelectedScan.PayloadJson) ? "{}" : SelectedScan.PayloadJson;
+                    if (JsonNode.Parse(existingPayload) is JsonObject payloadRoot)
+                    {
+                        var cpNode = payloadRoot["counterparty"] as JsonObject ?? new JsonObject();
+                        if (cpName.Length > 0) cpNode["name"] = cpName;
+                        if (cpGstin.Length == 15) cpNode["gstin"] = cpGstin;
+                        if (resolvedPan.Length == 10) cpNode["pan"] = resolvedPan;
+                        if (cpAddress.Length > 0) cpNode["address"] = cpAddress;
+                        if (cpPincode.Length > 0) cpNode["pincode"] = cpPincode;
+                        payloadRoot["counterparty"] = cpNode;
+                        if (seller is not null) payloadRoot["seller"] = JsonNode.Parse(seller.ToJsonString());
+                        if (buyer is not null) payloadRoot["buyer"] = JsonNode.Parse(buyer.ToJsonString());
+                        if (InvoiceDirectionOptions.Contains(dir, StringComparer.OrdinalIgnoreCase)) payloadRoot["direction"] = dir;
+                        if (invNo.Length > 0) payloadRoot["invoiceNumber"] = invNo;
+                        if (invDate.Length > 0) payloadRoot["invoiceDate"] = invDate;
+                        if (pos.Length > 0) payloadRoot["placeOfSupply"] = pos;
+                        if (doc["taxableTotal"] is not null) payloadRoot["taxableTotal"] = JAmt(doc["taxableTotal"]);
+                        if (doc["discountTotal"] is not null) payloadRoot["discountTotal"] = JAmt(doc["discountTotal"]);
+                        if (doc["cgstTotal"] is not null) payloadRoot["cgstTotal"] = JAmt(doc["cgstTotal"]);
+                        if (doc["sgstTotal"] is not null) payloadRoot["sgstTotal"] = JAmt(doc["sgstTotal"]);
+                        if (doc["igstTotal"] is not null) payloadRoot["igstTotal"] = JAmt(doc["igstTotal"]);
+                        if (doc["cessTotal"] is not null) payloadRoot["cessTotal"] = JAmt(doc["cessTotal"]);
+                        if (doc["creditNoteTotal"] is not null) payloadRoot["creditNoteTotal"] = JAmt(doc["creditNoteTotal"]);
+                        if (doc["roundOff"] is not null) payloadRoot["roundOff"] = JAmt(doc["roundOff"]);
+                        if (doc["invoiceTotal"] is not null) payloadRoot["invoiceTotal"] = JAmt(doc["invoiceTotal"]);
+                        if (doc["rows"] is JsonArray syncRows)
+                            payloadRoot["rows"] = JsonNode.Parse(syncRows.ToJsonString());
+                        if (clearOcrFlags)
+                            payloadRoot.Remove("ocrBlockingFlags");
+                        if (doc["pendingLearnedLabels"] is JsonArray pendingArr && pendingArr.Count > 0)
+                            payloadRoot["pendingLearnedLabels"] = JsonNode.Parse(pendingArr.ToJsonString());
+                        else
+                            payloadRoot.Remove("pendingLearnedLabels");
+                        SelectedScan.PayloadJson = payloadRoot.ToJsonString();
+                        PayloadPreview = SelectedScan.PayloadJson;
+                    }
+                }
+                catch { /* Keep existing payload JSON if non-JSON. */ }
+            }
 
             if (doc["rows"] is JsonArray rowsArr)
             {
@@ -1090,6 +1149,12 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         finally
         {
             _reconcilingMapping = false;
+        }
+        if (clearOcrFlags && _ocrSourceFlags.Count > 0)
+        {
+            _ocrSourceFlags.Clear();
+            OnPropertyChanged(nameof(OcrDiscrepancyVisibility));
+            OnPropertyChanged(nameof(OcrDiscrepancyText));
         }
         OnPropertyChanged(nameof(VerifiedDirection));
         RebuildTaxSlabs();
@@ -1239,13 +1304,13 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             AddHeader("invoiceDate", "Invoice / Document Date", root["invoiceDate"]?.ToString() ?? string.Empty, candidates);
             AddHeader("pos", "Place of Supply", root["placeOfSupply"]?.ToString() ?? string.Empty, candidates);
             AddHeader("taxableTotal", "Taxable Total", root["taxableTotal"]?.ToString() ?? string.Empty, candidates);
-            AddHeader("discountTotal", "Discount Total (review only · not posted)", root["discountTotal"]?.ToString() ?? string.Empty, candidates);
+            AddHeader("discountTotal", "Discount Total (review)", root["discountTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("cgstTotal", "CGST Total", root["cgstTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("sgstTotal", "SGST / UTGST Total", root["sgstTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("igstTotal", "IGST Total", root["igstTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("cessTotal", "Cess Total", root["cessTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("otherCharges", "Other Charges", root["otherCharges"]?.ToString() ?? string.Empty, candidates);
-            AddHeader("creditNoteTotal", "Discount / Credit Note Deduction", root["creditNoteTotal"]?.ToString() ?? string.Empty, candidates);
+            AddHeader("creditNoteTotal", "Credit Note / Deduction", root["creditNoteTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("roundOff", "Round Off", root["roundOff"]?.ToString() ?? string.Empty, candidates);
             AddHeader("invoiceTotal", "Invoice Total", root["invoiceTotal"]?.ToString() ?? string.Empty, candidates);
             var qrObj = root["qrEvidence"] as JsonObject;
@@ -1289,6 +1354,29 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             AccountingReviewFocus = $"Accounting fields: invoice number/date, supplier and buyer, {completeRows}/{Lines.Count} taxable item rows, HSN, quantities, rates, GST slabs and payable. QR, stamps and footer terms are non-posting evidence.";
             TeachAiMemoryCommand.RaiseCanExecuteChanged();
             UpdateValidationState();
+
+            if (!string.IsNullOrWhiteSpace(scan.EvidenceFolder))
+            {
+                var handoffResultPath = Path.Combine(scan.EvidenceFolder, "ChildHandoff", "result.json");
+                var handoffFlagPath = Path.Combine(scan.EvidenceFolder, "ChildHandoff", "handoff_updated.flag");
+                if (File.Exists(handoffResultPath))
+                {
+                    try
+                    {
+                        var handoffRaw = File.ReadAllText(handoffResultPath, System.Text.Encoding.UTF8);
+                        var isUserSaved = File.Exists(handoffFlagPath);
+                        if (!isUserSaved && !string.IsNullOrWhiteSpace(handoffRaw) &&
+                            JsonNode.Parse(handoffRaw) is JsonObject hr &&
+                            bool.TryParse(hr["userApproved"]?.ToString(), out var hrApproved) && hrApproved)
+                        {
+                            isUserSaved = true;
+                        }
+                        if (isUserSaved && !string.IsNullOrWhiteSpace(handoffRaw))
+                            ApplyVerifiedInvoiceVisionJson(handoffRaw);
+                    }
+                    catch { /* Ignore transient or malformed handoff JSON on initial scan load. */ }
+                }
+            }
         }
         catch (Exception exception) { StatusText = "Could not open the selected scan: " + exception.Message; MappingValidationText = "Mapping could not be validated."; }
     }
@@ -2643,6 +2731,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         lock (_handoffReloadLock)
         {
             _handoffDebounceTimer?.Stop();
+            _handoffPollTimer?.Stop();
             if (_handoffWatcher is not null)
             {
                 _handoffWatcher.EnableRaisingEvents = false;
