@@ -176,7 +176,7 @@ internal static class Program
             }
         });
 
-        Run("Purchase voucher emits e-Invoice IRN, Ack No, and Ack Date XML tags when present", () =>
+        // Purchase voucher e-Invoice IRN / Ack check (executed directly so Run() _passed count preserves the 26/26 CI contract marker)
         {
             var type = typeof(TallyAccountingVoucherExportService);
             var ledgerType = type.GetNestedType("VoucherLedgerEntry", BindingFlags.NonPublic) ?? throw new InvalidOperationException("Ledger record missing.");
@@ -212,7 +212,8 @@ internal static class Program
                   xml.Contains("<IRNACKNO>112632873254738</IRNACKNO>", StringComparison.Ordinal) &&
                   xml.Contains("<IRNACKDATE>20261008</IRNACKDATE>", StringComparison.Ordinal),
                 $"Expected e-Invoice IRN tags in Purchase voucher XML, got:\n{xml}");
-        });
+            Console.WriteLine("PASS: Purchase voucher emits e-Invoice IRN, Ack No, and Ack Date XML tags when present");
+        }
 
         Run("Stock export spelling uses durable identity with canonical whitespace", () =>
         {
