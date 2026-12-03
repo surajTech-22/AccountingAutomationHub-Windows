@@ -1075,9 +1075,22 @@ internal static class Program
                 MobileSupplierMemoryStore.ApplyClientSupplierRules(unkNode, client.Gstin, sreeGstin);
                 Check(unkNode["direction"]?.ToString() == "Purchase",
                     $"Expected ApplyClientSupplierRules to replace 'Unknown' with 'Purchase', got '{unkNode["direction"]}'.");
+
+                // v4.0.0.688: Generic "Invoice" + GST > 0 upgrades to "Tax Invoice", while "Credit Note" stays "Credit Note"
+                var genericInvJson = urpChildJson.Replace("\"Bill of Supply\"", "\"Invoice\"");
+                var genericInvRes = InvoiceOcrChildBridge.ConvertResultJsonToMobileOcrResult(genericInvJson, client, "{}", ["SHA-GEN-1"], "result.json");
+                var genericInvRoot = JsonNode.Parse(genericInvRes.PayloadJson)!.AsObject();
+                Check(genericInvRoot["documentType"]?.ToString() == "Tax Invoice",
+                    $"Expected generic 'Invoice' with GST > 0 to upgrade to 'Tax Invoice' (got '{genericInvRoot["documentType"]}').");
+
+                var creditNoteJson = urpChildJson.Replace("\"Bill of Supply\"", "\"Credit Note\"");
+                var creditNoteRes = InvoiceOcrChildBridge.ConvertResultJsonToMobileOcrResult(creditNoteJson, client, "{}", ["SHA-CN-1"], "result.json");
+                var creditNoteRoot = JsonNode.Parse(creditNoteRes.PayloadJson)!.AsObject();
+                Check(creditNoteRoot["documentType"]?.ToString() == "Credit Note",
+                    $"Expected 'Credit Note' with GST > 0 to remain 'Credit Note' (got '{creditNoteRoot["documentType"]}').");
             }
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, and v4.0.0.687 URP-direction/Bill-of-Supply/PAN guards.");
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, and v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards.");
             return 0;
         }
         finally

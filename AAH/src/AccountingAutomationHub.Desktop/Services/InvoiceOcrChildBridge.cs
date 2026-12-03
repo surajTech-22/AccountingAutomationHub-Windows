@@ -122,7 +122,8 @@ internal static class InvoiceOcrChildBridge
         string phoneRawOcr,
         Action<string>? progress,
         CancellationToken cancellationToken,
-        IReadOnlyList<string>? cachedPageOcrTexts = null)
+        IReadOnlyList<string>? cachedPageOcrTexts = null,
+        bool forceFreshOcr = false)
     {
         var exe = ResolveExecutable();
         if (exe is null)
@@ -166,7 +167,8 @@ internal static class InvoiceOcrChildBridge
                 workDirectory = workDir,
                 mode = "hybrid",
                 memoryDbPath = MobileSupplierMemoryStore.DatabasePath,
-                cachedPageOcrTexts = (cachedPageOcrTexts is not null && cachedPageOcrTexts.Count == usablePaths.Length)
+                forceFreshOcr,
+                cachedPageOcrTexts = (!forceFreshOcr && cachedPageOcrTexts is not null && cachedPageOcrTexts.Count == usablePaths.Length)
                     ? cachedPageOcrTexts.ToArray()
                     : Array.Empty<string>()
             };
@@ -412,8 +414,11 @@ internal static class InvoiceOcrChildBridge
         var creditNoteTotal = D(src, "creditNoteTotal");
         var roundOff = D(src, "roundOff");
         var invoiceTotal = D(src, "invoiceTotal");
-        if (documentType.Equals("Bill of Supply", StringComparison.OrdinalIgnoreCase) &&
-            (cgstTotal + sgstTotal + igstTotal) > 0m)
+        if ((cgstTotal + sgstTotal + igstTotal) > 0m &&
+            (string.IsNullOrWhiteSpace(documentType) ||
+             documentType.Equals("Bill of Supply", StringComparison.OrdinalIgnoreCase) ||
+             documentType.Equals("Invoice", StringComparison.OrdinalIgnoreCase) ||
+             documentType.Equals("Tax Invoice / Bill of Supply", StringComparison.OrdinalIgnoreCase)))
         {
             documentType = "Tax Invoice";
         }

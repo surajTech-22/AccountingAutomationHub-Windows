@@ -678,7 +678,7 @@ public sealed class SecureLanServerService : IDisposable
             var issue = InvoiceOnnxDocumentOcrRecognitionService.GetRuntimeReadinessIssue();
             if (issue.Length > 0) return "Cannot retry OCR: " + issue;
         }
-        _ = RunMobileInvoiceDocumentOcrAsync(row, client);
+        _ = RunMobileInvoiceDocumentOcrAsync(row, client, forceFreshOcr: true);
         return "OCR retry submitted for the existing scan. No new upload or accounting entry was created.";
     }
 
@@ -724,7 +724,8 @@ public sealed class SecureLanServerService : IDisposable
                     row.ChildStage1Status = msg;
                     MobileLinkChanged?.Invoke(this, EventArgs.Empty);
                 },
-                _mobileInvoiceOcrCancellation.Token).ConfigureAwait(false);
+                _mobileInvoiceOcrCancellation.Token,
+                forceFreshOcr: true).ConfigureAwait(false);
             if (_mobileInvoiceQueue.TryGetValue(key, out var current) && ReferenceEquals(current, row) &&
                 row.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase))
             {
@@ -5607,7 +5608,10 @@ public sealed class SecureLanServerService : IDisposable
         catch { /* Best-effort auto-link after OCR completion */ }
     }
 
-    private async Task RunMobileInvoiceDocumentOcrAsync(MobileInvoiceQueueItem row, AccountingAutomationHub.Domain.Clients.ClientProfile client)
+    private async Task RunMobileInvoiceDocumentOcrAsync(
+        MobileInvoiceQueueItem row,
+        AccountingAutomationHub.Domain.Clients.ClientProfile client,
+        bool forceFreshOcr = false)
     {
         var attemptKey = MobileQueueKey(row.ClientId, row.FinancialYear, row.ScanId);
         if (!_mobileInvoiceOcrInFlight.TryAdd(attemptKey, 0)) return;
@@ -5639,7 +5643,8 @@ public sealed class SecureLanServerService : IDisposable
                         MobileLinkChanged?.Invoke(this, EventArgs.Empty);
                     },
                     _mobileInvoiceOcrCancellation.Token,
-                    cachedOcr).ConfigureAwait(false);
+                    cachedOcr,
+                    forceFreshOcr).ConfigureAwait(false);
                 row.ChildStage1Status = childStatus.Message;
                 row.ChildStage1Archive = childStatus.Stage1Succeeded ? childStatus.Stage1Archive : string.Empty;
                 if (childResult is { WasSuccessful: true })
