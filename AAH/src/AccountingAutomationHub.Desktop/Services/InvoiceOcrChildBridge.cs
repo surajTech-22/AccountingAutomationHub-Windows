@@ -26,8 +26,8 @@ internal static class InvoiceOcrChildBridge
     public const bool IsLinked = true;
     public const string InstalledExe = @"C:\AccountingAutomationHub\InvoiceVisionChild\InvoiceVisionChild.exe";
 
-    // Allow 2 concurrent scans into InvoiceVisionChild so LightOnOCR / GLM-OCR / Qwen3-VL don't thrash 6 GB VRAM alongside the role-grouped worker scheduler.
-    private static readonly SemaphoreSlim ExtractionQueue = new(2, 2);
+    // Process 1 invoice at a time through InvoiceVisionChild so 6 GB VRAM GPU worker / CPU RapidOCR never thrash swaps or contend across concurrent scans.
+    private static readonly SemaphoreSlim ExtractionQueue = new(1, 1);
     private static readonly TimeSpan ExtractionInactivityTimeout = TimeSpan.FromMinutes(8);
 
     internal sealed class Status

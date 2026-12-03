@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.689)"
+        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.690)"
         required: true
-        default: "v4.0.0.689"
+        default: "v4.0.0.690"
         type: string
       publish_signed_draft:
         description: "Legacy signed DRAFT mode; requires PFX secrets"
@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   build-android-signed:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.689]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.690]') }}
     name: Build signed AAHMobile APK (optional if secrets configured)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -122,14 +122,14 @@ jobs:
 
   build-channel:
     needs: [build-android-signed]
-    # v4.0.0.689: Fixed KeyNotFoundException on Confirm & Next after Save & Pass to AAH / Reload IV Edits (preserve empty ocrBlockingFlags JsonArray on reload and guard CompleteMobileInvoiceReview JSON lookups with TryGetProperty).
+    # v4.0.0.690: Serialize InvoiceVision Child OCR extraction queue to 1 invoice at a time (SemaphoreSlim(1, 1)) to eliminate 6 GB VRAM swap thrashing and CPU RapidOCR contention during multi-scan queues.
     # pull requests, branch drift, failed builds, or unrelated commits.
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.689]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.690]') }}
     name: Build AAH Setup and verified auto-update release
     runs-on: windows-latest
     timeout-minutes: 85
     env:
-      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.689' }}
+      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.690' }}
       PUBLISH_DRAFT: ${{ inputs.publish_signed_draft }}
       PUBLISH_CHECKSUM: ${{ inputs.publish_checksum_release || github.event_name == 'workflow_run' }}
       AAH_CODESIGN_PFX_B64: ${{ secrets.AAH_CODESIGN_PFX_B64 }}
@@ -439,7 +439,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.689: Fixed KeyNotFoundException ('The given key was not present in the dictionary') when confirming a mobile invoice after Save & Pass to AAH / Reload IV Edits by keeping ocrBlockingFlags as an empty JsonArray on reload and guarding CompleteMobileInvoiceReview JSON property reads with TryGetProperty."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.690: Set InvoiceOcrChildBridge ExtractionQueue concurrency to 1 invoice at a time (SemaphoreSlim(1, 1)) to eliminate 6 GB VRAM GPU swap thrashing and CPU RapidOCR contention on multi-scan queues."
           if ($LASTEXITCODE -ne 0) { throw 'Draft release publishing failed.' }
           Write-Host "Signed DRAFT created. No end-user device was updated. Stable release remains disabled."
 
@@ -473,7 +473,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.689: Fixed KeyNotFoundException ('The given key was not present in the dictionary') when confirming a mobile invoice after Save & Pass to AAH / Reload IV Edits by keeping ocrBlockingFlags as an empty JsonArray on reload and guarding CompleteMobileInvoiceReview JSON property reads with TryGetProperty."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.690: Set InvoiceOcrChildBridge ExtractionQueue concurrency to 1 invoice at a time (SemaphoreSlim(1, 1)) to eliminate 6 GB VRAM GPU swap thrashing and CPU RapidOCR contention on multi-scan queues."
           if ($LASTEXITCODE -ne 0) { throw 'Verified GitHub checksum release creation failed.' }
           $release=gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
           if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or

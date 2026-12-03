@@ -1210,7 +1210,16 @@ internal static class Program
                 });
             }
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, and v4.0.0.689 reload+confirm KeyNotFoundException guard.");
+            // v4.0.0.690: Single-invoice extraction concurrency gate so 6 GB VRAM GPU worker / RapidOCR never thrash swaps across concurrent scans.
+            {
+                var eqField = typeof(InvoiceOcrChildBridge).GetField("ExtractionQueue", BindingFlags.NonPublic | BindingFlags.Static);
+                Check(eqField is not null, "Expected InvoiceOcrChildBridge.ExtractionQueue field.");
+                var eqSem = eqField!.GetValue(null) as SemaphoreSlim;
+                Check(eqSem is not null && eqSem.CurrentCount == 1,
+                    $"Expected ExtractionQueue concurrency == 1 invoice at a time (got {eqSem?.CurrentCount}).");
+            }
+
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, and v4.0.0.690 single-invoice ExtractionQueue concurrency.");
             return 0;
         }
         finally
