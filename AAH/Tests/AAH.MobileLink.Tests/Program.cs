@@ -1090,7 +1090,127 @@ internal static class Program
                     $"Expected 'Credit Note' with GST > 0 to remain 'Credit Note' (got '{creditNoteRoot["documentType"]}').");
             }
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, and v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards.");
+            // v4.0.0.689: Confirming after Save & Pass / Reload IV Edits must never throw KeyNotFoundException on ocrBlockingFlags
+            using (var confirmVm = new MobileLinkViewModel(new ActiveClientContext(), null))
+            {
+                const string ivSeller = "29AFTPC0969E1Z6";
+                var imgConfirmA = Path.Combine(sampleDir, "confirm_689_a.jpg");
+                var imgConfirmB = Path.Combine(sampleDir, "confirm_689_b.jpg");
+                File.WriteAllBytes(imgConfirmA, Encoding.UTF8.GetBytes("SYNTHETIC-JPEG-CONFIRM-689-A"));
+                File.WriteAllBytes(imgConfirmB, Encoding.UTF8.GetBytes("SYNTHETIC-JPEG-CONFIRM-689-B"));
+                var shaConfirmA = Sha256Hex(imgConfirmA);
+                var shaConfirmB = Sha256Hex(imgConfirmB);
+                var initialPayloadWithFlag = JsonSerializer.Serialize(new
+                {
+                    ocrEngine = "AAH-INVOICEVISION-V2",
+                    ocrSourceSha256 = shaConfirmA,
+                    ocrBlockingFlags = new[] { "Taxable + Taxes != Invoice Total" },
+                    ocrRequiresExplicitReconciliation = true,
+                    direction = "Purchase",
+                    documentType = "Tax Invoice",
+                    invoiceNumber = "4054",
+                    invoiceDate = "2026-10-05",
+                    taxableTotal = "38095.00",
+                    cgstTotal = "952.38",
+                    sgstTotal = "952.38",
+                    igstTotal = "0.00",
+                    roundOff = "0.00",
+                    invoiceTotal = "39999.00",
+                    seller = new { name = "ROOPA BALAJI DATES", gstin = ivSeller, pan = "AFTPC0969E" },
+                    buyer = new { name = "BALAJI TRADING CO", gstin = buyerGstin, pan = buyerGstin[2..12] },
+                    counterparty = new { name = "ROOPA BALAJI DATES", gstin = ivSeller, pan = "AFTPC0969E" },
+                    rows = Array.Empty<object>()
+                });
+
+                var scanReload = server.RegisterQueuedMobileScanForTest(
+                    client.Id, client.FinancialYear, "IV-CONFIRM-689-A", [imgConfirmA],
+                    initialPayloadWithFlag, "ROOPA BALAJI DATES\n4054", "Ready", DateTime.UtcNow.AddSeconds(40));
+                confirmVm.Queue.Add(scanReload);
+                confirmVm.SelectedScan = scanReload;
+
+                var verifiedIvJson = JsonSerializer.Serialize(new
+                {
+                    status = "Verified",
+                    direction = "Purchase",
+                    documentType = "Tax Invoice",
+                    invoiceNumber = "4054",
+                    invoiceDate = "2026-10-05",
+                    taxableTotal = 38095.00m,
+                    cgstTotal = 952.38m,
+                    sgstTotal = 952.38m,
+                    igstTotal = 0.00m,
+                    roundOff = -0.76m,
+                    invoiceTotal = 39999.00m,
+                    seller = new { name = "ROOPA BALAJI DATES", gstin = ivSeller, pan = "AFTPC0969E" },
+                    buyer = new { name = "BALAJI TRADING CO", gstin = buyerGstin, pan = buyerGstin[2..12] },
+                    verification = new { isBalanced = true, errors = Array.Empty<string>(), warnings = Array.Empty<string>() },
+                    rows = new[]
+                    {
+                        new { description = "Dates", hsnSac = "080410", quantity = 10.0m, unit = "kg", rate = 3809.50m, taxable = 38095.00m, gstRate = 5.0m, cgst = 952.38m, sgst = 952.38m, igst = 0.0m, cess = 0.0m, lineTotal = 39999.76m }
+                    }
+                });
+                confirmVm.ApplyVerifiedInvoiceVisionJson(verifiedIvJson);
+
+                var reloadedPayloadObj = JsonNode.Parse(scanReload.PayloadJson)!.AsObject();
+                Check(reloadedPayloadObj["ocrBlockingFlags"] is JsonArray clearedArr && clearedArr.Count == 0,
+                    "Expected ApplyVerifiedInvoiceVisionJson to keep ocrBlockingFlags as an empty JsonArray rather than removing the key.");
+                Check(reloadedPayloadObj["ocrRequiresExplicitReconciliation"]?.GetValue<bool>() == false,
+                    "Expected ApplyVerifiedInvoiceVisionJson to set ocrRequiresExplicitReconciliation=false when Verified.");
+
+                server.CompleteMobileInvoiceReview(client.Id, client.FinancialYear, scanReload.ScanId, true, new MobileInvoiceMappedResult
+                {
+                    Direction = "Purchase",
+                    RecognitionMode = "Accounting Invoice",
+                    DocumentType = "Tax Invoice",
+                    InvoiceNumber = "4054",
+                    InvoiceDate = new DateTime(2026, 10, 5),
+                    CounterpartyName = "ROOPA BALAJI DATES",
+                    CounterpartyGstin = ivSeller,
+                    CounterpartyPan = "AFTPC0969E",
+                    TaxableTotal = 38095.00m,
+                    CgstTotal = 952.38m,
+                    SgstTotal = 952.38m,
+                    RoundOff = -0.76m,
+                    InvoiceTotal = 39999.00m,
+                    SourceDiscrepanciesReviewed = false,
+                    SourceImageSha256 = shaConfirmA,
+                    Lines = [new MobileInvoiceMappedLine { Description = "Dates", HsnSac = "080410", Quantity = 10m, Unit = "kg", Rate = 3809.50m, Taxable = 38095.00m, GstRate = 5m, Cgst = 952.38m, Sgst = 952.38m, LineTotal = 39999.76m }]
+                });
+
+                // Legacy PayloadJson where ocrBlockingFlags key was already removed must also confirm cleanly via TryGetProperty
+                var legacyMissingFlagsPayload = JsonSerializer.Serialize(new
+                {
+                    ocrEngine = "AAH-INVOICEVISION-V2",
+                    ocrSourceSha256 = shaConfirmB,
+                    direction = "Purchase",
+                    documentType = "Tax Invoice",
+                    invoiceNumber = "4055",
+                    invoiceDate = "2026-10-06",
+                    seller = new { name = "ROOPA BALAJI DATES", gstin = ivSeller },
+                    buyer = new { name = "BALAJI TRADING CO", gstin = buyerGstin }
+                });
+                var scanLegacy = server.RegisterQueuedMobileScanForTest(
+                    client.Id, client.FinancialYear, "IV-CONFIRM-689-B", [imgConfirmB],
+                    legacyMissingFlagsPayload, "ROOPA BALAJI DATES\n4055", "Ready", DateTime.UtcNow.AddSeconds(45));
+                server.CompleteMobileInvoiceReview(client.Id, client.FinancialYear, scanLegacy.ScanId, true, new MobileInvoiceMappedResult
+                {
+                    Direction = "Purchase",
+                    RecognitionMode = "Accounting Invoice",
+                    DocumentType = "Tax Invoice",
+                    InvoiceNumber = "4055",
+                    InvoiceDate = new DateTime(2026, 10, 6),
+                    CounterpartyName = "ROOPA BALAJI DATES",
+                    CounterpartyGstin = ivSeller,
+                    CounterpartyPan = "AFTPC0969E",
+                    TaxableTotal = 1000.00m,
+                    CgstTotal = 25.00m,
+                    SgstTotal = 25.00m,
+                    InvoiceTotal = 1050.00m,
+                    SourceImageSha256 = shaConfirmB
+                });
+            }
+
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, and v4.0.0.689 reload+confirm KeyNotFoundException guard.");
             return 0;
         }
         finally

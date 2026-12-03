@@ -783,9 +783,18 @@ public sealed class SecureLanServerService : IDisposable
             {
                 var sourceRoot = sourceDocument.RootElement;
                 var engineName = sourceRoot.TryGetProperty("ocrEngine", out var engine) ? engine.GetString() : string.Empty;
+                static string ReadNestedGstin(System.Text.Json.JsonElement rootEl, string partyProp) =>
+                    rootEl.TryGetProperty(partyProp, out var partyEl) &&
+                    partyEl.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    partyEl.TryGetProperty("gstin", out var gEl)
+                        ? (gEl.GetString() ?? string.Empty)
+                        : string.Empty;
+
                 if (engineName == "AAH-INVOICEVISION-V2")
                 {
-                    var originalSha = sourceRoot.GetProperty("ocrSourceSha256").GetString() ?? "";
+                    var originalSha = sourceRoot.TryGetProperty("ocrSourceSha256", out var shaEl)
+                        ? (shaEl.GetString() ?? string.Empty)
+                        : string.Empty;
                     if (row.ImagePaths.Count == 0 || !File.Exists(row.ImagePaths[0]) ||
                         !Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(row.ImagePaths[0])))
                             .Equals(originalSha, StringComparison.OrdinalIgnoreCase))
@@ -806,8 +815,9 @@ public sealed class SecureLanServerService : IDisposable
                     }
                     if (!mappedResult.SourceImageSha256.Equals(originalSha, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException("The confirmed invoice did not preserve its source-photo SHA-256.");
-                    var flags = sourceRoot.GetProperty("ocrBlockingFlags");
-                    if (flags.ValueKind == System.Text.Json.JsonValueKind.Array && flags.GetArrayLength() > 0 &&
+                    if (sourceRoot.TryGetProperty("ocrBlockingFlags", out var flags) &&
+                        flags.ValueKind == System.Text.Json.JsonValueKind.Array &&
+                        flags.GetArrayLength() > 0 &&
                         !mappedResult.SourceDiscrepanciesReviewed)
                         throw new InvalidOperationException("Review and acknowledge the InvoiceVision verification notes before confirming.");
                     if (mappedResult.Lines.Count > 0 &&
@@ -823,8 +833,8 @@ public sealed class SecureLanServerService : IDisposable
                         throw new InvalidOperationException("Every intra-state invoice row must have equal CGST and SGST.");
                     var account = _clients.GetById(clientId);
                     var activeGstin = new string((account?.Gstin ?? "").ToUpperInvariant().Where(char.IsLetterOrDigit).ToArray());
-                    var seller = sourceRoot.GetProperty("seller").GetProperty("gstin").GetString() ?? "";
-                    var buyer = sourceRoot.GetProperty("buyer").GetProperty("gstin").GetString() ?? "";
+                    var seller = ReadNestedGstin(sourceRoot, "seller");
+                    var buyer = ReadNestedGstin(sourceRoot, "buyer");
                     if (activeGstin.Length == 15 && seller.Length == 15 && buyer.Length == 15)
                     {
                         if (!(mappedResult.Direction.Equals("Purchase", StringComparison.OrdinalIgnoreCase) ? activeGstin == buyer :
@@ -843,15 +853,18 @@ public sealed class SecureLanServerService : IDisposable
                         review.GetProperty("schema").GetString() != "AAH-R89-ACCOUNTING-BLOCK-PREVIEW-V1" ||
                         review.GetProperty("import_allowed").GetBoolean())
                         throw new InvalidOperationException("Original R89 spatial accounting verification is missing.");
-                    var originalSha=sourceRoot.GetProperty("ocrSourceSha256").GetString() ?? "";
+                    var originalSha = sourceRoot.TryGetProperty("ocrSourceSha256", out var shaEl)
+                        ? (shaEl.GetString() ?? string.Empty)
+                        : string.Empty;
                     if (row.ImagePaths.Count != 1 || !File.Exists(row.ImagePaths[0]) ||
                         !Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(row.ImagePaths[0])))
                             .Equals(originalSha, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException("Source invoice photograph changed or disappeared after ONNX recognition.");
                     if (mappedResult.SourceImageSha256 != originalSha)
                         throw new InvalidOperationException("The confirmed invoice did not preserve its source-photo SHA-256.");
-                    var flags=sourceRoot.GetProperty("ocrBlockingFlags");
-                    if (flags.ValueKind == System.Text.Json.JsonValueKind.Array && flags.GetArrayLength() > 0 &&
+                    if (sourceRoot.TryGetProperty("ocrBlockingFlags", out var flags) &&
+                        flags.ValueKind == System.Text.Json.JsonValueKind.Array &&
+                        flags.GetArrayLength() > 0 &&
                         !mappedResult.SourceDiscrepanciesReviewed)
                         throw new InvalidOperationException("Review and acknowledge the original source discrepancies before confirming.");
                     if (mappedResult.Lines.Count == 0 ||
@@ -862,8 +875,8 @@ public sealed class SecureLanServerService : IDisposable
                         throw new InvalidOperationException("Source-linked invoice totals do not exactly reconcile.");
                     var account=_clients.GetById(clientId);
                     var activeGstin=new string((account?.Gstin ?? "").ToUpperInvariant().Where(char.IsLetterOrDigit).ToArray());
-                    var seller=sourceRoot.GetProperty("seller").GetProperty("gstin").GetString() ?? "";
-                    var buyer=sourceRoot.GetProperty("buyer").GetProperty("gstin").GetString() ?? "";
+                    var seller = ReadNestedGstin(sourceRoot, "seller");
+                    var buyer = ReadNestedGstin(sourceRoot, "buyer");
                     if (activeGstin.Length!=15 ||
                         !(mappedResult.Direction.Equals("Purchase", StringComparison.OrdinalIgnoreCase) ? activeGstin==buyer :
                           mappedResult.Direction.Equals("Sales", StringComparison.OrdinalIgnoreCase) && activeGstin==seller))

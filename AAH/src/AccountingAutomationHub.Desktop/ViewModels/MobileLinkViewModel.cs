@@ -1103,7 +1103,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                         if (doc["rows"] is JsonArray syncRows)
                             payloadRoot["rows"] = JsonNode.Parse(syncRows.ToJsonString());
                         if (clearOcrFlags)
-                            payloadRoot.Remove("ocrBlockingFlags");
+                        {
+                            payloadRoot["ocrBlockingFlags"] = new JsonArray();
+                            payloadRoot["ocrRequiresExplicitReconciliation"] = false;
+                        }
                         if (doc["pendingLearnedLabels"] is JsonArray pendingArr && pendingArr.Count > 0)
                             payloadRoot["pendingLearnedLabels"] = JsonNode.Parse(pendingArr.ToJsonString());
                         else
