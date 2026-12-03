@@ -1258,7 +1258,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             {
                 foreach (var slabNode in authoritativeSlabs.OfType<JsonObject>())
                 {
-                    if (!TryAmount(MobileInvoiceGstRateTranslator.Translate(Text(slabNode, "gstRate")), out var rate) || rate <= 0m) continue;
+                    if (!TryAmount(MobileInvoiceGstRateTranslator.Translate(Text(slabNode, "gstRate")), out var rate) || rate < 0m || !IsSupportedGstRate(rate)) continue;
                     var slabTaxable = AmountOrZero(Text(slabNode, "taxable"));
                     var slabCgst = AmountOrZero(Text(slabNode, "cgst"));
                     var slabSgst = AmountOrZero(Text(slabNode, "sgst"));
@@ -1956,7 +1956,30 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         TaxSlabs.Clear();
         if (_summaryLayoutAuthority && _authoritativeTaxSlabs.Count > 0)
         {
-            foreach (var row in _authoritativeTaxSlabs.Values.OrderBy(x => x.GstRate)) TaxSlabs.Add(row);
+            var rowsToShow = _authoritativeTaxSlabs.Values.ToList();
+            if (!_authoritativeTaxSlabs.ContainsKey(0m))
+            {
+                var zeroLines = Lines
+                    .Where(x => AmountOrZero(x.Taxable) > 0m && TryAmount(x.GstRate, out var r) && Math.Abs(r) <= 0.01m)
+                    .ToArray();
+                if (zeroLines.Length > 0)
+                {
+                    var zeroTx = zeroLines.Sum(x => AmountOrZero(x.Taxable));
+                    var zeroCgst = zeroLines.Sum(x => AmountOrZero(x.Cgst));
+                    var zeroSgst = zeroLines.Sum(x => AmountOrZero(x.Sgst));
+                    var zeroIgst = zeroLines.Sum(x => AmountOrZero(x.Igst));
+                    var authTx = rowsToShow.Sum(x => x.Taxable);
+                    var hdrTxRaw = HeaderFields.FirstOrDefault(x => x.Key.Equals("taxableTotal", StringComparison.OrdinalIgnoreCase))?.SelectedValue ?? string.Empty;
+                    var hdrTx = AmountOrZero(hdrTxRaw);
+                    if (hdrTx <= 0m || Math.Abs((authTx + zeroTx) - hdrTx) <= 0.25m)
+                    {
+                        var status0 = (zeroCgst == 0m && zeroSgst == 0m && zeroIgst == 0m) ? "Reconciled" : "Needs review";
+                        rowsToShow.Add(new MobileInvoiceTaxSlabRow(0m, zeroTx, zeroCgst, zeroSgst, zeroIgst, status0));
+                    }
+                }
+            }
+            foreach (var row in rowsToShow.OrderBy(x => x.GstRate)) TaxSlabs.Add(row);
+            OnPropertyChanged(nameof(PostingModePreviewText));
             return;
         }
         var grouped = Lines.Where(x => AmountOrZero(x.Taxable) > 0m && IsSupportedGstRate(AmountOrZero(x.GstRate)))

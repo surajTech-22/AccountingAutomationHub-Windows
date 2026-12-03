@@ -539,7 +539,7 @@ internal static class InvoiceOcrChildBridge
             {
                 var rateVal = D(s, "gstRate");
                 var slabTx = D(s, "taxable");
-                if (rateVal <= 0m || slabTx <= 0m) continue;
+                if (rateVal < 0m || slabTx <= 0m) continue;
                 var rateStr = rateVal.ToString("0.##", CultureInfo.InvariantCulture);
                 rates.Add(JsonValue.Create(rateStr));
                 slabs.Add(new JsonObject

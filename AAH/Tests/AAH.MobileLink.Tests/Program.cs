@@ -1219,7 +1219,94 @@ internal static class Program
                     $"Expected ExtractionQueue concurrency == 1 invoice at a time (got {eqSem?.CurrentCount}).");
             }
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, and v4.0.0.690 single-invoice ExtractionQueue concurrency.");
+            // v4.0.0.692: Preserve 0% GST slabs on mixed 0%+taxable invoices (both fresh ConvertResultJsonToMobileOcrResult and legacy queued scans lacking 0% in gstSlabs).
+            {
+                const string metroSeller = "29AACCM4684P1ZN";
+                var metroChildJson = JsonSerializer.Serialize(new
+                {
+                    status = "Verified",
+                    direction = "Purchase",
+                    documentType = "Tax Invoice",
+                    invoiceNumber = "29M3100002829290",
+                    invoiceDate = "2026-09-10",
+                    placeOfSupply = "Karnataka",
+                    taxBasis = "Inclusive",
+                    taxableTotal = 10555.04m,
+                    cgstTotal = 38.05m,
+                    sgstTotal = 38.05m,
+                    igstTotal = 0m,
+                    cessTotal = 0m,
+                    roundOff = 0m,
+                    invoiceTotal = 10631.14m,
+                    seller = new { name = "Metro Cash and Carry India Limited", gstin = metroSeller },
+                    buyer = new { name = "BALAJI TRADING CO.", gstin = buyerGstin },
+                    verification = new { isBalanced = true, errors = Array.Empty<string>(), warnings = Array.Empty<string>() },
+                    gstSlabs = new[]
+                    {
+                        new { gstRate = 0m, taxable = 9032.98m, cgst = 0m, sgst = 0m, igst = 0m },
+                        new { gstRate = 5m, taxable = 1522.06m, cgst = 38.05m, sgst = 38.05m, igst = 0m }
+                    },
+                    rows = new[]
+                    {
+                        new { description = "Nestle Milkmaid", hsnSac = "04029990", quantity = 12m, unit = "PCS", rate = 133.18m, taxable = 1522.06m, gstRate = 5m, cgst = 38.05m, sgst = 38.05m, igst = 0m, lineTotal = 1598.16m },
+                        new { description = "Orange Brand Idly 26kg", hsnSac = "10063090", quantity = 3m, unit = "BAG", rate = 1820.00m, taxable = 5249.95m, gstRate = 0m, cgst = 0m, sgst = 0m, igst = 0m, lineTotal = 5249.95m },
+                        new { description = "VK Cash Premium Maida 30kg", hsnSac = "11010000", quantity = 3m, unit = "BAG", rate = 1620.00m, taxable = 3783.03m, gstRate = 0m, cgst = 0m, sgst = 0m, igst = 0m, lineTotal = 3783.03m }
+                    }
+                });
+                var metroRes = InvoiceOcrChildBridge.ConvertResultJsonToMobileOcrResult(metroChildJson, client, "{}", ["SHA-METRO-0PCT"], "result.json");
+                Check(metroRes.WasSuccessful, "Expected ConvertResultJsonToMobileOcrResult to succeed on mixed 0%+5% invoice.");
+                var metroRoot = JsonNode.Parse(metroRes.PayloadJson)!.AsObject();
+                var bridgedSlabs = metroRoot["gstSlabs"]!.AsArray().Select(s => (Rate: s!["gstRate"]!.ToString(), Tx: s["taxable"]!.ToString())).ToArray();
+                var bridgedRates = metroRoot["gstSlabRates"]!.AsArray().Select(s => s!.ToString()).ToArray();
+                Check(bridgedSlabs.Length == 2 && bridgedSlabs[0].Rate == "0" && bridgedSlabs[0].Tx == "9032.98" && bridgedSlabs[1].Rate == "5" && bridgedSlabs[1].Tx == "1522.06",
+                    $"Expected ConvertResultJsonToMobileOcrResult to preserve both 0% (9032.98) and 5% (1522.06) slabs, got {metroRoot["gstSlabs"]?.ToJsonString()}.");
+                Check(bridgedRates.SequenceEqual(["0", "5"]),
+                    $"Expected gstSlabRates [0, 5], got [{string.Join(", ", bridgedRates)}].");
+
+                var imgMetro = Path.Combine(sampleDir, "metro_0pct_692.jpg");
+                File.WriteAllBytes(imgMetro, Encoding.UTF8.GetBytes("SYNTHETIC-JPEG-METRO-692"));
+                var shaMetro = Sha256Hex(imgMetro);
+                using var slabVm = new MobileLinkViewModel(new ActiveClientContext(), null);
+
+                // (a) New v4.0.0.692 payload containing both 0% and 5% in gstSlabs
+                var newPayload = metroRoot.DeepClone().AsObject();
+                newPayload["ocrSourceSha256"] = shaMetro;
+                var scanNew = server.RegisterQueuedMobileScanForTest(
+                    client.Id, client.FinancialYear, "IV-METRO-NEW-692", [imgMetro],
+                    newPayload.ToJsonString(), "Metro 0%+5%", "Ready", DateTime.UtcNow.AddSeconds(50));
+                slabVm.Queue.Add(scanNew);
+                slabVm.SelectedScan = scanNew;
+                Check(slabVm.TaxSlabs.Count == 2 && slabVm.TaxSlabs[0].GstRate == 0m && slabVm.TaxSlabs[0].Taxable == 9032.98m &&
+                      slabVm.TaxSlabs[1].GstRate == 5m && slabVm.TaxSlabs[1].Taxable == 1522.06m,
+                    $"Expected TaxSlabs to display 0% (9032.98) and 5% (1522.06) on new payload, got [{string.Join(", ", slabVm.TaxSlabs.Select(s => $"{s.GstRate}%={s.Taxable}"))}].");
+
+                // (b) Legacy v4.0.0.691 already-queued payload where gstSlabs omitted 0% while rows have 0% + 5%
+                var imgMetroLeg = Path.Combine(sampleDir, "metro_0pct_692_leg.jpg");
+                File.WriteAllBytes(imgMetroLeg, Encoding.UTF8.GetBytes("SYNTHETIC-JPEG-METRO-692-LEG"));
+                var shaMetroLeg = Sha256Hex(imgMetroLeg);
+                var legacyPayload = metroRoot.DeepClone().AsObject();
+                legacyPayload["ocrSourceSha256"] = shaMetroLeg;
+                legacyPayload["invoiceNumber"] = "29M3100002829291";
+                legacyPayload["invoiceDate"] = "12-09-2026";
+                legacyPayload["taxableTotal"] = "10565.04";
+                legacyPayload["invoiceTotal"] = "10641.14";
+                legacyPayload["rows"]![2]!["taxable"] = "3793.03";
+                legacyPayload["rows"]![2]!["lineTotal"] = "3793.03";
+                legacyPayload["gstSlabs"] = new JsonArray(
+                    new JsonObject { ["gstRate"] = "5", ["taxable"] = "1522.06", ["cgst"] = "38.05", ["sgst"] = "38.05", ["igst"] = "0.00" });
+                legacyPayload["gstSlabRates"] = new JsonArray("5");
+                var scanLegacy0 = server.RegisterQueuedMobileScanForTest(
+                    client.Id, client.FinancialYear, "IV-METRO-LEG-692", [imgMetroLeg],
+                    legacyPayload.ToJsonString(), "Metro 0%+5% legacy", "Ready", DateTime.UtcNow.AddSeconds(55));
+                slabVm.Queue.Add(scanLegacy0);
+                slabVm.SelectedScan = scanLegacy0;
+                Check(slabVm.TaxSlabs.Count == 2 && slabVm.TaxSlabs[0].GstRate == 0m && slabVm.TaxSlabs[0].Taxable == 9042.98m &&
+                      slabVm.TaxSlabs[1].GstRate == 5m && slabVm.TaxSlabs[1].Taxable == 1522.06m &&
+                      slabVm.ConfirmAndNextCommand.CanExecute(null),
+                    $"Expected TaxSlabs to backfill 0% (9042.98) on already-queued legacy scan and pass ConfirmAndNext (validation='{slabVm.MappingValidationText}'), got [{string.Join(", ", slabVm.TaxSlabs.Select(s => $"{s.GstRate}%={s.Taxable}"))}].");
+            }
+
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, and v4.0.0.692 mixed 0%+taxable GST slab preservation.");
             return 0;
         }
         finally
