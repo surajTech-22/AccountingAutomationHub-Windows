@@ -249,16 +249,58 @@ internal static class MobileSupplierMemoryStore
             if (aliases.Count > 20)
                 aliases = aliases.Skip(aliases.Count - 20).ToList();
 
+            var payloadTaxBasis = string.Empty;
+            try
+            {
+                if (scan?.PayloadJson is { } rawPayloadJson &&
+                    !string.IsNullOrWhiteSpace(rawPayloadJson) &&
+                    JsonNode.Parse(rawPayloadJson) is JsonObject pObj)
+                {
+                    payloadTaxBasis = (pObj["taxBasis"]?.ToString()
+                        ?? (pObj["canonical"] as JsonObject)?["taxBasis"]?.ToString()
+                        ?? string.Empty).Trim();
+                }
+            }
+            catch { }
+
             var taxSum = mapped.CgstTotal + mapped.SgstTotal + mapped.IgstTotal;
-            var hasExplicitInclusive = taxSum > 0m && mapped.Lines.Any(l =>
-                l.Rate > 0m && l.Quantity > 0m &&
-                Math.Abs(l.Rate * l.Quantity - l.LineTotal) <= 1.00m &&
-                Math.Abs(l.Rate * l.Quantity - l.Taxable) > 1.00m);
             var hasExplicitExclusive = taxSum > 0m && mapped.Lines.Any(l =>
                 l.Rate > 0m && l.Quantity > 0m &&
-                Math.Abs(l.Rate * l.Quantity - l.Taxable) <= 1.00m &&
+                (Math.Abs(l.Rate * l.Quantity - l.Taxable) <= 1.00m ||
+                 (l.Discount > 0m && Math.Abs(l.Rate * l.Quantity - l.Discount - l.Taxable) <= 1.00m)) &&
                 l.LineTotal > l.Taxable + 0.50m);
-            var inferredInclusive = hasExplicitInclusive ? 1 : (hasExplicitExclusive ? 0 : (prevTaxInclusive != 0 ? 1 : 0));
+            var hasExplicitInclusive = !hasExplicitExclusive && taxSum > 0m && mapped.Lines.Any(l =>
+                l.Rate > 0m && l.Quantity > 0m && l.Discount <= 0.01m &&
+                Math.Abs(l.Rate * l.Quantity - l.LineTotal) <= 1.00m &&
+                Math.Abs(l.Rate * l.Quantity - l.Taxable) > 1.00m);
+
+            int inferredInclusive;
+            bool taxBasisConfirmed;
+            if (payloadTaxBasis.Equals("Exclusive", StringComparison.OrdinalIgnoreCase))
+            {
+                inferredInclusive = 0;
+                taxBasisConfirmed = true;
+            }
+            else if (payloadTaxBasis.Equals("Inclusive", StringComparison.OrdinalIgnoreCase))
+            {
+                inferredInclusive = 1;
+                taxBasisConfirmed = true;
+            }
+            else if (hasExplicitExclusive)
+            {
+                inferredInclusive = 0;
+                taxBasisConfirmed = true;
+            }
+            else if (hasExplicitInclusive)
+            {
+                inferredInclusive = 1;
+                taxBasisConfirmed = true;
+            }
+            else
+            {
+                inferredInclusive = 0;
+                taxBasisConfirmed = false;
+            }
 
             var sellerAddress = (mapped.CounterpartyAddress ?? string.Empty).Trim();
             var sellerPan = (mapped.CounterpartyPan ?? string.Empty).Trim().ToUpperInvariant();
@@ -332,7 +374,7 @@ internal static class MobileSupplierMemoryStore
                 learnedHsn++;
             }
 
-            var diffsJson = BuildDiffsJson(scan.PayloadJson, mapped, originalOcrName, canonicalName, mode);
+            var diffsJson = BuildDiffsJson(scan?.PayloadJson ?? string.Empty, mapped, originalOcrName, canonicalName, mode);
             using (var corrCmd = conn.CreateCommand())
             {
                 corrCmd.Transaction = tx;
@@ -363,6 +405,7 @@ internal static class MobileSupplierMemoryStore
                 ["preferredDirection"] = (mapped.Direction ?? string.Empty).Trim(),
                 ["preferredRecognitionMode"] = mode,
                 ["taxInclusive"] = inferredInclusive == 1,
+                ["taxBasisConfirmed"] = taxBasisConfirmed,
                 ["creditNoteMode"] = mapped.CreditNoteTotal > 0m ? "deduct_footer" : (existingRuleNode?["creditNoteMode"]?.ToString() ?? string.Empty),
                 ["dropZeroValueRows"] = dropZero,
                 ["keepZeroValueRows"] = savedZeroRows > 0,

@@ -1678,6 +1678,35 @@ internal static class Program
                 SourceImageSha256 = exemptSha,
                 Lines = [new MobileInvoiceMappedLine { Description = "Raw Paddy", HsnSac = "1006", Quantity = 10m, Unit = "KGS", Rate = 50m, Taxable = 500m, GstRate = 0m, LineTotal = 500m }]
             });
+
+            // Discounted Exclusive invoice (v4.0.0.691 regression: Rate * Qty - Discount == Taxable -> NEVER poison as Inclusive!)
+            var endDiscExclImg = Path.Combine(Path.GetDirectoryName(endPurImg)!, "e2e_disc_excl.png");
+            File.WriteAllBytes(endDiscExclImg, File.ReadAllBytes(endPurImg).Concat(new byte[] { 0x00 }).ToArray());
+            var discExclSha = Sha256Hex(endDiscExclImg);
+            var discExclPayload = BuildPayloadJson("29AAACP1234E1ZT", clientP2.Gstin!, "CF/26-27/1448", "2026-10-24", 13515m, [discExclSha]);
+            var discExclScan = e2eServer.RegisterQueuedMobileScanForTest(clientP2.Id, clientP2.FinancialYear, "E2E-DISC-EXCL", [endDiscExclImg], discExclPayload, "Exclusive Discounted Total 13515", "Ready");
+            e2eServer.CompleteMobileInvoiceReview(clientP2.Id, clientP2.FinancialYear, discExclScan.ScanId, true, new MobileInvoiceMappedResult
+            {
+                Direction = "Purchase",
+                RecognitionMode = "Accounting Invoice",
+                DocumentType = "Tax Invoice",
+                InvoiceNumber = "CF/26-27/1448",
+                InvoiceDate = new DateTime(2026, 10, 24),
+                CounterpartyName = "NILGIRI COFFEE ROASTERS",
+                CounterpartyGstin = "29AAACP1234E1ZT",
+                CounterpartyPan = "AAACP1234E",
+                CounterpartyAddress = "Mysuru Road, Bengaluru 560026",
+                CounterpartyPincode = "560026",
+                PlaceOfSupply = "Karnataka",
+                TaxableTotal = 12871.23m,
+                CgstTotal = 321.78m,
+                SgstTotal = 321.78m,
+                RoundOff = 0.21m,
+                InvoiceTotal = 13515.00m,
+                SourceDiscrepanciesReviewed = true,
+                SourceImageSha256 = discExclSha,
+                Lines = [new MobileInvoiceMappedLine { Description = "Gold Beans Coffee Powder", HsnSac = "090111", Quantity = 17m, Unit = "Kgs", Rate = 780.95m, Discount = 404.92m, Taxable = 12871.23m, GstRate = 5m, Cgst = 321.78m, Sgst = 321.78m, LineTotal = 13515.00m }]
+            });
         }
 
         // Assert Purchase & Sales SQLite metadata
@@ -1734,6 +1763,22 @@ internal static class Program
             {
                 Check(r2.Read() && r2.GetInt32(0) == 0 && r2.GetString(1) == "Exclusive",
                     "Expected 0%-GST exempt invoice NEVER to be inferred as Inclusive in supplier memory.");
+            }
+            using var q3 = memConn.CreateCommand();
+            q3.CommandText = "SELECT tax_inclusive_hint, tax_basis FROM supplier_profiles WHERE gstin = '29AAACP1234E1ZT'";
+            using (var r3 = q3.ExecuteReader())
+            {
+                Check(r3.Read() && r3.GetInt32(0) == 0 && r3.GetString(1) == "Exclusive",
+                    "Expected discounted Exclusive invoice (Rate*Qty-Discount=Taxable) NEVER to be tagged Inclusive in supplier_profiles.");
+            }
+            using var q4 = memConn.CreateCommand();
+            q4.CommandText = "SELECT rule_json FROM supplier_layout_rules WHERE supplier_gstin = '29AAACP1234E1ZT' LIMIT 1";
+            using (var r4 = q4.ExecuteReader())
+            {
+                Check(r4.Read() && JsonNode.Parse(r4.GetString(0)) is JsonObject ro &&
+                      ro["taxInclusive"]?.GetValue<bool>() == false &&
+                      ro["taxBasisConfirmed"]?.GetValue<bool>() == true,
+                    "Expected discounted Exclusive layout rule to store taxInclusive=false and taxBasisConfirmed=true.");
             }
         }
 
