@@ -7,7 +7,7 @@ using AccountingAutomationHub.Infrastructure.Governance;
 
 namespace AccountingAutomationHub.Desktop.ViewModels;
 
-public sealed class WorkViewModel : PageViewModel
+public sealed class WorkViewModel : PageViewModel, IDisposable
 {
     private readonly ActiveClientContext _clientContext;
     private readonly CollaborationRepository? _local;
@@ -20,6 +20,7 @@ public sealed class WorkViewModel : PageViewModel
     private DateTime? _editDueDate;
     private readonly DispatcherTimer _refreshTimer;
     private bool _refreshing;
+    private bool _disposed;
 
     public WorkViewModel(ActiveClientContext clientContext):base("Work","Tasks, queries, approvals, access requests and maker-checker work queues")
     {
@@ -97,7 +98,7 @@ public sealed class WorkViewModel : PageViewModel
     public Task RefreshAsync()=>RefreshAsync(silent:false);
     private async Task RefreshAsync(bool silent)
     {
-        if(_refreshing)return;_refreshing=true;
+        if(_disposed||_refreshing)return;_refreshing=true;
         try
         {
             var selectedTaskId=SelectedTask?.Id??0;
@@ -208,5 +209,12 @@ public sealed class WorkViewModel : PageViewModel
 
     private void ClearComposer(){NewTitle=string.Empty;NewDescription=string.Empty;ApprovalReason=string.Empty;NewDueDate=null;}
     private void RaiseTaskCommands(){SaveTaskCommand.RaiseCanExecuteChanged();CompleteTaskCommand.RaiseCanExecuteChanged();ReopenTaskCommand.RaiseCanExecuteChanged();EscalateTaskCommand.RaiseCanExecuteChanged();}
+    public void Dispose()
+    {
+        if(_disposed)return;
+        _disposed=true;
+        _refreshTimer.Stop();
+    }
+
     private static FullUiNetworkClientApi CreateApi()=>new(){Server=NetworkClientRuntime.ResolveServerEndpoint(),DeviceId=NetworkClientRuntime.DeviceId,DeviceToken=NetworkClientRuntime.DeviceToken,SessionToken=NetworkClientRuntime.SessionToken};
 }

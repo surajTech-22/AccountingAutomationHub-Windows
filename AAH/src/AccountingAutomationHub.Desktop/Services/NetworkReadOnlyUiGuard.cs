@@ -149,10 +149,55 @@ public static class NetworkReadOnlyUiGuard
         return !allowed;
     }
 
-    private static string ReadText(object? content) => content switch
+    public static string ExtractContentText(object? content) => ReadText(content);
+
+    private static string ReadText(object? content)
     {
-        string s => s,
-        TextBlock t => t.Text ?? string.Empty,
-        _ => content?.ToString() ?? string.Empty
-    };
+        switch (content)
+        {
+            case null:
+                return string.Empty;
+            case string s:
+                return s;
+            case TextBlock t:
+                return t.Text ?? string.Empty;
+            case AccessText at:
+                return at.Text ?? string.Empty;
+            case HeaderedContentControl hcc:
+            {
+                var h = ReadText(hcc.Header).Trim();
+                var b = ReadText(hcc.Content).Trim();
+                return h.Length > 0 && b.Length > 0 ? $"{h} {b}" : h.Length > 0 ? h : b;
+            }
+            case ContentControl cc:
+                return ReadText(cc.Content);
+            case Decorator d:
+                return ReadText(d.Child);
+            case Panel panel:
+            {
+                var parts = new List<string>();
+                foreach (var child in panel.Children)
+                {
+                    var text = ReadText(child).Trim();
+                    if (text.Length > 0) parts.Add(text);
+                }
+                return string.Join(" ", parts);
+            }
+            default:
+                return content is DependencyObject dep
+                    ? ReadLogicalChildrenText(dep)
+                    : content.ToString() ?? string.Empty;
+        }
+    }
+
+    private static string ReadLogicalChildrenText(DependencyObject root)
+    {
+        var parts = new List<string>();
+        foreach (var child in LogicalTreeHelper.GetChildren(root))
+        {
+            var text = ReadText(child).Trim();
+            if (text.Length > 0) parts.Add(text);
+        }
+        return parts.Count > 0 ? string.Join(" ", parts) : root.ToString() ?? string.Empty;
+    }
 }

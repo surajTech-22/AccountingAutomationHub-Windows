@@ -34,8 +34,8 @@
             </Setter>
         </Style>
         <Style x:Key="BankingMappingProgressFillStyle" TargetType="ProgressBar">
-            <Setter Property="Background" Value="#ECFDF3"/>
-            <Setter Property="Foreground" Value="#86EFAC"/>
+            <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -55,8 +55,9 @@
             <Setter Property="MinHeight" Value="28"/>
             <Setter Property="MinWidth" Value="82"/>
             <Setter Property="Padding" Value="7,2"/>
-            <Setter Property="Background" Value="White"/>
-            <Setter Property="BorderBrush" Value="#C8D1DE"/>
+            <Setter Property="Background" Value="{DynamicResource InputBackgroundBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource InputBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="IsEditable" Value="False"/>
             <Setter Property="IsTextSearchEnabled" Value="True"/>
@@ -107,26 +108,28 @@
             <Setter Property="MinHeight" Value="31"/>
             <Setter Property="Margin" Value="2"/>
             <Setter Property="Padding" Value="7,2"/>
-            <Setter Property="Background" Value="White"/>
-            <Setter Property="BorderBrush" Value="#C9D4E2"/>
+            <Setter Property="Background" Value="{DynamicResource InputBackgroundBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource InputBorderBrush}"/>
             <Setter Property="BorderThickness" Value="0,0,0,1"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>
 
         <Style x:Key="LedgerMappingCellStyle" TargetType="DataGridCell">
             <Setter Property="Padding" Value="2"/>
-            <Setter Property="BorderBrush" Value="#E3E9F1"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
             <Setter Property="BorderThickness" Value="0,0,1,1"/>
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Style.Triggers>
                 <Trigger Property="IsSelected" Value="True">
-                    <Setter Property="Background" Value="#EAF2FB"/>
-                    <Setter Property="Foreground" Value="#1F2937"/>
+                    <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
                 </Trigger>
                 <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                    <Setter Property="BorderBrush" Value="#4A86C5"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
                     <Setter Property="BorderThickness" Value="1"/>
                 </Trigger>
             </Style.Triggers>
@@ -160,45 +163,45 @@
 
         <UniformGrid Grid.Row="1" Columns="5" Margin="20,0,20,10">
             <Button Command="{Binding OpenBankAccountsCommand}" Style="{StaticResource BankingSummaryButtonStyle}" ToolTip="Open bank rename and Master ledger details">
-                <Border Margin="4" Padding="12" BorderBrush="#D8DEE9" BorderThickness="1" CornerRadius="8">
+                <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8">
                     <Grid>
                         <StackPanel>
                             <TextBlock Text="{Binding AccountCount, Mode=OneWay}" FontSize="22"/>
                             <TextBlock Text="Bank Accounts" Foreground="{DynamicResource TextSecondaryBrush}"/>
                             <TextBlock Text="{Binding MissingStatementPeriodCount, Mode=OneWay, StringFormat={}{0} missing period(s)}"
-                                       FontSize="9" Foreground="#B91C1C" Margin="0,3,0,0"
+                                       FontSize="10.5" Foreground="{DynamicResource ActionRequiredTextBrush}" Margin="0,3,0,0"
                                        Visibility="{Binding HasBankAccountPeriodWarnings, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                             <TextBlock Text="{Binding BankAccountPeriodWarningSummaryText, Mode=OneWay}"
-                                       FontSize="8" Foreground="#B91C1C" Margin="0,2,24,0" TextWrapping="Wrap" MaxHeight="34"
+                                       FontSize="10" Foreground="{DynamicResource ActionRequiredTextBrush}" Margin="0,2,24,0" TextWrapping="Wrap" MaxHeight="34"
                                        Visibility="{Binding HasBankAccountPeriodWarnings, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                         </StackPanel>
                         <Border HorizontalAlignment="Right" VerticalAlignment="Top" Width="18" Height="18" CornerRadius="9"
-                                Background="#FEE2E2" BorderBrush="#DC2626" BorderThickness="1"
+                                Background="{DynamicResource ActionRequiredSoftBrush}" BorderBrush="{DynamicResource ActionRequiredBrush}" BorderThickness="1"
                                 ToolTip="{Binding BankAccountPeriodWarningText}"
                                 Visibility="{Binding HasBankAccountPeriodWarnings, Converter={StaticResource BooleanToVisibilityConverter}}">
-                            <TextBlock Text="!" Foreground="#B91C1C" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <TextBlock Text="!" Foreground="{DynamicResource ActionRequiredTextBrush}" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                     </Grid>
                 </Border>
             </Button>
             <Button Command="{Binding OpenBankStatementCommand}" Style="{StaticResource BankingSummaryButtonStyle}" ToolTip="Open Bank Statement">
-                <Border Margin="4" Padding="12" BorderBrush="#D8DEE9" BorderThickness="1" CornerRadius="8">
+                <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8">
                     <StackPanel><TextBlock Text="{Binding TransactionCount, Mode=OneWay}" FontSize="22"/><TextBlock Text="Transactions" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel>
                 </Border>
             </Button>
             <Button Command="{Binding OpenLedgerMappingCommand}" Style="{StaticResource BankingSummaryButtonStyle}" ToolTip="Open Ledger Mapping - Pending / Completed" Visibility="{Binding CanViewLedgerMapping, Converter={StaticResource BooleanToVisibilityConverter}}">
-                <Border Margin="4" Padding="0" BorderBrush="#B7E4C7" BorderThickness="1" CornerRadius="8" ClipToBounds="True" Background="#F1F5F9" ToolTip="Soft neutral = unresolved; light green = Ready; stronger green = completed/mapped transaction coverage.">
+                <Border Margin="4" Padding="0" BorderBrush="{DynamicResource SuccessBrush}" BorderThickness="1" CornerRadius="8" ClipToBounds="True" Background="{DynamicResource SurfaceAltBrush}" ToolTip="Soft neutral = unresolved; light green = Ready; stronger green = completed/mapped transaction coverage.">
                     <Grid>
                         <!-- Three-state mapping progress: soft neutral = unresolved base,
                              light green = Ready (including mapped), stronger green = Mapped.
                              The dark mapped layer sits on top of the ready layer. -->
                         <ProgressBar Minimum="0" Maximum="100" Value="{Binding MappingReadyPercent, Mode=OneWay}"
                                      Style="{StaticResource BankingMappingProgressFillStyle}" IsHitTestVisible="False"
-                                     Background="#F1F5F9" Foreground="#DCFCE7"
+                                     Background="{DynamicResource SurfaceAltBrush}" Foreground="{DynamicResource SuccessSoftBrush}"
                                      HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
                         <ProgressBar Minimum="0" Maximum="100" Value="{Binding MappingCompletionPercent, Mode=OneWay}"
                                      Style="{StaticResource BankingMappingProgressFillStyle}" IsHitTestVisible="False"
-                                     Background="Transparent" Foreground="#86EFAC"
+                                     Background="Transparent" Foreground="{DynamicResource SuccessBrush}" Opacity="0.38"
                                      HorizontalAlignment="Stretch" VerticalAlignment="Stretch"/>
                         <StackPanel Margin="12">
                             <TextBlock Text="{Binding PendingMappingCount, Mode=OneWay}" FontSize="22" FontWeight="SemiBold"/>
@@ -207,10 +210,10 @@
                                 <TextBlock Text="{Binding CompletedMappingCount, Mode=OneWay}" FontWeight="SemiBold"/>
                                 <TextBlock Text=" completed" Foreground="{DynamicResource TextSecondaryBrush}"/>
                                 <TextBlock Text="  •  "/>
-                                <TextBlock Text="{Binding ReadyMappingCount, Mode=OneWay}" FontWeight="SemiBold" Foreground="#15803D"/>
-                                <TextBlock Text=" ready" Foreground="#15803D"/>
+                                <TextBlock Text="{Binding ReadyMappingCount, Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource SuccessTextBrush}"/>
+                                <TextBlock Text=" ready" Foreground="{DynamicResource SuccessTextBrush}"/>
                             </StackPanel>
-                            <TextBlock FontSize="10" Foreground="#15803D">
+                            <TextBlock FontSize="11" Foreground="{DynamicResource SuccessTextBrush}">
                                 <Run Text="{Binding MappingCompletionPercent, Mode=OneWay, StringFormat={}{0:0}% mapped}"/>
                                 <Run Text=" • "/>
                                 <Run Text="{Binding MappingReadyPercent, Mode=OneWay, StringFormat={}{0:0}% ready/mapped}"/>
@@ -220,11 +223,11 @@
                 </Border>
             </Button>
             <Button Command="{Binding OpenBalanceReviewCommand}" Style="{StaticResource BankingSummaryButtonStyle}" ToolTip="Open Balance Review">
-                <Border Margin="4" Padding="12" BorderBrush="#D8DEE9" BorderThickness="1" CornerRadius="8">
+                <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8">
                     <StackPanel><TextBlock Text="{Binding ReconciliationIssueCount, Mode=OneWay}" FontSize="22"/><TextBlock Text="Balance Review" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel>
                 </Border>
             </Button>
-            <Border x:Name="BankBalanceSnapshotBorder" Margin="4" Padding="9" BorderBrush="#D8DEE9" BorderThickness="1" CornerRadius="8" Focusable="True"
+            <Border x:Name="BankBalanceSnapshotBorder" Margin="4" Padding="9" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Focusable="True"
                     Loaded="BankBalanceSnapshot_Loaded" PreviewKeyDown="BankBalanceSnapshot_PreviewKeyDown" PreviewMouseWheel="BankBalanceSnapshot_PreviewMouseWheel"
                     ToolTip="Balance Snapshot. Use the arrows, mouse wheel, or Left/Right/Home/End keys here to move between bank accounts.">
                 <StackPanel>
@@ -455,7 +458,7 @@
                         <TabItem Header="Balance Review">
                             <Grid Margin="6">
                                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                <Border Padding="10" Margin="0,0,0,8" Background="#F5F8FC" CornerRadius="8" BorderBrush="#D8E0EB" BorderThickness="1">
+                                <Border Padding="10" Margin="0,0,0,8" Background="{DynamicResource SurfaceAltBrush}" CornerRadius="8" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                                     <DockPanel LastChildFill="False">
                                         <StackPanel DockPanel.Dock="Left">
                                             <TextBlock Text="Balance Review" FontSize="18" FontWeight="SemiBold"/>
@@ -485,7 +488,7 @@
                                 <TextBlock Grid.Row="2" Text="{Binding ChainStatusText, Mode=OneWay}" TextWrapping="Wrap" Margin="2,8" Foreground="{DynamicResource TextSecondaryBrush}"/>
 
                                 <Border Grid.RowSpan="3" Panel.ZIndex="20" HorizontalAlignment="Right" Width="540" Margin="18"
-                                        Background="White" BorderBrush="#C9D4E3" BorderThickness="1" CornerRadius="10"
+                                        Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10"
                                         Visibility="{Binding IsBalanceReviewDetailOpen, Converter={StaticResource BooleanToVisibilityConverter}}">
                                     <Border.Effect><DropShadowEffect BlurRadius="22" ShadowDepth="2" Opacity="0.24"/></Border.Effect>
                                     <Grid Margin="18">
@@ -498,7 +501,7 @@
                                             <Button DockPanel.Dock="Right" Content="Close" Command="{Binding CloseBalanceReviewDetailCommand}" Padding="12,6"/>
                                         </DockPanel>
 
-                                        <Border Grid.Row="1" Margin="0,14,0,12" Padding="12" Background="#F5F8FC" CornerRadius="8">
+                                        <Border Grid.Row="1" Margin="0,14,0,12" Padding="12" Background="{DynamicResource SurfaceAltBrush}" CornerRadius="8">
                                             <Grid>
                                                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -537,7 +540,7 @@
                         <TabItem Header="Transfer Matches">
                             <Grid Margin="6">
                                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                                <Border Padding="10" Margin="0,0,0,8" Background="#F5F8FC" CornerRadius="8" BorderBrush="#D8E0EB" BorderThickness="1">
+                                <Border Padding="10" Margin="0,0,0,8" Background="{DynamicResource SurfaceAltBrush}" CornerRadius="8" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                                     <DockPanel LastChildFill="False">
                                         <StackPanel DockPanel.Dock="Left"><TextBlock Text="Transfer Reconciliation" FontSize="18" FontWeight="SemiBold"/><TextBlock Text="Exact Inter-Bank pairs from imported statements and converted live Tally Bank/OD/Secured Loan transactions. For Imported↔Tally, the existing Inter-Bank result is applied to the same Tally MASTERID as Contra and live-verified; the imported duplicate is then retired and exact closing-balance reconciliation is the final step. If that final balance gate fails, the imported row is restored." Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/></StackPanel>
                                         <Button DockPanel.Dock="Right" Content="Match Exact Interbank Transfers" Command="{Binding MatchTransfersCommand}" Padding="12,7"/>
@@ -563,7 +566,7 @@
                         <TabItem Header="Tally Bank Conversion">
                             <Grid Margin="6">
                                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                                <Border Padding="10" Margin="0,0,0,8" Background="#F5F8FC" CornerRadius="8" BorderBrush="#D8E0EB" BorderThickness="1">
+                                <Border Padding="10" Margin="0,0,0,8" Background="{DynamicResource SurfaceAltBrush}" CornerRadius="8" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                                     <StackPanel>
                                         <TextBlock Text="Tally Bank Transactions → Inter-Bank Reconciliation" FontSize="18" FontWeight="SemiBold"/>
                                         <TextBlock Text="Live Tally Bank/OD/Secured-Loan postings are synced to the exact Inter-Bank transaction contract: Date, Bank Ledger, Debit, Credit, Narration, Reference and stable Tally source ID. They enter the same Inter-Bank candidate pool as uploaded Bank Statement rows. Tally Bank Debit becomes Bank Statement Credit; Tally Bank Credit becomes Bank Statement Debit. Tally-to-Tally pairs are ignored. For an Imported-to-Tally match, the existing Inter-Bank output is applied to that same Tally voucher as Contra and live-verified; the imported duplicate is retired and exact closing-balance reconciliation runs last. A failed final balance gate restores the imported row." Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
@@ -621,7 +624,7 @@
                         <DataGrid.RowStyle>
                             <Style TargetType="DataGridRow">
                                 <Style.Triggers>
-                                    <DataTrigger Binding="{Binding Status}" Value="INVALID"><Setter Property="Background" Value="#FFFFB4B4"/></DataTrigger>
+                                    <DataTrigger Binding="{Binding Status}" Value="INVALID"><Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/><Setter Property="Foreground" Value="{DynamicResource ActionRequiredTextBrush}"/></DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </DataGrid.RowStyle>
@@ -690,7 +693,7 @@
             <TabItem Header="Ledger Mapping" Visibility="{Binding CanViewLedgerMapping, Converter={StaticResource BooleanToVisibilityConverter}}">
                 <Grid Margin="8">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                    <Border Padding="10" Margin="0,0,0,8" Background="#F5F8FC" CornerRadius="6" BorderBrush="#D8E0EB" BorderThickness="1">
+                    <Border Padding="10" Margin="0,0,0,8" Background="{DynamicResource SurfaceAltBrush}" CornerRadius="6" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                         <Grid>
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                             <ScrollViewer Grid.Row="0" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" CanContentScroll="False" Margin="0,0,0,6">
@@ -773,14 +776,14 @@
                                        VerticalAlignment="Center" TextWrapping="Wrap"
                                        Visibility="{Binding IsLedgerMappingReadOnly, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                             <TextBlock Text="{Binding LedgerMappingDateScopeText}"
-                                       Foreground="#235F9C"
-                                       FontSize="11"
+                                       Foreground="{DynamicResource AccentBrush}"
+                                       FontSize="11.5"
                                        Margin="0,3,0,0"
                                        TextWrapping="Wrap"/>
                             <TextBlock Text="{Binding LedgerMappingPermissionSummary}"
-                                       Foreground="#7A4E00"
+                                       Foreground="{DynamicResource WarningTextBrush}"
                                        FontWeight="SemiBold"
-                                       FontSize="11"
+                                       FontSize="11.5"
                                        Margin="0,3,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
                     </DockPanel>
@@ -794,9 +797,9 @@
                                   RowHeight="36" ColumnHeaderHeight="38"
                                   EnableRowVirtualization="True" EnableColumnVirtualization="True"
                                   VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"
-                                  AlternatingRowBackground="#F8FAFD"
+                                  AlternatingRowBackground="{DynamicResource SurfaceAltBrush}"
                                   GridLinesVisibility="Horizontal"
-                                  HorizontalGridLinesBrush="#E3E9F1"
+                                  HorizontalGridLinesBrush="{DynamicResource BorderBrush}"
                                   PreviewKeyDown="LedgerMappingGrid_PreviewKeyDown"
                                   PreviewTextInput="LedgerMappingGrid_PreviewTextInput"
                                   MouseLeftButtonUp="LedgerMappingGrid_MouseLeftButtonUp"
@@ -830,7 +833,7 @@
                                             <TextBlock Text="{Binding SuggestedMatch, Mode=OneWay}"
                                                        Padding="7,4"
                                                        TextTrimming="CharacterEllipsis"
-                                                       Foreground="#235F9C"
+                                                       Foreground="{DynamicResource AccentBrush}"
                                                        Cursor="Hand"
                                                        IsEnabled="{Binding DataContext.CanEditLedgerMapping, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
                                                        MouseLeftButtonDown="SuggestedMatch_MouseLeftButtonDown"
@@ -1166,14 +1169,14 @@
             </TabControl>
         </Grid>
 
-        <Border Grid.Row="3" Margin="20,0,20,14" Padding="10,7" Background="#EEF3F8" CornerRadius="6">
+        <Border Grid.Row="3" Margin="20,0,20,14" Padding="10,7" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6">
             <TextBlock Text="{Binding StatusText, Mode=OneWay}" TextWrapping="Wrap"/>
         </Border>
 
         <Grid Grid.RowSpan="4" Panel.ZIndex="100" Background="#70000000"
               Visibility="{Binding IsBankAccountPopupOpen, Converter={StaticResource BooleanToVisibilityConverter}}">
             <Border Width="1080" MaxWidth="1080" MaxHeight="720" Margin="28" HorizontalAlignment="Center" VerticalAlignment="Center"
-                    Background="White" BorderBrush="#C9D4E3" BorderThickness="1" CornerRadius="12">
+                    Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12">
                 <Border.Effect><DropShadowEffect BlurRadius="28" ShadowDepth="3" Opacity="0.30"/></Border.Effect>
                 <Grid Margin="20">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>

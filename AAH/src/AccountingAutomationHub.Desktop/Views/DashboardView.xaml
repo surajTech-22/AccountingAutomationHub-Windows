@@ -12,7 +12,7 @@
         <Style x:Key="AutoSyncPillToggleStyle" TargetType="{x:Type ToggleButton}">
             <Setter Property="Width" Value="50"/>
             <Setter Property="Height" Value="26"/>
-            <Setter Property="Background" Value="#CBD5E1"/>
+            <Setter Property="Background" Value="{DynamicResource ControlTrackBrush}"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Focusable" Value="False"/>
@@ -27,7 +27,7 @@
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Track" Property="Background" Value="#2563EB"/>
+                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource AccentBrush}"/>
                                 <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
                                 <Setter TargetName="Thumb" Property="Margin" Value="0,0,3,0"/>
                             </Trigger>
@@ -53,8 +53,8 @@
             <Setter Property="Padding" Value="13"/>
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="BorderBrush" Value="#93C5FD"/>
-                    <Setter Property="Background" Value="#F8FBFF"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                    <Setter Property="Background" Value="{DynamicResource HoverSurfaceBrush}"/>
                 </Trigger>
             </Style.Triggers>
         </Style>
@@ -66,14 +66,14 @@
             <Setter Property="Padding" Value="15"/>
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="BorderBrush" Value="#BFDBFE"/>
-                    <Setter Property="Background" Value="#F8FBFF"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}"/>
+                    <Setter Property="Background" Value="{DynamicResource HoverSurfaceBrush}"/>
                 </Trigger>
             </Style.Triggers>
         </Style>
         <Style x:Key="PeriodStatusTileStyle" TargetType="Border">
-            <Setter Property="Background" Value="#F3F4F6"/>
-            <Setter Property="BorderBrush" Value="#D1D5DB"/>
+            <Setter Property="Background" Value="{DynamicResource NeutralTileBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource NeutralTileBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="CornerRadius" Value="8"/>
             <Setter Property="Padding" Value="8,7"/>
@@ -81,16 +81,16 @@
             <Setter Property="MinWidth" Value="64"/>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding StatusState}" Value="Green">
-                    <Setter Property="Background" Value="#DCFCE7"/>
-                    <Setter Property="BorderBrush" Value="#22C55E"/>
+                    <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}"/>
                 </DataTrigger>
                 <DataTrigger Binding="{Binding StatusState}" Value="Red">
-                    <Setter Property="Background" Value="#FEE2E2"/>
+                    <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/>
                     <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/>
                 </DataTrigger>
                 <DataTrigger Binding="{Binding StatusState}" Value="Grey">
-                    <Setter Property="Background" Value="#F3F4F6"/>
-                    <Setter Property="BorderBrush" Value="#9CA3AF"/>
+                    <Setter Property="Background" Value="{DynamicResource NeutralTileBrush}"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource NeutralTileBorderBrush}"/>
                 </DataTrigger>
                 <DataTrigger Binding="{Binding IsSelected}" Value="True">
                     <Setter Property="Background" Value="{DynamicResource TallySelectedPeriodBrush}"/>
@@ -100,8 +100,8 @@
             </Style.Triggers>
         </Style>
         <Style x:Key="PeriodDisplayTileStyle" TargetType="Border">
-            <Setter Property="Background" Value="#F3F4F6"/>
-            <Setter Property="BorderBrush" Value="#D1D5DB"/>
+            <Setter Property="Background" Value="{DynamicResource NeutralTileBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource NeutralTileBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="CornerRadius" Value="8"/>
             <Setter Property="Padding" Value="8,7"/>
@@ -109,16 +109,16 @@
             <Setter Property="MinWidth" Value="64"/>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding StatusState}" Value="Green">
-                    <Setter Property="Background" Value="#DCFCE7"/>
-                    <Setter Property="BorderBrush" Value="#22C55E"/>
+                    <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}"/>
                 </DataTrigger>
                 <DataTrigger Binding="{Binding StatusState}" Value="Red">
-                    <Setter Property="Background" Value="#FEE2E2"/>
-                    <Setter Property="BorderBrush" Value="#EF4444"/>
+                    <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/>
                 </DataTrigger>
                 <DataTrigger Binding="{Binding StatusState}" Value="Grey">
-                    <Setter Property="Background" Value="#F3F4F6"/>
-                    <Setter Property="BorderBrush" Value="#9CA3AF"/>
+                    <Setter Property="Background" Value="{DynamicResource NeutralTileBrush}"/>
+                    <Setter Property="BorderBrush" Value="{DynamicResource NeutralTileBorderBrush}"/>
                 </DataTrigger>
             </Style.Triggers>
         </Style>
@@ -147,20 +147,20 @@
     <Style x:Key="AutoImportHealthCardStyle" TargetType="Border" BasedOn="{StaticResource CardBorderStyle}">
  <Setter Property="Margin" Value="0"/><Setter Property="Padding" Value="14,11"/>
  <Style.Triggers>
-  <DataTrigger Binding="{Binding AutoImportHealthState}" Value="Green"><Setter Property="Background" Value="#F0FDF4"/><Setter Property="BorderBrush" Value="#22C55E"/></DataTrigger>
-  <DataTrigger Binding="{Binding AutoImportHealthState}" Value="Red"><Setter Property="Background" Value="#FEF2F2"/><Setter Property="BorderBrush" Value="#EF4444"/></DataTrigger>
+  <DataTrigger Binding="{Binding AutoImportHealthState}" Value="Green"><Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}"/></DataTrigger>
+  <DataTrigger Binding="{Binding AutoImportHealthState}" Value="Red"><Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/></DataTrigger>
  </Style.Triggers>
 </Style><Style x:Key="TallyStatusHealthCardStyle" TargetType="Border">
- <Setter Property="Background" Value="#F8FAFC"/><Setter Property="BorderBrush" Value="#D8E0EB"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="12"/>
+ <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="12"/>
  <Style.Triggers>
-  <DataTrigger Binding="{Binding TallyStatusState}" Value="Green"><Setter Property="Background" Value="#F0FDF4"/><Setter Property="BorderBrush" Value="#22C55E"/></DataTrigger>
-  <DataTrigger Binding="{Binding TallyStatusState}" Value="Red"><Setter Property="Background" Value="#FEF2F2"/><Setter Property="BorderBrush" Value="#EF4444"/></DataTrigger>
+  <DataTrigger Binding="{Binding TallyStatusState}" Value="Green"><Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}"/></DataTrigger>
+  <DataTrigger Binding="{Binding TallyStatusState}" Value="Red"><Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/></DataTrigger>
  </Style.Triggers>
 </Style><Style x:Key="TallyExportHealthCardStyle" TargetType="Border" BasedOn="{StaticResource InnerCardStyle}">
  <Setter Property="Margin" Value="0"/><Setter Property="Padding" Value="12"/>
  <Style.Triggers>
-  <DataTrigger Binding="{Binding TallyExportHealthState}" Value="Green"><Setter Property="Background" Value="#F0FDF4"/><Setter Property="BorderBrush" Value="#22C55E"/></DataTrigger>
-  <DataTrigger Binding="{Binding TallyExportHealthState}" Value="Red"><Setter Property="Background" Value="#FEF2F2"/><Setter Property="BorderBrush" Value="#EF4444"/></DataTrigger>
+  <DataTrigger Binding="{Binding TallyExportHealthState}" Value="Green"><Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}"/></DataTrigger>
+  <DataTrigger Binding="{Binding TallyExportHealthState}" Value="Red"><Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/></DataTrigger>
  </Style.Triggers>
 </Style></UserControl.Resources>
 
@@ -230,7 +230,7 @@
                         <WrapPanel Grid.Column="1" HorizontalAlignment="Right">
                             <Button Content="Open / Link Folder" Command="{Binding OpenLinkedFolderCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Margin="0,0,8,0" ToolTip="Open the linked folder. If it moved, locate and recover it; if no folder is linked, link one to this Client/FY."/><Button Content="Generate Excel" Command="{Binding ExportDiagnosticExcelCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Margin="0,0,8,0"/>
                             <Button Content="Generate CSV" Command="{Binding ExportDiagnosticCsvCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Margin="0,0,8,0"/>
-                            <Button Content="Clear All Data" Command="{Binding ClearAllDataCommand}" Padding="13,8" FontWeight="SemiBold" Cursor="Hand" Background="#FEF2F2" Foreground="#B91C1C" BorderBrush="#FCA5A5" BorderThickness="1" ToolTip="Clear all accounting/module data for the selected Client/FY while preserving the Client, Settings, Automation Folder and Tally link"/>
+                            <Button Content="Clear All Data" Command="{Binding ClearAllDataCommand}" Padding="13,8" FontWeight="SemiBold" Cursor="Hand" Background="{DynamicResource ActionRequiredSoftBrush}" Foreground="{DynamicResource ActionRequiredTextBrush}" BorderBrush="{DynamicResource ActionRequiredBrush}" BorderThickness="1" ToolTip="Clear all accounting/module data for the selected Client/FY while preserving the Client, Settings, Automation Folder and Tally link"/>
                         </WrapPanel>
                     </Grid>
                     <Grid Margin="0,12,0,0">
@@ -259,7 +259,7 @@
                                     <Button Click="DashboardGstin_Click" Tag="{Binding Gstin}"
                                             HorizontalAlignment="Left" Padding="0,1,4,2"
                                             BorderThickness="0" Background="Transparent"
-                                            Foreground="#1D4ED8" Cursor="Hand"
+                                            Foreground="{DynamicResource AccentBrush}" Cursor="Hand"
                                             ToolTip="Open this client's existing GSTIN management editor">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="{Binding Gstin}" FontWeight="SemiBold"
@@ -326,7 +326,7 @@
                                             <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
                                             <Setter Property="BorderThickness" Value="1"/>
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding StatusState}" Value="Grey"><Setter Property="Background" Value="#F8FAFC"/><Setter Property="BorderBrush" Value="#CBD5E1"/></DataTrigger><DataTrigger Binding="{Binding StatusState}" Value="Green"><Setter Property="Background" Value="#F0FDF4"/><Setter Property="BorderBrush" Value="#86EFAC"/></DataTrigger><DataTrigger Binding="{Binding HasActionRequired}" Value="True">
+                                                <DataTrigger Binding="{Binding StatusState}" Value="Grey"><Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource NeutralTileBorderBrush}"/></DataTrigger><DataTrigger Binding="{Binding StatusState}" Value="Green"><Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/><Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}"/></DataTrigger><DataTrigger Binding="{Binding HasActionRequired}" Value="True">
                                                     <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/>
                                                     <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/>
                                                 </DataTrigger>
@@ -413,9 +413,9 @@
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <TextBlock Text="GSTR-3B Matching" Style="{StaticResource SectionTitleStyle}" Margin="0"/>
                         <StackPanel Grid.Column="1" Orientation="Horizontal">
-                            <TextBlock Text="●" Foreground="#22C55E" Margin="0,0,3,0"/><TextBlock Text="Matched" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,8,0"/>
-                            <TextBlock Text="●" Foreground="#EF4444" Margin="0,0,3,0"/><TextBlock Text="Review" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,8,0"/>
-                            <TextBlock Text="●" Foreground="#9CA3AF" Margin="0,0,3,0"/><TextBlock Text="No data" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                            <TextBlock Text="●" Foreground="{DynamicResource SuccessBrush}" Margin="0,0,3,0"/><TextBlock Text="Matched" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,8,0"/>
+                            <TextBlock Text="●" Foreground="{DynamicResource ActionRequiredBrush}" Margin="0,0,3,0"/><TextBlock Text="Review" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,8,0"/>
+                            <TextBlock Text="●" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,3,0"/><TextBlock Text="No data" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"/>
                         </StackPanel>
                     </Grid>
                     <ItemsControl ItemsSource="{Binding Gstr3bMonthTiles}">
@@ -462,9 +462,9 @@
                                 <WrapPanel>
                                     <Button Content="🔗 Link / Confirm" Command="{Binding ConfirmTallyLinkCommand}" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,8,0" Visibility="{Binding HasPendingTallySelection, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                                     <Button Content="Cancel" Command="{Binding CancelTallySelectionCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Margin="0,0,8,0" Visibility="{Binding HasPendingTallySelection, Converter={StaticResource BooleanToVisibilityConverter}}"/>
-                                    <Button Content="⛓ Unlink Company" Command="{Binding RequestUnlinkTallyCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Visibility="{Binding HasConfirmedTallyLink, Converter={StaticResource BooleanToVisibilityConverter}}" Background="#FEE2E2" Foreground="#B91C1C" BorderBrush="#EF4444"/>
+                                    <Button Content="⛓ Unlink Company" Command="{Binding RequestUnlinkTallyCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Visibility="{Binding HasConfirmedTallyLink, Converter={StaticResource BooleanToVisibilityConverter}}" Background="{DynamicResource ActionRequiredSoftBrush}" Foreground="{DynamicResource ActionRequiredTextBrush}" BorderBrush="{DynamicResource ActionRequiredBrush}"/>
                                 </WrapPanel>
-                                <Border Margin="0,10,0,0" Padding="10" CornerRadius="8" BorderBrush="#F59E0B" BorderThickness="1" Background="#FFF7ED" Visibility="{Binding UnlinkConfirmationPending, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                <Border Margin="0,10,0,0" Padding="10" CornerRadius="8" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1" Background="{DynamicResource WarningSoftBrush}" Visibility="{Binding UnlinkConfirmationPending, Converter={StaticResource BooleanToVisibilityConverter}}">
                                     <StackPanel>
                                         <TextBlock Text="Unlink this Tally company from the client? Existing masters, accounting data and history will be retained." TextWrapping="Wrap"/>
                                         <WrapPanel Margin="0,8,0,0">
@@ -507,8 +507,8 @@
                         </Grid>
                     </Border>
 
-                    <Border Margin="0,8,0,0" Padding="12" CornerRadius="9" BorderBrush="#FCA5A5" BorderThickness="1" Background="#FEF2F2" Visibility="{Binding HasTallyError, Converter={StaticResource BooleanToVisibilityConverter}}">
-                        <TextBlock Text="{Binding TallyLastError}" Foreground="#991B1B" TextWrapping="Wrap"/>
+                    <Border Margin="0,8,0,0" Padding="12" CornerRadius="9" BorderBrush="{DynamicResource ActionRequiredBrush}" BorderThickness="1" Background="{DynamicResource ActionRequiredSoftBrush}" Visibility="{Binding HasTallyError, Converter={StaticResource BooleanToVisibilityConverter}}">
+                        <TextBlock Text="{Binding TallyLastError}" Foreground="{DynamicResource ActionRequiredTextBrush}" TextWrapping="Wrap"/>
                     </Border>
 
                     </StackPanel></Border><Border Style="{StaticResource TallyExportHealthCardStyle}" Margin="0" PreviewMouseDown="TallyExportPanel_PreviewMouseDown" Visibility="{Binding HasAnyTallyExportData, Converter={StaticResource BooleanToVisibilityConverter}}" Grid.Column="2" VerticalAlignment="Top">
@@ -701,10 +701,10 @@
    <StackPanel>
     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
      <TextBlock Text="{Binding Module}" FontWeight="SemiBold" FontSize="9"/>
-     <Border Background="#DCFCE7" CornerRadius="3" Padding="3,1" Margin="4,0,0,0"
+     <Border Background="{DynamicResource SuccessSoftBrush}" CornerRadius="3" Padding="3,1" Margin="4,0,0,0"
              Visibility="{Binding IsAutoImportEnabled, Converter={StaticResource BooleanToVisibilityConverter}}"
              ToolTip="Selected for automatic export through the existing single Tally exit">
-      <TextBlock Text="AI" Foreground="#166534" FontSize="8" FontWeight="Bold"/>
+      <TextBlock Text="AI" Foreground="{DynamicResource SuccessTextBrush}" FontSize="10" FontWeight="Bold"/>
      </Border>
     </StackPanel>
     <StackPanel Orientation="Horizontal"><TextBlock Text="Sel " FontSize="8"/><TextBlock Text="{Binding SelectedCount, StringFormat={}{0:N0}}" FontSize="8"/></StackPanel>
@@ -952,10 +952,10 @@
                             </StackPanel>
                         </Border>
                     </Grid>
-                    <Border Margin="0,12,0,0" Padding="12" CornerRadius="9" BorderBrush="#F59E0B" BorderThickness="1" Background="#FFF7ED" Visibility="{Binding IsErp9CoreLiveMode, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <Border Margin="0,12,0,0" Padding="12" CornerRadius="9" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1" Background="{DynamicResource WarningSoftBrush}" Visibility="{Binding IsErp9CoreLiveMode, Converter={StaticResource BooleanToVisibilityConverter}}">
                         <StackPanel>
-                            <TextBlock Text="Tally.ERP 9 Legacy Live Link" FontWeight="SemiBold" Foreground="#92400E"/>
-                            <TextBlock Text="AAH keeps normal ERP 9 processing enabled: company/link authority, Ledger/Group and Stock Masters, Units, Godowns, Voucher ALTERID updates, supported live reports, Statistics, imports and exports all continue normally. The five-second background refresh is low-priority only: it uses a zero-wait gate and a short time budget, so it yields and retries instead of holding AAH. Actual Tally request/response bytes are still serialized safely, and local parsing/database work happens after Tally is released." TextWrapping="Wrap" Foreground="#92400E" FontSize="10" Margin="0,4,0,0"/>
+                            <TextBlock Text="Tally.ERP 9 Legacy Live Link" FontWeight="SemiBold" Foreground="{DynamicResource WarningTextBrush}"/>
+                            <TextBlock Text="AAH keeps normal ERP 9 processing enabled: company/link authority, Ledger/Group and Stock Masters, Units, Godowns, Voucher ALTERID updates, supported live reports, Statistics, imports and exports all continue normally. The five-second background refresh is low-priority only: it uses a zero-wait gate and a short time budget, so it yields and retries instead of holding AAH. Actual Tally request/response bytes are still serialized safely, and local parsing/database work happens after Tally is released." TextWrapping="Wrap" Foreground="{DynamicResource WarningTextBrush}" FontSize="11" Margin="0,4,0,0"/>
                         </StackPanel>
                     </Border>
                     <Grid Margin="0,12,0,0" Visibility="{Binding AreSupportingTallyReportsEnabled, Converter={StaticResource BooleanToVisibilityConverter}}">
@@ -1040,7 +1040,7 @@
             <Border Margin="0,14,0,0" Style="{StaticResource CardBorderStyle}">
                 <StackPanel>
                     <TextBlock Text="Recent Client Activity" Style="{StaticResource SectionTitleStyle}"/>
-                    <DataGrid ItemsSource="{Binding RecentImports}" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" IsReadOnly="True" MinHeight="150" GridLinesVisibility="Horizontal" RowHeaderWidth="0">
+                    <DataGrid ItemsSource="{Binding RecentImports}" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" IsReadOnly="True" MinHeight="150" MaxHeight="360" GridLinesVisibility="Horizontal" RowHeaderWidth="0">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Module" Binding="{Binding Module}" Width="1.2*"/>
                             <DataGridTextColumn Header="Import Type" Binding="{Binding ImportType}" Width="1.5*"/>
@@ -1072,8 +1072,8 @@
                                Foreground="{DynamicResource TextPrimaryBrush}"/>
                     <TextBlock x:Name="GstinPanelClientText" FontSize="11"
                                Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,5,32,0"/>
-                    <TextBlock x:Name="GstinPanelTargetText" FontSize="10"
-                               Foreground="#1D4ED8" Margin="0,4,32,0"/>
+                    <TextBlock x:Name="GstinPanelTargetText" FontSize="11"
+                               Foreground="{DynamicResource AccentBrush}" Margin="0,4,32,0"/>
                 </StackPanel>
                 <Button Content="✕" Click="GstinManagementClose_Click" HorizontalAlignment="Right"
                         VerticalAlignment="Top" Padding="9,4" ToolTip="Close GSTIN Management"/>

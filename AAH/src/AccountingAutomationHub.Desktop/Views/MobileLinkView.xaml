@@ -158,7 +158,7 @@
                                     <StackPanel Grid.Column="1">
                                         <TextBlock Text="{Binding DisplayName}" TextWrapping="Wrap" FontWeight="SemiBold"/>
                                         <WrapPanel Margin="0,2,0,0">
-                                            <Border Background="#DBEAFE" CornerRadius="3" Padding="4,1" Margin="0,0,4,2">
+                                            <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2">
                                                 <Border.Style>
                                                     <Style TargetType="Border">
                                                         <Setter Property="Visibility" Value="Visible"/>
@@ -169,9 +169,9 @@
                                                         </Style.Triggers>
                                                     </Style>
                                                 </Border.Style>
-                                                <TextBlock Text="{Binding PageBadgeText}" FontSize="9" FontWeight="Bold" Foreground="#1E40AF"/>
+                                                <TextBlock Text="{Binding PageBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/>
                                             </Border>
-                                            <Border Background="#CCFBF1" CornerRadius="3" Padding="4,1" Margin="0,0,4,2" ToolTip="{Binding MultiPageHint}">
+                                            <Border Background="{DynamicResource SuccessSoftBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2" ToolTip="{Binding MultiPageHint}">
                                                 <Border.Style>
                                                     <Style TargetType="Border">
                                                         <Setter Property="Visibility" Value="Visible"/>
@@ -182,9 +182,9 @@
                                                         </Style.Triggers>
                                                     </Style>
                                                 </Border.Style>
-                                                <TextBlock Text="{Binding MultiPageHintBadgeText}" FontSize="9" FontWeight="Bold" Foreground="#0F766E"/>
+                                                <TextBlock Text="{Binding MultiPageHintBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}"/>
                                             </Border>
-                                            <Border Background="#FEE2E2" CornerRadius="3" Padding="4,1" Margin="0,0,4,2" ToolTip="{Binding DuplicateDetail}">
+                                            <Border Background="{DynamicResource ActionRequiredSoftBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2" ToolTip="{Binding DuplicateDetail}">
                                                 <Border.Style>
                                                     <Style TargetType="Border">
                                                         <Setter Property="Visibility" Value="Visible"/>
@@ -195,11 +195,11 @@
                                                         </Style.Triggers>
                                                     </Style>
                                                 </Border.Style>
-                                                <TextBlock Text="{Binding DuplicateBadgeText}" FontSize="9" FontWeight="Bold" Foreground="#B91C1C"/>
+                                                <TextBlock Text="{Binding DuplicateBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource ActionRequiredTextBrush}"/>
                                             </Border>
                                         </WrapPanel>
-                                        <TextBlock Text="{Binding RecognitionMode}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                        <TextBlock Text="{Binding TimingBadgeText}" FontSize="10" FontWeight="SemiBold" Foreground="#0369A1" Margin="0,1,0,0">
+                                        <TextBlock Text="{Binding RecognitionMode}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                        <TextBlock Text="{Binding TimingBadgeText}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Margin="0,1,0,0">
                                             <TextBlock.Style>
                                                 <Style TargetType="TextBlock">
                                                     <Setter Property="Visibility" Value="Visible"/>
@@ -222,39 +222,39 @@
 
             <Border Grid.Column="2" Style="{StaticResource CardBorderStyle}">
                 <DockPanel LastChildFill="True">
-                    <Border DockPanel.Dock="Top" Background="#EDF4FF" CornerRadius="5" Padding="8,5" Margin="0,0,0,5" Visibility="Visible">
+                    <Border DockPanel.Dock="Top" Background="{DynamicResource AccentSoftBrush}" CornerRadius="5" Padding="8,5" Margin="0,0,0,5" Visibility="Visible">
                         <StackPanel>
-                            <TextBlock Text="{Binding ChildStage1StatusText}" FontWeight="SemiBold" Foreground="#194A76"
-                                       FontSize="11" TextTrimming="CharacterEllipsis" ToolTip="{Binding ChildStage1StatusText}"/>
-                            <TextBlock Text="{Binding AiMemoryBadgeText}" FontSize="10" FontWeight="SemiBold" Foreground="#0F766E"
+                            <TextBlock Text="{Binding ChildStage1StatusText}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"
+                                       FontSize="11.5" TextTrimming="CharacterEllipsis" ToolTip="{Binding ChildStage1StatusText}"/>
+                            <TextBlock Text="{Binding AiMemoryBadgeText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SuccessTextBrush}"
                                        Margin="0,2,0,0" TextWrapping="Wrap" ToolTip="{Binding AiMemoryBadgeText}"/>
                         </StackPanel>
                     </Border>
-                    <Border DockPanel.Dock="Top" Background="#F5F3FF" BorderBrush="#C4B5FD" BorderThickness="1" CornerRadius="5" Padding="8,6" Margin="0,0,0,5"
+                    <Border DockPanel.Dock="Top" Background="{DynamicResource HoverSurfaceBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1" CornerRadius="5" Padding="8,6" Margin="0,0,0,5"
                             Visibility="{Binding AiAnalysisVisibility}">
                         <Grid>
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                            <TextBlock Text="{Binding AiAnalysisVerdictText}" FontWeight="Bold" Foreground="#5B21B6" FontSize="11" VerticalAlignment="Center"/>
-                            <Button Grid.Column="1" Content="Close" Command="{Binding CloseAiAnalysisCommand}" Padding="7,2" FontSize="10"/>
+                            <TextBlock Text="{Binding AiAnalysisVerdictText}" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" FontSize="11.5" VerticalAlignment="Center"/>
+                            <Button Grid.Column="1" Content="Close" Command="{Binding CloseAiAnalysisCommand}" Padding="7,2" FontSize="10.5"/>
                             <TextBox Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding AiAnalysisBodyText, Mode=OneWay}" IsReadOnly="True"
                                      BorderThickness="0" Background="Transparent" TextWrapping="Wrap" MaxHeight="135"
-                                     VerticalScrollBarVisibility="Auto" FontSize="11" Margin="0,4,0,0" Foreground="#1E1B4B"/>
+                                     VerticalScrollBarVisibility="Auto" FontSize="11.5" Margin="0,4,0,0" Foreground="{DynamicResource TextPrimaryBrush}"/>
                         </Grid>
                     </Border>
-                    <Border DockPanel.Dock="Top" Background="#FEF2F2" BorderBrush="#FCA5A5" BorderThickness="1" CornerRadius="5" Padding="8,5" Margin="0,0,0,5"
+                    <Border DockPanel.Dock="Top" Background="{DynamicResource ActionRequiredSoftBrush}" BorderBrush="{DynamicResource ActionRequiredBrush}" BorderThickness="1" CornerRadius="5" Padding="8,5" Margin="0,0,0,5"
                             Visibility="{Binding DuplicateBannerVisibility}">
                         <Grid>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                            <TextBlock Text="{Binding DuplicateBannerText}" Foreground="#991B1B" FontWeight="SemiBold" FontSize="11" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding DuplicateBannerText}" Foreground="{DynamicResource ActionRequiredTextBrush}" FontWeight="SemiBold" FontSize="11.5" VerticalAlignment="Center" TextWrapping="Wrap"/>
                             <Button Grid.Column="1" Content="Remove Duplicate" Command="{Binding RemoveDuplicateCommand}" Padding="9,3" Margin="8,0,0,0" FontSize="11"/>
                         </Grid>
                     </Border>
-                    <Border DockPanel.Dock="Top" Background="#F0FDFA" BorderBrush="#5EEAD4" BorderThickness="1" CornerRadius="5" Padding="8,5" Margin="0,0,0,5"
+                    <Border DockPanel.Dock="Top" Background="{DynamicResource SuccessSoftBrush}" BorderBrush="{DynamicResource SuccessBrush}" BorderThickness="1" CornerRadius="5" Padding="8,5" Margin="0,0,0,5"
                             Visibility="{Binding MultiPageHintVisibility}">
                         <Grid>
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                            <TextBlock Text="{Binding MultiPageHintText}" Foreground="#115E59" FontWeight="SemiBold" FontSize="11" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <TextBlock Text="{Binding MultiPageHintText}" Foreground="{DynamicResource SuccessTextBrush}" FontWeight="SemiBold" FontSize="11.5" VerticalAlignment="Center" TextWrapping="Wrap"/>
                             <Button Grid.Column="1" Content="Link Suggested Pages" Command="{Binding LinkSuggestedGroupCommand}" Padding="9,3" Margin="8,0,0,0" FontSize="11"/>
                         </Grid>
                     </Border>

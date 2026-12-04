@@ -5,31 +5,59 @@
     <Color x:Key="AppBackgroundColor">#F4F7FB</Color>
     <Color x:Key="SurfaceColor">#FFFFFF</Color>
     <Color x:Key="SurfaceAltColor">#F8FAFC</Color>
+    <Color x:Key="HoverSurfaceColor">#EEF4FF</Color>
     <Color x:Key="SidebarColor">#0F172A</Color>
     <Color x:Key="SidebarHoverColor">#1E293B</Color>
+    <Color x:Key="SidebarBorderColor">#334155</Color>
     <Color x:Key="AccentColor">#2563EB</Color>
+    <Color x:Key="AccentHoverColor">#1D4ED8</Color>
     <Color x:Key="AccentSoftColor">#DBEAFE</Color>
     <Color x:Key="TextPrimaryColor">#0F172A</Color>
-    <Color x:Key="TextSecondaryColor">#64748B</Color>
-    <Color x:Key="BorderColor">#E2E8F0</Color>
+    <Color x:Key="TextSecondaryColor">#475569</Color>
+    <Color x:Key="BorderColor">#D8E2EE</Color>
+    <Color x:Key="BorderStrongColor">#CBD5E1</Color>
     <Color x:Key="SuccessColor">#16A34A</Color>
+    <Color x:Key="SuccessSoftColor">#DCFCE7</Color>
+    <Color x:Key="SuccessTextColor">#166534</Color>
     <Color x:Key="WarningColor">#D97706</Color>
+    <Color x:Key="WarningSoftColor">#FEF3C7</Color>
+    <Color x:Key="WarningTextColor">#92400E</Color>
     <Color x:Key="ActionRequiredColor">#EF4444</Color>
+    <Color x:Key="ActionRequiredTextColor">#B91C1C</Color>
+    <Color x:Key="NeutralTileColor">#F3F4F6</Color>
+    <Color x:Key="NeutralTileBorderColor">#CBD5E1</Color>
+    <Color x:Key="InputBackgroundColor">#FFFFFF</Color>
+    <Color x:Key="InputBorderColor">#CBD5E1</Color>
+    <Color x:Key="ControlTrackColor">#CBD5E1</Color>
 
     <SolidColorBrush x:Key="AppBackgroundBrush" Color="{StaticResource AppBackgroundColor}" />
     <SolidColorBrush x:Key="SurfaceBrush" Color="{StaticResource SurfaceColor}" />
     <SolidColorBrush x:Key="SurfaceAltBrush" Color="{StaticResource SurfaceAltColor}" />
+    <SolidColorBrush x:Key="HoverSurfaceBrush" Color="{StaticResource HoverSurfaceColor}" />
     <SolidColorBrush x:Key="SidebarBrush" Color="{StaticResource SidebarColor}" />
     <SolidColorBrush x:Key="SidebarHoverBrush" Color="{StaticResource SidebarHoverColor}" />
+    <SolidColorBrush x:Key="SidebarBorderBrush" Color="{StaticResource SidebarBorderColor}" />
     <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}" />
+    <SolidColorBrush x:Key="AccentHoverBrush" Color="{StaticResource AccentHoverColor}" />
     <SolidColorBrush x:Key="AccentSoftBrush" Color="{StaticResource AccentSoftColor}" />
     <SolidColorBrush x:Key="TextPrimaryBrush" Color="{StaticResource TextPrimaryColor}" />
     <SolidColorBrush x:Key="TextSecondaryBrush" Color="{StaticResource TextSecondaryColor}" />
     <SolidColorBrush x:Key="BorderBrush" Color="{StaticResource BorderColor}" />
+    <SolidColorBrush x:Key="BorderStrongBrush" Color="{StaticResource BorderStrongColor}" />
     <SolidColorBrush x:Key="SuccessBrush" Color="{StaticResource SuccessColor}" />
+    <SolidColorBrush x:Key="SuccessSoftBrush" Color="{StaticResource SuccessSoftColor}" />
+    <SolidColorBrush x:Key="SuccessTextBrush" Color="{StaticResource SuccessTextColor}" />
     <SolidColorBrush x:Key="WarningBrush" Color="{StaticResource WarningColor}" />
+    <SolidColorBrush x:Key="WarningSoftBrush" Color="{StaticResource WarningSoftColor}" />
+    <SolidColorBrush x:Key="WarningTextBrush" Color="{StaticResource WarningTextColor}" />
     <SolidColorBrush x:Key="ActionRequiredBrush" Color="{StaticResource ActionRequiredColor}" />
     <SolidColorBrush x:Key="ActionRequiredSoftBrush" Color="#FEE2E2" />
+    <SolidColorBrush x:Key="ActionRequiredTextBrush" Color="{StaticResource ActionRequiredTextColor}" />
+    <SolidColorBrush x:Key="NeutralTileBrush" Color="{StaticResource NeutralTileColor}" />
+    <SolidColorBrush x:Key="NeutralTileBorderBrush" Color="{StaticResource NeutralTileBorderColor}" />
+    <SolidColorBrush x:Key="InputBackgroundBrush" Color="{StaticResource InputBackgroundColor}" />
+    <SolidColorBrush x:Key="InputBorderBrush" Color="{StaticResource InputBorderColor}" />
+    <SolidColorBrush x:Key="ControlTrackBrush" Color="{StaticResource ControlTrackColor}" />
     <SolidColorBrush x:Key="TallySelectedPeriodBrush" Color="#BBF7D0" />
     <SolidColorBrush x:Key="TallySelectedPeriodBorderBrush" Color="#16A34A" />
 </ResourceDictionary>

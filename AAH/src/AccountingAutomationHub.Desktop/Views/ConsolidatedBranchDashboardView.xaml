@@ -67,7 +67,7 @@
                     </Border>
                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                         <TextBlock Text="UNIVERSAL DUMP" FontSize="16" FontWeight="SemiBold"/>
-                        <TextBlock Margin="0,4,0,0" Text="Select Karnataka or Gujarat to import under that branch's own accounting records."
+                        <TextBlock Margin="0,4,0,0" Text="Select a configured branch from the left sidebar to import under that branch's own accounting records."
                                    Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
                         <TextBlock Margin="0,3,0,0" FontSize="10"
                                    Text="Consolidated is a reporting view; it does not post unassigned files to the parent."

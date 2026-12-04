@@ -18,10 +18,10 @@
                 <TextBlock Text="{Binding ContextText}" FontWeight="SemiBold" Margin="0,4,0,0"/>
             </StackPanel>
             <WrapPanel Grid.Column="1" VerticalAlignment="Top">
-                <Border Padding="10,5" Margin="0,0,6,0" Background="#EAF7EE" CornerRadius="12"><TextBlock><Run Text="Online "/><Run Text="{Binding OnlineCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
-                <Border Padding="10,5" Margin="0,0,6,0" Background="#FFF5D9" CornerRadius="12"><TextBlock><Run Text="Away "/><Run Text="{Binding AwayCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
-                <Border Padding="10,5" Margin="0,0,6,0" Background="#F0F2F5" CornerRadius="12"><TextBlock><Run Text="Offline "/><Run Text="{Binding OfflineCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
-                <Border Padding="10,5" Margin="0,0,8,0" Background="#E9F1FF" CornerRadius="12"><TextBlock><Run Text="Unread "/><Run Text="{Binding UnreadCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
+                <Border Padding="10,5" Margin="0,0,6,0" Background="{DynamicResource SuccessSoftBrush}" CornerRadius="12"><TextBlock><Run Text="Online "/><Run Text="{Binding OnlineCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
+                <Border Padding="10,5" Margin="0,0,6,0" Background="{DynamicResource WarningSoftBrush}" CornerRadius="12"><TextBlock><Run Text="Away "/><Run Text="{Binding AwayCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
+                <Border Padding="10,5" Margin="0,0,6,0" Background="{DynamicResource NeutralTileBrush}" CornerRadius="12"><TextBlock><Run Text="Offline "/><Run Text="{Binding OfflineCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
+                <Border Padding="10,5" Margin="0,0,8,0" Background="{DynamicResource AccentSoftBrush}" CornerRadius="12"><TextBlock><Run Text="Unread "/><Run Text="{Binding UnreadCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
                 <Button Content="Refresh" Command="{Binding RefreshCommand}" Style="{StaticResource SecondaryButtonStyle}" Width="92"/>
             </WrapPanel>
         </Grid>
@@ -51,12 +51,12 @@
                     <ListBox Grid.Row="2" ItemsSource="{Binding Conversations}" SelectedItem="{Binding SelectedConversation}" BorderThickness="0" HorizontalContentAlignment="Stretch">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Border Padding="8" Margin="0,1" BorderBrush="#E3E8F0" BorderThickness="0,0,0,1">
+                                <Border Padding="8" Margin="0,1" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
                                     <Grid>
                                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
-                                        <Border Grid.Column="1" Background="#DDEAFF" CornerRadius="9" Padding="6,1" Margin="5,0,0,0" Visibility="{Binding HasUnread, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                        <Border Grid.Column="1" Background="{DynamicResource AccentSoftBrush}" CornerRadius="9" Padding="6,1" Margin="5,0,0,0" Visibility="{Binding HasUnread, Converter={StaticResource BooleanToVisibilityConverter}}">
                                             <TextBlock Text="{Binding UnreadCount, Mode=OneWay}" FontSize="11" FontWeight="Bold"/>
                                         </Border>
                                         <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="{Binding Subtitle}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11" TextTrimming="CharacterEllipsis" Margin="0,2,0,0"/>
@@ -84,7 +84,7 @@
                             <TextBlock Text="{Binding SelectedConversationTitle}" FontSize="19" FontWeight="SemiBold"/>
                             <TextBlock Text="{Binding SelectedConversationSubtitle}" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
                         </StackPanel>
-                        <TextBlock DockPanel.Dock="Right" Text="{Binding CurrentUserText}" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#235F9C"/>
+                        <TextBlock DockPanel.Dock="Right" Text="{Binding CurrentUserText}" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/>
                     </DockPanel>
 
                     <WrapPanel Grid.Row="1" Margin="0,0,0,7">
@@ -101,22 +101,22 @@
                     <ListBox Grid.Row="2" ItemsSource="{Binding VisibleMessages}" SelectedItem="{Binding SelectedMessage}" BorderThickness="0" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Border Margin="0,3" Padding="10" BorderBrush="#DDE3EC" BorderThickness="1" CornerRadius="7" Background="#FAFBFD">
+                                <Border Margin="0,3" Padding="10" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="7" Background="{DynamicResource SurfaceAltBrush}">
                                     <Grid>
                                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="{Binding SenderUserName}" FontWeight="SemiBold"/>
-                                            <TextBlock Text="{Binding Priority}" Foreground="#8A5A00" Margin="8,0,0,0"/>
-                                            <TextBlock Text="PINNED" Foreground="#235F9C" FontWeight="Bold" Margin="8,0,0,0" Visibility="{Binding IsPinned, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                                            <TextBlock Text="{Binding Priority}" Foreground="{DynamicResource WarningTextBrush}" Margin="8,0,0,0"/>
+                                            <TextBlock Text="PINNED" Foreground="{DynamicResource AccentBrush}" FontWeight="Bold" Margin="8,0,0,0" Visibility="{Binding IsPinned, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                                         </StackPanel>
                                         <TextBlock Grid.Column="1" Text="{Binding CreatedUtc, StringFormat={}{0:g}}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11"/>
-                                        <Border Grid.Row="1" Grid.ColumnSpan="2" Background="#EEF3FA" CornerRadius="4" Padding="6" Margin="0,5,0,0" Visibility="{Binding HasReply, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                        <Border Grid.Row="1" Grid.ColumnSpan="2" Background="{DynamicResource HoverSurfaceBrush}" CornerRadius="4" Padding="6" Margin="0,5,0,0" Visibility="{Binding HasReply, Converter={StaticResource BooleanToVisibilityConverter}}">
                                             <TextBlock Text="{Binding ReplyPreview}" FontStyle="Italic" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
                                         </Border>
                                         <TextBlock Grid.Row="2" Grid.ColumnSpan="2" Text="{Binding DisplayBody}" TextWrapping="Wrap" Margin="0,7,0,0" FontSize="13"/>
                                         <StackPanel Grid.Row="3" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,6,0,0">
-                                            <TextBlock Text="{Binding ReactionSummary}" Foreground="#235F9C" FontWeight="SemiBold"/>
+                                            <TextBlock Text="{Binding ReactionSummary}" Foreground="{DynamicResource AccentBrush}" FontWeight="SemiBold"/>
                                             <TextBlock Text="{Binding EditedText}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11" Margin="8,0,0,0"/>
                                         </StackPanel>
                                     </Grid>
@@ -125,7 +125,7 @@
                         </ListBox.ItemTemplate>
                     </ListBox>
 
-                    <Border Grid.Row="3" Background="#FFF6D8" BorderBrush="#E6C767" BorderThickness="1" CornerRadius="5" Padding="7" Margin="0,7,0,5"
+                    <Border Grid.Row="3" Background="{DynamicResource WarningSoftBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1" CornerRadius="5" Padding="7" Margin="0,7,0,5"
                             Visibility="{Binding HasComposeContext, Converter={StaticResource BooleanToVisibilityConverter}}">
                         <DockPanel><TextBlock Text="{Binding ComposeContextText}" TextWrapping="Wrap"/><Button DockPanel.Dock="Right" Content="Cancel" Command="{Binding CancelComposeContextCommand}" Margin="8,0,0,0" Padding="8,2"/></DockPanel>
                     </Border>
@@ -163,10 +163,10 @@
                             <ListBox Grid.Row="2" ItemsSource="{Binding Users}" SelectedItem="{Binding SelectedRecipient}" BorderThickness="0" HorizontalContentAlignment="Stretch" MouseDoubleClick="UsersList_MouseDoubleClick" ToolTip="Double-click a user to open a private chat">
                                 <ListBox.ItemTemplate>
                                     <DataTemplate>
-                                        <Border Padding="7" Margin="0,2" BorderBrush="#E3E8F0" BorderThickness="0,0,0,1">
+                                        <Border Padding="7" Margin="0,2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1">
                                             <StackPanel>
-                                                <DockPanel><TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"/><TextBlock DockPanel.Dock="Right" Text="{Binding Presence}" Foreground="#235F9C"/></DockPanel>
-                                                <TextBlock Text="{Binding Availability}" FontSize="11" Foreground="#8A5A00"/>
+                                                <DockPanel><TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"/><TextBlock DockPanel.Dock="Right" Text="{Binding Presence}" Foreground="{DynamicResource AccentBrush}"/></DockPanel>
+                                                <TextBlock Text="{Binding Availability}" FontSize="11" Foreground="{DynamicResource WarningTextBrush}"/>
                                                 <TextBlock Text="{Binding StatusMessage}" FontSize="11" TextWrapping="Wrap"/>
                                                 <TextBlock Text="{Binding Detail}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
                                                 <TextBlock Text="{Binding LastSeenText}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>

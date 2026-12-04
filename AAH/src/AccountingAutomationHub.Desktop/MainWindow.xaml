@@ -38,9 +38,9 @@
                 MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
             <Grid>
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="TitleBrandColumn" Width="260" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition x:Name="TopToolColumn" Width="590" />
+                    <ColumnDefinition x:Name="TitleBrandColumn" Width="236" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition x:Name="TopToolColumn" Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
@@ -48,12 +48,12 @@
                     <ContentControl Content="AAH" ContentTemplate="{StaticResource AahBrandMarkTemplate}" Width="30" Height="30"/>
                     <StackPanel Margin="9,0,0,0" VerticalAlignment="Center">
                         <TextBlock Text="Accounting Automation Hub" FontWeight="SemiBold" FontSize="12.5"/>
-                        <TextBlock Text="Accounts • Audit • Automation" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="8.5"/>
+                        <TextBlock Text="Accounts • Audit • Automation" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10.5"/>
                     </StackPanel>
                 </StackPanel>
 
                 <Grid Grid.Column="1"
-                      Margin="12,5"
+                      Margin="8,5"
                       HorizontalAlignment="Center"
                       VerticalAlignment="Center"
                       shell:WindowChrome.IsHitTestVisibleInChrome="True"
@@ -61,11 +61,11 @@
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock Text="Client"
                                    Foreground="{DynamicResource TextSecondaryBrush}"
-                                   FontSize="9"
+                                   FontSize="11"
                                    FontWeight="SemiBold"
                                    VerticalAlignment="Center"
                                    Margin="0,0,5,0" />
-                        <ComboBox Width="180"
+                        <ComboBox Width="160"
                                   Height="29"
                                   ItemsSource="{Binding TopClientChoices}"
                                   SelectedItem="{Binding SelectedTopClientChoice, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
@@ -74,11 +74,11 @@
                                   ToolTip="Change the active Accounting client. AAH paints the prepared Client/FY cache first and refreshes authority in the background." />
                         <TextBlock Text="FY"
                                    Foreground="{DynamicResource TextSecondaryBrush}"
-                                   FontSize="9"
+                                   FontSize="11"
                                    FontWeight="SemiBold"
                                    VerticalAlignment="Center"
-                                   Margin="10,0,5,0" />
-                        <ComboBox Width="98"
+                                   Margin="8,0,5,0" />
+                        <ComboBox Width="90"
                                   Height="29"
                                   ItemsSource="{Binding TopFinancialYearChoices}"
                                   SelectedItem="{Binding SelectedTopFinancialYearChoice, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
@@ -89,12 +89,12 @@
                 </Grid>
 
                 <Grid x:Name="TallyTopPanel" Grid.Column="2"
-                      Margin="8,5,8,5"
+                      Margin="6,5,6,5"
                       VerticalAlignment="Center"
                       shell:WindowChrome.IsHitTestVisibleInChrome="True"
                       ToolTip="{Binding TallyConnectionStatus}">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="18" />
+                        <ColumnDefinition Width="16" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
@@ -104,11 +104,11 @@
                         <Ellipse Width="8" Height="8" HorizontalAlignment="Center" VerticalAlignment="Center">
                             <Ellipse.Style>
                                 <Style TargetType="Ellipse">
-                                    <Setter Property="Fill" Value="#94A3B8"/>
+                                    <Setter Property="Fill" Value="{DynamicResource TextSecondaryBrush}"/>
                                     <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsTallyConnected}" Value="True"><Setter Property="Fill" Value="#22C55E"/></DataTrigger>
+                                        <DataTrigger Binding="{Binding IsTallyConnected}" Value="True"><Setter Property="Fill" Value="{DynamicResource SuccessBrush}"/></DataTrigger>
                                         <DataTrigger Binding="{Binding IsTallyBusy}" Value="True">
-                                            <Setter Property="Fill" Value="#2563EB"/>
+                                            <Setter Property="Fill" Value="{DynamicResource AccentBrush}"/>
                                             <DataTrigger.EnterActions>
                                                 <BeginStoryboard Name="BusyPulse">
                                                     <Storyboard RepeatBehavior="Forever" AutoReverse="True" Timeline.DesiredFrameRate="12">
@@ -123,20 +123,20 @@
                             </Ellipse.Style>
                         </Ellipse>
                     </Grid>
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,8,0">
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,6,0">
                         <TextBlock Text="TALLY"
                                    Foreground="{DynamicResource TextSecondaryBrush}"
-                                   FontSize="8"
+                                   FontSize="10"
                                    FontWeight="SemiBold" />
                         <TextBlock Text="{Binding TallyConnectionStatus}"
                                    Foreground="{DynamicResource TextSecondaryBrush}"
-                                   FontSize="9"
-                                   MaxWidth="170"
+                                   FontSize="10.5"
+                                   MaxWidth="135"
                                    TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                     <ComboBox Grid.Column="2"
                               Height="29"
-                              MinWidth="245"
+                              MinWidth="150"
                               ItemsSource="{Binding TallyCompanies}"
                               SelectedItem="{Binding SelectedTallyCompany, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                               DisplayMemberPath="DisplayText"
@@ -159,10 +159,10 @@
                             Padding="0"
                             ToolTip="Refresh open Tally companies" />
                 </Grid>
-                <Border x:Name="NetworkModeBanner" Grid.Column="2" Visibility="Collapsed" Margin="6,5" Padding="7,3" CornerRadius="6" Background="#FFF3CD" BorderBrush="#FFE69C" BorderThickness="1" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                <Border x:Name="NetworkModeBanner" Grid.Column="2" Visibility="Collapsed" Margin="6,5" Padding="7,3" CornerRadius="6" Background="{DynamicResource WarningSoftBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1" shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                        <TextBlock x:Name="NetworkIdentityText" Text="LAN · Read only" Foreground="#664D03" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="190"/>
-                        <TextBlock x:Name="RemoteAssistText" Text="REMOTE ASSIST" Visibility="Collapsed" Foreground="#842029" FontWeight="Bold" VerticalAlignment="Center" Margin="8,0,0,0" MaxWidth="310" TextTrimming="CharacterEllipsis" ToolTip="Remote Assist is active. Helper elevation never changes the signed-in AAH user permissions."/>
+                        <TextBlock x:Name="NetworkIdentityText" Text="LAN · Read only" Foreground="{DynamicResource WarningTextBrush}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="190"/>
+                        <TextBlock x:Name="RemoteAssistText" Text="REMOTE ASSIST" Visibility="Collapsed" Foreground="{DynamicResource ActionRequiredTextBrush}" FontWeight="Bold" VerticalAlignment="Center" Margin="8,0,0,0" MaxWidth="310" TextTrimming="CharacterEllipsis" ToolTip="Remote Assist is active. Helper elevation never changes the signed-in AAH user permissions."/>
                         <Button x:Name="RemoteAssistReviewButton" Content="Review Request" Visibility="Collapsed" Click="RemoteAssistReview_Click" Padding="7,3" Margin="8,0,0,0" ToolTip="Open the persistent Remote Assist consent workspace"/>
                         <Button Content="Refresh" Click="NetworkRefresh_Click" Padding="7,3" Margin="8,0,0,0" ToolTip="Refresh authorised data from the Main Server"/>
                         <Button x:Name="NetworkUploadButton" Content="Upload" Click="NetworkUpload_Click" Padding="7,3" Margin="5,0,0,0" ToolTip="Upload a source file for the current authorised client"/>
@@ -384,28 +384,28 @@
                     </Button>
 
                     <Border Grid.Row="3"
-                            BorderBrush="#334155"
+                            BorderBrush="{DynamicResource SidebarBorderBrush}"
                             BorderThickness="0,1,0,0"
-                            Padding="20,13">
+                            Padding="20,12">
                         <StackPanel>
                             <TextBlock Text="VERSION"
-                                       Foreground="#64748B"
+                                       Foreground="#94A3B8"
                                        FontWeight="SemiBold"
-                                       FontSize="9" />
+                                       FontSize="10" />
                             <TextBlock Text="4.0.0"
-                                       Foreground="#CBD5E1"
-                                       FontSize="11"
+                                       Foreground="#E2E8F0"
+                                       FontSize="12"
                                        FontWeight="SemiBold"
-                                       Margin="0,4,0,0" />
+                                       Margin="0,3,0,0" />
                             <TextBlock Text="Fast Cache • Review Sync • Auto Import • Excel Parity • Tally"
                                        Foreground="#94A3B8"
-                                       FontSize="9"
+                                       FontSize="10.5"
                                        TextWrapping="Wrap"
                                        ToolTip="Accounting Automation Hub v4.0.0 — Governance, Universal Dump, Import Jobs/Undo, Cash &amp; Journal Automation, Excel VBA Parity &amp; Tally Integration"
                                        Margin="0,2,0,0" />
-                            <TextBlock Text="F1  Keyboard shortcuts"
-                                       Foreground="#64748B"
-                                       FontSize="9"
+                            <TextBlock Text="Ctrl+H  Keyboard shortcuts"
+                                       Foreground="#94A3B8"
+                                       FontSize="10.5"
                                        Margin="0,4,0,0" />
                         </StackPanel>
                     </Border>

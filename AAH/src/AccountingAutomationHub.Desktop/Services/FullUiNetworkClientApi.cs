@@ -1,4 +1,5 @@
-﻿using System.IO;
+﻿using System.Collections.Concurrent;
+using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -14,11 +15,21 @@ namespace AccountingAutomationHub.Desktop.Services;
 
 public sealed class FullUiNetworkClientApi : IDisposable
 {
+    private static readonly ConcurrentDictionary<string, CachedPinnedHttpEntry> SharedPinnedHttpClients = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed record CachedPinnedHttpEntry(
+        DateTime CaWriteUtc,
+        DateTime ServerWriteUtc,
+        byte[] CaRaw,
+        byte[] ServerRaw,
+        SocketsHttpHandler Handler,
+        HttpClient Client);
+
     private readonly HttpClient _http;
 
     public FullUiNetworkClientApi()
     {
-        _http = CreatePinnedHttpClient();
+        _http = GetOrCreateSharedPinnedHttpClient();
     }
     public string Server { get; set; } = string.Empty;
     public string DeviceId { get; set; } = string.Empty;
@@ -579,13 +590,27 @@ public sealed class FullUiNetworkClientApi : IDisposable
     private static readonly JsonSerializerOptions JsonOptions=new(){PropertyNameCaseInsensitive=true};
 
 
-    private static HttpClient CreatePinnedHttpClient()
+    private static HttpClient GetOrCreateSharedPinnedHttpClient()
     {
-        var caPath = Path.Combine(AppContext.BaseDirectory, "AAH_MAIN_SERVER_CA.cer");
+        var baseDir = AppContext.BaseDirectory;
+        var caPath = Path.Combine(baseDir, "AAH_MAIN_SERVER_CA.cer");
         if (!File.Exists(caPath))
             throw new InvalidOperationException("This LAN application does not contain the Main Server security certificate. Re-share the LAN application from Settings -> Security & LAN on the Main Server.");
 
-        var expectedHashPath = Path.Combine(AppContext.BaseDirectory, "AAH_MAIN_SERVER_CA_SHA256");
+        var serverTlsPath = Path.Combine(baseDir, "AAH_MAIN_SERVER_TLS.cer");
+        if (!File.Exists(serverTlsPath))
+            throw new InvalidOperationException("This LAN application does not contain the Main Server HTTPS certificate. Re-share the LAN application from Settings -> Security & LAN on the Main Server.");
+
+        var caWriteUtc = File.GetLastWriteTimeUtc(caPath);
+        var serverWriteUtc = File.GetLastWriteTimeUtc(serverTlsPath);
+        if (SharedPinnedHttpClients.TryGetValue(baseDir, out var existing)
+            && existing.CaWriteUtc == caWriteUtc
+            && existing.ServerWriteUtc == serverWriteUtc)
+        {
+            return existing.Client;
+        }
+
+        var expectedHashPath = Path.Combine(baseDir, "AAH_MAIN_SERVER_CA_SHA256");
         using var ca = X509CertificateLoader.LoadCertificateFromFile(caPath);
         var caHash = ca.GetCertHashString(HashAlgorithmName.SHA256);
         if (File.Exists(expectedHashPath))
@@ -596,11 +621,8 @@ public sealed class FullUiNetworkClientApi : IDisposable
         }
 
         var pinnedCaRaw = ca.RawData.ToArray();
-        var serverTlsPath = Path.Combine(AppContext.BaseDirectory, "AAH_MAIN_SERVER_TLS.cer");
-        if (!File.Exists(serverTlsPath))
-            throw new InvalidOperationException("This LAN application does not contain the Main Server HTTPS certificate. Re-share the LAN application from Settings -> Security & LAN on the Main Server.");
         using var pinnedServer = X509CertificateLoader.LoadCertificateFromFile(serverTlsPath);
-        var expectedServerHashPath = Path.Combine(AppContext.BaseDirectory, "AAH_MAIN_SERVER_TLS_SHA256");
+        var expectedServerHashPath = Path.Combine(baseDir, "AAH_MAIN_SERVER_TLS_SHA256");
         var serverHash = pinnedServer.GetCertHashString(HashAlgorithmName.SHA256);
         if (File.Exists(expectedServerHashPath))
         {
@@ -610,14 +632,25 @@ public sealed class FullUiNetworkClientApi : IDisposable
         }
 
         var pinnedServerRaw = pinnedServer.RawData.ToArray();
-        var handler = new HttpClientHandler
+        var handler = new SocketsHttpHandler
         {
-            CheckCertificateRevocationList = false
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2),
+            MaxConnectionsPerServer = 8,
+            SslOptions = new SslClientAuthenticationOptions
+            {
+                CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                RemoteCertificateValidationCallback = (_, certificate, _, sslErrors) =>
+                    ValidatePinnedServerCertificate(certificate as X509Certificate2 ?? (certificate is not null ? X509CertificateLoader.LoadCertificate(certificate.GetRawCertData()) : null), sslErrors, pinnedServerRaw, pinnedCaRaw)
+            }
         };
-        handler.ServerCertificateCustomValidationCallback = (_, serverCertificate, _, sslErrors) =>
-            ValidatePinnedServerCertificate(serverCertificate, sslErrors, pinnedServerRaw, pinnedCaRaw);
-        return new HttpClient(handler, disposeHandler: true) { Timeout = TimeSpan.FromMinutes(5) };
+        var client = new HttpClient(handler, disposeHandler: false) { Timeout = TimeSpan.FromMinutes(5) };
+        var created = new CachedPinnedHttpEntry(caWriteUtc, serverWriteUtc, pinnedCaRaw, pinnedServerRaw, handler, client);
+        SharedPinnedHttpClients[baseDir] = created;
+        return client;
     }
+
+    private static HttpClient CreatePinnedHttpClient() => GetOrCreateSharedPinnedHttpClient();
 
     private static bool ValidatePinnedServerCertificate(X509Certificate2? serverCertificate, SslPolicyErrors sslErrors, byte[] pinnedServerRaw, byte[] pinnedCaRaw)
     {
@@ -674,7 +707,8 @@ public sealed class FullUiNetworkClientApi : IDisposable
         catch { }
         throw new NetworkApiException((int)response.StatusCode, $"Main Server {(int)response.StatusCode}: {detail}", codeValue);
     }
-    public void Dispose()=>_http.Dispose();
+    // _http is pooled and shared per validated certificate revision across short-lived API calls.
+    public void Dispose() { }
 }
 
 public sealed record NetworkDistributedImportJob(string JobId,long ClientId,string FinancialYear,string Module,string OriginalName,string Sha256,long FileSize,string Source,string RequestedBy,string SourceDeviceId,string RequestedExecutionDeviceId,bool SharedContextPresent,int PasswordCandidateCount,string[] PasswordCandidates,DateTime CreatedUtc);

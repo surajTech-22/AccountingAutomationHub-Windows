@@ -143,8 +143,8 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         LanSystems = [];
         LanSecurityActivity = [];
         RootModeOptions = ["Anywhere", "Selected Root"];
-        ThemeOptions = ["Light", "Dark", "System"];
-        GridDensityOptions = ["Compact", "Comfortable"];
+        ThemeOptions = ["Light", "Dark", "High Contrast", "System"];
+        GridDensityOptions = ["Compact", "Comfortable", "Spacious"];
         OpeningBalanceModeOptions = ["Review", "Prompt", "Skip"];
         LanBindAddressOptions = new ObservableCollection<string>(SecurityNetworkPolicy.GetPrivateBindAddresses());
         MappingModuleOptions = new ObservableCollection<string>(ImportHeaderMappingCatalog.Modules);

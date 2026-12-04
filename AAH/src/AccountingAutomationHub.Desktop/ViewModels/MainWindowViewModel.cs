@@ -5290,6 +5290,9 @@ public sealed class MainWindowViewModel :
         TryShutdown(() => _dashboardViewModel.Dispose());
         TryShutdown(() => _financeControlCenterViewModel.Dispose());
         TryShutdown(() => _settingsViewModel?.Dispose());
+        TryShutdown(() => _teamViewModel.Dispose());
+        TryShutdown(() => _workViewModel.Dispose());
+        TryShutdown(() => _administrationViewModel?.Dispose());
         TryShutdown(() => _remoteAssistViewModel?.Dispose());
         App.WriteShutdownDiagnostic("Draining prepared workspace cache.");
         TryShutdown(() => _workspaceStateCache.Dispose());

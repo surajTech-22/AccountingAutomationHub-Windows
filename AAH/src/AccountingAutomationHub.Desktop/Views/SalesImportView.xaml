@@ -243,8 +243,8 @@
                         <Style TargetType="Border" BasedOn="{StaticResource CardBorderStyle}">
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding AreAllB2BCustomersMatched}" Value="True">
-                                    <Setter Property="Background" Value="#DCFCE7" />
-                                    <Setter Property="BorderBrush" Value="#22C55E" />
+                                    <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
+                                    <Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}" />
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
@@ -273,12 +273,12 @@
                 <Border Padding="10" CornerRadius="8" BorderThickness="1" Cursor="Hand" Tag="Issues" MouseLeftButtonUp="SummaryTile_MouseLeftButtonUp" ToolTip="Open Sales issues / action required">
                     <Border.Style>
                         <Style TargetType="Border">
-                            <Setter Property="Background" Value="White"/>
+                            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
                             <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
                             <Style.Triggers>
                                 <DataTrigger Binding="{Binding HasActionRequired}" Value="True">
-                                    <Setter Property="Background" Value="#FEE2E2"/>
-                                    <Setter Property="BorderBrush" Value="#EF4444"/>
+                                    <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/>
+                                    <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/>
                                 </DataTrigger>
                             </Style.Triggers>
                         </Style>
@@ -293,28 +293,28 @@
                     <Button Content="Open Journal" Click="OpenJournal_Click" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,0" ToolTip="Open the linked Journal Center (Ctrl+6)" />
                     <Button Content="Open GSTR-3B" Click="OpenGstr3b_Click" Style="{StaticResource SecondaryButtonStyle}" ToolTip="Open GSTR-3B Reconciliation (Ctrl+7)" />
                 </WrapPanel>
-                <Border Background="#FEF3C7"
-                        BorderBrush="#FCD34D"
+                <Border Background="{DynamicResource WarningSoftBrush}"
+                        BorderBrush="{DynamicResource WarningBrush}"
                         BorderThickness="1"
                         CornerRadius="7"
                         Padding="8"
                         Visibility="{Binding HasWarning, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
                     <TextBlock Text="{Binding WarningText, Mode=OneWay}"
-                               Foreground="#92400E"
-                               FontSize="9"
+                               Foreground="{DynamicResource WarningTextBrush}"
+                               FontSize="11"
                                TextWrapping="Wrap" />
                 </Border>
 
-                <Border Background="#FEE2E2"
-                        BorderBrush="#FCA5A5"
+                <Border Background="{DynamicResource ActionRequiredSoftBrush}"
+                        BorderBrush="{DynamicResource ActionRequiredBrush}"
                         BorderThickness="1"
                         CornerRadius="7"
                         Padding="8"
                         Margin="0,5,0,0"
                         Visibility="{Binding HasError, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}">
                     <TextBlock Text="{Binding ErrorText, Mode=OneWay}"
-                               Foreground="#991B1B"
-                               FontSize="10"
+                               Foreground="{DynamicResource ActionRequiredTextBrush}"
+                               FontSize="11"
                                FontWeight="SemiBold"
                                TextWrapping="Wrap" />
                 </Border>
@@ -331,7 +331,7 @@
                 </Grid.RowDefinitions>
 
                 <Border Grid.Row="0"
-                        Background="#F8FAFC"
+                        Background="{DynamicResource SurfaceAltBrush}"
                         Padding="9"
                         BorderBrush="{DynamicResource BorderBrush}"
                         BorderThickness="0,0,0,1">

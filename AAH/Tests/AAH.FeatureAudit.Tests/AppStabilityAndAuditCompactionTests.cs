@@ -38,7 +38,8 @@ internal static class AppStabilityAndAuditCompactionTests
         RunEmptyRecordJsonStockSnapshotTest();
         RunCrossThreadDispatcherContractTest();
         RunLogRetentionPruningTest();
-        Console.WriteLine("PASS AppStabilityAndAuditCompaction: trigger no-op guard, startup audit compaction, non-pooled verified backup + corrupt recovery, branch GST skip, Audit SQLite policy, trace & log retention, Tally XML/JSON gzip compaction, legacy empty RecordJson handling, cross-thread dispatcher marshalling & InvoiceVisionChild unlink.");
+        RunUiRevampAndSecurityContractTest();
+        Console.WriteLine("PASS AppStabilityAndAuditCompaction: trigger no-op guard, startup audit compaction, non-pooled verified backup + corrupt recovery, branch GST skip, Audit SQLite policy, trace & log retention, Tally XML/JSON gzip compaction, legacy empty RecordJson handling, cross-thread dispatcher marshalling, UI revamp/security/performance contracts & InvoiceVisionChild unlink.");
     }
 
     private static void RunAuditTriggerAndCompactionTest()
@@ -591,6 +592,77 @@ internal static class AppStabilityAndAuditCompactionTests
         {
             CleanupTempRoot(tempRoot);
         }
+    }
+
+    private static void RunUiRevampAndSecurityContractTest()
+    {
+        var root = FindRepoRoot();
+        var desktopDir = Path.Combine(root, "AAH", "src", "AccountingAutomationHub.Desktop");
+        var colorsXaml = File.ReadAllText(Path.Combine(desktopDir, "Themes", "Colors.xaml"));
+        var controlsXaml = File.ReadAllText(Path.Combine(desktopDir, "Themes", "Controls.xaml"));
+        var appearanceCs = File.ReadAllText(Path.Combine(desktopDir, "Services", "AppearanceService.cs"));
+        var portalXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "PortalLoginsView.xaml"));
+        var fsXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "FinancialStatementsView.xaml"));
+        var branchXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "ConsolidatedBranchDashboardView.xaml"));
+        var auditWindowXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "AuditAdvancedVoucherWorkbenchWindow.xaml"));
+        var auditPresXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "AuditModulePresentationView.xaml"));
+        var mobileVmCs = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "MobileLinkViewModel.cs"));
+        var guardCs = File.ReadAllText(Path.Combine(desktopDir, "Services", "NetworkReadOnlyUiGuard.cs"));
+        var netApiCs = File.ReadAllText(Path.Combine(desktopDir, "Services", "FullUiNetworkClientApi.cs"));
+        var salesGridCs = File.ReadAllText(Path.Combine(desktopDir, "Views", "SalesRecordsGrid.xaml.cs"));
+        var teamVmCs = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "TeamViewModel.cs"));
+        var workVmCs = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "WorkViewModel.cs"));
+        var adminVmCs = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "AdministrationViewModel.cs"));
+        var mainVmCs = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "MainWindowViewModel.cs"));
+
+        Check(colorsXaml.Contains("HoverSurfaceBrush", StringComparison.Ordinal) &&
+              colorsXaml.Contains("SuccessSoftBrush", StringComparison.Ordinal) &&
+              colorsXaml.Contains("WarningSoftBrush", StringComparison.Ordinal) &&
+              colorsXaml.Contains("NeutralTileBrush", StringComparison.Ordinal),
+            "Colors.xaml must expose expanded light/dark/high-contrast semantic brushes.");
+        Check(appearanceCs.Contains("ApplyToResources", StringComparison.Ordinal) &&
+              appearanceCs.Contains("brush.Freeze();", StringComparison.Ordinal) &&
+              appearanceCs.Contains("High Contrast", StringComparison.Ordinal) &&
+              appearanceCs.Contains("Spacious", StringComparison.Ordinal),
+            "AppearanceService must freeze theme brushes and support Light/Dark/High Contrast/Spacious modes.");
+        Check(!controlsXaml.Contains("<Setter Property=\"ToolTipService.ToolTip\"", StringComparison.Ordinal) &&
+              controlsXaml.Contains("TargetType=\"Button\"", StringComparison.Ordinal) &&
+              controlsXaml.Contains("TargetType=\"PasswordBox\"", StringComparison.Ordinal),
+            "Controls.xaml must preserve OverflowToolTipManager behavior and provide implicit Fluent control styles.");
+        Check(portalXaml.Contains("<PasswordBox x:Name=\"GstPasswordBox\"", StringComparison.Ordinal) &&
+              portalXaml.Contains("<PasswordBox x:Name=\"ItPasswordBox\"", StringComparison.Ordinal) &&
+              portalXaml.Contains("GstPasswordRevealToggle", StringComparison.Ordinal) &&
+              !portalXaml.Contains("Password beside successful login", StringComparison.Ordinal),
+            "PortalLoginsView must mask portal passwords behind PasswordBox controls.");
+        Check(!fsXaml.Contains("{DynamicResource BackgroundBrush}", StringComparison.Ordinal),
+            "FinancialStatementsView must use AppBackgroundBrush instead of nonexistent BackgroundBrush.");
+        Check(!branchXaml.Contains("Karnataka or Gujarat", StringComparison.Ordinal),
+            "ConsolidatedBranchDashboardView must use branch-agnostic guidance text.");
+        Check(!auditWindowXaml.Contains("Click=\"SaveAll_Click\" IsDefault=\"True\"", StringComparison.Ordinal),
+            "Save All Modified button must not hijack Enter via IsDefault=\"True\".");
+        Check(!auditPresXaml.Contains("MouseDoubleClick=", StringComparison.Ordinal) ||
+              !auditPresXaml.Split('\n').Any(line => line.Contains("<DataGrid", StringComparison.Ordinal) && line.Contains("ScrollViewer.VerticalScrollBarVisibility=\"Disabled\"", StringComparison.Ordinal)),
+            "AuditModulePresentationView DataGrids must remain virtualizable without disabled vertical scrolling.");
+        Check(!mobileVmCs.Contains("Thread.Sleep(40)", StringComparison.Ordinal),
+            "MobileLinkViewModel must not stall the UI thread with Thread.Sleep(40).");
+        Check(guardCs.Contains("ExtractContentText", StringComparison.Ordinal) &&
+              guardCs.Contains("case Panel panel:", StringComparison.Ordinal),
+            "NetworkReadOnlyUiGuard must extract text recursively from styled panel/icon buttons.");
+        Check(netApiCs.Contains("SocketsHttpHandler", StringComparison.Ordinal) &&
+              netApiCs.Contains("SharedPinnedHttpClients", StringComparison.Ordinal),
+            "FullUiNetworkClientApi must pool validated HTTPS handlers across ticks.");
+        Check(salesGridCs.Contains("SalesProperties", StringComparison.Ordinal) &&
+              salesGridCs.Contains("_builtColumns", StringComparison.Ordinal),
+            "SalesRecordsGrid must cache reflection lookups and toggle column visibility cleanly.");
+        Check(teamVmCs.Contains(": PageViewModel, IDisposable", StringComparison.Ordinal) &&
+              workVmCs.Contains(": PageViewModel, IDisposable", StringComparison.Ordinal) &&
+              adminVmCs.Contains(": PageViewModel, IDisposable", StringComparison.Ordinal) &&
+              mainVmCs.Contains("_teamViewModel.Dispose()", StringComparison.Ordinal) &&
+              mainVmCs.Contains("_workViewModel.Dispose()", StringComparison.Ordinal) &&
+              mainVmCs.Contains("_administrationViewModel?.Dispose()", StringComparison.Ordinal),
+            "Timer-bearing ViewModels must implement IDisposable and be disposed with MainWindowViewModel.");
+        Check(!Directory.Exists(Path.Combine(desktopDir, "Assets", "Characters")),
+            "No character illustration assets should be bundled in Desktop.");
     }
 
     private static long CountAuditEvents(string dbPath) =>

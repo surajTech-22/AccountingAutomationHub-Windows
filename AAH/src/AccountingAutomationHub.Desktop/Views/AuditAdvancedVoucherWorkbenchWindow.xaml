@@ -224,7 +224,7 @@
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Bottom">
                 <Button Content="Preview Vouchers" Padding="12,7" Click="ViewAll_Click"/>
-                <Button Content="Save All Modified" Padding="14,7" Margin="8,0,0,0" Click="SaveAll_Click" IsDefault="True"/>
+                <Button Content="Save All Modified" Padding="14,7" Margin="8,0,0,0" Click="SaveAll_Click"/>
                 <Button Content="Close" Padding="14,7" Margin="8,0,0,0" Click="Close_Click"/>
             </StackPanel>
         </Grid>

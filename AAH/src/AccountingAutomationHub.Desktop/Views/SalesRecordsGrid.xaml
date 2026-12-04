@@ -23,7 +23,7 @@
               FrozenColumnCount="4"
               HeadersVisibility="Column"
               GridLinesVisibility="Horizontal"
-              AlternatingRowBackground="#F8FAFC"
+              AlternatingRowBackground="{DynamicResource SurfaceAltBrush}"
               BorderBrush="{DynamicResource BorderBrush}"
               BorderThickness="1"
               RowHeaderWidth="0"
@@ -31,7 +31,7 @@
               SelectionUnit="CellOrRowHeader">
         <DataGrid.Resources>
             <Style TargetType="DataGridColumnHeader" BasedOn="{StaticResource GlobalFilterableDataGridColumnHeaderStyle}">
-                <Setter Property="Background" Value="#F1F5F9" />
+                <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}" />
                 <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
                 <Setter Property="FontWeight" Value="SemiBold" />
                 <Setter Property="Padding" Value="8,8" />

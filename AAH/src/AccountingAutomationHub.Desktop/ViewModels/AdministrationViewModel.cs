@@ -18,7 +18,7 @@ namespace AccountingAutomationHub.Desktop.ViewModels;
 /// Main Server enterprise administration surface. The LAN client never instantiates this view model.
 /// All destructive or privileged mutations are re-authorized by SecureLanServerService.
 /// </summary>
-public sealed class AdministrationViewModel : PageViewModel
+public sealed class AdministrationViewModel : PageViewModel, IDisposable
 {
     private readonly SecureLanServerService? _server;
     private readonly ApplicationPreferenceService _settings;
@@ -81,6 +81,7 @@ public sealed class AdministrationViewModel : PageViewModel
     private readonly DispatcherTimer _liveRefreshTimer;
     private readonly DispatcherTimer _remoteAssistStreamTimer;
     private RemoteAssistViewerWindow? _remoteAssistViewerWindow;
+    private bool _disposed;
 
     public AdministrationViewModel(ApplicationPreferenceService settings, SecureLanServerService? server)
         : base("Administration", "Main Server control plane for identities, active users, devices, client access, policy, security, deployments, Remote AAH, audit and diagnostics")
@@ -157,11 +158,11 @@ public sealed class AdministrationViewModel : PageViewModel
         OpenRemoteAssistViewerCommand=new RelayCommand(OpenRemoteAssistViewer,()=>SelectedRemoteAssistSession is not null&&SelectedRemoteAssistSession.IsActive&&SelectedRemoteAssistSession.UserConsented);
 
         _remoteAssistStreamTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(350)};
-        _remoteAssistStreamTimer.Tick+=async (_,_)=>await RemoteAssistStreamTickAsync();
+        _remoteAssistStreamTimer.Tick+=async (_,_)=>{if(!_disposed)await RemoteAssistStreamTickAsync();};
         _remoteAssistStreamTimer.Start();
 
         _liveRefreshTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromSeconds(2)};
-        _liveRefreshTimer.Tick+=(_,_)=>{try{RefreshLiveRuntime();}catch{/* live Administration reconciliation must never interrupt Remote Assist */}};
+        _liveRefreshTimer.Tick+=(_,_)=>{if(_disposed)return;try{RefreshLiveRuntime();}catch{/* live Administration reconciliation must never interrupt Remote Assist */}};
         _liveRefreshTimer.Start();
         Refresh();
     }
@@ -581,6 +582,14 @@ public sealed class AdministrationViewModel : PageViewModel
     private void BuildTroubleshootingSummary(){if(SelectedDevice is null){TroubleshootingSummary="Select a device to inspect its registration, posture, sessions, assignments and recent events.";return;}var d=SelectedDevice;var sessions=Sessions.Count(x=>x.DeviceId.Equals(d.DeviceId,StringComparison.OrdinalIgnoreCase));var assignments=ClientAccess.Count(x=>x.UserName.Equals(d.UserName,StringComparison.OrdinalIgnoreCase)&&x.IsAllowed);var events=SecurityEvents.Where(x=>x.DeviceId.Equals(d.DeviceId,StringComparison.OrdinalIgnoreCase)).Take(5).Select(x=>$"{x.CreatedUtc.ToLocalTime():g} {x.EventType}: {x.Detail}");TroubleshootingSummary=$"{d.DeviceName} · {d.DeviceId}\nState {d.EnrollmentState} · Active {d.IsActive} · Health {d.HealthState} · Risk {d.RiskScore}\nRegistration {(d.RegistrationTrusted?"Trusted":"Verification Required")} · Sessions {sessions} · Authorised clients for user {assignments}\nLast seen {d.LastSeenUtc?.ToLocalTime():g}\nRecent events:\n{string.Join("\n",events)}";}
     private bool CanQueueRemoteAction(){return Can(GovernancePermissions.RemoteAah);}
     private bool Can(string p){var u=_governance.GetCurrentUser();return u.RoleName.Equals(GovernanceRoles.Administrator,StringComparison.OrdinalIgnoreCase)||_governance.HasPermission(Environment.UserName,p);}
+    public void Dispose()
+    {
+        if(_disposed)return;
+        _disposed=true;
+        _remoteAssistStreamTimer.Stop();
+        _liveRefreshTimer.Stop();
+    }
+
     private void RaiseCommands(){foreach(var command in new[]{CreateUserCommand,EditUserCommand,ApplyUserRoleCommand,EnableUserCommand,DisableUserCommand,RevokeUserSessionsCommand,UnlockUserCommand,SaveRolePermissionsCommand,GeneratePairingCommand,ResetTrustCommand,RevokeDeviceCommand,DisableDeviceCommand,EnableDeviceCommand,RetireDeviceCommand,MarkLostDeviceCommand,DeleteDeviceCommand,DeleteAllAndroidDevicesCommand,QuarantineCommand,ClearQuarantineCommand,AddDeviceTagCommand,RemoveDeviceTagCommand,CreateDeviceGroupCommand,AddToDeviceGroupCommand,RemoveFromDeviceGroupCommand,QueueRemoteCommand,SendRemoteNotificationCommand,ForceOpenAahCommand,QueueGroupRemoteCommand,StartRemoteAssistCommand,EndRemoteAssistCommand,RemoteAssistNavigateCommand,RemoteAssistPreferenceCommand,GrantAccessCommand,RevokeAccessCommand,SimulateAccessCommand,RevokeSessionCommand,RevokeActiveUserSessionsCommand,EnableLockdownCommand,DisableLockdownCommand,PublishUpdateCommand,ForceUpdateCommand,SaveDeploymentRingCommand,AssignDeviceRingCommand,RunSnapshotDiagnosticCommand,VerifyAuditCommand,QueueDiagnosticsCommand,QueueRefreshCommand,SaveRemoteAssistAutoAcceptCommand,OpenRemoteAssistViewerCommand})command.RaiseCanExecuteChanged();RunBackupCommand.RaiseCanExecuteChanged();}
 }
 

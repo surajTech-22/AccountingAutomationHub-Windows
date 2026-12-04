@@ -13,7 +13,15 @@ namespace AccountingAutomationHub.Desktop.Views;
 
 public partial class SalesRecordsGrid : UserControl
 {
+    private static readonly IReadOnlyDictionary<string, PropertyInfo> SalesProperties =
+        typeof(SalesImportRecord)
+            .GetProperties(BindingFlags.Instance | BindingFlags.Public)
+            .ToDictionary(p => p.Name, StringComparer.Ordinal);
+
     private INotifyCollectionChanged? _observableSource;
+    private readonly List<(ColumnDescriptor Descriptor, DataGridColumn Column)> _builtColumns = [];
+    private decimal[] _lastRateOptions = [];
+    private DispatcherOperation? _pendingRebuild;
 
     public static readonly DependencyProperty ItemsSourceProperty =
         DependencyProperty.Register(
@@ -46,14 +54,20 @@ public partial class SalesRecordsGrid : UserControl
         control.RebuildColumns();
     }
 
-    private void OnCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e) =>
-        Dispatcher.BeginInvoke(new Action(RebuildColumns));
+    private void OnCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        if (_pendingRebuild is { Status: DispatcherOperationStatus.Pending }) return;
+        _pendingRebuild = Dispatcher.BeginInvoke(new Action(() =>
+        {
+            _pendingRebuild = null;
+            RebuildColumns();
+        }), DispatcherPriority.Background);
+    }
 
     private void RebuildColumns()
     {
         if (RecordsGrid is null) return;
         var rows = ItemsSource?.Cast<object>().OfType<SalesImportRecord>().ToArray() ?? [];
-        RecordsGrid.Columns.Clear();
 
         var rateOptions = GstRateCatalog.AllowedRates
             .Concat(rows.Select(row => decimal.Round(row.Rate, 4, MidpointRounding.AwayFromZero)))
@@ -61,11 +75,33 @@ public partial class SalesRecordsGrid : UserControl
             .OrderBy(rate => rate)
             .ToArray();
 
-        foreach (var descriptor in ColumnDescriptors)
+        if (_builtColumns.Count == 0)
         {
-            if (!descriptor.Core && !rows.Any(row => HasValue(row, descriptor.PropertyName)))
-                continue;
-            RecordsGrid.Columns.Add(CreateColumn(descriptor, rateOptions));
+            RecordsGrid.Columns.Clear();
+            foreach (var descriptor in ColumnDescriptors)
+            {
+                var column = CreateColumn(descriptor, rateOptions);
+                _builtColumns.Add((descriptor, column));
+                RecordsGrid.Columns.Add(column);
+            }
+            _lastRateOptions = rateOptions;
+        }
+        else if (!rateOptions.SequenceEqual(_lastRateOptions))
+        {
+            foreach (var (descriptor, column) in _builtColumns)
+            {
+                if (descriptor.Kind == ColumnKind.GstRate && column is DataGridComboBoxColumn comboCol)
+                    comboCol.ItemsSource = rateOptions;
+            }
+            _lastRateOptions = rateOptions;
+        }
+
+        foreach (var (descriptor, column) in _builtColumns)
+        {
+            var visible = descriptor.Core || rows.Any(row => HasValue(row, descriptor.PropertyName));
+            var targetVisibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            if (column.Visibility != targetVisibility)
+                column.Visibility = targetVisibility;
         }
         SearchFilterBar.RefreshFields();
     }
@@ -124,8 +160,7 @@ public partial class SalesRecordsGrid : UserControl
 
     private static bool HasValue(SalesImportRecord row, string propertyName)
     {
-        var property = typeof(SalesImportRecord).GetProperty(propertyName, BindingFlags.Instance | BindingFlags.Public);
-        if (property is null) return false;
+        if (!SalesProperties.TryGetValue(propertyName, out var property)) return false;
         var value = property.GetValue(row);
         return value switch
         {

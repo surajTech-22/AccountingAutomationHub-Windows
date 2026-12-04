@@ -44,12 +44,12 @@
         </Grid>
 
         <UniformGrid Grid.Row="1" Columns="6" Margin="20,0,20,10" DataContext="{Binding Core}">
-            <Border Margin="4" Padding="12" BorderBrush="#D8DEE9" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashOpeningBalance, Mode=OneWay, StringFormat=N2}" FontSize="20"/><TextBlock Text="Opening Cash" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
-            <Border Margin="4" Padding="12" BorderBrush="#D8DEE9" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashReceiptTotal, Mode=OneWay, StringFormat=N2}" FontSize="20"/><TextBlock Text="Receipts" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
-            <Border Margin="4" Padding="12" BorderBrush="#D8DEE9" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashPaymentTotal, Mode=OneWay, StringFormat=N2}" FontSize="20"/><TextBlock Text="Payments" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
-            <Border Margin="4" Padding="12" BorderBrush="#D8DEE9" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashClosingBalance, Mode=OneWay, StringFormat=N2}" FontSize="20" FontWeight="SemiBold"><TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/><Style.Triggers><DataTrigger Binding="{Binding IsCashClosingNegative}" Value="True"><Setter Property="Foreground" Value="#B42318"/></DataTrigger></Style.Triggers></Style></TextBlock.Style></TextBlock><TextBlock Text="Closing Cash" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
-            <Border Margin="4" Padding="12" BorderBrush="#D8DEE9" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashApprovedCount, Mode=OneWay}" FontSize="22"/><TextBlock Text="Approved" Foreground="{DynamicResource TextSecondaryBrush}"/><TextBlock Text="{Binding CashReadyCount, StringFormat=Ready: {0:N0}}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
-            <Border Margin="4" Padding="12" BorderBrush="#D8DEE9" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashAttentionCount, Mode=OneWay}" FontSize="22"/><TextBlock Text="Attention" Foreground="{DynamicResource TextSecondaryBrush}"/><TextBlock Text="{Binding CashContraCount, StringFormat=Contra: {0:N0}}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
+            <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashOpeningBalance, Mode=OneWay, StringFormat=N2}" FontSize="20"/><TextBlock Text="Opening Cash" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
+            <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashReceiptTotal, Mode=OneWay, StringFormat=N2}" FontSize="20"/><TextBlock Text="Receipts" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
+            <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashPaymentTotal, Mode=OneWay, StringFormat=N2}" FontSize="20"/><TextBlock Text="Payments" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
+            <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashClosingBalance, Mode=OneWay, StringFormat=N2}" FontSize="20" FontWeight="SemiBold"><TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/><Style.Triggers><DataTrigger Binding="{Binding IsCashClosingNegative}" Value="True"><Setter Property="Foreground" Value="{DynamicResource ActionRequiredTextBrush}"/></DataTrigger></Style.Triggers></Style></TextBlock.Style></TextBlock><TextBlock Text="Closing Cash" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
+            <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashApprovedCount, Mode=OneWay}" FontSize="22"/><TextBlock Text="Approved" Foreground="{DynamicResource TextSecondaryBrush}"/><TextBlock Text="{Binding CashReadyCount, StringFormat=Ready: {0:N0}}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
+            <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashAttentionCount, Mode=OneWay}" FontSize="22"/><TextBlock Text="Attention" Foreground="{DynamicResource TextSecondaryBrush}"/><TextBlock Text="{Binding CashContraCount, StringFormat=Contra: {0:N0}}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
         </UniformGrid>
 
         <controls:MultiSearchFilterBar x:Name="CashSearchFilterBar" Grid.Row="2" Margin="20,0,20,8" />
@@ -60,6 +60,7 @@
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="14"/><ColumnDefinition Width="310"/></Grid.ColumnDefinitions>
 
                     <DataGrid x:Name="CashDebitCreditGrid"
+                              RowHeight="NaN" MinRowHeight="44"
                               ItemsSource="{Binding CashEntries}"
                               SelectedItem="{Binding SelectedCashEntry}"
                               Visibility="{Binding IsDebitCreditLayout, Converter={StaticResource BooleanToVisibilityConverter}}"
@@ -113,6 +114,7 @@
                     </DataGrid>
 
                     <DataGrid x:Name="CashSingleAmountGrid"
+                              RowHeight="NaN" MinRowHeight="44"
                               ItemsSource="{Binding CashEntries}"
                               SelectedItem="{Binding SelectedCashEntry}"
                               Visibility="{Binding IsSingleAmountLayout, Converter={StaticResource BooleanToVisibilityConverter}}"
@@ -165,7 +167,7 @@
                         </DataGrid.Columns>
                     </DataGrid>
 
-                    <Border Grid.Column="2" BorderBrush="#D8DEE9" BorderThickness="1" CornerRadius="6" Padding="4">
+                    <Border Grid.Column="2" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="4">
                         <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                                       CanContentScroll="False" Padding="8">
                         <StackPanel>
@@ -176,7 +178,7 @@
                                 <Button Grid.Column="2" Content="Excel Entry Format" Command="{Binding ExportCashExcelFormatCommand}" Padding="10,7"/>
                             </Grid>
 
-                            <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="#B9C7D8" BorderThickness="1" CornerRadius="7" Padding="10" Margin="0,0,0,12"
+                            <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderStrongBrush}" BorderThickness="1" CornerRadius="7" Padding="10" Margin="0,0,0,12"
                                     Visibility="{Binding IsCashVoucherEditorOpen, Converter={StaticResource BooleanToVisibilityConverter}}">
                                 <StackPanel>
                                     <TextBlock Text="New Cash Voucher" FontWeight="SemiBold" FontSize="14"/>
@@ -360,7 +362,7 @@
 
         </TabControl>
 
-        <Border Grid.Row="4" Margin="20,0,20,14" Padding="10,7" Background="#EEF3F8" CornerRadius="6">
+        <Border Grid.Row="4" Margin="20,0,20,14" Padding="10,7" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6">
             <TextBlock Text="{Binding Core.CashStatusText, Mode=OneWay}" TextWrapping="Wrap"/>
         </Border>
     </Grid>

@@ -8,7 +8,7 @@ using Microsoft.Win32;
 
 namespace AccountingAutomationHub.Desktop.ViewModels;
 
-public sealed class TeamViewModel : PageViewModel
+public sealed class TeamViewModel : PageViewModel, IDisposable
 {
     private readonly ActiveClientContext _clientContext;
     private readonly CollaborationRepository? _local;
@@ -24,6 +24,7 @@ public sealed class TeamViewModel : PageViewModel
     private string _myAvailability="Available",_myStatusMessage=string.Empty,_composeContextText=string.Empty;
     private long _replyToMessageId,_editingMessageId;
     private bool _refreshing;
+    private bool _disposed;
     private int _onlineCount,_awayCount,_offlineCount,_unreadCount;
 
     public TeamViewModel(ActiveClientContext clientContext):base("Team","Private and Global chat, live presence, Client/FY discussions, announcements and controlled Main Server file sharing")
@@ -103,7 +104,7 @@ public sealed class TeamViewModel : PageViewModel
     public Task RefreshAsync()=>RefreshAsync(silent:false);
     private async Task RefreshAsync(bool silent)
     {
-        if(_refreshing)return;_refreshing=true;
+        if(_disposed||_refreshing)return;_refreshing=true;
         try
         {
             var currentUser=CurrentUser;var directory=new List<NetworkDirectoryUser>();
@@ -283,6 +284,13 @@ public sealed class TeamViewModel : PageViewModel
     private bool LocalHasPermission(string permission){if(_governance is null)return false;var user=_governance.GetCurrentUser();return user.RoleName.Equals(GovernanceRoles.Administrator,StringComparison.OrdinalIgnoreCase)||_governance.HasPermission(Environment.UserName,permission);}
     private bool LocalHasAnyPermission(params string[] permissions)=>permissions.Any(LocalHasPermission);
     private void RaiseMessageActionCommands(){ReplySelectedCommand.RaiseCanExecuteChanged();EditSelectedCommand.RaiseCanExecuteChanged();DeleteSelectedCommand.RaiseCanExecuteChanged();PinSelectedCommand.RaiseCanExecuteChanged();ReactLikeCommand.RaiseCanExecuteChanged();ReactDoneCommand.RaiseCanExecuteChanged();ReactThanksCommand.RaiseCanExecuteChanged();}
+    public void Dispose()
+    {
+        if(_disposed)return;
+        _disposed=true;
+        _refreshTimer.Stop();
+    }
+
     private static FullUiNetworkClientApi CreateApi()=>new(){Server=NetworkClientRuntime.ResolveServerEndpoint(),DeviceId=NetworkClientRuntime.DeviceId,DeviceToken=NetworkClientRuntime.DeviceToken,SessionToken=NetworkClientRuntime.SessionToken};
 }
 

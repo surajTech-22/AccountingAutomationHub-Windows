@@ -56,13 +56,27 @@ public sealed class PortalLoginsViewModel : PageViewModel
     public string GstPassword
     {
         get => _gstPassword;
-        set { if (SetProperty(ref _gstPassword, value ?? string.Empty)) OnPropertyChanged(nameof(GstSuccessfulPasswordDisplay)); }
+        set
+        {
+            if (SetProperty(ref _gstPassword, value ?? string.Empty))
+            {
+                OnPropertyChanged(nameof(GstSuccessfulPasswordDisplay));
+                OnPropertyChanged(nameof(GstSuccessfulPasswordMaskedDisplay));
+            }
+        }
     }
     public string IncomeTaxUserId { get => _incomeTaxUserId; set => SetProperty(ref _incomeTaxUserId, value ?? string.Empty); }
     public string IncomeTaxPassword
     {
         get => _incomeTaxPassword;
-        set { if (SetProperty(ref _incomeTaxPassword, value ?? string.Empty)) OnPropertyChanged(nameof(ItSuccessfulPasswordDisplay)); }
+        set
+        {
+            if (SetProperty(ref _incomeTaxPassword, value ?? string.Empty))
+            {
+                OnPropertyChanged(nameof(ItSuccessfulPasswordDisplay));
+                OnPropertyChanged(nameof(ItSuccessfulPasswordMaskedDisplay));
+            }
+        }
     }
 
     public string GstLastOutcome { get => _gstLastOutcome; private set { if (SetProperty(ref _gstLastOutcome, value)) NotifyGstStatus(); } }
@@ -81,10 +95,26 @@ public sealed class PortalLoginsViewModel : PageViewModel
     public bool ItLastFailed => ItLastOutcome.Equals("Failure", StringComparison.OrdinalIgnoreCase);
     public string GstStatusSymbol => GstLastSucceeded ? "✓" : GstLastFailed ? "✕" : "•";
     public string ItStatusSymbol => ItLastSucceeded ? "✓" : ItLastFailed ? "✕" : "•";
-    public Brush GstStatusBrush => GstLastSucceeded ? Brushes.ForestGreen : GstLastFailed ? Brushes.Firebrick : Brushes.DimGray;
-    public Brush ItStatusBrush => ItLastSucceeded ? Brushes.ForestGreen : ItLastFailed ? Brushes.Firebrick : Brushes.DimGray;
+    public Brush GstStatusBrush => GstLastSucceeded
+        ? ResolveThemeBrush("SuccessTextBrush", Brushes.ForestGreen)
+        : GstLastFailed
+            ? ResolveThemeBrush("ActionRequiredTextBrush", Brushes.Firebrick)
+            : ResolveThemeBrush("TextSecondaryBrush", Brushes.DimGray);
+    public Brush ItStatusBrush => ItLastSucceeded
+        ? ResolveThemeBrush("SuccessTextBrush", Brushes.ForestGreen)
+        : ItLastFailed
+            ? ResolveThemeBrush("ActionRequiredTextBrush", Brushes.Firebrick)
+            : ResolveThemeBrush("TextSecondaryBrush", Brushes.DimGray);
     public string GstSuccessfulPasswordDisplay => GstLastSucceeded ? GstPassword : string.Empty;
     public string ItSuccessfulPasswordDisplay => ItLastSucceeded ? IncomeTaxPassword : string.Empty;
+    public string GstSuccessfulPasswordMaskedDisplay => GstLastSucceeded ? MaskSecret(GstPassword) : string.Empty;
+    public string ItSuccessfulPasswordMaskedDisplay => ItLastSucceeded ? MaskSecret(IncomeTaxPassword) : string.Empty;
+
+    private static string MaskSecret(string secret) =>
+        string.IsNullOrEmpty(secret) ? "Saved" : new string('•', Math.Clamp(secret.Length, 8, 16));
+
+    private static Brush ResolveThemeBrush(string key, Brush fallback) =>
+        System.Windows.Application.Current?.Resources[key] as Brush ?? fallback;
     public string GstResultCaption => GstLastSucceeded ? $"Last login: {GstLastSuccess}" : GstLastFailed ? $"Last non-login: {GstLastFailure}" : "No completed login recorded";
     public string ItResultCaption => ItLastSucceeded ? $"Last login: {ItLastSuccess}" : ItLastFailed ? $"Last non-login: {ItLastFailure}" : "No completed login recorded";
     public string GstFailureCaption => GstLastFailed ? $"Last non-login: {GstLastFailure}" : string.Empty;

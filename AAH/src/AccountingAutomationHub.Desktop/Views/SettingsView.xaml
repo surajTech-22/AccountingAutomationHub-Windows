@@ -372,12 +372,12 @@
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <TextBlock Grid.Row="0" Text="Firm Name" Margin="0,6"/><TextBox Grid.Row="0" Grid.Column="1" Text="{Binding FirmName, UpdateSourceTrigger=PropertyChanged}" Background="#FFF2CC" Padding="6,4"/>
-                        <TextBlock Grid.Row="1" Text="Firm Registration Number" Margin="0,6"/><TextBox Grid.Row="1" Grid.Column="1" Text="{Binding FirmRegistrationNumber, UpdateSourceTrigger=PropertyChanged}" Background="#FFF2CC" Padding="6,4"/>
-                        <TextBlock Grid.Row="2" Text="Place" Margin="0,6"/><TextBox Grid.Row="2" Grid.Column="1" Text="{Binding Place, UpdateSourceTrigger=PropertyChanged}" Background="#FFF2CC" Padding="6,4"/>
-                        <TextBlock Grid.Row="3" Text="Address" Margin="0,6"/><TextBox Grid.Row="3" Grid.Column="1" Text="{Binding Address, UpdateSourceTrigger=PropertyChanged}" Background="#FFF2CC" Padding="6,4"/>
-                        <TextBlock Grid.Row="4" Text="Phone" Margin="0,6"/><TextBox Grid.Row="4" Grid.Column="1" Text="{Binding Phone, UpdateSourceTrigger=PropertyChanged}" Background="#FFF2CC" Padding="6,4"/>
-                        <TextBlock Grid.Row="5" Text="Email" Margin="0,6"/><TextBox Grid.Row="5" Grid.Column="1" Text="{Binding Email, UpdateSourceTrigger=PropertyChanged}" Background="#FFF2CC" Padding="6,4"/>
+                        <TextBlock Grid.Row="0" Text="Firm Name" Margin="0,6"/><TextBox Grid.Row="0" Grid.Column="1" Text="{Binding FirmName, UpdateSourceTrigger=PropertyChanged}" Background="{DynamicResource WarningSoftBrush}" Padding="6,4"/>
+                        <TextBlock Grid.Row="1" Text="Firm Registration Number" Margin="0,6"/><TextBox Grid.Row="1" Grid.Column="1" Text="{Binding FirmRegistrationNumber, UpdateSourceTrigger=PropertyChanged}" Background="{DynamicResource WarningSoftBrush}" Padding="6,4"/>
+                        <TextBlock Grid.Row="2" Text="Place" Margin="0,6"/><TextBox Grid.Row="2" Grid.Column="1" Text="{Binding Place, UpdateSourceTrigger=PropertyChanged}" Background="{DynamicResource WarningSoftBrush}" Padding="6,4"/>
+                        <TextBlock Grid.Row="3" Text="Address" Margin="0,6"/><TextBox Grid.Row="3" Grid.Column="1" Text="{Binding Address, UpdateSourceTrigger=PropertyChanged}" Background="{DynamicResource WarningSoftBrush}" Padding="6,4"/>
+                        <TextBlock Grid.Row="4" Text="Phone" Margin="0,6"/><TextBox Grid.Row="4" Grid.Column="1" Text="{Binding Phone, UpdateSourceTrigger=PropertyChanged}" Background="{DynamicResource WarningSoftBrush}" Padding="6,4"/>
+                        <TextBlock Grid.Row="5" Text="Email" Margin="0,6"/><TextBox Grid.Row="5" Grid.Column="1" Text="{Binding Email, UpdateSourceTrigger=PropertyChanged}" Background="{DynamicResource WarningSoftBrush}" Padding="6,4"/>
                     </Grid>
                     <StackPanel Grid.Row="2" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,10,0,0">
                         <Button Content="Add Firm" Command="{Binding AddFirmProfileCommand}" Padding="12,6" Margin="0,0,8,0"/>
@@ -404,16 +404,16 @@
                             <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
                         <TextBlock Grid.Row="0" Text="Firm" Margin="0,6"/>
-                        <ComboBox Grid.Row="0" Grid.Column="1" ItemsSource="{Binding DataContext.FirmProfiles, ElementName=SettingsRoot}" DisplayMemberPath="FirmName" SelectedValuePath="FirmId" SelectedValue="{Binding FirmProfileId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Background="#FFF2CC"/>
-                        <TextBlock Grid.Row="1" Text="CA / Signing Auditor Name" Margin="0,6"/><TextBox Grid.Row="1" Grid.Column="1" Text="{Binding CaName, UpdateSourceTrigger=PropertyChanged}" Background="#FFF2CC" Padding="6,4"/>
-                        <TextBlock Grid.Row="2" Text="Designation" Margin="0,6"/><TextBox Grid.Row="2" Grid.Column="1" Text="{Binding Designation, UpdateSourceTrigger=PropertyChanged}" Background="#FFF2CC" Padding="6,4"/>
-                        <TextBlock Grid.Row="3" Text="Membership Number" Margin="0,6"/><TextBox Grid.Row="3" Grid.Column="1" Text="{Binding MembershipNumber, UpdateSourceTrigger=PropertyChanged}" Background="#FFF2CC" Padding="6,4"/>
-                        <TextBlock Grid.Row="4" Text="Audit Firm Name" Margin="0,6"/><TextBox Grid.Row="4" Grid.Column="1" Text="{Binding FirmName}" IsReadOnly="True" Background="#E8F2FC" Padding="6,4"/>
-                        <TextBlock Grid.Row="5" Text="Firm Registration Number" Margin="0,6"/><TextBox Grid.Row="5" Grid.Column="1" Text="{Binding FirmRegistrationNumber}" IsReadOnly="True" Background="#E8F2FC" Padding="6,4"/>
-                        <TextBlock Grid.Row="6" Text="Place" Margin="0,6"/><TextBox Grid.Row="6" Grid.Column="1" Text="{Binding Place}" IsReadOnly="True" Background="#E8F2FC" Padding="6,4"/>
-                        <TextBlock Grid.Row="7" Text="Address" Margin="0,6"/><TextBox Grid.Row="7" Grid.Column="1" Text="{Binding Address}" IsReadOnly="True" Background="#E8F2FC" Padding="6,4"/>
-                        <TextBlock Grid.Row="8" Text="Phone" Margin="0,6"/><TextBox Grid.Row="8" Grid.Column="1" Text="{Binding Phone}" IsReadOnly="True" Background="#E8F2FC" Padding="6,4"/>
-                        <TextBlock Grid.Row="9" Text="Email" Margin="0,6"/><TextBox Grid.Row="9" Grid.Column="1" Text="{Binding Email}" IsReadOnly="True" Background="#E8F2FC" Padding="6,4"/>
+                        <ComboBox Grid.Row="0" Grid.Column="1" ItemsSource="{Binding DataContext.FirmProfiles, ElementName=SettingsRoot}" DisplayMemberPath="FirmName" SelectedValuePath="FirmId" SelectedValue="{Binding FirmProfileId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Background="{DynamicResource WarningSoftBrush}"/>
+                        <TextBlock Grid.Row="1" Text="CA / Signing Auditor Name" Margin="0,6"/><TextBox Grid.Row="1" Grid.Column="1" Text="{Binding CaName, UpdateSourceTrigger=PropertyChanged}" Background="{DynamicResource WarningSoftBrush}" Padding="6,4"/>
+                        <TextBlock Grid.Row="2" Text="Designation" Margin="0,6"/><TextBox Grid.Row="2" Grid.Column="1" Text="{Binding Designation, UpdateSourceTrigger=PropertyChanged}" Background="{DynamicResource WarningSoftBrush}" Padding="6,4"/>
+                        <TextBlock Grid.Row="3" Text="Membership Number" Margin="0,6"/><TextBox Grid.Row="3" Grid.Column="1" Text="{Binding MembershipNumber, UpdateSourceTrigger=PropertyChanged}" Background="{DynamicResource WarningSoftBrush}" Padding="6,4"/>
+                        <TextBlock Grid.Row="4" Text="Audit Firm Name" Margin="0,6"/><TextBox Grid.Row="4" Grid.Column="1" Text="{Binding FirmName}" IsReadOnly="True" Background="{DynamicResource AccentSoftBrush}" Padding="6,4"/>
+                        <TextBlock Grid.Row="5" Text="Firm Registration Number" Margin="0,6"/><TextBox Grid.Row="5" Grid.Column="1" Text="{Binding FirmRegistrationNumber}" IsReadOnly="True" Background="{DynamicResource AccentSoftBrush}" Padding="6,4"/>
+                        <TextBlock Grid.Row="6" Text="Place" Margin="0,6"/><TextBox Grid.Row="6" Grid.Column="1" Text="{Binding Place}" IsReadOnly="True" Background="{DynamicResource AccentSoftBrush}" Padding="6,4"/>
+                        <TextBlock Grid.Row="7" Text="Address" Margin="0,6"/><TextBox Grid.Row="7" Grid.Column="1" Text="{Binding Address}" IsReadOnly="True" Background="{DynamicResource AccentSoftBrush}" Padding="6,4"/>
+                        <TextBlock Grid.Row="8" Text="Phone" Margin="0,6"/><TextBox Grid.Row="8" Grid.Column="1" Text="{Binding Phone}" IsReadOnly="True" Background="{DynamicResource AccentSoftBrush}" Padding="6,4"/>
+                        <TextBlock Grid.Row="9" Text="Email" Margin="0,6"/><TextBox Grid.Row="9" Grid.Column="1" Text="{Binding Email}" IsReadOnly="True" Background="{DynamicResource AccentSoftBrush}" Padding="6,4"/>
                     </Grid>
                     <StackPanel Grid.Row="2" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,10,0,0">
                         <Button Content="Add CA" Command="{Binding AddCaProfileCommand}" Padding="12,6" Margin="0,0,8,0"/>

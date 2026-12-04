@@ -918,28 +918,30 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         if (latestWriteUtc <= _lastAppliedHandoffWriteUtc)
             return false;
 
-        for (var attempt = 0; attempt < 3; attempt++)
+        try
         {
-            try
-            {
-                var rawJson = File.ReadAllText(resultPath, System.Text.Encoding.UTF8);
-                if (string.IsNullOrWhiteSpace(rawJson)) return false;
-                ApplyVerifiedInvoiceVisionJson(rawJson);
-                _lastAppliedHandoffWriteUtc = latestWriteUtc;
-                StatusText = "Auto-reloaded verified edits from InvoiceVision Child.";
-                return true;
-            }
-            catch (IOException) when (attempt < 2)
-            {
-                System.Threading.Thread.Sleep(40);
-            }
-            catch (Exception ex)
-            {
-                StatusText = "Auto-reload from InvoiceVision failed: " + ex.Message;
-                return false;
-            }
+            var rawJson = File.ReadAllText(resultPath, System.Text.Encoding.UTF8);
+            if (string.IsNullOrWhiteSpace(rawJson)) return false;
+            ApplyVerifiedInvoiceVisionJson(rawJson);
+            _lastAppliedHandoffWriteUtc = latestWriteUtc;
+            StatusText = "Auto-reloaded verified edits from InvoiceVision Child.";
+            return true;
         }
-        return false;
+        catch (IOException)
+        {
+            // Defer non-blocking reload through the debounce timer instead of stalling the UI thread.
+            if (!_disposed && _handoffDebounceTimer is not null)
+            {
+                _handoffDebounceTimer.Stop();
+                _handoffDebounceTimer.Start();
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Auto-reload from InvoiceVision failed: " + ex.Message;
+            return false;
+        }
     }
 
     internal void ReloadFromInvoiceVision()

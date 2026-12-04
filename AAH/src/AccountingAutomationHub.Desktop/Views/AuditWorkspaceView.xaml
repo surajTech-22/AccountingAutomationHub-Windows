@@ -29,8 +29,8 @@
                     <TextBlock Text="A" Foreground="White" FontWeight="Bold" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Border>
                 <TextBlock Text="Accounting Automation Hub" Margin="9,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="13"/>
-                <Border Background="#F0EAFE" CornerRadius="8" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
-                    <TextBlock Text="AUDIT" Foreground="#6A45B8" FontWeight="Bold" FontSize="9"/>
+                <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="8" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
+                    <TextBlock Text="AUDIT" Foreground="{DynamicResource AccentBrush}" FontWeight="Bold" FontSize="10"/>
                 </Border>
             </StackPanel>
             <TextBlock Grid.Column="1" Text="{Binding Status, Mode=OneWay}" ToolTip="{Binding Status}" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Stretch" TextAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="12,0" FontSize="11"/>
@@ -103,7 +103,7 @@
                     <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Border Width="25" Height="25" CornerRadius="7" Background="#26FFFFFF"><TextBlock Text="⚙" Foreground="#CBD5E1" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><TextBlock Grid.Column="1" Text="Audit Settings" Foreground="#CBD5E1" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/></Grid>
                 </Button>
 
-                <Border Grid.Row="3" BorderBrush="#334155" BorderThickness="0,1,0,0" Padding="20,13">
+                <Border Grid.Row="3" BorderBrush="{DynamicResource SidebarBorderBrush}" BorderThickness="0,1,0,0" Padding="20,13">
                     <StackPanel><TextBlock Text="VERSION" Foreground="#64748B" FontWeight="SemiBold" FontSize="9"/><TextBlock Text="4.0.0" Foreground="#CBD5E1" FontSize="11" FontWeight="SemiBold" Margin="0,4,0,0"/><TextBlock Text="AUDIT · Own Clients · Explicit Links · Tally" Foreground="#94A3B8" FontSize="9" TextWrapping="Wrap" Margin="0,2,0,0"/></StackPanel>
                 </Border>
             </Grid>

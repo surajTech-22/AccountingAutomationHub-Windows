@@ -72,6 +72,8 @@ public class SearchableComboBox : ComboBox
     private bool _suppressNextFocusOpen;
     private bool _popupSelectionCommitInProgress;
     private string _lastCommittedText = string.Empty;
+    private IEnumerable? _populatedSource;
+    private bool _sourceDirty = true;
 
     public SearchableComboBox()
     {
@@ -136,6 +138,7 @@ public class SearchableComboBox : ComboBox
 
     public void ActivateSelector(bool showAllSuggestions = true)
     {
+        EnsureItemsLoaded();
         AttachEditableTextBox();
         if (showAllSuggestions)
         {
@@ -160,6 +163,7 @@ public class SearchableComboBox : ComboBox
     public void BeginTyping(string text)
     {
         if (string.IsNullOrEmpty(text)) return;
+        EnsureItemsLoaded();
         AttachEditableTextBox();
         if (_editableTextBox is null)
         {
@@ -263,7 +267,9 @@ public class SearchableComboBox : ComboBox
         if (dependencyObject is not SearchableComboBox comboBox) return;
         comboBox.ObserveCollection(args.OldValue as INotifyCollectionChanged, false);
         comboBox.ObserveCollection(args.NewValue as INotifyCollectionChanged, true);
-        comboBox.ReloadItems();
+        comboBox._sourceDirty = true;
+        if (comboBox.IsLoaded || comboBox.IsDropDownOpen)
+            comboBox.ReloadItems();
     }
 
     private void ObserveCollection(INotifyCollectionChanged? collection, bool attach)
@@ -286,12 +292,19 @@ public class SearchableComboBox : ComboBox
         // Master/ledger option collections are often replaced in a burst.  Reloading
         // the complete searchable view for every Add produced a quadratic WPF storm
         // when Journal had many Ledgers and several selector cells were visible.
+        _sourceDirty = true;
         if (_pendingReload is { Status: DispatcherOperationStatus.Pending }) return;
         _pendingReload = Dispatcher.BeginInvoke(new Action(() =>
         {
             _pendingReload = null;
             if (IsLoaded) ReloadItems();
         }), DispatcherPriority.DataBind);
+    }
+
+    private void EnsureItemsLoaded()
+    {
+        if (_sourceDirty || !ReferenceEquals(_populatedSource, SourceItems))
+            ReloadItems();
     }
 
     private void ReloadItems()
@@ -326,6 +339,8 @@ public class SearchableComboBox : ComboBox
             }
 
             ApplyFilter(string.Empty);
+            _populatedSource = SourceItems;
+            _sourceDirty = false;
             var lookupText = string.IsNullOrWhiteSpace(selectedText) ? typedText : selectedText;
             var selected = string.IsNullOrWhiteSpace(lookupText)
                 ? null
@@ -355,7 +370,10 @@ public class SearchableComboBox : ComboBox
         AttachEditableTextBox();
         if (_observedCollection is null && SourceItems is INotifyCollectionChanged collection)
             ObserveCollection(collection, true);
-        ReloadItems();
+        if (_sourceDirty || !ReferenceEquals(_populatedSource, SourceItems))
+            ReloadItems();
+        else if (_lastCommittedText.Length > 0)
+            SetEditableText(_lastCommittedText, updateSource: false);
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)

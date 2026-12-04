@@ -22,7 +22,12 @@
                         <TextBlock Text="User ID" FontWeight="SemiBold" Margin="0,14,0,0"/>
                         <TextBox Text="{Binding GstUserId, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" Margin="0,5,0,0"/>
                         <TextBlock Text="Password" FontWeight="SemiBold" Margin="0,12,0,0"/>
-                        <TextBox Text="{Binding GstPassword, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" Margin="0,5,0,0"/>
+                        <Grid Margin="0,5,0,0">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <PasswordBox x:Name="GstPasswordBox" Padding="10,7" PasswordChanged="GstPasswordBox_PasswordChanged"/>
+                            <TextBox x:Name="GstPasswordRevealBox" Text="{Binding GstPassword, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" Visibility="Collapsed"/>
+                            <ToggleButton x:Name="GstPasswordRevealToggle" Grid.Column="1" Content="Show" Padding="10,7" Margin="6,0,0,0" Checked="PasswordReveal_Changed" Unchecked="PasswordReveal_Changed" ToolTip="Temporarily show or hide GST Portal password"/>
+                        </Grid>
                         <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
                             <Button Content="Save" Command="{Binding SaveGstCommand}" Padding="14,8" Margin="0,0,8,0"/>
                             <Button Content="Login in Chrome" Command="{Binding LoginGstCommand}" Style="{StaticResource PrimaryButtonStyle}" Padding="14,8"/>
@@ -38,13 +43,14 @@
                                     <TextBlock Text="{Binding GstMessage}" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                 </StackPanel>
                             </StackPanel>
-                            <Border Background="#ECFDF5" CornerRadius="6" Padding="9" Margin="0,12,0,0">
+                            <Border Background="{DynamicResource SuccessSoftBrush}" CornerRadius="6" Padding="9" Margin="0,12,0,0">
                                 <StackPanel>
-                                    <TextBlock Text="Password beside successful login" FontSize="10" Foreground="#166534"/>
-                                    <TextBlock Text="{Binding GstSuccessfulPasswordDisplay}" FontWeight="SemiBold" Foreground="#166534" TextWrapping="Wrap"/>
+                                    <TextBlock Text="Verified login credential status" FontSize="11" Foreground="{DynamicResource SuccessTextBrush}"/>
+                                    <TextBlock x:Name="GstVerifiedSecretMasked" Text="{Binding GstSuccessfulPasswordMaskedDisplay}" FontWeight="SemiBold" Foreground="{DynamicResource SuccessTextBrush}" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="GstVerifiedSecretPlain" Text="{Binding GstSuccessfulPasswordDisplay}" FontWeight="SemiBold" Foreground="{DynamicResource SuccessTextBrush}" TextWrapping="Wrap" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Border>
-                            <TextBlock Text="{Binding GstFailureCaption}" Foreground="#B91C1C" Margin="0,9,0,0"/>
+                            <TextBlock Text="{Binding GstFailureCaption}" Foreground="{DynamicResource ActionRequiredTextBrush}" Margin="0,9,0,0"/>
                         </StackPanel>
                     </Border>
                 </Grid>
@@ -58,7 +64,12 @@
                         <TextBlock Text="User ID / PAN" FontWeight="SemiBold" Margin="0,14,0,0"/>
                         <TextBox Text="{Binding IncomeTaxUserId, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" Margin="0,5,0,0"/>
                         <TextBlock Text="Password" FontWeight="SemiBold" Margin="0,12,0,0"/>
-                        <TextBox Text="{Binding IncomeTaxPassword, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" Margin="0,5,0,0"/>
+                        <Grid Margin="0,5,0,0">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <PasswordBox x:Name="ItPasswordBox" Padding="10,7" PasswordChanged="ItPasswordBox_PasswordChanged"/>
+                            <TextBox x:Name="ItPasswordRevealBox" Text="{Binding IncomeTaxPassword, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" Visibility="Collapsed"/>
+                            <ToggleButton x:Name="ItPasswordRevealToggle" Grid.Column="1" Content="Show" Padding="10,7" Margin="6,0,0,0" Checked="PasswordReveal_Changed" Unchecked="PasswordReveal_Changed" ToolTip="Temporarily show or hide Income Tax Portal password"/>
+                        </Grid>
                         <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
                             <Button Content="Save" Command="{Binding SaveIncomeTaxCommand}" Padding="14,8" Margin="0,0,8,0"/>
                             <Button Content="Login in Chrome" Command="{Binding LoginIncomeTaxCommand}" Style="{StaticResource PrimaryButtonStyle}" Padding="14,8"/>
@@ -74,13 +85,14 @@
                                     <TextBlock Text="{Binding ItMessage}" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                 </StackPanel>
                             </StackPanel>
-                            <Border Background="#ECFDF5" CornerRadius="6" Padding="9" Margin="0,12,0,0">
+                            <Border Background="{DynamicResource SuccessSoftBrush}" CornerRadius="6" Padding="9" Margin="0,12,0,0">
                                 <StackPanel>
-                                    <TextBlock Text="Password beside successful login" FontSize="10" Foreground="#166534"/>
-                                    <TextBlock Text="{Binding ItSuccessfulPasswordDisplay}" FontWeight="SemiBold" Foreground="#166534" TextWrapping="Wrap"/>
+                                    <TextBlock Text="Verified login credential status" FontSize="11" Foreground="{DynamicResource SuccessTextBrush}"/>
+                                    <TextBlock x:Name="ItVerifiedSecretMasked" Text="{Binding ItSuccessfulPasswordMaskedDisplay}" FontWeight="SemiBold" Foreground="{DynamicResource SuccessTextBrush}" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="ItVerifiedSecretPlain" Text="{Binding ItSuccessfulPasswordDisplay}" FontWeight="SemiBold" Foreground="{DynamicResource SuccessTextBrush}" TextWrapping="Wrap" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Border>
-                            <TextBlock Text="{Binding ItFailureCaption}" Foreground="#B91C1C" Margin="0,9,0,0"/>
+                            <TextBlock Text="{Binding ItFailureCaption}" Foreground="{DynamicResource ActionRequiredTextBrush}" Margin="0,9,0,0"/>
                         </StackPanel>
                     </Border>
                 </Grid>
@@ -89,7 +101,7 @@
             <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="8" Padding="12" Margin="0,14,0,0">
                 <TextBlock Text="{Binding StatusText}" TextWrapping="Wrap"/>
             </Border>
-            <TextBlock Text="Linked-folder note: AAH now places a Portal Login Credentials shortcut in the linked folder. Opening it starts a stand-alone secure entry window without opening the main AAH workspace. It shares this Client/FY Windows Credential Manager store; no readable password text is written." Foreground="#B45309" TextWrapping="Wrap" FontSize="10" Margin="0,8,0,0"/>
+            <TextBlock Text="Linked-folder note: AAH now places a Portal Login Credentials shortcut in the linked folder. Opening it starts a stand-alone secure entry window without opening the main AAH workspace. It shares this Client/FY Windows Credential Manager store; no readable password text is written." Foreground="{DynamicResource WarningTextBrush}" TextWrapping="Wrap" FontSize="11" Margin="0,8,0,0"/>
         </StackPanel>
     </ScrollViewer>
 </UserControl>
