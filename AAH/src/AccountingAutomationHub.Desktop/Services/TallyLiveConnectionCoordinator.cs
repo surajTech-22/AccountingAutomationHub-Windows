@@ -3407,8 +3407,11 @@ Tally-style report availability
                 var currentState = state!;
                 LastOperationStatus = $"{reason}: reading changes after ALTERID {currentState.LastAlterId:N0}…";
                 var previousCheckpoint = currentState.LastAlterId;
+                long? afterMasterAlterId = marker.LastMasterAlterId > 0
+                    ? Math.Min(previousCheckpoint, GetLocalMaxMasterAlterId(client))
+                    : null;
                 var delta = await _httpService.ExportAuthorityChangesAfterAlterIdAsync(
-                    company, fromDate, toDate, previousCheckpoint);
+                    company, fromDate, toDate, previousCheckpoint, afterMasterAlterId: afterMasterAlterId);
                 // Never elevate a native FY voucher readback to GLOBAL Tally
                 // authority by itself: require the existing master+voucher
                 // delta to contain every locally proven higher-ALTERID voucher.
@@ -3714,13 +3717,18 @@ Tally-style report availability
         {
             var key = TallyMasterIdentity.Key(pendingMerge.SourceName);
             var target = pendingMerge.TargetName.Trim();
-            if (key.Length > 0 && target.Length > 0)
+            if (key.Length > 0 && target.Length > 0 &&
+                !key.Equals(TallyMasterIdentity.Key(target), StringComparison.OrdinalIgnoreCase))
                 mergeAliases[key] = target;
         }
         foreach (var pair in _masterRepository.GetCancelledLedgerMergeCleanupAliases(
                      client.Id, client.FinancialYear, company.CompanyKey))
         {
-            mergeAliases.TryAdd(pair.Key, pair.Value);
+            if (!mergeAliases.TryGetValue(pair.Key, out var existingCanonical) ||
+                TallyMasterIdentity.Key(existingCanonical).Equals(pair.Key, StringComparison.OrdinalIgnoreCase))
+            {
+                mergeAliases[pair.Key] = pair.Value;
+            }
         }
 
         var plans = TallyDuplicateVoucherCleanupPlanner.Build(fyIndex, boundMasterIds, mergeAliases);
@@ -3791,6 +3799,23 @@ Tally-style report availability
         return totalDeleted;
     }
 
+    private long GetLocalMaxMasterAlterId(ClientProfile client)
+    {
+        var maxAccountingAlterId = _masterRepository
+            .Get(client.Id, client.FinancialYear, includeArchived: true)
+            .Where(master => MasterAuthority.IsTallySource(master.Source) && master.TallyAlterId > 0)
+            .Select(master => master.TallyAlterId)
+            .DefaultIfEmpty(0L)
+            .Max();
+        var maxStockAlterId = _stockMasterRepository
+            .GetStockItems(client.Id, client.FinancialYear, includeArchived: true)
+            .Where(item => MasterAuthority.IsTallySource(item.Source) && item.TallyAlterId > 0)
+            .Select(item => item.TallyAlterId)
+            .DefaultIfEmpty(0L)
+            .Max();
+        return Math.Max(maxAccountingAlterId, maxStockAlterId);
+    }
+
     private async Task RefreshAuthorityDeltaAfterWriteAsync(
         ClientProfile client,
         TallyCompanyInfo company,
@@ -3803,11 +3828,17 @@ Tally-style report availability
 
         var postMarker = await _httpService.GetVoucherChangeMarkerAsync(company, cancellationToken).ConfigureAwait(false);
         var previousCheckpoint = currentState.LastAlterId;
-        var hasNewerAlterId = postMarker.HasReliableAlterId && postMarker.LastAlterId > previousCheckpoint;
+        var localMasterAlterId = postMarker.LastMasterAlterId > 0 ? GetLocalMaxMasterAlterId(client) : 0L;
+        var hasNewerMasterAlterId = postMarker.LastMasterAlterId > 0 && postMarker.LastMasterAlterId > localMasterAlterId;
+        var hasNewerAlterId = (postMarker.HasReliableAlterId && postMarker.LastAlterId > previousCheckpoint) ||
+                              hasNewerMasterAlterId;
         if (hasNewerAlterId)
         {
+            long? afterMasterAlterId = postMarker.LastMasterAlterId > 0
+                ? Math.Min(previousCheckpoint, localMasterAlterId)
+                : null;
             var delta = await _httpService.ExportAuthorityChangesAfterAlterIdAsync(
-                company, fromDate.Date, toDate.Date, previousCheckpoint, cancellationToken).ConfigureAwait(false);
+                company, fromDate.Date, toDate.Date, previousCheckpoint, cancellationToken, afterMasterAlterId: afterMasterAlterId).ConfigureAwait(false);
             var masterDelta = await Task.Run(() => _masterSyncService.SynchronizeDelta(
                 delta.Xml, client.Id, client.FinancialYear, company.Name), cancellationToken).ConfigureAwait(false);
             _repository.UpsertVoucherIndexRecords(company.CompanyKey, client.FinancialYear, delta.Vouchers);
@@ -3857,10 +3888,74 @@ Tally-style report availability
             company.CompanyKey, client.FinancialYear, fromDate.Date, toDate.Date);
         var synchronizedMasters = _masterRepository.Get(
             client.Id, client.FinancialYear, includeArchived: true).ToArray();
+        Dictionary<string, TallyLedgerNameAuthority>? exactAuthorityByMasterId = null;
+        if (pending.Any(item => TallyMasterIdentity.Equivalent(item.SourceName, item.TargetName)))
+        {
+            try
+            {
+                var exactLedgers = await _httpService.ExportLedgerNameAuthoritiesAsync(company, cancellationToken);
+                exactAuthorityByMasterId = exactLedgers
+                    .Where(authority => authority.MasterId.Trim().Length > 0)
+                    .GroupBy(authority => authority.MasterId.Trim(), StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(
+                        group => group.Key,
+                        group => group.OrderByDescending(authority => authority.AlterId).First(),
+                        StringComparer.OrdinalIgnoreCase);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                exactAuthorityByMasterId = null;
+            }
+        }
 
         foreach (var item in pending)
         {
             var durableWatchEstablished = item.Status.Equals("Watching", StringComparison.OrdinalIgnoreCase);
+
+            if (TallyMasterIdentity.Equivalent(item.SourceName, item.TargetName))
+            {
+                if (exactAuthorityByMasterId is not null)
+                {
+                    var sourceMaster = synchronizedMasters.FirstOrDefault(m => m.PersistentId == item.SourcePersistentId);
+                    var targetMaster = synchronizedMasters.FirstOrDefault(m => m.PersistentId == item.TargetPersistentId);
+                    var sourceMid = sourceMaster?.TallyMasterId.Trim() ?? string.Empty;
+                    var targetMid = targetMaster?.TallyMasterId.Trim() ?? string.Empty;
+                    if (sourceMaster is not null && targetMaster is not null &&
+                        sourceMid.Length > 0 && targetMid.Length > 0 &&
+                        !sourceMid.Equals(targetMid, StringComparison.OrdinalIgnoreCase) &&
+                        exactAuthorityByMasterId.TryGetValue(sourceMid, out var sourceExact) &&
+                        exactAuthorityByMasterId.TryGetValue(targetMid, out var targetExact))
+                    {
+                        var sourceHasTrailingWs = !string.Equals(sourceExact.ExactName, sourceExact.ExactName.Trim(), StringComparison.Ordinal);
+                        var targetHasTrailingWs = !string.Equals(targetExact.ExactName, targetExact.ExactName.Trim(), StringComparison.Ordinal);
+                        var targetOb = targetMaster.OpeningBalance ?? 0m;
+                        var sourceOb = sourceMaster.OpeningBalance ?? 0m;
+
+                        if (!sourceHasTrailingWs && targetHasTrailingWs && Math.Abs(targetOb) <= 0.01m)
+                        {
+                            var reorientStatus =
+                                $"Same-name trailing-whitespace duplicate archived (MASTERID {targetMid}); clean Ledger '{sourceMaster.Name}' (MASTERID {sourceMid}) kept active.";
+                            _masterRepository.ReorientSameNamePendingMergeToCleanTarget(
+                                item.Id, client.Id, client.FinancialYear, company.CompanyKey,
+                                targetMaster.PersistentId, targetMaster.OpeningBalance,
+                                sourceMaster.PersistentId, sourceMaster.OpeningBalance,
+                                reorientStatus);
+                            LastOperationStatus = reorientStatus;
+                            continue;
+                        }
+                        if (sourceHasTrailingWs && !targetHasTrailingWs && Math.Abs(sourceOb) <= 0.01m)
+                        {
+                            var watchStatus =
+                                $"Same-name trailing-whitespace duplicate archived (MASTERID {sourceMid}); clean Ledger '{targetMaster.Name}' (MASTERID {targetMid}) kept active.";
+                            _masterRepository.Archive(item.SourcePersistentId, archived: true);
+                            _masterRepository.UpdatePendingTallyMasterMergeStatus(item.Id, "Watching", watchStatus);
+                            LastOperationStatus = watchStatus;
+                            continue;
+                        }
+                    }
+                }
+                continue;
+            }
 
             // AAH already merged the local row. Keep FROM hidden even though the inbound
             // Tally Master baseline/delta can legitimately still contain it until the
@@ -4062,7 +4157,8 @@ Tally-style report availability
                 // has refreshed the complete FY Voucher authority. Keep the already-merged
                 // FROM row archived here so inbound Master synchronization cannot surface it
                 // as an active duplicate while the durable FROM -> INTO rule is pending.
-                _masterRepository.Archive(source.PersistentId, archived: true);
+                if (!TallyMasterIdentity.Equivalent(source.Name, target.Name))
+                    _masterRepository.Archive(source.PersistentId, archived: true);
                 continue;
             }
 

@@ -25,6 +25,10 @@ internal static class TallyAndFilterRegressionTests
         TestSnapshotMasterIdObjectCountValidation();
         TestRoundOffDuplicateTolerance();
         TestCancelledMergeCleanupAliases();
+        TestAuthorityPulseSeparateMasterAlterIdAndDeltaFilter();
+        TestSelfAliasesDoNotBlockCancelledMergeDuplicateCleanup();
+        TestSameNameMergePreservesArchiveAndReorientsCleanLedger();
+        TestBankExactNameDisambiguationHelper();
         Console.WriteLine("PASS all Tally sync/alter/cleanup/merge, Bank mapping swap, and comma multi-filter regression tests.");
     }
 
@@ -718,5 +722,306 @@ internal static class TallyAndFilterRegressionTests
         {
             DeleteTempDb(dbPath);
         }
+    }
+
+    private static void TestAuthorityPulseSeparateMasterAlterIdAndDeltaFilter()
+    {
+        const string pulse1 =
+            """
+            <ENVELOPE>
+              <BODY>
+                <DATA>
+                  <COLLECTION>
+                    <COMPANY NAME="Test Co">
+                      <ALTVCHID TYPE="Number">12505</ALTVCHID>
+                      <ALTMSTID TYPE="Number">2997</ALTMSTID>
+                      <AAHVOUCHERCOUNT TYPE="Number">836</AAHVOUCHERCOUNT>
+                      <AAHLEDGERCOUNT TYPE="Number">240</AAHLEDGERCOUNT>
+                      <AAHGROUPCOUNT TYPE="Number">34</AAHGROUPCOUNT>
+                    </COMPANY>
+                  </COLLECTION>
+                </DATA>
+              </BODY>
+            </ENVELOPE>
+            """;
+        var pulse2 = pulse1.Replace("<ALTMSTID TYPE=\"Number\">2997</ALTMSTID>", "<ALTMSTID TYPE=\"Number\">2998</ALTMSTID>", StringComparison.Ordinal);
+
+        var marker1 = TallyHttpService.ParseAuthorityPulseMarker("test-co-key", pulse1, "Test Co");
+        var marker2 = TallyHttpService.ParseAuthorityPulseMarker("test-co-key", pulse2, "Test Co");
+        Check(marker1.LastAlterId == 12505 && marker1.LastMasterAlterId == 2997,
+            $"Unexpected marker1 AlterIDs: LastAlterId={marker1.LastAlterId}, LastMasterAlterId={marker1.LastMasterAlterId}.");
+        Check(marker2.LastAlterId == 12505 && marker2.LastMasterAlterId == 2998,
+            $"Unexpected marker2 AlterIDs: LastAlterId={marker2.LastAlterId}, LastMasterAlterId={marker2.LastMasterAlterId}.");
+        Check(!string.Equals(marker1.Token, marker2.Token, StringComparison.Ordinal),
+            "Changing ALTMSTID while ALTVCHID stayed 12505 did not change pulse Token.");
+
+        var buildDelta = typeof(TallyHttpService).GetMethod(
+            "BuildAuthorityDeltaRequest",
+            BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new InvalidOperationException("BuildAuthorityDeltaRequest method not found.");
+        var xml = (string)(buildDelta.Invoke(null,
+            ["Test Co", new DateTime(2025, 4, 1), new DateTime(2026, 3, 31), 12505L, false, 2996L])
+            ?? throw new InvalidOperationException("BuildAuthorityDeltaRequest returned null."));
+
+        Check(xml.Contains("<SYSTEM TYPE=\"Formulae\" NAME=\"AAHDeltaMasterFilter\">$AlterID &gt; 2996</SYSTEM>", StringComparison.Ordinal),
+            "Master delta filter did not use separate afterMasterAlterId=2996.");
+        Check(xml.Contains("<SYSTEM TYPE=\"Formulae\" NAME=\"AAHDeltaVoucherFilter\">$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate AND $AlterID &gt; 12505</SYSTEM>", StringComparison.Ordinal),
+            "Voucher delta filter did not use afterAlterId=12505.");
+    }
+
+    private static void TestSelfAliasesDoNotBlockCancelledMergeDuplicateCleanup()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"aah-self-alias-cleanup-{Guid.NewGuid():N}.db");
+        try
+        {
+            const long clientId = 20;
+            const string fy = "2025-26";
+            const string companyKey = "COMPANY-KEY-20";
+            var connStr = new SqliteConnectionStringBuilder
+            {
+                DataSource = dbPath,
+                Mode = SqliteOpenMode.ReadWriteCreate,
+                Cache = SqliteCacheMode.Private
+            }.ToString();
+
+            SeedClient(connStr, clientId);
+            var masterRepo = new SqliteMasterRepository(connStr);
+            masterRepo.Initialize();
+
+            using (var conn = new SqliteConnection(connStr))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText =
+                    """
+                    INSERT INTO MasterMergeAliases(ClientId, FinancialYear, Type, NormalizedKey, CanonicalName, CreatedUtc, UpdatedUtc)
+                    VALUES
+                        ($ClientId, $Fy, 'Ledger', 'MSCONSTRUCTIONS', 'Ms Constructions', '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z'),
+                        ($ClientId, $Fy, 'Ledger', 'JSWCEMENTLTD', 'JSW Cement Limited', '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z');
+                    INSERT INTO PendingTallyMasterMerges
+                        (ClientId, FinancialYear, CompanyKey, SourcePersistentId, SourceType, SourceName, SourceParent, SourceOpeningBalance, TargetPersistentId, TargetType, TargetName, TargetParent, TargetOriginalOpeningBalance, MergedOpeningBalance, Status, LastError, CreatedUtc, UpdatedUtc, SourceLocalUsageCount, SkipSourceDelete)
+                    VALUES
+                        ($ClientId, $Fy, $Key, 1, 'Ledger', 'Ms Constructions', 'Sundry Debtors', 0, 2, 'Ledger', 'M.S.CONSULTANTS', 'Sundry Debtors', 0, 0, 'Cancelled', '', '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z', 107, 0);
+                    """;
+                cmd.Parameters.AddWithValue("$ClientId", clientId);
+                cmd.Parameters.AddWithValue("$Fy", fy);
+                cmd.Parameters.AddWithValue("$Key", companyKey);
+                cmd.ExecuteNonQuery();
+            }
+
+            var aliases = new Dictionary<string, string>(
+                masterRepo.GetLedgerMergeAliases(clientId, fy),
+                StringComparer.OrdinalIgnoreCase);
+            Check(!aliases.ContainsKey("MSCONSTRUCTIONS"),
+                "GetLedgerMergeAliases returned self-alias MSCONSTRUCTIONS -> Ms Constructions.");
+            Check(aliases.TryGetValue("JSWCEMENTLTD", out var jswTarget) && jswTarget == "JSW Cement Limited",
+                "GetLedgerMergeAliases dropped non-self alias JSWCEMENTLTD.");
+
+            foreach (var pair in masterRepo.GetCancelledLedgerMergeCleanupAliases(clientId, fy, companyKey))
+                aliases[pair.Key] = pair.Value;
+
+            var boundIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "7821" };
+            var vouchers = new List<TallyVoucherIndexRecord>
+            {
+                new()
+                {
+                    MasterId = "7821",
+                    VoucherDate = new DateTime(2026, 2, 26),
+                    VoucherType = "Sales",
+                    VoucherNumber = "415",
+                    Reference = "2778",
+                    Narration = "Sales 2778",
+                    Amount = 43831m,
+                    PartyLedger = "Ms Constructions",
+                    DebitLedgers = "Ms Constructions",
+                    CreditLedgers = "Sales @ 18% | Output CGST @ 9% | Output SGST @ 9%"
+                },
+                new()
+                {
+                    MasterId = "8524",
+                    VoucherDate = new DateTime(2026, 2, 26),
+                    VoucherType = "Sales",
+                    VoucherNumber = "528",
+                    Reference = "2778",
+                    Narration = "Sales 2778",
+                    Amount = 43831m,
+                    PartyLedger = "M.S.CONSULTANTS",
+                    DebitLedgers = "M.S.CONSULTANTS",
+                    CreditLedgers = "Sales @ 18% | Output CGST @ 9% | Output SGST @ 9% | Round Off"
+                }
+            };
+            var plans = TallyDuplicateVoucherCleanupPlanner.Build(vouchers, boundIds, aliases);
+            Check(plans.Count == 1 && plans[0].MasterId == "8524" && plans[0].RetainedMasterId == "7821",
+                $"Cancelled-merge duplicate cleanup failed when self-alias existed in DB: [{string.Join(", ", plans.Select(p => p.MasterId))}].");
+        }
+        finally
+        {
+            DeleteTempDb(dbPath);
+        }
+    }
+
+    private static void TestSameNameMergePreservesArchiveAndReorientsCleanLedger()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"aah-same-name-merge-{Guid.NewGuid():N}.db");
+        try
+        {
+            const long clientId = 20;
+            const string fy = "2025-26";
+            const string companyKey = "COMPANY-KEY-20";
+            const string bookGuid = "8b142646-7c32-fa61-4dfa-330684958c46";
+            var connStr = new SqliteConnectionStringBuilder
+            {
+                DataSource = dbPath,
+                Mode = SqliteOpenMode.ReadWriteCreate,
+                Cache = SqliteCacheMode.Private
+            }.ToString();
+
+            SeedClient(connStr, clientId);
+            var masterRepo = new SqliteMasterRepository(connStr);
+            masterRepo.Initialize();
+
+            var cleanLedger = new MasterRecord
+            {
+                ClientId = clientId,
+                FinancialYear = fy,
+                Company = "Mailaralingeshwara Traders",
+                Name = "APOORVA CONSTRUCTION",
+                Parent = "Sundry Debtors",
+                Type = "Ledger",
+                Source = "Live Tally",
+                OpeningBalance = 806259.16m,
+                TallyMasterId = "367",
+                TallyGuid = bookGuid + "-0000016f",
+                TallyAlterId = 2951
+            };
+            var ghostLedger = new MasterRecord
+            {
+                ClientId = clientId,
+                FinancialYear = fy,
+                Company = "Mailaralingeshwara Traders",
+                Name = "APOORVA CONSTRUCTION",
+                Parent = "Sundry Debtors",
+                Type = "Ledger",
+                Source = "Live Tally",
+                OpeningBalance = 0m,
+                TallyMasterId = "186",
+                TallyGuid = bookGuid + "-000000ba",
+                TallyAlterId = 2681
+            };
+            var archivedGroup = new MasterRecord
+            {
+                ClientId = clientId,
+                FinancialYear = fy,
+                Company = "Mailaralingeshwara Traders",
+                Name = "Legacy Group",
+                Parent = "Primary",
+                Type = "Group",
+                Source = "Live Tally",
+                TallyMasterId = "50",
+                TallyGuid = bookGuid + "-00000032",
+                TallyAlterId = 100
+            };
+
+            masterRepo.Upsert(clientId, fy, [cleanLedger, ghostLedger, archivedGroup]);
+            var saved = masterRepo.Get(clientId, fy, includeArchived: true);
+            var cleanSaved = saved.Single(m => m.TallyMasterId == "367");
+            var ghostSaved = saved.Single(m => m.TallyMasterId == "186");
+            var groupSaved = saved.Single(m => m.TallyMasterId == "50");
+
+            long mergeId;
+            using (var conn = new SqliteConnection(connStr))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText =
+                    """
+                    UPDATE Masters SET IsArchived=1 WHERE Id IN ($CleanId, $GroupId);
+                    INSERT INTO PendingTallyMasterMerges
+                        (ClientId, FinancialYear, CompanyKey, SourcePersistentId, SourceType, SourceName, SourceParent, SourceOpeningBalance,
+                         TargetPersistentId, TargetType, TargetName, TargetParent, TargetOriginalOpeningBalance, MergedOpeningBalance,
+                         Status, LastError, CreatedUtc, UpdatedUtc, SourceLocalUsageCount, SkipSourceDelete)
+                    VALUES
+                        ($ClientId, $Fy, $Key, $CleanId, 'Ledger', 'APOORVA CONSTRUCTION', 'Sundry Debtors', 806259.16,
+                         $GhostId, 'Ledger', 'APOORVA CONSTRUCTION', 'Sundry Debtors', 0, 806259.16,
+                         'Watching', '', '2026-10-16T00:00:00Z', '2026-10-16T00:00:00Z', 0, 0),
+                        ($ClientId, $Fy, $Key, $GroupId, 'Group', 'Legacy Group', 'Primary', 0,
+                         $CleanId, 'Group', 'Sundry Debtors', 'Primary', 0, 0,
+                         'Pending', '', '2026-10-16T00:00:00Z', '2026-10-16T00:00:00Z', 0, 0);
+                    SELECT Id FROM PendingTallyMasterMerges
+                    WHERE ClientId=$ClientId AND FinancialYear=$Fy AND SourcePersistentId=$CleanId;
+                    """;
+                cmd.Parameters.AddWithValue("$ClientId", clientId);
+                cmd.Parameters.AddWithValue("$Fy", fy);
+                cmd.Parameters.AddWithValue("$Key", companyKey);
+                cmd.Parameters.AddWithValue("$CleanId", cleanSaved.PersistentId);
+                cmd.Parameters.AddWithValue("$GhostId", ghostSaved.PersistentId);
+                cmd.Parameters.AddWithValue("$GroupId", groupSaved.PersistentId);
+                mergeId = Convert.ToInt64(cmd.ExecuteScalar());
+            }
+
+            // First prove even before reorientation, Upsert & Reconcile preserve the PendingTallyMasterMerges archive.
+            masterRepo.Upsert(clientId, fy, [cleanLedger, ghostLedger]);
+            Check(masterRepo.Get(clientId, fy, includeArchived: true).Single(m => m.PersistentId == cleanSaved.PersistentId).IsArchived,
+                "Upsert wrongly unarchived unresolved same-name merge source.");
+
+            // Now reorient reversed CR/LF merge: ghost MID 186 becomes archived Source; clean MID 367 stays active Target.
+            var reoriented = masterRepo.ReorientSameNamePendingMergeToCleanTarget(
+                mergeId, clientId, fy, companyKey,
+                ghostSaved.PersistentId, ghostSaved.OpeningBalance,
+                cleanSaved.PersistentId, cleanSaved.OpeningBalance,
+                "Reoriented CR/LF duplicate.");
+            Check(reoriented, "ReorientSameNamePendingMergeToCleanTarget returned false.");
+
+            masterRepo.Upsert(clientId, fy, [cleanLedger, ghostLedger]);
+            masterRepo.ReconcileLedgerAuthorityWithTally(clientId, fy, [cleanLedger, ghostLedger]);
+            masterRepo.ReconcileGroupAuthorityWithTally(clientId, fy, [archivedGroup]);
+
+            var after = masterRepo.Get(clientId, fy, includeArchived: true);
+            var afterClean = after.Single(m => m.TallyMasterId == "367");
+            var afterGhost = after.Single(m => m.TallyMasterId == "186");
+            var afterGroup = after.Single(m => m.TallyMasterId == "50");
+
+            Check(!afterClean.IsArchived && afterClean.OpeningBalance == 806259.16m,
+                $"Clean balance ledger MID 367 was archived or lost balance: Arch={afterClean.IsArchived}, OB={afterClean.OpeningBalance}.");
+            Check(afterGhost.IsArchived,
+                "Trailing-CR/LF ghost ledger MID 186 was unarchived by Upsert or ReconcileLedgerAuthorityWithTally.");
+            Check(afterGroup.IsArchived,
+                "Archived merge Group MID 50 was unarchived by ReconcileGroupAuthorityWithTally.");
+        }
+        finally
+        {
+            DeleteTempDb(dbPath);
+        }
+    }
+
+    private static void TestBankExactNameDisambiguationHelper()
+    {
+        var method = typeof(TallyBankVoucherImportService).GetMethod(
+            "TryResolveExactLedgerMasterId",
+            BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new InvalidOperationException("TryResolveExactLedgerMasterId method not found.");
+
+        TallyLedgerNameAuthority[] authorities =
+        [
+            new() { MasterId = "186", ExactName = "APOORVA CONSTRUCTION\r\n", DisplayName = "APOORVA CONSTRUCTION", AlterId = 2681 },
+            new() { MasterId = "367", ExactName = "APOORVA CONSTRUCTION", DisplayName = "APOORVA CONSTRUCTION", AlterId = 2951 },
+            new() { MasterId = "501", ExactName = "DUPE EXACT", DisplayName = "DUPE EXACT", AlterId = 10 },
+            new() { MasterId = "502", ExactName = "DUPE EXACT", DisplayName = "DUPE EXACT", AlterId = 11 }
+        ];
+        IReadOnlyCollection<string> activeBoundIds = new HashSet<string>(["186", "367", "501", "502"], StringComparer.OrdinalIgnoreCase);
+
+        object?[] argsClean = ["APOORVA CONSTRUCTION", activeBoundIds, authorities, null];
+        var okClean = (bool)(method.Invoke(null, argsClean) ?? false);
+        Check(okClean && (string?)argsClean[3] == "367",
+            $"Expected APOORVA CONSTRUCTION -> MASTERID 367, got ok={okClean}, id='{argsClean[3]}'.");
+
+        object?[] argsCrLf = ["APOORVA CONSTRUCTION\r\n", activeBoundIds, authorities, null];
+        var okCrLf = (bool)(method.Invoke(null, argsCrLf) ?? false);
+        Check(okCrLf && (string?)argsCrLf[3] == "186",
+            $"Expected APOORVA CONSTRUCTION\\r\\n -> MASTERID 186, got ok={okCrLf}, id='{argsCrLf[3]}'.");
+
+        object?[] argsDupe = ["DUPE EXACT", activeBoundIds, authorities, null];
+        var okDupe = (bool)(method.Invoke(null, argsDupe) ?? false);
+        Check(!okDupe, "Expected genuinely identical ExactName MASTERIDs [501, 502] to remain unresolved (fail-closed).");
     }
 }

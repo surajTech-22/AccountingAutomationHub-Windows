@@ -12,5 +12,6 @@ public sealed class TallyVoucherChangeMarker
     public int UnitCount { get; set; }
     public int GodownCount { get; set; }
     public long LastAlterId { get; set; }
+    public long LastMasterAlterId { get; set; }
     public bool HasReliableAlterId { get; set; }
 }

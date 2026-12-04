@@ -1180,22 +1180,73 @@ public sealed class TallyBankVoucherImportService
             .Where(master => master.Name.Trim().Length > 0)
             .ToArray();
 
+        var boundLedgerMasters = masterRecords
+            .Where(master => master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
+                             MasterAuthority.IsTallySource(master.Source) && !master.IsArchived &&
+                             master.TallyMasterId.Trim().Length > 0)
+            .ToArray();
+        var ledgerMasterCandidatesByKey = boundLedgerMasters
+            .GroupBy(master => BuildTallyMasterNameKey(master.Name), StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Key.Length > 0)
+            .ToDictionary(
+                group => group.Key,
+                group => group.Select(master => master.TallyMasterId.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray(),
+                StringComparer.OrdinalIgnoreCase);
+
         var requiredMasterBindings = ready
             .SelectMany(item => new[] { item.BankLedger, item.CounterpartLedger })
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        var collidedRequiredKeys = requiredMasterBindings
+            .Select(BuildTallyMasterNameKey)
+            .Where(key => key.Length > 0 &&
+                          ledgerMasterCandidatesByKey.TryGetValue(key, out var ids) &&
+                          ids.Length > 1)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        IReadOnlyList<TallyLedgerNameAuthority>? liveExactLedgerAuthorities = null;
+        var exactRequiredMasterIdByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (collidedRequiredKeys.Count > 0)
+        {
+            try
+            {
+                liveExactLedgerAuthorities = await _tallyHttpService
+                    .ExportLedgerNameAuthoritiesAsync(company, cancellationToken)
+                    .ConfigureAwait(false);
+                var boundMasterIds = boundLedgerMasters
+                    .Select(master => master.TallyMasterId.Trim())
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                foreach (var requiredName in requiredMasterBindings)
+                {
+                    if (!collidedRequiredKeys.Contains(BuildTallyMasterNameKey(requiredName))) continue;
+                    if (TryResolveExactLedgerMasterId(
+                            requiredName, boundMasterIds, liveExactLedgerAuthorities, out var exactMasterId))
+                        exactRequiredMasterIdByName[requiredName] = exactMasterId;
+                }
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                result.TallyErrors = 1;
+                result.UnverifiedAfterImport = ready.Count;
+                result.LineError = "Exact Tally Ledger names could not be verified: " + exception.Message;
+                result.Status = "MASTERID barrier stopped Bank duplicate/ALTER/CREATE classification. " + result.LineError;
+                return result;
+            }
+        }
+
         var masterBindingErrors = new List<string>();
         foreach (var requiredName in requiredMasterBindings)
         {
-            var candidates = masterRecords
-                .Where(master => master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
-                                 MasterAuthority.IsTallySource(master.Source) && !master.IsArchived &&
-                                 TallyMasterIdentity.Equivalent(master.Name, requiredName) &&
-                                 master.TallyMasterId.Trim().Length > 0)
+            var candidates = boundLedgerMasters
+                .Where(master => TallyMasterIdentity.Equivalent(master.Name, requiredName))
                 .GroupBy(master => master.TallyMasterId.Trim(), StringComparer.OrdinalIgnoreCase)
                 .Select(group => group.OrderByDescending(master => master.TallyAlterId).First())
                 .ToArray();
+            if (candidates.Length > 1 && exactRequiredMasterIdByName.ContainsKey(requiredName))
+                continue;
             if (candidates.Length != 1)
             {
                 masterBindingErrors.Add(candidates.Length == 0
@@ -1218,11 +1269,10 @@ public sealed class TallyBankVoucherImportService
         // are no longer allowed to choose which live Tally Master will be addressed.
         string ResolveRequiredLedgerMasterId(string requiredName)
         {
-            var ids = masterRecords
-                .Where(master => master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
-                                 MasterAuthority.IsTallySource(master.Source) && !master.IsArchived &&
-                                 TallyMasterIdentity.Equivalent(master.Name, requiredName) &&
-                                 master.TallyMasterId.Trim().Length > 0)
+            if (exactRequiredMasterIdByName.TryGetValue(requiredName, out var exactMasterId))
+                return exactMasterId;
+            var ids = boundLedgerMasters
+                .Where(master => TallyMasterIdentity.Equivalent(master.Name, requiredName))
                 .Select(master => master.TallyMasterId.Trim())
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
@@ -1339,6 +1389,23 @@ public sealed class TallyBankVoucherImportService
                     .GroupBy(master => master.TallyMasterId.Trim(), StringComparer.OrdinalIgnoreCase)
                     .Select(group => group.OrderByDescending(master => master.TallyAlterId).First())
                     .ToArray();
+                if (nameMatches.Length > 1)
+                {
+                    liveExactLedgerAuthorities ??= await _tallyHttpService
+                        .ExportLedgerNameAuthoritiesAsync(company, cancellationToken)
+                        .ConfigureAwait(false);
+                    var candidateMasterIds = nameMatches
+                        .Select(item => item.TallyMasterId.Trim())
+                        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                    if (TryResolveExactLedgerMasterId(
+                            account.AuthorityName, candidateMasterIds, liveExactLedgerAuthorities, out var exactAccountMasterId))
+                    {
+                        var exactMatch = nameMatches.FirstOrDefault(item =>
+                            item.TallyMasterId.Trim().Equals(exactAccountMasterId, StringComparison.OrdinalIgnoreCase));
+                        if (exactMatch is not null)
+                            nameMatches = [exactMatch];
+                    }
+                }
                 if (nameMatches.Length == 1)
                 {
                     // Fix111: ERP9 can lose/delete a previously bound Ledger outside AAH.
@@ -1438,7 +1505,11 @@ public sealed class TallyBankVoucherImportService
         // must use the exact raw Ledger name returned by the current live Tally collection.
         // This is essential for legacy ERP 9 Ledgers containing trailing spaces/CR/LF.
         IReadOnlyList<TallyLedgerNameAuthority> liveLedgerAuthorities;
-        if (usePreSynchronizedVoucherAuthority)
+        if (liveExactLedgerAuthorities is not null)
+        {
+            liveLedgerAuthorities = liveExactLedgerAuthorities;
+        }
+        else if (usePreSynchronizedVoucherAuthority)
         {
             // Fix111 R1: pinned exact spelling is selected by MASTERID first. A cleaned
             // display-name match is no longer allowed to select an equivalent but
@@ -1530,6 +1601,24 @@ public sealed class TallyBankVoucherImportService
         claimedImportedLiveIdentityMasters.Clear();
         duplicateDeletePlans.Clear();
 
+        var boundActiveMasterIds = masterRecords
+            .Where(master => master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
+                             MasterAuthority.IsTallySource(master.Source) && !master.IsArchived &&
+                             master.TallyMasterId.Trim().Length > 0)
+            .Select(master => master.TallyMasterId.Trim())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var exactMasterIdByExactName = liveLedgerAuthorities
+            .Where(authority => authority.MasterId.Trim().Length > 0 &&
+                                boundActiveMasterIds.Contains(authority.MasterId.Trim()) &&
+                                authority.ExactName.Length > 0)
+            .GroupBy(authority => authority.ExactName, StringComparer.OrdinalIgnoreCase)
+            .Where(group => group.Select(item => item.MasterId.Trim())
+                                .Distinct(StringComparer.OrdinalIgnoreCase).Count() == 1)
+            .ToDictionary(
+                group => group.Key,
+                group => group.OrderByDescending(item => item.AlterId).First().MasterId.Trim(),
+                StringComparer.OrdinalIgnoreCase);
+
         var tallyLedgerMasterByKey = masterRecords
             .Where(master => master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
                              MasterAuthority.IsTallySource(master.Source) && !master.IsArchived &&
@@ -1545,6 +1634,8 @@ public sealed class TallyBankVoucherImportService
 
         string ResolveLedgerMasterId(string ledgerName)
         {
+            if (exactMasterIdByExactName.TryGetValue(ledgerName, out var exactMasterId))
+                return exactMasterId;
             var key = TallyMasterIdentity.Key(ledgerName);
             if (key.Length == 0 || !tallyLedgerMasterByKey.TryGetValue(key, out var candidates) || candidates.Length != 1)
                 return string.Empty;
@@ -3153,6 +3244,31 @@ liveBefore = await RefreshVoucherAuthorityAsync(fromDate, toDate);
             .Where(char.IsLetterOrDigit)
             .Select(char.ToUpperInvariant)
             .ToArray());
+    }
+
+    internal static bool TryResolveExactLedgerMasterId(
+        string requestedName,
+        IReadOnlyCollection<string> activeBoundMasterIds,
+        IEnumerable<TallyLedgerNameAuthority> authorities,
+        out string resolvedMasterId)
+    {
+        resolvedMasterId = string.Empty;
+        if (string.IsNullOrEmpty(requestedName)) return false;
+
+        var matchingIds = authorities
+            .Where(authority =>
+                authority.MasterId.Trim().Length > 0 &&
+                (activeBoundMasterIds.Count == 0 || activeBoundMasterIds.Contains(authority.MasterId.Trim())) &&
+                string.Equals(authority.ExactName, requestedName, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(authority => authority.AlterId)
+            .Select(authority => authority.MasterId.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(2)
+            .ToArray();
+
+        if (matchingIds.Length != 1) return false;
+        resolvedMasterId = matchingIds[0];
+        return true;
     }
 
     private static Dictionary<string, TallyLedgerNameAuthority> BuildExactTallyLedgerAuthorityByMasterId(

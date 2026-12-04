@@ -2988,11 +2988,15 @@ public sealed class TallyHttpService : IDisposable
                 ?? selectedCompany.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("AAHCOMPANY", StringComparison.OrdinalIgnoreCase))?.Value)
             : CleanText(ReadTag(cleaned, "AAHCOMPANY"));
 
-        // Fix124: Master-family counts are part of the authority token. A Stock Item,
-        // Unit, Godown or Voucher Type change must wake the same normal background sync
-        // even when voucher/ledger/group counts are unchanged.
-        var token = string.Join("|", companyKey, voucherCount, ledgerCount, groupCount,
-            voucherTypeCount, stockItemCount, unitCount, godownCount, alterId);
+        // Fix124: Master-family counts and separate TallyPrime ALTMSTID are part of the
+        // authority token. A Master rename/alter or a Stock Item, Unit, Godown or Voucher
+        // Type change must wake the same normal background sync even when ALTVCHID is unchanged
+        // or already higher than ALTMSTID.
+        var token = hasAltMst
+            ? string.Join("|", companyKey, voucherCount, ledgerCount, groupCount,
+                voucherTypeCount, stockItemCount, unitCount, godownCount, alterId, altMstId)
+            : string.Join("|", companyKey, voucherCount, ledgerCount, groupCount,
+                voucherTypeCount, stockItemCount, unitCount, godownCount, alterId);
         return new TallyVoucherChangeMarker
         {
             Token = token,
@@ -3005,6 +3009,7 @@ public sealed class TallyHttpService : IDisposable
             UnitCount = unitCount,
             GodownCount = godownCount,
             LastAlterId = alterId,
+            LastMasterAlterId = hasAltMst ? altMstId : 0L,
             HasReliableAlterId = hasAlter
         };
     }
@@ -3014,12 +3019,14 @@ public sealed class TallyHttpService : IDisposable
         DateTime fromDate,
         DateTime toDate,
         long afterAlterId,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        long? afterMasterAlterId = null)
     {
         ArgumentNullException.ThrowIfNull(company);
         if (afterAlterId < 0) afterAlterId = 0;
+        if (afterMasterAlterId < 0) afterMasterAlterId = 0;
         var erp9 = ShouldUseErp9CompatibilityProbe();
-        var request = BuildAuthorityDeltaRequest(company.Name, fromDate.Date, toDate.Date, afterAlterId, erp9);
+        var request = BuildAuthorityDeltaRequest(company.Name, fromDate.Date, toDate.Date, afterAlterId, erp9, afterMasterAlterId);
         var response = erp9
             ? await PostErp9TraceAsync($"Authority-Delta-{afterAlterId}", request, cancellationToken).ConfigureAwait(false)
             : await PostAsync(request, cancellationToken).ConfigureAwait(false);
@@ -5505,8 +5512,11 @@ public sealed class TallyHttpService : IDisposable
     }
 
     private static string BuildAuthorityDeltaRequest(
-        string companyName, DateTime fromDate, DateTime toDate, long afterAlterId, bool erp9)
+        string companyName, DateTime fromDate, DateTime toDate, long afterAlterId, bool erp9, long? afterMasterAlterId = null)
     {
+        var masterAfterAlterId = afterMasterAlterId.HasValue && afterMasterAlterId.Value >= 0
+            ? afterMasterAlterId.Value
+            : afterAlterId;
         var from = erp9 ? fromDate.ToString("yyyyMMdd", CultureInfo.InvariantCulture) : fromDate.ToString("d-MMM-yyyy", CultureInfo.InvariantCulture);
         var to = erp9 ? toDate.ToString("yyyyMMdd", CultureInfo.InvariantCulture) : toDate.ToString("d-MMM-yyyy", CultureInfo.InvariantCulture);
         var collections = new (string Name,string Type,string Methods,bool Voucher)[]
@@ -5539,7 +5549,7 @@ public sealed class TallyHttpService : IDisposable
                 b.AppendLine("<FETCH>AllLedgerEntries.*,LedgerEntries.*,InventoryEntries.*,AllInventoryEntries.*,AccountingAllocations.*,BatchAllocations.*,BillAllocations.*,BankAllocations.*,CategoryAllocations.*,CostCentreAllocations.*</FETCH>");
             b.AppendLine("</COLLECTION>");
         }
-        b.Append("<SYSTEM TYPE=\"Formulae\" NAME=\"AAHDeltaMasterFilter\">$AlterID &gt; ").Append(afterAlterId.ToString(CultureInfo.InvariantCulture)).AppendLine("</SYSTEM>");
+        b.Append("<SYSTEM TYPE=\"Formulae\" NAME=\"AAHDeltaMasterFilter\">$AlterID &gt; ").Append(masterAfterAlterId.ToString(CultureInfo.InvariantCulture)).AppendLine("</SYSTEM>");
         b.Append("<SYSTEM TYPE=\"Formulae\" NAME=\"AAHDeltaVoucherFilter\">$Date &gt;= ##SVFromDate AND $Date &lt;= ##SVToDate AND $AlterID &gt; ").Append(afterAlterId.ToString(CultureInfo.InvariantCulture)).AppendLine("</SYSTEM>");
         b.AppendLine("</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>");
         return b.ToString();

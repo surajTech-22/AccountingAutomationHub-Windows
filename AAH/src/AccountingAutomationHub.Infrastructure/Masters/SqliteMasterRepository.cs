@@ -379,33 +379,7 @@ public sealed class SqliteMasterRepository : IMasterRepository
             .GroupBy(UpsertIncomingIdentityKey, StringComparer.OrdinalIgnoreCase)
             .Select(group => group.OrderByDescending(IsTallyMaster).ThenByDescending(item => item.TallyAlterId).First())
             .ToArray();
-        var unresolvedMergeById = new Dictionary<long, bool>();
-        foreach (var source in incomingForUpsert.Where(item =>
-                     IsTallyMaster(item) && item.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase)))
-        {
-            if (!mergeAliases.TryGetValue(MasterIdentityKey(source), out var canonical) ||
-                TallyMasterIdentity.Equivalent(canonical, source.Name))
-                continue;
-
-            MasterRecord? protectionCandidate = null;
-            var sourceMasterId = source.TallyMasterId.Trim();
-            if (sourceMasterId.Length > 0 &&
-                existingByTallyMasterId.TryGetValue(
-                    $"{source.Type.Trim().ToUpperInvariant()}\u001f{sourceMasterId}",
-                    out var protectionMatches))
-                protectionCandidate = protectionMatches.FirstOrDefault(saved =>
-                    TallyCompanyMasterScope.CanMatch(saved, source));
-            if (protectionCandidate is null &&
-                existingByKey.TryGetValue(MasterIdentityKey(source), out var sameNameCandidates))
-                protectionCandidate = sameNameCandidates.FirstOrDefault(saved =>
-                    TallyCompanyMasterScope.CanMatch(saved, source) &&
-                    (sourceMasterId.Length == 0 || saved.TallyMasterId.Trim().Length == 0 ||
-                     saved.TallyMasterId.Trim().Equals(sourceMasterId, StringComparison.OrdinalIgnoreCase)));
-            if (protectionCandidate is null || protectionCandidate.PersistentId <= 0) continue;
-            var id = protectionCandidate.PersistentId;
-            if (!unresolvedMergeById.ContainsKey(id))
-                unresolvedMergeById[id] = HasUnresolvedApprovedMerge(id);
-        }
+        var unresolvedMergeSourceIds = GetUnresolvedApprovedMergeSourceIds(clientId, financialYear);
 
         using var connection = OpenConnection();
         using var transaction = connection.BeginTransaction();
@@ -517,32 +491,14 @@ public sealed class SqliteMasterRepository : IMasterRepository
                 }
             }
 
-            var preserveArchivedTallyMergeSource = false;
-            if (IsTallyMaster(source) && source.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
-                mergeAliases.TryGetValue(MasterIdentityKey(source), out var sourceCanonical))
-            {
-                preserveArchivedTallyMergeSource =
-                    !TallyMasterIdentity.Equivalent(sourceCanonical, source.Name);
-                // Fix80: stale alias history may not keep a live MASTERID archived when
-                // that exact Master has an opening balance, AAH usage, a bound Bank Account,
-                // or live Tally Voucher usage. Only an unresolved explicit Merge lifecycle
-                // is allowed to preserve the intentional FROM archive.
-                if (preserveArchivedTallyMergeSource && existing is null)
-                    preserveArchivedTallyMergeSource = false;
-                if (preserveArchivedTallyMergeSource && existing is not null && existing.PersistentId > 0)
-                {
-                    // Fix81: these decisions were captured before the write transaction
-                    // began. Do not recursively open/read Masters while this transaction
-                    // is writing the table.
-                    var hasUnresolvedMerge = unresolvedMergeById.GetValueOrDefault(existing.PersistentId);
-                    // A historic alias is not permission to keep a freshly
-                    // verified destination MASTERID archived. Only an actual
-                    // unresolved, user-approved FROM->INTO merge retains the
-                    // intentional archive. CL019 had 20 LIVE consolidated
-                    // ledgers hidden by old alias history.
-                    preserveArchivedTallyMergeSource = hasUnresolvedMerge;
-                }
-            }
+            // Fix80/CL019: only an unresolved explicit user-approved FROM->INTO merge row
+            // in PendingTallyMasterMerges preserves IsArchived=1 across live Tally sync,
+            // checked directly by PersistentId so same-name CR/LF duplicate merges stay archived too.
+            var preserveArchivedTallyMergeSource =
+                IsTallyMaster(source) &&
+                existing is not null &&
+                existing.PersistentId > 0 &&
+                unresolvedMergeSourceIds.Contains(existing.PersistentId);
 
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
@@ -1024,7 +980,8 @@ public sealed class SqliteMasterRepository : IMasterRepository
         {
             var key = reader.GetString(0).Trim();
             var canonical = reader.GetString(1).Trim();
-            if (key.Length > 0 && canonical.Length > 0)
+            if (key.Length > 0 && canonical.Length > 0 &&
+                !key.Equals(TallyMasterIdentity.Key(canonical), StringComparison.OrdinalIgnoreCase))
                 result[key] = canonical;
         }
         return result;
@@ -1491,6 +1448,123 @@ public sealed class SqliteMasterRepository : IMasterRepository
         command.Parameters.AddWithValue("$Utc", DateTime.UtcNow.ToString("O"));
         command.Parameters.AddWithValue("$Id", id);
         command.ExecuteNonQuery();
+    }
+
+    public bool ReorientSameNamePendingMergeToCleanTarget(
+        long pendingMergeId,
+        long clientId,
+        string financialYear,
+        string companyKey,
+        long newSourcePersistentId,
+        decimal? newSourceOpeningBalance,
+        long newTargetPersistentId,
+        decimal? newTargetOpeningBalance,
+        string statusMessage)
+    {
+        if (pendingMergeId <= 0 || clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) ||
+            string.IsNullOrWhiteSpace(companyKey) || newSourcePersistentId <= 0 ||
+            newTargetPersistentId <= 0 || newSourcePersistentId == newTargetPersistentId)
+            return false;
+
+        using var connection = OpenConnection();
+        using var transaction = connection.BeginTransaction();
+        var now = DateTime.UtcNow.ToString("O");
+        var fy = financialYear.Trim();
+        var key = companyKey.Trim();
+        var statusText = statusMessage ?? string.Empty;
+
+        long existingConflictId = 0;
+        using (var findConflict = connection.CreateCommand())
+        {
+            findConflict.Transaction = transaction;
+            findConflict.CommandText =
+                """
+                SELECT Id FROM PendingTallyMasterMerges
+                WHERE ClientId=$ClientId AND FinancialYear=$Fy AND CompanyKey=$CompanyKey
+                  AND SourcePersistentId=$NewSourceId AND TargetPersistentId=$NewTargetId
+                  AND Id<>$Id
+                LIMIT 1;
+                """;
+            findConflict.Parameters.AddWithValue("$ClientId", clientId);
+            findConflict.Parameters.AddWithValue("$Fy", fy);
+            findConflict.Parameters.AddWithValue("$CompanyKey", key);
+            findConflict.Parameters.AddWithValue("$NewSourceId", newSourcePersistentId);
+            findConflict.Parameters.AddWithValue("$NewTargetId", newTargetPersistentId);
+            findConflict.Parameters.AddWithValue("$Id", pendingMergeId);
+            var scalar = findConflict.ExecuteScalar();
+            if (scalar is not null && scalar is not DBNull)
+                existingConflictId = Convert.ToInt64(scalar);
+        }
+
+        if (existingConflictId > 0)
+        {
+            using var deleteDup = connection.CreateCommand();
+            deleteDup.Transaction = transaction;
+            deleteDup.CommandText = "DELETE FROM PendingTallyMasterMerges WHERE Id=$Id;";
+            deleteDup.Parameters.AddWithValue("$Id", pendingMergeId);
+            deleteDup.ExecuteNonQuery();
+
+            using var updateExisting = connection.CreateCommand();
+            updateExisting.Transaction = transaction;
+            updateExisting.CommandText =
+                "UPDATE PendingTallyMasterMerges SET Status='Watching', LastError=$LastError, UpdatedUtc=$Utc WHERE Id=$Id;";
+            updateExisting.Parameters.AddWithValue("$LastError", statusText);
+            updateExisting.Parameters.AddWithValue("$Utc", now);
+            updateExisting.Parameters.AddWithValue("$Id", existingConflictId);
+            updateExisting.ExecuteNonQuery();
+        }
+        else
+        {
+            using var updateRow = connection.CreateCommand();
+            updateRow.Transaction = transaction;
+            updateRow.CommandText =
+                """
+                UPDATE PendingTallyMasterMerges
+                SET SourcePersistentId=$NewSourceId,
+                    SourceOpeningBalance=$NewSourceOb,
+                    TargetPersistentId=$NewTargetId,
+                    TargetOriginalOpeningBalance=$NewTargetOb,
+                    Status='Watching',
+                    LastError=$LastError,
+                    UpdatedUtc=$Utc
+                WHERE Id=$Id;
+                """;
+            updateRow.Parameters.AddWithValue("$NewSourceId", newSourcePersistentId);
+            updateRow.Parameters.AddWithValue("$NewSourceOb", newSourceOpeningBalance.HasValue ? (object)(double)newSourceOpeningBalance.Value : DBNull.Value);
+            updateRow.Parameters.AddWithValue("$NewTargetId", newTargetPersistentId);
+            updateRow.Parameters.AddWithValue("$NewTargetOb", newTargetOpeningBalance.HasValue ? (object)(double)newTargetOpeningBalance.Value : DBNull.Value);
+            updateRow.Parameters.AddWithValue("$LastError", statusText);
+            updateRow.Parameters.AddWithValue("$Utc", now);
+            updateRow.Parameters.AddWithValue("$Id", pendingMergeId);
+            updateRow.ExecuteNonQuery();
+        }
+
+        using (var archiveGhost = connection.CreateCommand())
+        {
+            archiveGhost.Transaction = transaction;
+            archiveGhost.CommandText =
+                "UPDATE Masters SET IsArchived=1, UpdatedUtc=$Utc WHERE Id=$Id AND ClientId=$ClientId AND FinancialYear=$Fy;";
+            archiveGhost.Parameters.AddWithValue("$Utc", now);
+            archiveGhost.Parameters.AddWithValue("$Id", newSourcePersistentId);
+            archiveGhost.Parameters.AddWithValue("$ClientId", clientId);
+            archiveGhost.Parameters.AddWithValue("$Fy", fy);
+            archiveGhost.ExecuteNonQuery();
+        }
+
+        using (var activateClean = connection.CreateCommand())
+        {
+            activateClean.Transaction = transaction;
+            activateClean.CommandText =
+                "UPDATE Masters SET IsArchived=0, UpdatedUtc=$Utc WHERE Id=$Id AND ClientId=$ClientId AND FinancialYear=$Fy;";
+            activateClean.Parameters.AddWithValue("$Utc", now);
+            activateClean.Parameters.AddWithValue("$Id", newTargetPersistentId);
+            activateClean.Parameters.AddWithValue("$ClientId", clientId);
+            activateClean.Parameters.AddWithValue("$Fy", fy);
+            activateClean.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
+        return true;
     }
 
 
@@ -2390,6 +2464,7 @@ public sealed class SqliteMasterRepository : IMasterRepository
         var existing = Get(clientId, financialYear, includeArchived: true)
             .Where(saved => incoming.Any(tally =>
                 TallyCompanyMasterScope.CanMatch(saved, tally))).ToList();
+        var unresolvedMergeSourceIds = GetUnresolvedApprovedMergeSourceIds(clientId, financialYear);
         using var connection = OpenConnection();
         using var transaction = connection.BeginTransaction();
         var changed = 0;
@@ -2456,6 +2531,8 @@ public sealed class SqliteMasterRepository : IMasterRepository
                 SaveMergeAlias(connection, transaction, clientId, financialYear, "Group", oldName, newName);
             }
 
+            var keepGroupArchived = stable.PersistentId > 0 && unresolvedMergeSourceIds.Contains(stable.PersistentId);
+
             using var update = connection.CreateCommand();
             update.Transaction = transaction;
             update.CommandText =
@@ -2465,7 +2542,7 @@ public sealed class SqliteMasterRepository : IMasterRepository
                     TallyMasterId=$MasterId,
                     TallyGuid=CASE WHEN $Guid<>'' THEN $Guid ELSE TallyGuid END,
                     TallyAlterId=CASE WHEN $AlterId>0 THEN $AlterId ELSE TallyAlterId END,
-                    IsArchived=0, IsUserEdited=0, UpdatedUtc=$Utc
+                    IsArchived=$KeepArchived, IsUserEdited=0, UpdatedUtc=$Utc
                 WHERE Id=$Id;
                 """;
             update.Parameters.AddWithValue("$Name", newName);
@@ -2475,6 +2552,7 @@ public sealed class SqliteMasterRepository : IMasterRepository
             update.Parameters.AddWithValue("$MasterId", masterId);
             update.Parameters.AddWithValue("$Guid", guid);
             update.Parameters.AddWithValue("$AlterId", tally.TallyAlterId);
+            update.Parameters.AddWithValue("$KeepArchived", keepGroupArchived ? 1 : 0);
             update.Parameters.AddWithValue("$Utc", now);
             update.Parameters.AddWithValue("$Id", stable.PersistentId);
             changed += update.ExecuteNonQuery();
@@ -2486,7 +2564,7 @@ public sealed class SqliteMasterRepository : IMasterRepository
             stable.TallyMasterId = masterId;
             if (guid.Length > 0) stable.TallyGuid = guid;
             if (tally.TallyAlterId > 0) stable.TallyAlterId = tally.TallyAlterId;
-            stable.IsArchived = false;
+            stable.IsArchived = keepGroupArchived;
             stable.IsUserEdited = false;
         }
 
@@ -2576,17 +2654,9 @@ public sealed class SqliteMasterRepository : IMasterRepository
 
         // Only a real unresolved user-approved Merge FROM may remain archived.
         // Stale alias history is never an independent reason to archive a
-        // freshly verified live Tally Ledger. Capture the merge decision
-        // before the write transaction to preserve Fix81 lock safety.
-        var unresolvedAliasMergeIds = new Dictionary<long, bool>();
-        foreach (var record in existing.Where(record => record.PersistentId > 0 &&
-                     record.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase)))
-        {
-            if (!mergeAliases.TryGetValue(MasterIdentityKey(record), out var canonical) ||
-                string.IsNullOrWhiteSpace(canonical) ||
-                TallyMasterIdentity.Equivalent(canonical, record.Name)) continue;
-            unresolvedAliasMergeIds[record.PersistentId] = HasUnresolvedApprovedMerge(record.PersistentId);
-        }
+        // freshly verified live Tally Ledger. Capture all unresolved merge source
+        // PersistentIds before the write transaction to preserve Fix81 lock safety.
+        var unresolvedMergeSourceIds = GetUnresolvedApprovedMergeSourceIds(clientId, financialYear);
 
         using var connection = OpenConnection();
         using var transaction = connection.BeginTransaction();
@@ -2747,17 +2817,12 @@ public sealed class SqliteMasterRepository : IMasterRepository
             var hasIntentionalMergeAlias = !explicitIndependentBankClaim &&
                                             !string.IsNullOrWhiteSpace(intentionalCanonical) &&
                                             !TallyMasterIdentity.Equivalent(intentionalCanonical, target.Name) &&
-                                            !TallyMasterIdentity.Equivalent(intentionalCanonical, tally.Name);
-            if (hasIntentionalMergeAlias && target.PersistentId > 0 &&
-                !unresolvedAliasMergeIds.GetValueOrDefault(target.PersistentId))
-            {
-                // Fix82/CL019: the actual live destination Tally Ledger and its
-                // MASTERID always remain active unless an explicitly approved
-                // FROM->INTO merge is still unresolved. Stale aliases, even
-                // without a linked BankAccount/opening balance, must not hide
-                // 20 used consolidated supplier/party ledgers.
-                hasIntentionalMergeAlias = false;
-            }
+                                            !TallyMasterIdentity.Equivalent(intentionalCanonical, tally.Name) &&
+                                            target.PersistentId > 0 &&
+                                            unresolvedMergeSourceIds.Contains(target.PersistentId);
+            var preserveArchivedMergeSource = !explicitIndependentBankClaim &&
+                                              target.PersistentId > 0 &&
+                                              unresolvedMergeSourceIds.Contains(target.PersistentId);
             var referenceDestination = hasIntentionalMergeAlias
                 ? intentionalCanonical!.Trim()
                 : tally.Name.Trim();
@@ -2906,7 +2971,7 @@ public sealed class SqliteMasterRepository : IMasterRepository
             update.Parameters.AddWithValue("$TallyMasterId", tally.TallyMasterId.Trim());
             update.Parameters.AddWithValue("$TallyGuid", tally.TallyGuid.Trim());
             update.Parameters.AddWithValue("$TallyAlterId", tally.TallyAlterId);
-            update.Parameters.AddWithValue("$KeepArchived", hasIntentionalMergeAlias ? 1 : 0);
+            update.Parameters.AddWithValue("$KeepArchived", preserveArchivedMergeSource ? 1 : 0);
             update.Parameters.AddWithValue("$UpdatedUtc", now);
             changed += update.ExecuteNonQuery();
 
@@ -2918,7 +2983,7 @@ public sealed class SqliteMasterRepository : IMasterRepository
             if (tally.TallyMasterId.Trim().Length > 0) target.TallyMasterId = tally.TallyMasterId.Trim();
             if (tally.TallyGuid.Trim().Length > 0) target.TallyGuid = tally.TallyGuid.Trim();
             if (tally.TallyAlterId > 0) target.TallyAlterId = tally.TallyAlterId;
-            target.IsArchived = hasIntentionalMergeAlias;
+            target.IsArchived = preserveArchivedMergeSource;
             target.IsUserEdited = false;
         }
 
@@ -3348,6 +3413,33 @@ public sealed class SqliteMasterRepository : IMasterRepository
         command.Parameters.AddWithValue("$Id", persistentId);
         using var reader = command.ExecuteReader();
         return reader.Read() ? Read(reader) : null;
+    }
+
+    private HashSet<long> GetUnresolvedApprovedMergeSourceIds(long clientId, string financialYear)
+    {
+        var ids = new HashSet<long>();
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear)) return ids;
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT DISTINCT SourcePersistentId
+            FROM PendingTallyMasterMerges
+            WHERE ClientId=$ClientId AND FinancialYear=$Fy
+              AND Status IN ('Pending','Needs Action','Watching');
+            """;
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$Fy", financialYear.Trim());
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            if (!reader.IsDBNull(0))
+            {
+                var id = reader.GetInt64(0);
+                if (id > 0) ids.Add(id);
+            }
+        }
+        return ids;
     }
 
     private bool HasUnresolvedApprovedMerge(long persistentId)
