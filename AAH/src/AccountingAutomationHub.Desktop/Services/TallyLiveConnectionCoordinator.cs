@@ -3717,6 +3717,11 @@ Tally-style report availability
             if (key.Length > 0 && target.Length > 0)
                 mergeAliases[key] = target;
         }
+        foreach (var pair in _masterRepository.GetCancelledLedgerMergeCleanupAliases(
+                     client.Id, client.FinancialYear, company.CompanyKey))
+        {
+            mergeAliases.TryAdd(pair.Key, pair.Value);
+        }
 
         var plans = TallyDuplicateVoucherCleanupPlanner.Build(fyIndex, boundMasterIds, mergeAliases);
         if (plans.Count == 0) return 0;

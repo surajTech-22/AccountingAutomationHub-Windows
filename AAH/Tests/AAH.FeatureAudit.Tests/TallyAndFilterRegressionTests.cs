@@ -22,6 +22,9 @@ internal static class TallyAndFilterRegressionTests
         TestDuplicateCleanupPlanner();
         TestBankLedgerMappingKeySwap();
         TestMasterMergeUpdatesSalesOverrides();
+        TestSnapshotMasterIdObjectCountValidation();
+        TestRoundOffDuplicateTolerance();
+        TestCancelledMergeCleanupAliases();
         Console.WriteLine("PASS all Tally sync/alter/cleanup/merge, Bank mapping swap, and comma multi-filter regression tests.");
     }
 
@@ -544,6 +547,172 @@ internal static class TallyAndFilterRegressionTests
             Check(savedRecords.Count == 2, $"Expected 2 sales records, got {savedRecords.Count}.");
             Check(savedRecords.All(r => r.CustomerName == "New Party"),
                 $"Sales record CustomerName reverted after GetRecords: [{string.Join(", ", savedRecords.Select(r => r.CustomerName))}].");
+        }
+        finally
+        {
+            DeleteTempDb(dbPath);
+        }
+    }
+
+    private static void TestSnapshotMasterIdObjectCountValidation()
+    {
+        string[] requiredGroups =
+        [
+            "Capital Account", "Bank Accounts", "Cash-in-Hand", "Sundry Debtors",
+            "Sundry Creditors", "Indirect Expenses", "Purchase Accounts", "Sales Accounts"
+        ];
+        var groupsXml = string.Join("\n", requiredGroups.Select((g, i) =>
+            $"<GROUP NAME=\"{g}\"><MASTERID>{i + 10}</MASTERID><PARENT>Primary</PARENT></GROUP>"));
+        var snapshotXml = $"""
+            <ENVELOPE>
+              <HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER>
+              <BODY>
+                <DESC>
+                  <CMPINFO><LEDGER>573</LEDGER></CMPINFO>
+                </DESC>
+                <DATA>
+                  <COLLECTION>
+                    <COMPANY NAME="Test Co"><MASTERID>1</MASTERID></COMPANY>
+                    {groupsXml}
+                    <LEDGER NAME="APOORVA CONSTRUCTION&#13;&#10;"><MASTERID>186</MASTERID><PARENT>Sundry Debtors</PARENT></LEDGER>
+                    <LEDGER NAME="APOORVA CONSTRUCTION"><MASTERID>367</MASTERID><PARENT>Sundry Debtors</PARENT></LEDGER>
+                    <LEDGER NAME="Cash"><MASTERID>100</MASTERID><PARENT>Cash-in-Hand</PARENT></LEDGER>
+                  </COLLECTION>
+                </DATA>
+              </BODY>
+            </ENVELOPE>
+            """;
+
+        var parseMethod = typeof(TallyHttpService).GetMethod(
+            "ParseAndValidateNativeMasterAuthoritySnapshot",
+            BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new InvalidOperationException("ParseAndValidateNativeMasterAuthoritySnapshot not found.");
+
+        var companyOk = new TallyCompanyInfo
+        {
+            CompanyKey = "test-co-key",
+            Name = "Test Co",
+            FinancialYear = "2025-26",
+            GroupCount = requiredGroups.Length,
+            LedgerCount = 3
+        };
+        var snapshot = (TallyFullCompanySnapshot)(parseMethod.Invoke(
+            null,
+            [snapshotXml, companyOk, new DateTime(2025, 4, 1), new DateTime(2026, 3, 31)])
+            ?? throw new InvalidOperationException("Snapshot parser returned null."));
+        Check(snapshot.DeclaredGroupCount == requiredGroups.Length,
+            $"Expected DeclaredGroupCount={requiredGroups.Length}, got {snapshot.DeclaredGroupCount}.");
+        Check(snapshot.DeclaredLedgerCount == 3,
+            $"Expected DeclaredLedgerCount=3 (distinct MASTERIDs including newline duplicate), got {snapshot.DeclaredLedgerCount}.");
+
+        var companyIncomplete = new TallyCompanyInfo
+        {
+            CompanyKey = "test-co-key",
+            Name = "Test Co",
+            FinancialYear = "2025-26",
+            GroupCount = requiredGroups.Length,
+            LedgerCount = 4
+        };
+        var rejected = false;
+        try
+        {
+            parseMethod.Invoke(
+                null,
+                [snapshotXml, companyIncomplete, new DateTime(2025, 4, 1), new DateTime(2026, 3, 31)]);
+        }
+        catch (TargetInvocationException ex) when (ex.InnerException is InvalidOperationException inner)
+        {
+            rejected = inner.Message.Contains("Discovery reported 4; snapshot returned 3.", StringComparison.Ordinal);
+        }
+        Check(rejected, "Expected incomplete Ledger authority exception when Discovery=4 and snapshot=3.");
+    }
+
+    private static void TestRoundOffDuplicateTolerance()
+    {
+        var d1 = new DateTime(2026, 2, 26);
+        var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [TallyMasterIdentity.Key("Ms Constructions")] = "M.S.CONSULTANTS"
+        };
+        var boundIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "7821" };
+        var vouchers = new List<TallyVoucherIndexRecord>
+        {
+            new()
+            {
+                MasterId = "7821",
+                VoucherDate = d1,
+                VoucherType = "Sales",
+                VoucherNumber = "415",
+                Reference = "2778",
+                Narration = "Sales 2778",
+                Amount = 43831m,
+                PartyLedger = "Ms Constructions",
+                DebitLedgers = "Ms Constructions",
+                CreditLedgers = "Sales @ 18% | Output CGST @ 9% | Output SGST @ 9%"
+            },
+            new()
+            {
+                MasterId = "8524",
+                VoucherDate = d1,
+                VoucherType = "Sales",
+                VoucherNumber = "528",
+                Reference = "2778",
+                Narration = "Sales 2778",
+                Amount = 43831m,
+                PartyLedger = "M.S.CONSULTANTS",
+                DebitLedgers = "M.S.CONSULTANTS",
+                CreditLedgers = "Sales @ 18% | Output CGST @ 9% | Output SGST @ 9% | Round Off"
+            }
+        };
+
+        var plans = TallyDuplicateVoucherCleanupPlanner.Build(vouchers, boundIds, aliases);
+        Check(plans.Count == 1 && plans[0].MasterId == "8524" && plans[0].RetainedMasterId == "7821",
+            $"Expected only MASTERID 8524 deleted retaining 7821, got [{string.Join(", ", plans.Select(p => p.MasterId))}].");
+    }
+
+    private static void TestCancelledMergeCleanupAliases()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"aah-cancelled-merge-{Guid.NewGuid():N}.db");
+        try
+        {
+            const long clientId = 20;
+            const string fy = "2025-26";
+            const string companyKey = "COMPANY-KEY-1";
+            var connStr = new SqliteConnectionStringBuilder
+            {
+                DataSource = dbPath,
+                Mode = SqliteOpenMode.ReadWriteCreate,
+                Cache = SqliteCacheMode.Private
+            }.ToString();
+
+            SeedClient(connStr, clientId);
+            var masterRepo = new SqliteMasterRepository(connStr);
+            masterRepo.Initialize();
+
+            using (var conn = new SqliteConnection(connStr))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText =
+                    """
+                    INSERT INTO PendingTallyMasterMerges
+                        (ClientId, FinancialYear, CompanyKey, SourcePersistentId, SourceType, SourceName, SourceParent, SourceOpeningBalance, TargetPersistentId, TargetType, TargetName, TargetParent, TargetOriginalOpeningBalance, MergedOpeningBalance, Status, LastError, CreatedUtc, UpdatedUtc, SourceLocalUsageCount, SkipSourceDelete)
+                    VALUES
+                        ($ClientId, $Fy, $Key, 1, 'Ledger', 'Ms Constructions', 'Sundry Debtors', 0, 2, 'Ledger', 'M.S.CONSULTANTS', 'Sundry Debtors', 0, 0, 'Cancelled', '', '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z', 107, 0),
+                        ($ClientId, $Fy, $Key, 3, 'Ledger', 'Unused Old', 'Sundry Debtors', 0, 4, 'Ledger', 'Unused New', 'Sundry Debtors', 0, 0, 'Cancelled', '', '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z', 0, 0),
+                        ($ClientId, $Fy, $Key, 5, 'Ledger', 'APOORVA CONSTRUCTION', 'Sundry Debtors', 0, 6, 'Ledger', 'APOORVA CONSTRUCTION', 'Sundry Debtors', 0, 0, 'Cancelled', '', '2026-12-04T00:00:00Z', '2026-12-04T00:00:00Z', 12, 0);
+                    """;
+                cmd.Parameters.AddWithValue("$ClientId", clientId);
+                cmd.Parameters.AddWithValue("$Fy", fy);
+                cmd.Parameters.AddWithValue("$Key", companyKey);
+                cmd.ExecuteNonQuery();
+            }
+
+            var aliases = masterRepo.GetCancelledLedgerMergeCleanupAliases(clientId, fy, companyKey);
+            Check(aliases.Count == 1 &&
+                  aliases.TryGetValue(TallyMasterIdentity.Key("Ms Constructions"), out var target) &&
+                  target == "M.S.CONSULTANTS",
+                $"Unexpected cancelled merge aliases returned: [{string.Join(", ", aliases.Select(kv => kv.Key + "->" + kv.Value))}].");
         }
         finally
         {

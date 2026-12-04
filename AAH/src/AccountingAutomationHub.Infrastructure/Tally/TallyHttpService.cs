@@ -1011,6 +1011,8 @@ public sealed class TallyHttpService : IDisposable
 
         var groupNames = ParseGroupNamesFromSnapshot(cleaned);
         var ledgerParents = ParseLedgerParentsFromSnapshot(cleaned);
+        var groupObjectCount = Math.Max(groupNames.Count, CountSnapshotMasterObjects(document, "GROUP"));
+        var ledgerObjectCount = Math.Max(ledgerParents.Count, CountSnapshotMasterObjects(document, "LEDGER"));
         if (groupNames.Count == 0)
             throw new InvalidOperationException("Native snapshot returned no Group objects.");
         if (ledgerParents.Count == 0)
@@ -1024,12 +1026,12 @@ public sealed class TallyHttpService : IDisposable
                 "Native snapshot is missing predefined Tally Group(s): " +
                 string.Join(", ", missingRequiredGroups) + ".");
 
-        if (company.GroupCount > 0 && groupNames.Count < company.GroupCount)
+        if (company.GroupCount > 0 && groupObjectCount < company.GroupCount)
             throw new InvalidOperationException(
-                $"Native Group authority is incomplete. Discovery reported {company.GroupCount:N0}; snapshot returned {groupNames.Count:N0}.");
-        if (company.LedgerCount > 0 && ledgerParents.Count < company.LedgerCount)
+                $"Native Group authority is incomplete. Discovery reported {company.GroupCount:N0}; snapshot returned {groupObjectCount:N0}.");
+        if (company.LedgerCount > 0 && ledgerObjectCount < company.LedgerCount)
             throw new InvalidOperationException(
-                $"Native Ledger authority is incomplete. Discovery reported {company.LedgerCount:N0}; snapshot returned {ledgerParents.Count:N0}.");
+                $"Native Ledger authority is incomplete. Discovery reported {company.LedgerCount:N0}; snapshot returned {ledgerObjectCount:N0}.");
 
         return new TallyFullCompanySnapshot
         {
@@ -1040,8 +1042,8 @@ public sealed class TallyHttpService : IDisposable
             Xml = cleaned,
             LedgerParents = ledgerParents,
             GroupNames = groupNames,
-            DeclaredGroupCount = groupNames.Count,
-            DeclaredLedgerCount = ledgerParents.Count,
+            DeclaredGroupCount = groupObjectCount,
+            DeclaredLedgerCount = ledgerObjectCount,
             DeclaredVoucherCount = 0,
             AuthorityAlterId = ParseMaxAlterId(cleaned),
             CapturedUtc = DateTime.UtcNow
@@ -1092,6 +1094,8 @@ public sealed class TallyHttpService : IDisposable
 
         var groupNames = ParseGroupNamesFromSnapshot(cleaned);
         var ledgerParents = ParseLedgerParentsFromSnapshot(cleaned);
+        var groupObjectCount = Math.Max(groupNames.Count, CountSnapshotMasterObjects(document, "GROUP"));
+        var ledgerObjectCount = Math.Max(ledgerParents.Count, CountSnapshotMasterObjects(document, "LEDGER"));
         var vouchers = ValidateVoucherIndexRange(
             ParseVoucherIndex(cleaned, company.CompanyKey, company.FinancialYear),
             fromDate,
@@ -1131,12 +1135,12 @@ public sealed class TallyHttpService : IDisposable
         // Discovery counts are an independent lightweight signal. Reject truncation, but
         // do not require artificial server-side $$NumItems formulas or exact voucher
         // counts because the Voucher collection is deliberately restricted to this FY.
-        if (company.GroupCount > 0 && groupNames.Count < company.GroupCount)
+        if (company.GroupCount > 0 && groupObjectCount < company.GroupCount)
             throw new InvalidOperationException(
-                $"Native Group authority is incomplete. Discovery reported {company.GroupCount:N0}; snapshot returned {groupNames.Count:N0}.");
-        if (company.LedgerCount > 0 && ledgerParents.Count < company.LedgerCount)
+                $"Native Group authority is incomplete. Discovery reported {company.GroupCount:N0}; snapshot returned {groupObjectCount:N0}.");
+        if (company.LedgerCount > 0 && ledgerObjectCount < company.LedgerCount)
             throw new InvalidOperationException(
-                $"Native Ledger authority is incomplete. Discovery reported {company.LedgerCount:N0}; snapshot returned {ledgerParents.Count:N0}.");
+                $"Native Ledger authority is incomplete. Discovery reported {company.LedgerCount:N0}; snapshot returned {ledgerObjectCount:N0}.");
         if (company.VoucherCount > 0 && vouchers.Count == 0)
             throw new InvalidOperationException(
                 $"Native Voucher authority is empty although discovery reported {company.VoucherCount:N0} voucher(s).");
@@ -1154,8 +1158,8 @@ public sealed class TallyHttpService : IDisposable
             GroupNames = groupNames,
             // Kept for UI/report compatibility; these are now AAH-parsed native-object
             // counts, not fragile server-side declared-count formulas.
-            DeclaredGroupCount = groupNames.Count,
-            DeclaredLedgerCount = ledgerParents.Count,
+            DeclaredGroupCount = groupObjectCount,
+            DeclaredLedgerCount = ledgerObjectCount,
             DeclaredVoucherCount = vouchers.Count,
             AuthorityAlterId = ParseMaxAlterId(cleaned),
             CapturedUtc = DateTime.UtcNow
@@ -5278,6 +5282,41 @@ public sealed class TallyHttpService : IDisposable
             result[name] = parent;
         }
         return result;
+    }
+
+    internal static int CountSnapshotMasterObjects(XDocument document, string localName)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        var dataCollection = document.Descendants().FirstOrDefault(element =>
+            element.Name.LocalName.Equals("COLLECTION", StringComparison.OrdinalIgnoreCase) &&
+            element.Parent?.Name.LocalName.Equals("DATA", StringComparison.OrdinalIgnoreCase) == true);
+        var scope = dataCollection is not null
+            ? dataCollection.Descendants()
+            : document.Descendants().Where(element =>
+                !element.Ancestors().Any(ancestor => ancestor.Name.LocalName.Equals("CMPINFO", StringComparison.OrdinalIgnoreCase)));
+
+        var masterIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var fallbackNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var element in scope.Where(node => node.Name.LocalName.Equals(localName, StringComparison.OrdinalIgnoreCase)))
+        {
+            var masterId = element.Elements().FirstOrDefault(child =>
+                child.Name.LocalName.Equals("MASTERID", StringComparison.OrdinalIgnoreCase))?.Value.Trim() ?? string.Empty;
+            if (masterId.Length > 0)
+            {
+                masterIds.Add(masterId);
+                continue;
+            }
+
+            var rawName = element.Attributes().FirstOrDefault(attribute =>
+                              attribute.Name.LocalName.Equals("NAME", StringComparison.OrdinalIgnoreCase))?.Value
+                          ?? element.Elements().FirstOrDefault(child =>
+                              child.Name.LocalName.Equals("NAME", StringComparison.OrdinalIgnoreCase))?.Value
+                          ?? string.Empty;
+            var name = CleanTallyMasterDisplayName(rawName);
+            if (name.Length > 0) fallbackNames.Add(name);
+        }
+
+        return masterIds.Count + fallbackNames.Count;
     }
 
     private static IReadOnlySet<string> ParseGroupNamesFromSnapshot(string xml)

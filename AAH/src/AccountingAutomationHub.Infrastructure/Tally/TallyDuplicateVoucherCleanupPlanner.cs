@@ -194,16 +194,26 @@ public static class TallyDuplicateVoucherCleanupPlanner
                 return string.Join(";", postings);
         }
 
-        var debits = SplitPipeLedgers(voucher.DebitLedgers)
-            .Select(resolveKey)
-            .Where(key => key.Length > 0)
-            .OrderBy(key => key, StringComparer.Ordinal)
-            .ToArray();
-        var credits = SplitPipeLedgers(voucher.CreditLedgers)
-            .Select(resolveKey)
-            .Where(key => key.Length > 0)
-            .OrderBy(key => key, StringComparer.Ordinal)
-            .ToArray();
+        static string[] StripOptionalRoundOff(string[] keys)
+        {
+            var nonRoundOff = keys
+                .Where(key => !key.Equals("ROUNDOFF", StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            return nonRoundOff.Length > 0 ? nonRoundOff : keys;
+        }
+
+        var debits = StripOptionalRoundOff(
+            SplitPipeLedgers(voucher.DebitLedgers)
+                .Select(resolveKey)
+                .Where(key => key.Length > 0)
+                .OrderBy(key => key, StringComparer.Ordinal)
+                .ToArray());
+        var credits = StripOptionalRoundOff(
+            SplitPipeLedgers(voucher.CreditLedgers)
+                .Select(resolveKey)
+                .Where(key => key.Length > 0)
+                .OrderBy(key => key, StringComparer.Ordinal)
+                .ToArray());
         var party = resolveKey(voucher.PartyLedger);
 
         if (debits.Length == 0 && credits.Length == 0 && party.Length == 0)

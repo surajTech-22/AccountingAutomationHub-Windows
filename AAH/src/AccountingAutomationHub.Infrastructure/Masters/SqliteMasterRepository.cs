@@ -1431,6 +1431,45 @@ public sealed class SqliteMasterRepository : IMasterRepository
         return list;
     }
 
+    public IReadOnlyDictionary<string, string> GetCancelledLedgerMergeCleanupAliases(
+        long clientId,
+        string financialYear,
+        string companyKey)
+    {
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || string.IsNullOrWhiteSpace(companyKey))
+            return result;
+
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT SourceName, TargetName
+            FROM PendingTallyMasterMerges
+            WHERE ClientId=$ClientId
+              AND FinancialYear=$Fy
+              AND CompanyKey=$CompanyKey
+              AND SourceType='Ledger' COLLATE NOCASE
+              AND Status='Cancelled' COLLATE NOCASE
+              AND SourceLocalUsageCount > 0
+            ORDER BY Id;
+            """;
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$Fy", financialYear.Trim());
+        command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            var sourceName = (reader.GetString(0) ?? string.Empty).Trim();
+            var targetName = (reader.GetString(1) ?? string.Empty).Trim();
+            var sourceKey = TallyMasterIdentity.Key(sourceName);
+            var targetKey = TallyMasterIdentity.Key(targetName);
+            if (sourceKey.Length > 0 && targetKey.Length > 0 && !sourceKey.Equals(targetKey, StringComparison.OrdinalIgnoreCase))
+                result[sourceKey] = targetName;
+        }
+        return result;
+    }
+
     public void UpdatePendingTallyMasterMergeStatus(long id, string status, string lastError = "")
     {
         using var connection = OpenConnection();
