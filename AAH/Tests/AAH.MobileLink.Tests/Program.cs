@@ -1306,7 +1306,9 @@ internal static class Program
                     $"Expected TaxSlabs to backfill 0% (9042.98) on already-queued legacy scan and pass ConfirmAndNext (validation='{slabVm.MappingValidationText}'), got [{string.Join(", ", slabVm.TaxSlabs.Select(s => $"{s.GstRate}%={s.Taxable}"))}].");
             }
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, and v4.0.0.692 mixed 0%+taxable GST slab preservation.");
+            RunMotionBehaviorsAdornerStaTest();
+
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, and v4.0.0.696 PulseBeaconAdorner STA startup stability.");
             return 0;
         }
         finally
@@ -1315,6 +1317,97 @@ internal static class Program
             SqliteConnection.ClearAllPools();
             try { Directory.Delete(tempRoot, true); } catch { }
         }
+    }
+
+    private static void RunMotionBehaviorsAdornerStaTest()
+    {
+        Exception? threadError = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var dot = new System.Windows.Shapes.Ellipse
+                {
+                    Width = 6,
+                    Height = 6,
+                    Fill = System.Windows.Media.Brushes.LightGreen
+                };
+                var label = new System.Windows.Controls.TextBlock { Text = "Clients" };
+                var counter = new System.Windows.Controls.TextBlock { Text = "128" };
+                var panel = new System.Windows.Controls.StackPanel();
+                panel.Children.Add(dot);
+                panel.Children.Add(label);
+                panel.Children.Add(counter);
+
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.SetPulseBeacon(dot, true);
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.SetHoverLift(panel, true);
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.SetSlideInFromRight(panel, true);
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.SetEntranceStaggerIndex(label, 1);
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.SetScrambleOnChange(label, true);
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.SetRollNumber(counter, true);
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.SetShakeOnError(counter, true);
+
+                var decorator = new System.Windows.Documents.AdornerDecorator { Child = panel };
+                var parameters = new System.Windows.Interop.HwndSourceParameters("MotionBehaviorsStaTest")
+                {
+                    Width = 160,
+                    Height = 80,
+                    WindowStyle = 0
+                };
+                using var source = new System.Windows.Interop.HwndSource(parameters)
+                {
+                    RootVisual = decorator
+                };
+
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                decorator.Measure(new System.Windows.Size(160, 80));
+                decorator.Arrange(new System.Windows.Rect(0, 0, 160, 80));
+                decorator.UpdateLayout();
+
+                label.Text = "Dashboard";
+                counter.Text = "256";
+                var pump = new System.Windows.Threading.DispatcherFrame();
+                var stopTimer = new System.Windows.Threading.DispatcherTimer(
+                    System.Windows.Threading.DispatcherPriority.Background, dispatcher)
+                {
+                    Interval = TimeSpan.FromMilliseconds(120)
+                };
+                stopTimer.Tick += (_, _) =>
+                {
+                    stopTimer.Stop();
+                    pump.Continue = false;
+                };
+                stopTimer.Start();
+                System.Windows.Threading.Dispatcher.PushFrame(pump);
+
+                var layer = System.Windows.Documents.AdornerLayer.GetAdornerLayer(dot);
+                Check(layer is not null, "Expected AdornerLayer for PulseBeacon dot in HwndSource.");
+                var adornersAfterAttach = layer!.GetAdorners(dot);
+                Check(adornersAfterAttach is not null && adornersAfterAttach.Length == 1,
+                    $"Expected 1 PulseBeaconAdorner attached on load, found {adornersAfterAttach?.Length ?? 0}.");
+
+                dot.Visibility = System.Windows.Visibility.Collapsed;
+                decorator.UpdateLayout();
+                var adornersAfterHide = layer.GetAdorners(dot);
+                Check(adornersAfterHide is null || adornersAfterHide.Length == 0,
+                    $"Expected PulseBeaconAdorner detached on Visibility=Collapsed, found {adornersAfterHide?.Length ?? 0}.");
+
+                dot.Visibility = System.Windows.Visibility.Visible;
+                decorator.UpdateLayout();
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.SetPulseBeacon(dot, false);
+                source.RootVisual = null;
+                dispatcher.InvokeShutdown();
+            }
+            catch (Exception ex)
+            {
+                threadError = ex;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (threadError is not null)
+            throw new InvalidOperationException("WPF MotionBehaviors STA verification failed: " + threadError, threadError);
     }
 
     private static void RunPhase2Tests(

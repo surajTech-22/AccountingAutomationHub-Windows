@@ -1127,7 +1127,7 @@ public static class MotionBehaviors
         {
             if (_detached) return;
             var size = AdornedElement.RenderSize;
-            if (size.Width <= 0 || size.Height <= 0) return;
+            if (!(size.Width > 0 && size.Height > 0)) return;
 
             var t = Math.Clamp((Stopwatch.GetTimestamp() - _startTimestamp) / _durationTicks, 0.0, 1.0);
             var eased = 1.0 - Math.Pow(1.0 - t, 3.0);
@@ -1199,7 +1199,7 @@ public static class MotionBehaviors
         {
             if (_detached) return;
             var size = AdornedElement.RenderSize;
-            if (size.Width <= 0 || size.Height <= 0) return;
+            if (!(size.Width > 0 && size.Height > 0)) return;
 
             var t = Math.Clamp((Stopwatch.GetTimestamp() - _startTimestamp) / _durationTicks, 0.0, 1.0);
             var eased = 1.0 - Math.Pow(1.0 - t, 2.4);
@@ -1260,7 +1260,7 @@ public static class MotionBehaviors
         {
             if (_detached) return;
             var size = AdornedElement.RenderSize;
-            if (size.Width <= 0 || size.Height <= 0) return;
+            if (!(size.Width > 0 && size.Height > 0)) return;
 
             var rx = 115.0 / size.Width;
             var ry = 115.0 / size.Height;
@@ -1297,15 +1297,16 @@ public static class MotionBehaviors
         private readonly VisualCollection _visuals;
         private readonly Ellipse _ring;
         private readonly ScaleTransform _scale;
-        private readonly Storyboard _storyboard;
         private bool _detached;
 
         public PulseBeaconAdorner(FrameworkElement adorned, AdornerLayer layer, Color color)
             : base(adorned)
         {
             _layer = layer;
-            IsHitTestVisible = false;
+            // Initialize _visuals before IsHitTestVisible so WPF's force-inherit property
+            // walk never observes VisualChildrenCount with a null collection.
             _visuals = new VisualCollection(this);
+            IsHitTestVisible = false;
 
             _scale = new ScaleTransform(1, 1);
             var stroke = new SolidColorBrush(color);
@@ -1327,35 +1328,31 @@ public static class MotionBehaviors
             var sx = new DoubleAnimation(1.0, 2.5, duration) { RepeatBehavior = RepeatBehavior.Forever, EasingFunction = EaseOut };
             var sy = new DoubleAnimation(1.0, 2.5, duration) { RepeatBehavior = RepeatBehavior.Forever, EasingFunction = EaseOut };
             var op = new DoubleAnimation(0.65, 0.0, duration) { RepeatBehavior = RepeatBehavior.Forever, EasingFunction = EaseOut };
+            Timeline.SetDesiredFrameRate(sx, 12);
+            Timeline.SetDesiredFrameRate(sy, 12);
+            Timeline.SetDesiredFrameRate(op, 12);
 
-            Storyboard.SetTarget(sx, _ring);
-            Storyboard.SetTargetProperty(sx, new PropertyPath("RenderTransform.(ScaleTransform.ScaleX)"));
-            Storyboard.SetTarget(sy, _ring);
-            Storyboard.SetTargetProperty(sy, new PropertyPath("RenderTransform.(ScaleTransform.ScaleY)"));
-            Storyboard.SetTarget(op, _ring);
-            Storyboard.SetTargetProperty(op, new PropertyPath(OpacityProperty));
-
-            _storyboard = new Storyboard { RepeatBehavior = RepeatBehavior.Forever };
-            Timeline.SetDesiredFrameRate(_storyboard, 12);
-            _storyboard.Children.Add(sx);
-            _storyboard.Children.Add(sy);
-            _storyboard.Children.Add(op);
-            _storyboard.Begin(_ring, true);
+            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, sx);
+            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, sy);
+            _ring.BeginAnimation(OpacityProperty, op);
         }
 
-        protected override int VisualChildrenCount => _visuals.Count;
+        protected override int VisualChildrenCount => _visuals?.Count ?? 0;
         protected override Visual GetVisualChild(int index) => _visuals[index];
 
         protected override Size MeasureOverride(Size constraint)
         {
-            var size = AdornedElement.RenderSize;
+            var raw = AdornedElement.RenderSize;
+            var size = new Size(raw.Width > 0 ? raw.Width : 0, raw.Height > 0 ? raw.Height : 0);
             _ring.Measure(size);
             return size;
         }
 
         protected override Size ArrangeOverride(Size finalSize)
         {
-            _ring.Arrange(new Rect(new Point(0, 0), AdornedElement.RenderSize));
+            var raw = AdornedElement.RenderSize;
+            var size = new Size(raw.Width > 0 ? raw.Width : 0, raw.Height > 0 ? raw.Height : 0);
+            _ring.Arrange(new Rect(new Point(0, 0), size));
             return finalSize;
         }
 
@@ -1363,7 +1360,9 @@ public static class MotionBehaviors
         {
             if (_detached) return;
             _detached = true;
-            _storyboard.Stop(_ring);
+            _scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            _scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            _ring.BeginAnimation(OpacityProperty, null);
             _visuals.Clear();
             _layer.Remove(this);
         }

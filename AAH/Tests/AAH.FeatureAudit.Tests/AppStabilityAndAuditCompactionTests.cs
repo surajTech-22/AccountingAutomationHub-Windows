@@ -730,6 +730,12 @@ internal static class AppStabilityAndAuditCompactionTests
               mainVmCs.Contains("_workViewModel.Dispose()", StringComparison.Ordinal) &&
               mainVmCs.Contains("_administrationViewModel?.Dispose()", StringComparison.Ordinal),
             "Timer-bearing ViewModels must implement IDisposable and be disposed with MainWindowViewModel.");
+        var pulseCtorIdx = motionBehaviorsCs.IndexOf("public PulseBeaconAdorner(", StringComparison.Ordinal);
+        var pulseVisualsIdx = motionBehaviorsCs.IndexOf("_visuals = new VisualCollection(this);", pulseCtorIdx, StringComparison.Ordinal);
+        var pulseHitTestIdx = motionBehaviorsCs.IndexOf("IsHitTestVisible = false;", pulseCtorIdx, StringComparison.Ordinal);
+        Check(pulseCtorIdx > 0 && pulseVisualsIdx > pulseCtorIdx && pulseHitTestIdx > pulseVisualsIdx &&
+              motionBehaviorsCs.Contains("VisualChildrenCount => _visuals?.Count ?? 0;", StringComparison.Ordinal),
+            "PulseBeaconAdorner must initialize _visuals before setting IsHitTestVisible=false so WPF force-inherit invalidation cannot NullRef.");
         Check(!Directory.Exists(Path.Combine(desktopDir, "Assets", "Characters")),
             "No character illustration assets should be bundled in Desktop.");
     }
