@@ -484,14 +484,7 @@ public sealed class TallyLiveConnectionCoordinator :
                     // company explicitly instead of leaving the generic company-count text.
                     ConnectionStatus = $"Tally linked • {link.CompanyName}";
                     var marker = await _httpService.GetVoucherChangeMarkerAsync(linkedCompany, cancellationToken);
-                    linkedCompany.ChangeToken = marker.Token;
-                    linkedCompany.VoucherCount = marker.VoucherCount;
-                    linkedCompany.LedgerCount = marker.LedgerCount;
-                    linkedCompany.GroupCount = marker.GroupCount;
-                    linkedCompany.VoucherTypeCount = marker.VoucherTypeCount;
-                    linkedCompany.StockItemCount = marker.StockItemCount;
-                    linkedCompany.UnitCount = marker.UnitCount;
-                    linkedCompany.GodownCount = marker.GodownCount;
+                    ApplyMarkerToCompany(linkedCompany, marker);
                     var state = _repository.GetBankSyncState(client.Id, client.FinancialYear, linkedCompany.CompanyKey);
                     var becameConnected = !wasConnected;
                     var linkedCompanyBecameAvailable = !_lastAvailableLinkedCompanyKey.Equals(
@@ -585,6 +578,13 @@ public sealed class TallyLiveConnectionCoordinator :
                     }
                     else
                     {
+                        if (state is not null &&
+                            (!string.IsNullOrWhiteSpace(link.LastError) ||
+                             link.LastSyncStatus.Equals("Synchronization failed.", StringComparison.OrdinalIgnoreCase)))
+                        {
+                            _repository.ClearStaleSyncErrorWhenCurrent(
+                                client.Id, linkedCompany.CompanyKey, marker, state.LastAlterId);
+                        }
                         LastOperationStatus = $"Tally current • ALTERID {state!.LastAlterId:N0} • checked {DateTime.Now:HH:mm:ss}.";
                     }
                 }
@@ -734,14 +734,7 @@ public sealed class TallyLiveConnectionCoordinator :
                     try
                     {
                         var marker = await _httpService.GetVoucherChangeMarkerAsync(company).ConfigureAwait(false);
-                        company.ChangeToken = marker.Token;
-                        company.VoucherCount = marker.VoucherCount;
-                        company.LedgerCount = marker.LedgerCount;
-                        company.GroupCount = marker.GroupCount;
-                        company.VoucherTypeCount = marker.VoucherTypeCount;
-                        company.StockItemCount = marker.StockItemCount;
-                        company.UnitCount = marker.UnitCount;
-                        company.GodownCount = marker.GodownCount;
+                        ApplyMarkerToCompany(company, marker);
                         var state = _repository.GetBankSyncState(item.Client.Id, item.Client.FinancialYear, company.CompanyKey);
                         var stockAuthorityReady = HasCompleteLiveStockMasterAuthority(item.Client, company, marker, state);
                         var accountingMasterAuthorityReady = HasCompleteLiveAccountingMasterAuthority(item.Client, marker);
@@ -750,7 +743,17 @@ public sealed class TallyLiveConnectionCoordinator :
                                             !stockAuthorityReady || !accountingMasterAuthorityReady || !voucherAuthorityReady;
                         var changed = state is null || !marker.Token.Equals(state.LastTallyChangeToken, StringComparison.Ordinal) ||
                                       (marker.HasReliableAlterId && marker.LastAlterId > state.LastAlterId);
-                        if (!needsBaseline && !changed) continue;
+                        if (!needsBaseline && !changed)
+                        {
+                            if (state is not null &&
+                                (!string.IsNullOrWhiteSpace(item.Link.LastError) ||
+                                 item.Link.LastSyncStatus.Equals("Synchronization failed.", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                _repository.ClearStaleSyncErrorWhenCurrent(
+                                    item.Client.Id, company.CompanyKey, marker, state.LastAlterId);
+                            }
+                            continue;
+                        }
 
                         await SynchronizeLinkedCompanyAsync(
                             item.Client, company, $"{reason} • {item.Client.ClientCode}", marker).ConfigureAwait(false);
@@ -3186,6 +3189,18 @@ Tally-style report availability
         _ = RefreshNowAsync(forceLinkedSynchronization: false);
     }
 
+    private static void ApplyMarkerToCompany(TallyCompanyInfo company, TallyVoucherChangeMarker marker)
+    {
+        company.ChangeToken = marker.Token;
+        company.VoucherCount = marker.VoucherCount;
+        company.LedgerCount = marker.LedgerCount;
+        company.GroupCount = marker.GroupCount;
+        company.VoucherTypeCount = marker.VoucherTypeCount;
+        company.StockItemCount = marker.StockItemCount;
+        company.UnitCount = marker.UnitCount;
+        company.GodownCount = marker.GodownCount;
+    }
+
     private async Task SynchronizeLinkedCompanyAsync(
         ClientProfile client,
         TallyCompanyInfo company,
@@ -3198,6 +3213,7 @@ Tally-style report availability
             var (fromDate, toDate) = FinancialYearDates(client.FinancialYear);
 
             var marker = knownMarker ?? await _httpService.GetVoucherChangeMarkerAsync(company);
+            ApplyMarkerToCompany(company, marker);
 
             // Fix52: unresolved Ledger merges are durable AAH FROM -> INTO rules. They
             // do not trigger a special pre-sync Voucher read. Group merges retain their
@@ -3219,7 +3235,10 @@ Tally-style report availability
             // A pending Group merge may have changed Tally Masters. Ledger mappings make
             // no pre-sync Tally write, so they must not cause a redundant marker request.
             if (hadPendingGroup)
+            {
                 marker = await _httpService.GetVoucherChangeMarkerAsync(company);
+                ApplyMarkerToCompany(company, marker);
+            }
 
             var state = _repository.GetBankSyncState(client.Id, client.FinancialYear, company.CompanyKey);
             var link = _repository.GetLinkForClient(client.Id);
@@ -3313,7 +3332,30 @@ Tally-style report availability
                 }
                 else
                 {
-                    var snapshot = await _httpService.ExportFullCompanySnapshotAsync(company, fromDate, toDate);
+                    if (knownMarker is not null && !hadPendingGroup)
+                    {
+                        marker = await _httpService.GetVoucherChangeMarkerAsync(company);
+                        ApplyMarkerToCompany(company, marker);
+                    }
+                    TallyFullCompanySnapshot snapshot;
+                    try
+                    {
+                        snapshot = await _httpService.ExportFullCompanySnapshotAsync(company, fromDate, toDate);
+                    }
+                    catch (InvalidOperationException ex) when (ex.Message.Contains("Discovery reported", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // If a concurrent merge/delete in Tally changed object counts between
+                        // lightweight discovery and snapshot export, confirm once with a fresh
+                        // marker before treating the snapshot as truncated.
+                        var freshMarker = await _httpService.GetVoucherChangeMarkerAsync(company);
+                        if (freshMarker.LedgerCount == company.LedgerCount &&
+                            freshMarker.GroupCount == company.GroupCount &&
+                            freshMarker.VoucherCount == company.VoucherCount)
+                            throw;
+                        marker = freshMarker;
+                        ApplyMarkerToCompany(company, marker);
+                        snapshot = await _httpService.ExportFullCompanySnapshotAsync(company, fromDate, toDate);
+                    }
                     masterResult = await Task.Run(() => _masterSyncService.Synchronize(
                         snapshot.Xml, client.Id, client.FinancialYear, company.Name,
                         snapshot.LedgerParents, snapshot.GroupNames));
@@ -3857,6 +3899,7 @@ Tally-style report availability
             }
         }
 
+        ApplyMarkerToCompany(company, postMarker);
         currentState.LastTallyChangeToken = postMarker.Token;
         if (postMarker.VoucherCount > 0)
             currentState.LastVoucherCount = postMarker.VoucherCount;

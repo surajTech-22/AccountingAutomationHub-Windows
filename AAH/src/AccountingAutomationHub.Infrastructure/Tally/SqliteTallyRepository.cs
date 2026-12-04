@@ -1244,6 +1244,51 @@ public sealed class SqliteTallyRepository
         command.ExecuteNonQuery();
     }
 
+    public int ClearStaleSyncErrorWhenCurrent(
+        long clientId,
+        string companyKey,
+        TallyVoucherChangeMarker marker,
+        long alterId)
+    {
+        ArgumentNullException.ThrowIfNull(marker);
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(companyKey)) return 0;
+
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            UPDATE TallyClientLinks
+            SET LastSyncStatus = $Status,
+                LastError = '',
+                LastChangeToken = CASE WHEN TRIM($Token)<>'' THEN $Token ELSE LastChangeToken END,
+                GroupCount = CASE WHEN $GroupCount>0 THEN $GroupCount ELSE GroupCount END,
+                LedgerCount = CASE WHEN $LedgerCount>0 THEN $LedgerCount ELSE LedgerCount END,
+                VoucherTypeCount = CASE WHEN $VoucherTypeCount>0 THEN $VoucherTypeCount ELSE VoucherTypeCount END,
+                StockItemCount = CASE WHEN $StockItemCount>0 THEN $StockItemCount ELSE StockItemCount END,
+                UnitCount = CASE WHEN $UnitCount>0 THEN $UnitCount ELSE UnitCount END,
+                GodownCount = CASE WHEN $GodownCount>0 THEN $GodownCount ELSE GodownCount END,
+                VoucherCount = CASE WHEN $VoucherCount>=0 THEN $VoucherCount ELSE VoucherCount END,
+                LastMasterSyncUtc = CASE WHEN TRIM(COALESCE(LastMasterSyncUtc,''))='' THEN $Now ELSE LastMasterSyncUtc END,
+                UpdatedUtc = $Now
+            WHERE ClientId = $ClientId AND CompanyKey = $CompanyKey
+              AND (TRIM(COALESCE(LastError,''))<>'' OR LastSyncStatus='Synchronization failed.');
+            """;
+        var now = DateTime.UtcNow.ToString("O");
+        command.Parameters.AddWithValue("$Status", $"Tally authority current at ALTERID {alterId:N0} (verified).");
+        command.Parameters.AddWithValue("$Token", marker.Token.Trim());
+        command.Parameters.AddWithValue("$GroupCount", marker.GroupCount);
+        command.Parameters.AddWithValue("$LedgerCount", marker.LedgerCount);
+        command.Parameters.AddWithValue("$VoucherTypeCount", marker.VoucherTypeCount);
+        command.Parameters.AddWithValue("$StockItemCount", marker.StockItemCount);
+        command.Parameters.AddWithValue("$UnitCount", marker.UnitCount);
+        command.Parameters.AddWithValue("$GodownCount", marker.GodownCount);
+        command.Parameters.AddWithValue("$VoucherCount", marker.VoucherCount);
+        command.Parameters.AddWithValue("$Now", now);
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
+        return command.ExecuteNonQuery();
+    }
+
     public void SaveBankImportPeriod(
         long clientId,
         DateTime fromDate,

@@ -29,6 +29,7 @@ internal static class TallyAndFilterRegressionTests
         TestSelfAliasesDoNotBlockCancelledMergeDuplicateCleanup();
         TestSameNameMergePreservesArchiveAndReorientsCleanLedger();
         TestBankExactNameDisambiguationHelper();
+        TestClearStaleSyncErrorWhenCurrent();
         Console.WriteLine("PASS all Tally sync/alter/cleanup/merge, Bank mapping swap, and comma multi-filter regression tests.");
     }
 
@@ -1023,5 +1024,71 @@ internal static class TallyAndFilterRegressionTests
         object?[] argsDupe = ["DUPE EXACT", activeBoundIds, authorities, null];
         var okDupe = (bool)(method.Invoke(null, argsDupe) ?? false);
         Check(!okDupe, "Expected genuinely identical ExactName MASTERIDs [501, 502] to remain unresolved (fail-closed).");
+    }
+
+    private static void TestClearStaleSyncErrorWhenCurrent()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"aah-clear-stale-error-{Guid.NewGuid():N}.db");
+        try
+        {
+            const long clientId = 20;
+            const string companyKey = "COMPANY-KEY-20";
+            var connStr = new SqliteConnectionStringBuilder
+            {
+                DataSource = dbPath,
+                Mode = SqliteOpenMode.ReadWriteCreate,
+                Cache = SqliteCacheMode.Private
+            }.ToString();
+
+            SeedClient(connStr, clientId);
+            var tallyRepo = new SqliteTallyRepository(connStr);
+            tallyRepo.Initialize();
+
+            tallyRepo.ConfirmLink(clientId, new TallyCompanyInfo
+            {
+                CompanyKey = companyKey,
+                Name = "Mailaralingeshwara Traders",
+                LedgerCount = 242,
+                GroupCount = 34,
+                VoucherCount = 746
+            });
+            tallyRepo.UpdateSyncError(clientId, companyKey,
+                "Tally returned an incomplete bounded Company/Master/Voucher authority snapshot. Native Ledger authority is incomplete. Discovery reported 242; snapshot returned 241.");
+
+            var broken = tallyRepo.GetLinkForClient(clientId)
+                ?? throw new InvalidOperationException("Saved TallyClientLink not found.");
+            Check(broken.LastSyncStatus == "Synchronization failed." && broken.LastError.Contains("242", StringComparison.Ordinal),
+                "Seeded sync error was not persisted.");
+
+            var marker = new TallyVoucherChangeMarker
+            {
+                Token = $"{companyKey}|746|241|34|26|0|0|1|12988|3000",
+                LedgerCount = 241,
+                GroupCount = 34,
+                VoucherTypeCount = 26,
+                GodownCount = 1,
+                VoucherCount = 746,
+                LastAlterId = 12988,
+                LastMasterAlterId = 3000,
+                HasReliableAlterId = true
+            };
+
+            var clearedRows = tallyRepo.ClearStaleSyncErrorWhenCurrent(clientId, companyKey, marker, 12988);
+            Check(clearedRows == 1, $"Expected 1 cleared TallyClientLinks row, got {clearedRows}.");
+
+            var recovered = tallyRepo.GetLinkForClient(clientId)
+                ?? throw new InvalidOperationException("Updated TallyClientLink not found.");
+            Check(string.IsNullOrEmpty(recovered.LastError) &&
+                  recovered.LedgerCount == 241 &&
+                  recovered.LastSyncStatus == "Tally authority current at ALTERID 12,988 (verified).",
+                $"Stale sync error did not clear properly: Status='{recovered.LastSyncStatus}', Error='{recovered.LastError}', Ledgers={recovered.LedgerCount}.");
+
+            var repeatRows = tallyRepo.ClearStaleSyncErrorWhenCurrent(clientId, companyKey, marker, 12988);
+            Check(repeatRows == 0, $"Expected 0 rows touched when already current/clean, got {repeatRows}.");
+        }
+        finally
+        {
+            DeleteTempDb(dbPath);
+        }
     }
 }
