@@ -980,12 +980,37 @@ public partial class BankingView : UserControl
         menu.Items.Add(allItem);
         menu.Items.Add(new Separator());
 
+        var hasBlanks = values.Any(value => value.Equals("(Blanks)", StringComparison.OrdinalIgnoreCase));
+        if (hasBlanks)
+        {
+            var blanksItem = new MenuItem { Header = "(Blanks)" };
+            blanksItem.Click += (_, _) =>
+            {
+                if (ReferenceEquals(grid, BankStatementGrid)) ViewModel.ApplyBankStatementHeaderFilter(columnName, "=(Blanks)");
+                else ViewModel.ApplyLedgerMappingHeaderFilter(columnName, "=(Blanks)");
+            };
+            menu.Items.Add(blanksItem);
+
+            var nonBlanksItem = new MenuItem { Header = "(Non-Blanks)" };
+            nonBlanksItem.Click += (_, _) =>
+            {
+                if (ReferenceEquals(grid, BankStatementGrid)) ViewModel.ApplyBankStatementHeaderFilter(columnName, "=(Non-Blanks)");
+                else ViewModel.ApplyLedgerMappingHeaderFilter(columnName, "=(Non-Blanks)");
+            };
+            menu.Items.Add(nonBlanksItem);
+            menu.Items.Add(new Separator());
+        }
+
+        var concreteValues = values
+            .Where(value => !value.Equals("(Blanks)", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
         // Date filters are grouped Year -> Month -> exact date. This keeps long
         // statements usable and avoids the old alphabetic date list (01, 02, 03...).
         if (ReferenceEquals(grid, BankStatementGrid) &&
             columnName.Equals("Date", StringComparison.OrdinalIgnoreCase))
         {
-            var dates = values
+            var dates = concreteValues
                 .Select(value => DateTime.TryParseExact(value, "dd.MM.yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
                     ? (Value: value, Date: (DateTime?)date)
                     : (Value: value, Date: (DateTime?)null))
@@ -1014,12 +1039,12 @@ public partial class BankingView : UserControl
         }
         else
         {
-            IEnumerable<string> ordered = values;
+            IEnumerable<string> ordered = concreteValues;
             if (columnName.Equals("Count", StringComparison.OrdinalIgnoreCase) ||
                 columnName.Equals("Debit", StringComparison.OrdinalIgnoreCase) ||
                 columnName.Equals("Credit", StringComparison.OrdinalIgnoreCase))
             {
-                ordered = values.OrderBy(value =>
+                ordered = concreteValues.OrderBy(value =>
                 {
                     return decimal.TryParse(value, NumberStyles.Number, CultureInfo.CurrentCulture, out var number) ||
                            decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out number)

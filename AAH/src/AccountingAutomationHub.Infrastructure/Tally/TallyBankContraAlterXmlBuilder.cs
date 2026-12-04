@@ -37,8 +37,17 @@ internal static class TallyBankContraAlterXmlBuilder
                      attribute.Name.LocalName.Equals("TAGVALUE", StringComparison.OrdinalIgnoreCase) ||
                      attribute.Name.LocalName.Equals("VCHTYPE", StringComparison.OrdinalIgnoreCase) ||
                      attribute.Name.LocalName.Equals("DATE", StringComparison.OrdinalIgnoreCase) ||
-                     attribute.Name.LocalName.Equals("OBJVIEW", StringComparison.OrdinalIgnoreCase)).ToArray())
+                     attribute.Name.LocalName.Equals("OBJVIEW", StringComparison.OrdinalIgnoreCase) ||
+                     attribute.Name.LocalName.Equals("REMOTEID", StringComparison.OrdinalIgnoreCase) ||
+                     attribute.Name.LocalName.Equals("VCHKEY", StringComparison.OrdinalIgnoreCase) ||
+                     attribute.Name.LocalName.Equals("RESERVEDNAME", StringComparison.OrdinalIgnoreCase)).ToArray())
             attribute.Remove();
+
+        foreach (var child in voucher.Elements().Where(element =>
+                     Normalize(element.Name.LocalName) is
+                         "GUID" or "MASTERID" or "ALTERID" or "VOUCHERKEY" or "VOUCHERRETAINKEY" or
+                         "REMOTEGUID" or "REMOTEALTGUID" or "OBJECTUPDATEACTION" or "TYPEOFUPDATEACTIVITY").ToArray())
+            child.Remove();
 
         voucher.SetAttributeValue("DATE", date.ToString("dd-MMM-yyyy", CultureInfo.InvariantCulture));
         voucher.SetAttributeValue("TAGNAME", "MASTER ID");

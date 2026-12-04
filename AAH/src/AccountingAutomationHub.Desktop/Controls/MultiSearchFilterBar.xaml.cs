@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using AccountingAutomationHub.Desktop.Behaviors;
+using AccountingAutomationHub.Domain.Common;
 
 namespace AccountingAutomationHub.Desktop.Controls;
 
@@ -164,12 +165,11 @@ public partial class MultiSearchFilterBar : UserControl
     private void ApplySearch()
     {
         var text = SearchBox?.Text?.Trim() ?? string.Empty;
-        // A comma is an explicit AND separator. DataGridColumnFilterBehavior requires
-        // every supplied term to match somewhere on the row, so this applies the same
-        // AND-search rule everywhere the shared search bar is used.
+        // A comma is an explicit AND separator unless inside a formatted number (e.g. 1,00,000).
+        // DataGridColumnFilterBehavior requires every supplied term to match somewhere on the row.
         var terms = text.Length == 0
             ? Array.Empty<string>()
-            : text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+            : FlexibleFilterMatcher.SplitFilterTerms(text).ToArray();
         foreach (var grid in _targets) DataGridColumnFilterBehavior.SetGlobalSearchTerms(grid, terms, _defaultDatePath);
         SearchApplied?.Invoke(this, EventArgs.Empty);
     }

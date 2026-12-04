@@ -2497,17 +2497,49 @@ public sealed class SqliteBankingRepository : IBankingRepository
     public void ReplaceLedgerMappings(long clientId, string financialYear, IEnumerable<BankLedgerMapping> mappings)
     {
         ArgumentNullException.ThrowIfNull(mappings);
-        var rows = mappings.ToList();
+
+        static string UniqueKey(BankLedgerMapping row) => string.Join("|",
+            row.BankFilter.Trim().ToUpperInvariant(),
+            row.VoucherType.Trim().ToUpperInvariant(),
+            row.NarrationPattern.Trim().ToUpperInvariant(),
+            row.SourceLedgerName.Trim().ToUpperInvariant());
+
+        // Deduplicate incoming rows on the SQLite unique index tuple so duplicate patterns never collide.
+        var rows = new List<BankLedgerMapping>();
+        var rowsByUniqueKey = new Dictionary<string, BankLedgerMapping>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rawRow in mappings)
+        {
+            var uniqueKey = UniqueKey(rawRow);
+            if (!rowsByUniqueKey.TryGetValue(uniqueKey, out var target))
+            {
+                rowsByUniqueKey[uniqueKey] = rawRow;
+                rows.Add(rawRow);
+                continue;
+            }
+
+            foreach (var txId in rawRow.TransactionIds.Where(id => id > 0))
+            {
+                if (!target.TransactionIds.Contains(txId))
+                    target.TransactionIds.Add(txId);
+            }
+            target.MatchCount += rawRow.MatchCount;
+            target.PaymentMatchCount += rawRow.PaymentMatchCount;
+            target.ReceiptMatchCount += rawRow.ReceiptMatchCount;
+            if (target.LedgerName.Trim().Length == 0 && rawRow.LedgerName.Trim().Length > 0)
+                target.LedgerName = rawRow.LedgerName;
+            if (target.MasterGroup.Trim().Length == 0 && rawRow.MasterGroup.Trim().Length > 0)
+                target.MasterGroup = rawRow.MasterGroup;
+            if (!target.Status.Equals("Mapped", StringComparison.OrdinalIgnoreCase) &&
+                rawRow.Status.Equals("Mapped", StringComparison.OrdinalIgnoreCase))
+                target.Status = rawRow.Status;
+        }
+
         var existingRows = GetLedgerMappings(clientId, financialYear).ToList();
 
         static string MemberKey(BankLedgerMapping row) =>
             string.Join(",", row.TransactionIds.Where(id => id > 0).Distinct().OrderBy(id => id));
 
-        static string FallbackKey(BankLedgerMapping row) => string.Join("|",
-            row.BankFilter.Trim().ToUpperInvariant(),
-            row.VoucherType.Trim().ToUpperInvariant(),
-            row.NarrationPattern.Trim().ToUpperInvariant(),
-            row.SourceLedgerName.Trim().ToUpperInvariant());
+        static string FallbackKey(BankLedgerMapping row) => UniqueKey(row);
 
         static bool SameMembers(BankLedgerMapping left, BankLedgerMapping right) =>
             left.TransactionIds.Where(id => id > 0).Distinct().OrderBy(id => id)
@@ -2572,6 +2604,34 @@ public sealed class SqliteBankingRepository : IBankingRepository
             delete.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
             foreach (var item in idParameters) delete.Parameters.AddWithValue(item.name, item.id);
             delete.ExecuteNonQuery();
+        }
+
+        // Phase A: temporarily park any existing matched row whose unique key tuple is changing
+        // (for example, SourceLedgerName moving between '' and 'Drawings' on split member sets)
+        // so Phase B UPDATEs never collide mid-swap with another row's un-updated unique key.
+        var rekeyRows = matches
+            .Where(pair => !SameAuthority(pair.Value, pair.Key) &&
+                           !UniqueKey(pair.Value).Equals(UniqueKey(pair.Key), StringComparison.OrdinalIgnoreCase))
+            .Select(pair => pair.Value.Id)
+            .Distinct()
+            .ToArray();
+        if (rekeyRows.Length > 0)
+        {
+            using var park = connection.CreateCommand();
+            park.Transaction = transaction;
+            park.CommandText =
+                "UPDATE BankLedgerMappings SET NarrationPattern=$TempPattern " +
+                "WHERE Id=$Id AND ClientId=$ClientId AND FinancialYear=$FinancialYear;";
+            var parkId = park.Parameters.Add("$Id", SqliteType.Integer);
+            var parkTemp = park.Parameters.Add("$TempPattern", SqliteType.Text);
+            park.Parameters.AddWithValue("$ClientId", clientId);
+            park.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
+            foreach (var id in rekeyRows)
+            {
+                parkId.Value = id;
+                parkTemp.Value = $"__AAH_REKEY_{id}_{Guid.NewGuid():N}";
+                park.ExecuteNonQuery();
+            }
         }
 
         using var update = connection.CreateCommand();

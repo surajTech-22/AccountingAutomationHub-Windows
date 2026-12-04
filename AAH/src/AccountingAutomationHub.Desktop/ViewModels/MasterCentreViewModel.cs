@@ -580,11 +580,17 @@ public sealed class MasterCentreViewModel : PageViewModel
         var search = SearchText.Trim();
         if (search.Length > 0)
         {
-            query = query.Where(record =>
-                record.Name.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-                record.Parent.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-                record.Type.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-                record.Company.Contains(search, StringComparison.OrdinalIgnoreCase));
+            query = query.Where(record => FlexibleFilterMatcher.MatchesMultiTermQuery(search, term =>
+                record.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                record.Parent.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                record.Type.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                record.Company.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                record.Source.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                record.AahMasterId.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                record.TallyMasterId.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                record.TallyGuid.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                (record.TallyAlterId > 0 && record.TallyAlterId.ToString().Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+                record.DuplicateStatus.Contains(term, StringComparison.OrdinalIgnoreCase)));
         }
 
         if (ShowDuplicatesOnly)
@@ -622,7 +628,7 @@ public sealed class MasterCentreViewModel : PageViewModel
         var normalized = (metric ?? string.Empty).Trim();
         if (normalized.Length == 0) return;
 
-        if (_includeArchived)
+        if (_includeArchived && normalized.Equals("Active", StringComparison.OrdinalIgnoreCase))
         {
             _includeArchived = false;
             OnPropertyChanged(nameof(IncludeArchived));

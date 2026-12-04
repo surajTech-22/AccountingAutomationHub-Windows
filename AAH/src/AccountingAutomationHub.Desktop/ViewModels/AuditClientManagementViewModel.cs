@@ -5,6 +5,7 @@ using AccountingAutomationHub.Desktop.Commands;
 using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Application.Settings;
 using AccountingAutomationHub.Domain.Audit;
+using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Infrastructure.Audit;
 
 namespace AccountingAutomationHub.Desktop.ViewModels;
@@ -531,10 +532,11 @@ public sealed class AuditClientManagementViewModel : ViewModelBase
 
     private static bool MatchesSearch(AuditClientProfile client, string search)
     {
-        if (search.Length == 0) return true;
-        return Contains(client.ClientCode, search) || Contains(client.ClientName, search) || Contains(client.LegalName, search) ||
-               Contains(client.TradeName, search) || Contains(client.Gstin, search) || Contains(client.Pan, search) ||
-               Contains(client.State, search) || Contains(client.Phone, search) || Contains(client.Email, search);
+        return FlexibleFilterMatcher.MatchesMultiTermQuery(
+            search,
+            term => Contains(client.ClientCode, term) || Contains(client.ClientName, term) || Contains(client.LegalName, term) ||
+                    Contains(client.TradeName, term) || Contains(client.Gstin, term) || Contains(client.Pan, term) ||
+                    Contains(client.State, term) || Contains(client.Phone, term) || Contains(client.Email, term));
     }
 
     private static bool Contains(string value, string search) => (value ?? string.Empty).Contains(search, StringComparison.OrdinalIgnoreCase);

@@ -8,9 +8,9 @@ namespace AccountingAutomationHub.Infrastructure.Tally;
 /// also uses it for durable first-import-wins cleanup after a later local physical duplicate
 /// has been removed. Every DELETE remains bound to an exact live Tally MASTERID.
 /// </summary>
-internal static class TallyBankVoucherDeleteXmlBuilder
+public static class TallyBankVoucherDeleteXmlBuilder
 {
-    internal static string Build(
+    public static string Build(
         string companyName,
         IReadOnlyCollection<TallyBankVoucherDeleteExpectation> vouchers)
     {
@@ -63,7 +63,7 @@ internal static class TallyBankVoucherDeleteXmlBuilder
     }
 }
 
-internal sealed record TallyBankVoucherDeleteExpectation(
+public sealed record TallyBankVoucherDeleteExpectation(
     DateTime Date,
     string VoucherType,
     string MasterId,

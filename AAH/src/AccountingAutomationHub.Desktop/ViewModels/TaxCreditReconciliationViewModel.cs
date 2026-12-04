@@ -728,20 +728,21 @@ public sealed class TaxCreditReconciliationViewModel : PageViewModel
 
     private static bool RowMatchesTabSearch(TaxCreditReconciliationRow row, string search)
     {
-        return row.DeductorName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-               row.DeductorTan.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-               row.Section.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-               row.Status.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-               row.BookingStatus.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-               row.BooksSourceType.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-               row.BooksReference.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-               row.BooksParty.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-               FlexibleFilterMatcher.MatchesAmount(row.StatementAmount, search) ||
-               FlexibleFilterMatcher.MatchesAmount(row.StatementTds, search) ||
-               FlexibleFilterMatcher.MatchesAmount(row.StatementDeposited, search) ||
-               (row.BookingDate is DateTime bd && FlexibleFilterMatcher.MatchesDate(bd, search)) ||
-               (row.StatementDate is DateTime sd && FlexibleFilterMatcher.MatchesDate(sd, search)) ||
-               (row.BooksDate is DateTime bkd && FlexibleFilterMatcher.MatchesDate(bkd, search));
+        return FlexibleFilterMatcher.MatchesMultiTermQuery(search, term =>
+            row.DeductorName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            row.DeductorTan.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            row.Section.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            row.Status.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            row.BookingStatus.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            row.BooksSourceType.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            row.BooksReference.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            row.BooksParty.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+            FlexibleFilterMatcher.MatchesAmount(row.StatementAmount, term) ||
+            FlexibleFilterMatcher.MatchesAmount(row.StatementTds, term) ||
+            FlexibleFilterMatcher.MatchesAmount(row.StatementDeposited, term) ||
+            (row.BookingDate is DateTime bd && FlexibleFilterMatcher.MatchesDate(bd, term)) ||
+            (row.StatementDate is DateTime sd && FlexibleFilterMatcher.MatchesDate(sd, term)) ||
+            (row.BooksDate is DateTime bkd && FlexibleFilterMatcher.MatchesDate(bkd, term)));
     }
 
     private void ApplyVisibleSummary(IReadOnlyCollection<TaxCreditReconciliationRow> visible)
@@ -1014,7 +1015,10 @@ public sealed class TaxCreditReconciliationViewModel : PageViewModel
         foreach (var master in _currentLedgerMasters
                      .Where(IsSundryDebtor)
                      .Where(item => search.Length > 0
-                         ? item.Name.Contains(search, StringComparison.OrdinalIgnoreCase) || item.AahMasterId.Contains(search, StringComparison.OrdinalIgnoreCase)
+                         ? FlexibleFilterMatcher.MatchesMultiTermQuery(
+                             search,
+                             term => item.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                                     item.AahMasterId.Contains(term, StringComparison.OrdinalIgnoreCase))
                          : item.UsageCount > 0)
                      .OrderBy(item => !string.IsNullOrWhiteSpace(suggestedName) && item.Name.Equals(suggestedName, StringComparison.OrdinalIgnoreCase) ? 0 : 1)
                      .ThenByDescending(item => item.UsageCount)

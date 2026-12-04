@@ -1732,8 +1732,10 @@ public sealed class TallyHttpService : IDisposable
         if (TallyMasterIdentity.Equivalent(source, target))
             throw new InvalidOperationException("FROM and INTO resolve to the same Tally Ledger identity.");
 
+        // When modifying multiple vouchers, verify the first voucher alone before sending
+        // larger batches so TallyPrime/ERP9 cannot duplicate an entire batch if ALTER is rejected.
         var total = new TallyImportResponse();
-        foreach (var batch in snapshots.Chunk(25))
+        foreach (var batch in BuildVoucherAlterBatches(snapshots))
         {
             var builder = BeginVoucherSnapshotImport(company.Name);
             foreach (var snapshot in batch)
@@ -1749,9 +1751,9 @@ public sealed class TallyHttpService : IDisposable
             EndVoucherSnapshotImport(builder);
 
             var response = ParseImportResponse(await ImportXmlAsync(builder.ToString(), cancellationToken).ConfigureAwait(false));
-            if (response.Errors > 0 || !string.IsNullOrWhiteSpace(response.LineError))
+            if (response.Errors > 0 || !string.IsNullOrWhiteSpace(response.LineError) || response.Created > 0 || response.Altered == 0)
                 throw new InvalidOperationException(
-                    $"Tally rejected Ledger-reference migration batch: Altered={response.Altered}; Ignored={response.Ignored}; Errors={response.Errors}; {response.LineError}");
+                    $"Tally did not perform an in-place ALTER for Ledger-reference migration batch: Created={response.Created}; Altered={response.Altered}; Ignored={response.Ignored}; Errors={response.Errors}; {response.LineError}");
             AccumulateImportResponse(total, response);
         }
         return total;
@@ -1772,7 +1774,7 @@ public sealed class TallyHttpService : IDisposable
         if (snapshots.Count == 0) return new TallyImportResponse();
 
         var total = new TallyImportResponse();
-        foreach (var batch in snapshots.Chunk(25))
+        foreach (var batch in BuildVoucherAlterBatches(snapshots))
         {
             var builder = BeginVoucherSnapshotImport(company.Name);
             foreach (var snapshot in batch)
@@ -1784,12 +1786,27 @@ public sealed class TallyHttpService : IDisposable
             EndVoucherSnapshotImport(builder);
 
             var response = ParseImportResponse(await ImportXmlAsync(builder.ToString(), cancellationToken).ConfigureAwait(false));
-            if (response.Errors > 0 || !string.IsNullOrWhiteSpace(response.LineError))
+            if (response.Errors > 0 || !string.IsNullOrWhiteSpace(response.LineError) || response.Created > 0 || response.Altered == 0)
                 throw new InvalidOperationException(
-                    $"Tally rejected Voucher rollback batch: Altered={response.Altered}; Ignored={response.Ignored}; Errors={response.Errors}; {response.LineError}");
+                    $"Tally did not perform an in-place ALTER for Voucher rollback batch: Created={response.Created}; Altered={response.Altered}; Ignored={response.Ignored}; Errors={response.Errors}; {response.LineError}");
             AccumulateImportResponse(total, response);
         }
         return total;
+    }
+
+    private static IEnumerable<TallyVoucherXmlSnapshot[]> BuildVoucherAlterBatches(
+        IReadOnlyList<TallyVoucherXmlSnapshot> snapshots)
+    {
+        if (snapshots.Count == 0) yield break;
+        if (snapshots.Count == 1)
+        {
+            yield return new[] { snapshots[0] };
+            yield break;
+        }
+
+        yield return new[] { snapshots[0] };
+        foreach (var chunk in snapshots.Skip(1).Chunk(25))
+            yield return chunk;
     }
 
 
@@ -2847,40 +2864,130 @@ public sealed class TallyHttpService : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(company);
-        // Fix37: one tiny pulse carries the current company, ALTERID and object counts.
-        // It replaces the old two-request NumVouchers + LastAlterID probe.
+        // TallyPrime 1.1.x returns an empty <AAHAUTHORITYPULSE></AAHAUTHORITYPULSE> for the legacy
+        // DATA report request. Querying the Company collection exposes AltVchId/AltMstId and exact
+        // object counts cleanly; keep the legacy report as a fallback when no <COMPANY> object comes back.
         var markerTimeout = ShouldUseErp9CompatibilityProbe() ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(5);
         var response = await PostAsync(
-            BuildAuthorityPulseRequest(company.Name), cancellationToken, markerTimeout).ConfigureAwait(false);
-        var cleaned = CleanXml(response);
-
-        static int IntTag(string xml, string tag)
+            BuildCompanyCollectionAuthorityPulseRequest(company.Name), cancellationToken, markerTimeout).ConfigureAwait(false);
+        var marker = ParseAuthorityPulseMarker(company.CompanyKey, response, company.Name);
+        if (!marker.HasReliableAlterId &&
+            marker.VoucherCount == 0 &&
+            marker.LedgerCount == 0 &&
+            marker.GroupCount == 0)
         {
-            var raw = ReadTag(xml, tag);
-            var digits = new string((raw ?? string.Empty).Where(char.IsDigit).ToArray());
-            return int.TryParse(digits, out var value) ? value : 0;
+            var legacyResponse = await PostAsync(
+                BuildAuthorityPulseRequest(company.Name), cancellationToken, markerTimeout).ConfigureAwait(false);
+            var legacyMarker = ParseAuthorityPulseMarker(company.CompanyKey, legacyResponse, company.Name);
+            if (legacyMarker.HasReliableAlterId ||
+                legacyMarker.VoucherCount > 0 ||
+                legacyMarker.LedgerCount > 0 ||
+                legacyMarker.GroupCount > 0)
+                return legacyMarker;
         }
-        static long LongTag(string xml, string tag, out bool ok)
+        return marker;
+    }
+
+    public static TallyVoucherChangeMarker ParseAuthorityPulseMarker(
+        string companyKey,
+        string xml,
+        string? expectedCompanyName = null)
+    {
+        var cleaned = CleanXml(xml);
+
+        static bool TryDigitsLong(string? raw, out long value)
         {
-            var raw = ReadTag(xml, tag);
             var digits = new string((raw ?? string.Empty).Where(char.IsDigit).ToArray());
-            ok = long.TryParse(digits, out var value);
+            return long.TryParse(digits, NumberStyles.Integer, CultureInfo.InvariantCulture, out value);
+        }
+
+        static int ReadInt(XElement? companyElement, string cleanedXml, string tag)
+        {
+            var raw = companyElement is not null
+                ? companyElement.Elements().FirstOrDefault(e => e.Name.LocalName.Equals(tag, StringComparison.OrdinalIgnoreCase))?.Value
+                : null;
+            if (string.IsNullOrWhiteSpace(raw) && companyElement is null)
+                raw = ReadTag(cleanedXml, tag);
+            return TryDigitsLong(raw, out var value)
+                ? (int)Math.Clamp(value, 0L, int.MaxValue)
+                : 0;
+        }
+
+        static long ReadLong(XElement? companyElement, string cleanedXml, string tag, out bool ok)
+        {
+            var raw = companyElement is not null
+                ? companyElement.Elements().FirstOrDefault(e => e.Name.LocalName.Equals(tag, StringComparison.OrdinalIgnoreCase))?.Value
+                : null;
+            if (string.IsNullOrWhiteSpace(raw) && companyElement is null)
+                raw = ReadTag(cleanedXml, tag);
+            ok = TryDigitsLong(raw, out var value);
             return ok ? value : 0L;
         }
 
-        var voucherCount = IntTag(cleaned, "AAHVOUCHERCOUNT");
-        var ledgerCount = IntTag(cleaned, "AAHLEDGERCOUNT");
-        var groupCount = IntTag(cleaned, "AAHGROUPCOUNT");
-        var voucherTypeCount = IntTag(cleaned, "AAHVOUCHERTYPECOUNT");
-        var stockItemCount = IntTag(cleaned, "AAHSTOCKITEMCOUNT");
-        var unitCount = IntTag(cleaned, "AAHUNITCOUNT");
-        var godownCount = IntTag(cleaned, "AAHGODOWNCOUNT");
-        var alterId = LongTag(cleaned, "AAHLASTALTERID", out var hasAlter);
-        var currentCompany = CleanText(ReadTag(cleaned, "AAHCOMPANY"));
+        XElement? selectedCompany = null;
+        if (!string.IsNullOrWhiteSpace(cleaned))
+        {
+            try
+            {
+                var doc = XDocument.Parse(cleaned, LoadOptions.None);
+                var dataCollection = doc.Descendants().FirstOrDefault(element =>
+                    LocalName(element) == "COLLECTION" &&
+                    element.Parent is not null && LocalName(element.Parent) == "DATA");
+                var candidates = (dataCollection?.Elements() ?? Enumerable.Empty<XElement>())
+                    .Where(element => LocalName(element) == "COMPANY" &&
+                                      (element.HasElements || element.Attribute("NAME") is not null))
+                    .ToArray();
+                if (candidates.Length == 0)
+                {
+                    candidates = doc.Descendants()
+                        .Where(element => LocalName(element) == "COMPANY" && element.HasElements)
+                        .ToArray();
+                }
+
+                if (candidates.Length > 0)
+                {
+                    var wanted = (expectedCompanyName ?? string.Empty).Trim();
+                    selectedCompany = wanted.Length > 0
+                        ? candidates.FirstOrDefault(candidate =>
+                              string.Equals(
+                                  CleanText(candidate.Attribute("NAME")?.Value
+                                            ?? candidate.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("NAME", StringComparison.OrdinalIgnoreCase))?.Value),
+                                  wanted,
+                                  StringComparison.OrdinalIgnoreCase))
+                          ?? candidates[0]
+                        : candidates[0];
+                }
+            }
+            catch
+            {
+                selectedCompany = null;
+            }
+        }
+
+        var voucherCount = ReadInt(selectedCompany, cleaned, "AAHVOUCHERCOUNT");
+        var ledgerCount = ReadInt(selectedCompany, cleaned, "AAHLEDGERCOUNT");
+        var groupCount = ReadInt(selectedCompany, cleaned, "AAHGROUPCOUNT");
+        var voucherTypeCount = ReadInt(selectedCompany, cleaned, "AAHVOUCHERTYPECOUNT");
+        var stockItemCount = ReadInt(selectedCompany, cleaned, "AAHSTOCKITEMCOUNT");
+        var unitCount = ReadInt(selectedCompany, cleaned, "AAHUNITCOUNT");
+        var godownCount = ReadInt(selectedCompany, cleaned, "AAHGODOWNCOUNT");
+        var altVchId = ReadLong(selectedCompany, cleaned, "ALTVCHID", out var hasAltVch);
+        var altMstId = ReadLong(selectedCompany, cleaned, "ALTMSTID", out var hasAltMst);
+        var legacyAlterId = ReadLong(selectedCompany, cleaned, "AAHLASTALTERID", out var hasLegacyAlter);
+        var alterId = Math.Max(altVchId, Math.Max(altMstId, legacyAlterId));
+        var hasAlter = hasAltVch || hasAltMst || hasLegacyAlter;
+
+        var currentCompany = selectedCompany is not null
+            ? CleanText(
+                selectedCompany.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("NAME", StringComparison.OrdinalIgnoreCase))?.Value
+                ?? selectedCompany.Attribute("NAME")?.Value
+                ?? selectedCompany.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("AAHCOMPANY", StringComparison.OrdinalIgnoreCase))?.Value)
+            : CleanText(ReadTag(cleaned, "AAHCOMPANY"));
+
         // Fix124: Master-family counts are part of the authority token. A Stock Item,
         // Unit, Godown or Voucher Type change must wake the same normal background sync
         // even when voucher/ledger/group counts are unchanged.
-        var token = string.Join("|", company.CompanyKey, voucherCount, ledgerCount, groupCount,
+        var token = string.Join("|", companyKey, voucherCount, ledgerCount, groupCount,
             voucherTypeCount, stockItemCount, unitCount, godownCount, alterId);
         return new TallyVoucherChangeMarker
         {
@@ -4308,7 +4415,7 @@ public sealed class TallyHttpService : IDisposable
         return element.Parent is not null && LocalName(element.Parent) == "VOUCHER";
     }
 
-    private static void PrepareVoucherForAlter(XElement voucher, TallyVoucherXmlSnapshot snapshot)
+    internal static void PrepareVoucherForAlter(XElement voucher, TallyVoucherXmlSnapshot snapshot)
     {
         if (string.IsNullOrWhiteSpace(snapshot.MasterId))
             throw new InvalidOperationException("Voucher merge snapshot has no MASTER ID.");
@@ -4317,22 +4424,40 @@ public sealed class TallyHttpService : IDisposable
         if (snapshot.VoucherDate is not DateTime date)
             throw new InvalidOperationException($"Voucher MASTERID {snapshot.MasterId} has no readable Voucher Date; Tally alteration requires the original date.");
 
+        var objView = voucher.Attributes().FirstOrDefault(attribute =>
+                attribute.Name.LocalName.Equals("OBJVIEW", StringComparison.OrdinalIgnoreCase))?.Value.Trim();
+        if (string.IsNullOrWhiteSpace(objView))
+            objView = "Accounting Voucher View";
+
         foreach (var attribute in voucher.Attributes().Where(attribute =>
                      attribute.Name.LocalName.Equals("ACTION", StringComparison.OrdinalIgnoreCase) ||
                      attribute.Name.LocalName.Equals("TAGNAME", StringComparison.OrdinalIgnoreCase) ||
                      attribute.Name.LocalName.Equals("TAGVALUE", StringComparison.OrdinalIgnoreCase) ||
                      attribute.Name.LocalName.Equals("VCHTYPE", StringComparison.OrdinalIgnoreCase) ||
-                     attribute.Name.LocalName.Equals("DATE", StringComparison.OrdinalIgnoreCase)).ToArray())
+                     attribute.Name.LocalName.Equals("DATE", StringComparison.OrdinalIgnoreCase) ||
+                     attribute.Name.LocalName.Equals("REMOTEID", StringComparison.OrdinalIgnoreCase) ||
+                     attribute.Name.LocalName.Equals("VCHKEY", StringComparison.OrdinalIgnoreCase) ||
+                     attribute.Name.LocalName.Equals("RESERVEDNAME", StringComparison.OrdinalIgnoreCase)).ToArray())
             attribute.Remove();
+
+        // TallyPrime treats exported identity/audit metadata (GUID, MASTERID, ALTERID,
+        // VOUCHERKEY, VOUCHERRETAINKEY, REMOTEGUID, etc.) inside an Import payload as a new
+        // remote voucher instead of matching TAGNAME="MASTER ID" for in-place Alter.
+        foreach (var child in voucher.Elements().Where(element =>
+                     NormalizeName(element.Name.LocalName) is
+                         "GUID" or "MASTERID" or "ALTERID" or "VOUCHERKEY" or "VOUCHERRETAINKEY" or
+                         "REMOTEGUID" or "REMOTEALTGUID" or "OBJECTUPDATEACTION" or "TYPEOFUPDATEACTIVITY").ToArray())
+            child.Remove();
 
         // Tally's documented Voucher alteration identity is DATE + VCHTYPE plus a
         // TAGNAME/TAGVALUE identifier. MASTER ID keeps this independent of voucher-number
         // renumbering and duplicate voucher numbers.
-        voucher.SetAttributeValue("ACTION", "Alter");
-        voucher.SetAttributeValue("TAGNAME", "MASTER ID");
-        voucher.SetAttributeValue("TAGVALUE", snapshot.MasterId);
-        voucher.SetAttributeValue("VCHTYPE", snapshot.VoucherType);
         voucher.SetAttributeValue("DATE", date.ToString("dd-MMM-yyyy", CultureInfo.InvariantCulture));
+        voucher.SetAttributeValue("TAGNAME", "MASTER ID");
+        voucher.SetAttributeValue("TAGVALUE", snapshot.MasterId.Trim());
+        voucher.SetAttributeValue("ACTION", "Alter");
+        voucher.SetAttributeValue("VCHTYPE", snapshot.VoucherType.Trim());
+        voucher.SetAttributeValue("OBJVIEW", objView);
 
         // Fix52: use the same ERP 9-safe identity shape already proven by Inter-Bank
         // reconciliation. Tally requires the Voucher DATE as a direct body field as
@@ -4340,7 +4465,7 @@ public sealed class TallyHttpService : IDisposable
         // direct DATE when serialized for cache, so always restore it from the indexed
         // snapshot before sending the ALTER. Preserve every other cached Voucher field.
         SetOrAddDirectVoucherField(voucher, "DATE", date.ToString("yyyyMMdd", CultureInfo.InvariantCulture));
-        SetOrAddDirectVoucherField(voucher, "VOUCHERTYPENAME", snapshot.VoucherType);
+        SetOrAddDirectVoucherField(voucher, "VOUCHERTYPENAME", snapshot.VoucherType.Trim());
     }
 
     private static void SetOrAddDirectVoucherField(XElement voucher, string localName, string value)
@@ -5273,6 +5398,43 @@ public sealed class TallyHttpService : IDisposable
               </TDL>
             </DESC>
           </BODY>
+        </ENVELOPE>
+        """;
+    }
+
+    private static string BuildCompanyCollectionAuthorityPulseRequest(string companyName)
+    {
+        var company = XmlEscape(companyName);
+        return $"""
+        <ENVELOPE>
+          <HEADER><VERSION>1</VERSION><TALLYREQUEST>EXPORT</TALLYREQUEST><TYPE>COLLECTION</TYPE><ID>AAHAuthorityPulseColl</ID></HEADER>
+          <BODY><DESC><STATICVARIABLES>
+            <SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT><SVCURRENTCOMPANY>{company}</SVCURRENTCOMPANY>
+          </STATICVARIABLES><TDL><TDLMESSAGE>
+            <COLLECTION NAME="AAHAuthorityPulseColl" ISINITIALIZE="Yes">
+              <TYPE>Company</TYPE>
+              <FILTER>AAHPulseCurrentCompany</FILTER>
+              <NATIVEMETHOD>Name</NATIVEMETHOD>
+              <NATIVEMETHOD>AltVchId</NATIVEMETHOD>
+              <NATIVEMETHOD>AltMstId</NATIVEMETHOD>
+              <COMPUTE>AAHLastAlterID:$$Max:$AltVchId:$AltMstId</COMPUTE>
+              <COMPUTE>AAHVoucherCount:$$NumItems:AAHPulseVouchers</COMPUTE>
+              <COMPUTE>AAHLedgerCount:$$NumItems:AAHPulseLedgers</COMPUTE>
+              <COMPUTE>AAHGroupCount:$$NumItems:AAHPulseGroups</COMPUTE>
+              <COMPUTE>AAHVoucherTypeCount:$$NumItems:AAHPulseVoucherTypes</COMPUTE>
+              <COMPUTE>AAHStockItemCount:$$NumItems:AAHPulseStockItems</COMPUTE>
+              <COMPUTE>AAHUnitCount:$$NumItems:AAHPulseUnits</COMPUTE>
+              <COMPUTE>AAHGodownCount:$$NumItems:AAHPulseGodowns</COMPUTE>
+            </COLLECTION>
+            <COLLECTION NAME="AAHPulseVouchers" ISINITIALIZE="Yes"><TYPE>Voucher</TYPE></COLLECTION>
+            <COLLECTION NAME="AAHPulseLedgers" ISINITIALIZE="Yes"><TYPE>Ledger</TYPE></COLLECTION>
+            <COLLECTION NAME="AAHPulseGroups" ISINITIALIZE="Yes"><TYPE>Group</TYPE></COLLECTION>
+            <COLLECTION NAME="AAHPulseVoucherTypes" ISINITIALIZE="Yes"><TYPE>VoucherType</TYPE></COLLECTION>
+            <COLLECTION NAME="AAHPulseStockItems" ISINITIALIZE="Yes"><TYPE>StockItem</TYPE></COLLECTION>
+            <COLLECTION NAME="AAHPulseUnits" ISINITIALIZE="Yes"><TYPE>Unit</TYPE></COLLECTION>
+            <COLLECTION NAME="AAHPulseGodowns" ISINITIALIZE="Yes"><TYPE>Godown</TYPE></COLLECTION>
+            <SYSTEM TYPE="Formulae" NAME="AAHPulseCurrentCompany">$Name = ##SVCurrentCompany</SYSTEM>
+          </TDLMESSAGE></TDL></DESC></BODY>
         </ENVELOPE>
         """;
     }

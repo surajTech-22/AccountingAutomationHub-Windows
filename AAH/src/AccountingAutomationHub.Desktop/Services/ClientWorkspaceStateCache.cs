@@ -1121,7 +1121,7 @@ public sealed class ClientWorkspaceStateCache : IDisposable
             }
             case ClientWorkspaceModule.Masters:
             {
-                var masters = _masterRepository.Get(clientId, financialYear, false, string.Empty).ToArray();
+                var masters = _masterRepository.Get(clientId, financialYear, true, string.Empty).ToArray();
                 _masterRepository.PopulateUsageCounts(clientId, financialYear, masters);
                 return loaded with { Masters = masters };
             }

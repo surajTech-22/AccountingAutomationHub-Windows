@@ -15,6 +15,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using AccountingAutomationHub.Desktop.Commands;
 using AccountingAutomationHub.Desktop.Services;
+using AccountingAutomationHub.Domain.Common;
 
 namespace AccountingAutomationHub.Desktop.ViewModels;
 
@@ -702,8 +703,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     {
         if (obj is not MobileInvoiceQueueItem item) return false;
         if (string.IsNullOrWhiteSpace(_queueSearchText)) return true;
-        var tokens = _queueSearchText.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (tokens.Length == 0) return true;
+        var terms = FlexibleFilterMatcher.SplitFilterTerms(_queueSearchText);
+        if (terms.Count == 0) return true;
 
         var basicHaystack = string.Join(" ", new[]
         {
@@ -717,7 +718,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             item.DocumentOcrState,
             string.Join(" ", item.ImagePaths.Select(p => Path.GetFileName(p) ?? string.Empty))
         });
-        if (tokens.All(t => basicHaystack.Contains(t, StringComparison.OrdinalIgnoreCase)))
+        if (terms.All(term => MatchesQueueTerm(basicHaystack, term, item.InvoiceTotal)))
             return true;
 
         if (!string.IsNullOrWhiteSpace(item.PayloadJson))
@@ -740,12 +741,27 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                         payload["buyer"]?["pan"]?.ToString() ?? string.Empty
                     });
                     var combined = basicHaystack + " " + extra;
-                    return tokens.All(t => combined.Contains(t, StringComparison.OrdinalIgnoreCase));
+                    return terms.All(term => MatchesQueueTerm(combined, term, item.InvoiceTotal));
                 }
             }
             catch { /* Fall through when payload JSON cannot be parsed. */ }
         }
         return false;
+    }
+
+    private static bool MatchesQueueTerm(string haystack, string term, string invoiceTotalText)
+    {
+        if (haystack.Contains(term, StringComparison.OrdinalIgnoreCase)) return true;
+        if (FlexibleFilterMatcher.IsComparisonQuery(term) || FlexibleFilterMatcher.TryParseAmount(term, out _))
+        {
+            if (decimal.TryParse((invoiceTotalText ?? string.Empty).Replace(",", string.Empty, StringComparison.Ordinal),
+                    NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowLeadingWhite | NumberStyles.AllowTrailingWhite,
+                    CultureInfo.InvariantCulture, out var parsedAmount) &&
+                FlexibleFilterMatcher.MatchesAmount(parsedAmount, term))
+                return true;
+        }
+        var words = term.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return words.Length > 1 && words.All(word => haystack.Contains(word, StringComparison.OrdinalIgnoreCase));
     }
 
     private void BackupRemainingQueue()

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Finance;
 using AccountingAutomationHub.Domain.Sales;
 using AccountingAutomationHub.Infrastructure.Persistence;
@@ -845,7 +846,13 @@ public sealed class SqliteFinanceControlRepository
 
     public IReadOnlyList<FinanceSearchResult> Search(long clientId,string financialYear,string search,int limit=250)
     {
-        search=(search??string.Empty).Trim();if(search.Length<2)return Array.Empty<FinanceSearchResult>();var pattern=$"%{search}%";
+        search=(search??string.Empty).Trim();
+        var terms=FlexibleFilterMatcher.SplitFilterTerms(search);
+        if(terms.Count==0||(terms.Count==1&&terms[0].Length<2))return Array.Empty<FinanceSearchResult>();
+        var sqlSeedTerm=terms.FirstOrDefault(t=>!FlexibleFilterMatcher.IsComparisonQuery(t)&&t.Any(char.IsLetter)&&t.Length>=2)??terms[0];
+        var pattern=$"%{sqlSeedTerm}%";
+        var clampedLimit=Math.Clamp(limit,25,1000);
+        var sqlLimit=terms.Count>1?Math.Max(clampedLimit*8,2000):clampedLimit;
         using var connection=OpenConnection();using var command=connection.CreateCommand();command.CommandText="""
         SELECT 'Banking','Transaction',substr(TransactionDate,1,10),Narration,COALESCE(NULLIF(ReferenceNumber,''),TransactionId),CASE WHEN Debit<>0 THEN Debit ELSE Credit END FROM BankTransactions WHERE ClientId=$ClientId AND FinancialYear=$FinancialYear AND (Narration LIKE $P OR ReferenceNumber LIKE $P OR LedgerName LIKE $P)
         UNION ALL SELECT 'Sales','Invoice',substr(DocumentDate,1,10),CustomerName,DocumentNumber,DocumentValue FROM SalesRecords WHERE ClientId=$ClientId AND FinancialYear=$FinancialYear AND (CustomerName LIKE $P OR CustomerGstin LIKE $P OR DocumentNumber LIKE $P OR SalesLedger LIKE $P)
@@ -860,10 +867,25 @@ public sealed class SqliteFinanceControlRepository
         """;
         AddScope(command,clientId,financialYear);
         command.Parameters.AddWithValue("$P",pattern);
-        command.Parameters.AddWithValue("$Limit",Math.Clamp(limit,25,1000));
+        command.Parameters.AddWithValue("$Limit",sqlLimit);
         using var reader=command.ExecuteReader();
         var result=new List<FinanceSearchResult>();
-        while(reader.Read())result.Add(new FinanceSearchResult{Module=reader.GetString(0),Type=reader.GetString(1),Date=ParseDate(reader.GetString(2)),PrimaryText=reader.GetString(3),Reference=reader.GetString(4),SecondaryText=reader.GetString(4),Amount=reader.IsDBNull(5)?null:ToDecimal(reader.GetValue(5))});
+        while(reader.Read())
+        {
+            var row=new FinanceSearchResult{Module=reader.GetString(0),Type=reader.GetString(1),Date=ParseDate(reader.GetString(2)),PrimaryText=reader.GetString(3),Reference=reader.GetString(4),SecondaryText=reader.GetString(4),Amount=reader.IsDBNull(5)?null:ToDecimal(reader.GetValue(5))};
+            if(terms.Count<=1||FlexibleFilterMatcher.MatchesMultiTermQuery(search,term=>
+                row.Module.Contains(term,StringComparison.OrdinalIgnoreCase)||
+                row.Type.Contains(term,StringComparison.OrdinalIgnoreCase)||
+                row.PrimaryText.Contains(term,StringComparison.OrdinalIgnoreCase)||
+                row.Reference.Contains(term,StringComparison.OrdinalIgnoreCase)||
+                row.SecondaryText.Contains(term,StringComparison.OrdinalIgnoreCase)||
+                (row.Date.HasValue&&FlexibleFilterMatcher.MatchesDate(row.Date.Value,term))||
+                (row.Amount.HasValue&&FlexibleFilterMatcher.MatchesAmount(row.Amount.Value,term))))
+            {
+                result.Add(row);
+                if(result.Count>=clampedLimit)break;
+            }
+        }
         return result;
     }
 

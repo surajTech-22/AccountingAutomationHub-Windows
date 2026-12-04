@@ -1006,6 +1006,72 @@ public sealed class SqliteMasterRepository : IMasterRepository
         return result;
     }
 
+    public IReadOnlyDictionary<string, string> GetLedgerMergeAliases(long clientId, string financialYear)
+    {
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT NormalizedKey, CanonicalName
+            FROM MasterMergeAliases
+            WHERE ClientId=$ClientId AND FinancialYear=$Fy AND Type='Ledger' COLLATE NOCASE;
+            """;
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$Fy", financialYear.Trim());
+        using var reader = command.ExecuteReader();
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        while (reader.Read())
+        {
+            var key = reader.GetString(0).Trim();
+            var canonical = reader.GetString(1).Trim();
+            if (key.Length > 0 && canonical.Length > 0)
+                result[key] = canonical;
+        }
+        return result;
+    }
+
+    public int RepairMergedSalesCustomerOverrides(
+        long clientId,
+        string financialYear,
+        string oldName,
+        string newName)
+    {
+        var cleanedOld = AccountingText.DisplayName(oldName);
+        var cleanedNew = AccountingText.DisplayName(newName);
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) ||
+            cleanedOld.Length == 0 || cleanedNew.Length == 0 ||
+            TallyMasterIdentity.Equivalent(cleanedOld, cleanedNew))
+            return 0;
+
+        using var connection = OpenConnection();
+        var fy = financialYear.Trim();
+
+        static bool HasStaleRows(SqliteConnection conn, string table, string col, long cid, string f, string oldVal)
+        {
+            if (!TableExists(conn, table)) return false;
+            using var check = conn.CreateCommand();
+            check.CommandText =
+                $"SELECT EXISTS(SELECT 1 FROM {table} WHERE ClientId=$ClientId AND FinancialYear=$Fy AND {col}=$Old COLLATE NOCASE LIMIT 1);";
+            check.Parameters.AddWithValue("$ClientId", cid);
+            check.Parameters.AddWithValue("$Fy", f);
+            check.Parameters.AddWithValue("$Old", oldVal);
+            return Convert.ToInt32(check.ExecuteScalar() ?? 0, System.Globalization.CultureInfo.InvariantCulture) == 1;
+        }
+
+        if (!HasStaleRows(connection, "SalesB2BCustomerNameOverrides", "CustomerName", clientId, fy, cleanedOld) &&
+            !HasStaleRows(connection, "SalesB2CCustomerNameOverrides", "CustomerName", clientId, fy, cleanedOld) &&
+            !HasStaleRows(connection, "SalesRecords", "CustomerName", clientId, fy, cleanedOld))
+            return 0;
+
+        using var transaction = connection.BeginTransaction();
+        var changed = 0;
+        changed += UpdateScopedReference(connection, transaction, "SalesB2BCustomerNameOverrides", "CustomerName", clientId, fy, cleanedOld, cleanedNew);
+        changed += UpdateScopedReference(connection, transaction, "SalesB2CCustomerNameOverrides", "CustomerName", clientId, fy, cleanedOld, cleanedNew);
+        changed += UpdateAccountingRecordReference(connection, transaction, "SalesRecords", "CustomerName", clientId, fy, cleanedOld, cleanedNew);
+        transaction.Commit();
+        return changed;
+    }
+
     public int CleanupManualInvalidAndDuplicateRecords(long clientId, string financialYear)
     {
         // Manual Master maintenance must never silently decide which valid duplicate
@@ -1107,42 +1173,11 @@ public sealed class SqliteMasterRepository : IMasterRepository
 
             childMastersUpdated += UpdateLocalChildMasterParent(
                 connection, transaction, record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateScopedReference(
-                connection, transaction, "BankLedgerMappings", "MasterGroup", record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateScopedReference(
-                connection, transaction, "JournalLedgerMappings", "MasterGroup", record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateScopedReference(
-                connection, transaction, "LedgerSuggestionLearning", "LedgerGroup", record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateScopedReference(
-                connection, transaction, "BankRules", "LedgerGroup", record.ClientId, record.FinancialYear, originalName, record.Name);
+            referencesUpdated += RewriteGroupReferences(connection, transaction, record.ClientId, record.FinancialYear, originalName, record.Name);
         }
         else if (nameChanged && record.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase))
         {
-            referencesUpdated += UpdateScopedReference(connection, transaction, "BankAccounts", "LedgerName", record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateScopedReference(connection, transaction, "BankTransactions", "LedgerName", record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateScopedReference(connection, transaction, "BankLedgerMappings", "LedgerName", record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateBankLedgerMappingSourceReference(connection, transaction, record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateScopedReference(connection, transaction, "CashEntrySettings", "DefaultCommonLedger", record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateScopedReference(connection, transaction, "CashEntries", "EntryLedger", record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateScopedReference(connection, transaction, "CashEntries", "CommonLedger", record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateScopedReference(connection, transaction, "CashEntries", "MappedMasterLedger", record.ClientId, record.FinancialYear, originalName, record.Name);
-            foreach (var column in new[] { "SupplierName", "PurchaseLedger", "IgstLedger", "CgstLedger", "SgstLedger" })
-                referencesUpdated += UpdateAccountingRecordReference(connection, transaction, "PurchaseRecords", column, record.ClientId, record.FinancialYear, originalName, record.Name);
-            foreach (var column in new[] { "CustomerName", "SalesLedger", "IgstLedger", "CgstLedger", "SgstLedger" })
-                referencesUpdated += UpdateAccountingRecordReference(connection, transaction, "SalesRecords", column, record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateJournalLineReference(connection, transaction, record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateJournalMappingReference(connection, transaction, record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateScopedReference(connection, transaction, "BankRules", "LedgerName", record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateScopedReference(connection, transaction, "AdvancedReconciliationMatches", "AdjustmentLedger", record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateScopedReference(connection, transaction, "RecurringCashFlowTemplates", "LedgerName", record.ClientId, record.FinancialYear, originalName, record.Name);
-            referencesUpdated += UpdateLedgerSuggestionLearningReference(connection, transaction, record.ClientId, record.FinancialYear, originalName, record.Name);
-            foreach (var column in new[]
-                     {
-                         "SingleSettlementLedger", "IgstSettlementLedger", "CgstSettlementLedger", "SgstSettlementLedger",
-                         "TemporaryRcmIgstLedger", "TemporaryRcmCgstLedger", "TemporaryRcmSgstLedger",
-                         "RcmExpenseIgstLedger", "RcmExpenseCgstLedger", "RcmExpenseSgstLedger"
-                     })
-                referencesUpdated += UpdateScopedReference(connection, transaction, "GstJournalSettings", column, record.ClientId, record.FinancialYear, originalName, record.Name);
+            referencesUpdated += RewriteLedgerReferences(connection, transaction, record.ClientId, record.FinancialYear, originalName, record.Name);
         }
 
         if (nameChanged &&
@@ -1672,6 +1707,8 @@ public sealed class SqliteMasterRepository : IMasterRepository
             changed += UpdateAccountingRecordReference(connection, transaction, "PurchaseRecords", column, clientId, financialYear, oldName, newName);
         foreach (var column in new[] { "CustomerName", "SalesLedger", "IgstLedger", "CgstLedger", "SgstLedger" })
             changed += UpdateAccountingRecordReference(connection, transaction, "SalesRecords", column, clientId, financialYear, oldName, newName);
+        changed += UpdateScopedReference(connection, transaction, "SalesB2BCustomerNameOverrides", "CustomerName", clientId, financialYear, oldName, newName);
+        changed += UpdateScopedReference(connection, transaction, "SalesB2CCustomerNameOverrides", "CustomerName", clientId, financialYear, oldName, newName);
         changed += UpdateJournalLineReference(connection, transaction, clientId, financialYear, oldName, newName);
         changed += UpdateJournalMappingReference(connection, transaction, clientId, financialYear, oldName, newName);
         changed += UpdateScopedReference(connection, transaction, "BankRules", "LedgerName", clientId, financialYear, oldName, newName);

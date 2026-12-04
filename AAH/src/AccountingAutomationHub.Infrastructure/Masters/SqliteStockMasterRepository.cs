@@ -248,6 +248,8 @@ public sealed class SqliteStockMasterRepository : IStockMasterRepository
 
     public IReadOnlyList<StockItemRecord> GetStockItems(long clientId, string financialYear, bool includeArchived = false, string searchText = "")
     {
+        var terms = FlexibleFilterMatcher.SplitFilterTerms(searchText);
+        var sqlSearch = terms.Count > 0 ? terms[0] : string.Empty;
         using var connection = OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText =
@@ -258,15 +260,27 @@ public sealed class SqliteStockMasterRepository : IStockMasterRepository
               AND ($Search='' OR Name LIKE $Pattern OR StockGroup LIKE $Pattern OR StockCategory LIKE $Pattern OR BaseUnit LIKE $Pattern OR HsnSac LIKE $Pattern)
             ORDER BY StockGroup COLLATE NOCASE, Name COLLATE NOCASE;
             """;
-        AddScope(command, clientId, financialYear, includeArchived, searchText);
+        AddScope(command, clientId, financialYear, includeArchived, sqlSearch);
         using var reader = command.ExecuteReader();
         var result = new List<StockItemRecord>();
-        while (reader.Read()) result.Add(ReadStockItem(reader));
+        while (reader.Read())
+        {
+            var row = ReadStockItem(reader);
+            if (terms.Count <= 1 || FlexibleFilterMatcher.MatchesMultiTermQuery(searchText, term =>
+                row.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                row.StockGroup.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                row.StockCategory.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                row.BaseUnit.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                row.HsnSac.Contains(term, StringComparison.OrdinalIgnoreCase)))
+                result.Add(row);
+        }
         return result;
     }
 
     public IReadOnlyList<StockUnitRecord> GetUnits(long clientId, string financialYear, bool includeArchived = false, string searchText = "")
     {
+        var terms = FlexibleFilterMatcher.SplitFilterTerms(searchText);
+        var sqlSearch = terms.Count > 0 ? terms[0] : string.Empty;
         using var connection = OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText =
@@ -277,15 +291,25 @@ public sealed class SqliteStockMasterRepository : IStockMasterRepository
               AND ($Search='' OR Name LIKE $Pattern OR FormalName LIKE $Pattern OR ReportingUqc LIKE $Pattern)
             ORDER BY Name COLLATE NOCASE;
             """;
-        AddScope(command, clientId, financialYear, includeArchived, searchText);
+        AddScope(command, clientId, financialYear, includeArchived, sqlSearch);
         using var reader = command.ExecuteReader();
         var result = new List<StockUnitRecord>();
-        while (reader.Read()) result.Add(ReadUnit(reader));
+        while (reader.Read())
+        {
+            var row = ReadUnit(reader);
+            if (terms.Count <= 1 || FlexibleFilterMatcher.MatchesMultiTermQuery(searchText, term =>
+                row.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                row.FormalName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                row.ReportingUqc.Contains(term, StringComparison.OrdinalIgnoreCase)))
+                result.Add(row);
+        }
         return result;
     }
 
     public IReadOnlyList<StockSimpleMasterRecord> GetSimpleMasters(long clientId, string financialYear, string type, bool includeArchived = false, string searchText = "")
     {
+        var terms = FlexibleFilterMatcher.SplitFilterTerms(searchText);
+        var sqlSearch = terms.Count > 0 ? terms[0] : string.Empty;
         using var connection = OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText =
@@ -296,11 +320,18 @@ public sealed class SqliteStockMasterRepository : IStockMasterRepository
               AND ($Search='' OR Name LIKE $Pattern OR Parent LIKE $Pattern)
             ORDER BY Parent COLLATE NOCASE, Name COLLATE NOCASE;
             """;
-        AddScope(command, clientId, financialYear, includeArchived, searchText);
+        AddScope(command, clientId, financialYear, includeArchived, sqlSearch);
         command.Parameters.AddWithValue("$Type", type.Trim());
         using var reader = command.ExecuteReader();
         var result = new List<StockSimpleMasterRecord>();
-        while (reader.Read()) result.Add(ReadSimple(reader));
+        while (reader.Read())
+        {
+            var row = ReadSimple(reader);
+            if (terms.Count <= 1 || FlexibleFilterMatcher.MatchesMultiTermQuery(searchText, term =>
+                row.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                row.Parent.Contains(term, StringComparison.OrdinalIgnoreCase)))
+                result.Add(row);
+        }
         return result;
     }
 
@@ -1051,6 +1082,9 @@ public sealed class SqliteStockMasterRepository : IStockMasterRepository
 
     public IReadOnlyList<GstHsnSacDirectoryRecord> GetGstHsnSacDirectory(string searchText = "", int limit = 5000)
     {
+        var clampedLimit = Math.Clamp(limit, 1, 50000);
+        var terms = FlexibleFilterMatcher.SplitFilterTerms(searchText);
+        var sqlSearch = terms.Count > 0 ? Clean(terms[0]) : string.Empty;
         using var connection = OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText =
@@ -1061,20 +1095,30 @@ public sealed class SqliteStockMasterRepository : IStockMasterRepository
             ORDER BY CASE Kind WHEN 'HSN' THEN 0 ELSE 1 END, LENGTH(Code), Code
             LIMIT $Limit;
             """;
-        command.Parameters.AddWithValue("$Search", Clean(searchText));
-        command.Parameters.AddWithValue("$Pattern", "%" + Clean(searchText) + "%");
-        command.Parameters.AddWithValue("$Limit", Math.Clamp(limit, 1, 50000));
+        command.Parameters.AddWithValue("$Search", sqlSearch);
+        command.Parameters.AddWithValue("$Pattern", "%" + sqlSearch + "%");
+        command.Parameters.AddWithValue("$Limit", terms.Count > 1 ? 50000 : clampedLimit);
         using var reader = command.ExecuteReader();
         var rows = new List<GstHsnSacDirectoryRecord>();
         while (reader.Read())
-            rows.Add(new GstHsnSacDirectoryRecord
+        {
+            var row = new GstHsnSacDirectoryRecord
             {
                 Code = reader.GetString(0),
                 Description = reader.GetString(1),
                 Kind = reader.GetString(2),
                 Source = reader.GetString(3),
                 UpdatedUtc = ReadDateTime(reader, 4)
-            });
+            };
+            if (terms.Count <= 1 || FlexibleFilterMatcher.MatchesMultiTermQuery(searchText, term =>
+                row.Code.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                row.Description.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                row.Kind.Contains(term, StringComparison.OrdinalIgnoreCase)))
+            {
+                rows.Add(row);
+                if (rows.Count >= clampedLimit) break;
+            }
+        }
         return rows;
     }
 

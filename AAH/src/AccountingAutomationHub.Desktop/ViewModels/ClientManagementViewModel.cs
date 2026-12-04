@@ -2133,7 +2133,9 @@ public sealed partial class ClientManagementViewModel :
         GroupFolderContents.Clear();
         if (SelectedGroupFolder is null) return;
         var search = GroupBrowserSearch.Trim();
-        bool Match(string value) => search.Length == 0 || value.Contains(search, StringComparison.OrdinalIgnoreCase);
+        bool Match(string value) => FlexibleFilterMatcher.MatchesMultiTermQuery(
+            search,
+            term => value.Contains(term, StringComparison.OrdinalIgnoreCase));
 
         foreach (var folder in SelectedGroupFolder.Children.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase))
         {
@@ -2356,19 +2358,17 @@ public sealed partial class ClientManagementViewModel :
         ClientProfile client,
         string searchText)
     {
-        if (searchText.Length == 0)
-        {
-            return true;
-        }
-
-        return Contains(client.ClientCode, searchText) ||
-               Contains(client.ClientName, searchText) ||
-               Contains(client.LegalName, searchText) ||
-               Contains(client.TradeName, searchText) ||
-               Contains(client.Gstin, searchText) ||
-               (client.AdditionalGstins?.Any(value => Contains(value, searchText)) ?? false) ||
-               Contains(client.Pan, searchText) ||
-               Contains(client.State, searchText);
+        return FlexibleFilterMatcher.MatchesMultiTermQuery(
+            searchText,
+            term =>
+                Contains(client.ClientCode, term) ||
+                Contains(client.ClientName, term) ||
+                Contains(client.LegalName, term) ||
+                Contains(client.TradeName, term) ||
+                Contains(client.Gstin, term) ||
+                (client.AdditionalGstins?.Any(value => Contains(value, term)) ?? false) ||
+                Contains(client.Pan, term) ||
+                Contains(client.State, term));
     }
 
     private static bool Contains(

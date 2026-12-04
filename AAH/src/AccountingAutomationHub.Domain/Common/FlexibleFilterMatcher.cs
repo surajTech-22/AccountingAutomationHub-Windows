@@ -46,13 +46,93 @@ public static partial class FlexibleFilterMatcher
             out date);
     }
 
-    public static bool IsComparisonQuery(string? rawQuery)
+    /// <summary>
+    /// Splits a comma-separated multi-filter query into trimmed non-empty AND terms while
+    /// preserving thousands/lakh grouping commas inside formatted numeric tokens such as
+    /// "1,00,000", "1,234,567.89", or ">=10,000, &lt;=1,00,000".
+    /// </summary>
+    public static IReadOnlyList<string> SplitFilterTerms(string? rawQuery)
     {
         var query = (rawQuery ?? string.Empty).Trim();
-        if (query.Length == 0) return false;
-        foreach (var rawTerm in query.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        if (query.Length == 0) return Array.Empty<string>();
+        if (!query.Contains(',', StringComparison.Ordinal))
+            return [query];
+
+        var rawParts = query.Split(',');
+        var merged = new List<string>(rawParts.Length);
+        foreach (var rawPart in rawParts)
         {
-            if (TrySplitComparison(rawTerm, out var op, out _) && !op.Equals("=", StringComparison.Ordinal))
+            if (merged.Count > 0 && CanContinueFormattedNumber(merged[^1], rawPart))
+            {
+                merged[^1] = merged[^1] + "," + rawPart;
+                continue;
+            }
+
+            merged.Add(rawPart);
+        }
+
+        return merged
+            .Select(term => term.Trim())
+            .Where(term => term.Length > 0)
+            .ToArray();
+    }
+
+    public static bool MatchesMultiTermQuery(string? rawQuery, Func<string, bool> termPredicate)
+    {
+        ArgumentNullException.ThrowIfNull(termPredicate);
+        var terms = SplitFilterTerms(rawQuery);
+        if (terms.Count == 0) return true;
+        foreach (var term in terms)
+        {
+            if (!termPredicate(term)) return false;
+        }
+        return true;
+    }
+
+    private static bool CanContinueFormattedNumber(string currentRaw, string nextRaw)
+    {
+        if (nextRaw.Length == 0 || char.IsWhiteSpace(nextRaw[0])) return false;
+
+        var nextTrimmed = nextRaw.TrimEnd();
+        if (!FormattedGroupSegmentRegex().IsMatch(nextTrimmed)) return false;
+
+        var currentTrimmed = currentRaw.TrimStart();
+        var prefixMatch = FormattedNumberPrefixRegex().Match(currentTrimmed);
+        if (!prefixMatch.Success) return false;
+
+        var existingGroups = prefixMatch.Groups["groups"].Value;
+        var hasDecimal = nextTrimmed.Contains('.', StringComparison.Ordinal);
+        var nextDigitsLen = hasDecimal
+            ? nextTrimmed.IndexOf('.', StringComparison.Ordinal)
+            : nextTrimmed.Length;
+
+        if (existingGroups.Length == 0)
+            return nextDigitsLen is 2 or 3;
+
+        var groupLengths = existingGroups
+            .Split(',', StringSplitOptions.RemoveEmptyEntries)
+            .Select(g => g.Length)
+            .ToArray();
+        if (groupLengths.Length == 0) return nextDigitsLen is 2 or 3;
+
+        var lastLen = groupLengths[^1];
+        if (lastLen == 2)
+        {
+            // Indian grouping allows ...XX,XX or ...XX,XXX[.dd]; decimal may only terminate a 3-digit final group.
+            return hasDecimal ? nextDigitsLen == 3 : nextDigitsLen is 2 or 3;
+        }
+
+        // After a 3-digit group, only strict Western 3+3 grouping (without prior 2-digit Indian groups) may continue.
+        return groupLengths.All(len => len == 3) &&
+               groupLengths.Length < 3 &&
+               nextDigitsLen == 3;
+    }
+
+    public static bool IsComparisonQuery(string? rawQuery)
+    {
+        foreach (var term in SplitFilterTerms(rawQuery))
+        {
+            if (TrySplitComparison(term, out var op, out _) && !op.Equals("=", StringComparison.Ordinal))
                 return true;
         }
         return false;
@@ -79,13 +159,13 @@ public static partial class FlexibleFilterMatcher
 
     public static string DescribeComparisonExpression(string? rawQuery)
     {
-        var query = (rawQuery ?? string.Empty).Trim();
-        if (query.Length == 0) return string.Empty;
+        var terms = SplitFilterTerms(rawQuery);
+        if (terms.Count == 0) return string.Empty;
 
         var parts = new List<string>();
-        foreach (var rawTerm in query.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        foreach (var term in terms)
         {
-            if (!TrySplitComparison(rawTerm, out var op, out var operand)) continue;
+            if (!TrySplitComparison(term, out var op, out var operand)) continue;
             var phrase = op switch
             {
                 ">" => $"Greater than {operand} (excludes {operand})",
@@ -94,7 +174,7 @@ public static partial class FlexibleFilterMatcher
                 "<=" => $"Less than or equal to {operand} (includes {operand})",
                 "=" => $"Equal to {operand} (exact match)",
                 "!=" or "<>" => $"Not equal to {operand}",
-                _ => rawTerm
+                _ => term
             };
             parts.Add(phrase);
         }
@@ -103,23 +183,14 @@ public static partial class FlexibleFilterMatcher
 
     public static bool MatchesDate(DateTime actualDate, string? rawQuery, bool exactOnly = false)
     {
-        var query = (rawQuery ?? string.Empty).Trim();
-        if (query.Length == 0) return true;
+        var terms = SplitFilterTerms(rawQuery);
+        if (terms.Count == 0) return true;
 
-        if (query.Contains(',', StringComparison.Ordinal) || IsComparisonQuery(query))
+        foreach (var term in terms)
         {
-            var terms = query.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-            if (terms.Length > 1 || IsComparisonQuery(query))
-            {
-                foreach (var term in terms)
-                {
-                    if (!MatchesSingleDateTerm(actualDate, term, exactOnly)) return false;
-                }
-                return terms.Length > 0;
-            }
+            if (!MatchesSingleDateTerm(actualDate, term, exactOnly)) return false;
         }
-
-        return MatchesSingleDateTerm(actualDate, query, exactOnly);
+        return true;
     }
 
     private static bool MatchesSingleDateTerm(DateTime actualDate, string query, bool exactOnly)
@@ -277,21 +348,15 @@ public static partial class FlexibleFilterMatcher
         bool exactOnly = false,
         bool ignoreZeroForLessThan = false)
     {
-        var query = (rawQuery ?? string.Empty).Trim();
-        if (query.Length == 0) return true;
+        var terms = SplitFilterTerms(rawQuery);
+        if (terms.Count == 0) return true;
 
-        if (query.Contains(',', StringComparison.Ordinal) || IsComparisonQuery(query))
+        foreach (var term in terms)
         {
-            var terms = query.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-            foreach (var term in terms)
-            {
-                if (!MatchesSingleAmountTerm(actualAmount, term, exactOnly, ignoreZeroForLessThan))
-                    return false;
-            }
-            return terms.Length > 0;
+            if (!MatchesSingleAmountTerm(actualAmount, term, exactOnly, ignoreZeroForLessThan))
+                return false;
         }
-
-        return MatchesSingleAmountTerm(actualAmount, query, exactOnly, ignoreZeroForLessThan);
+        return true;
     }
 
     private static bool MatchesSingleAmountTerm(
@@ -376,4 +441,10 @@ public static partial class FlexibleFilterMatcher
 
     [GeneratedRegex(@"^[+-]?(?:\d+\.?\d*|\.\d+)$", RegexOptions.CultureInvariant)]
     private static partial Regex PureDecimalFragmentRegex();
+
+    [GeneratedRegex(@"^(?:[<>!=]{1,2}\s*)?(?:[₹$€£]\s*|(?:INR|RS\.?)\s*)?[+-]?\d{1,3}(?<groups>(?:,\d{2,3})*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex FormattedNumberPrefixRegex();
+
+    [GeneratedRegex(@"^\d{2,3}(?:\.\d+)?$", RegexOptions.CultureInvariant)]
+    private static partial Regex FormattedGroupSegmentRegex();
 }

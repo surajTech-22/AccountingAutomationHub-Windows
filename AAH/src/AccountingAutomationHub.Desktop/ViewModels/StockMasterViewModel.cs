@@ -6,6 +6,7 @@ using AccountingAutomationHub.Desktop.Commands;
 using AccountingAutomationHub.Desktop.Collections;
 using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Domain.Masters;
+using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Governance;
 using AccountingAutomationHub.Infrastructure.Masters;
 using System.Diagnostics;
@@ -458,26 +459,29 @@ public sealed class StockMasterViewModel : PageViewModel
     }
 
     private static bool MatchesStockSearch(StockItemRecord row,string search) =>
-        row.Name.Contains(search,StringComparison.OrdinalIgnoreCase) ||
-        row.StockGroup.Contains(search,StringComparison.OrdinalIgnoreCase) ||
-        row.StockCategory.Contains(search,StringComparison.OrdinalIgnoreCase) ||
-        row.BaseUnit.Contains(search,StringComparison.OrdinalIgnoreCase) ||
-        row.PartNumberSku.Contains(search,StringComparison.OrdinalIgnoreCase) ||
-        row.DefaultPurchaseUnit.Contains(search,StringComparison.OrdinalIgnoreCase) || row.DefaultSalesUnit.Contains(search,StringComparison.OrdinalIgnoreCase) || row.RateUnit.Contains(search,StringComparison.OrdinalIgnoreCase) ||
-        row.TallyMasterId.Contains(search,StringComparison.OrdinalIgnoreCase) ||
-        row.HsnSac.Contains(search,StringComparison.OrdinalIgnoreCase) ||
-        row.Source.Contains(search,StringComparison.OrdinalIgnoreCase);
+        FlexibleFilterMatcher.MatchesMultiTermQuery(search, term =>
+            row.Name.Contains(term,StringComparison.OrdinalIgnoreCase) ||
+            row.StockGroup.Contains(term,StringComparison.OrdinalIgnoreCase) ||
+            row.StockCategory.Contains(term,StringComparison.OrdinalIgnoreCase) ||
+            row.BaseUnit.Contains(term,StringComparison.OrdinalIgnoreCase) ||
+            row.PartNumberSku.Contains(term,StringComparison.OrdinalIgnoreCase) ||
+            row.DefaultPurchaseUnit.Contains(term,StringComparison.OrdinalIgnoreCase) || row.DefaultSalesUnit.Contains(term,StringComparison.OrdinalIgnoreCase) || row.RateUnit.Contains(term,StringComparison.OrdinalIgnoreCase) ||
+            row.TallyMasterId.Contains(term,StringComparison.OrdinalIgnoreCase) ||
+            row.HsnSac.Contains(term,StringComparison.OrdinalIgnoreCase) ||
+            row.Source.Contains(term,StringComparison.OrdinalIgnoreCase));
 
     private static bool MatchesUnitSearch(StockUnitRecord row,string search) =>
-        row.Name.Contains(search,StringComparison.OrdinalIgnoreCase) ||
-        row.FormalName.Contains(search,StringComparison.OrdinalIgnoreCase) ||
-        row.ReportingUqc.Contains(search,StringComparison.OrdinalIgnoreCase) ||
-        row.Source.Contains(search,StringComparison.OrdinalIgnoreCase);
+        FlexibleFilterMatcher.MatchesMultiTermQuery(search, term =>
+            row.Name.Contains(term,StringComparison.OrdinalIgnoreCase) ||
+            row.FormalName.Contains(term,StringComparison.OrdinalIgnoreCase) ||
+            row.ReportingUqc.Contains(term,StringComparison.OrdinalIgnoreCase) ||
+            row.Source.Contains(term,StringComparison.OrdinalIgnoreCase));
 
     private static bool MatchesSimpleSearch(StockSimpleMasterRecord row,string search) =>
-        row.Name.Contains(search,StringComparison.OrdinalIgnoreCase) ||
-        row.Parent.Contains(search,StringComparison.OrdinalIgnoreCase) ||
-        row.Source.Contains(search,StringComparison.OrdinalIgnoreCase);
+        FlexibleFilterMatcher.MatchesMultiTermQuery(search, term =>
+            row.Name.Contains(term,StringComparison.OrdinalIgnoreCase) ||
+            row.Parent.Contains(term,StringComparison.OrdinalIgnoreCase) ||
+            row.Source.Contains(term,StringComparison.OrdinalIgnoreCase));
 
     private void Add()
     {

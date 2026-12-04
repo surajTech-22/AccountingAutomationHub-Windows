@@ -13,6 +13,7 @@ using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Desktop.Views;
 using AccountingAutomationHub.Domain.Journals;
 using AccountingAutomationHub.Domain.Banking;
+using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Imports;
 using AccountingAutomationHub.Domain.Governance;
 using AccountingAutomationHub.Infrastructure.Accounting;
@@ -1464,7 +1465,7 @@ public sealed class MainWindowViewModel :
                 .ThenBy(item => item.PrimaryText, StringComparer.CurrentCultureIgnoreCase)
                 .Take(Math.Max(1, limit)).ToArray();
 
-        foreach (var record in snapshot.Masters)
+        foreach (var record in snapshot.Masters.Where(item => !item.IsArchived))
             Add(record.Type.Length == 0 ? "Master" : record.Type, "Ledger Master", record.Name,
                 $"Parent: {record.Parent} · Tally ID: {record.TallyMasterId}", GlobalSearchRecordText(record));
 
@@ -1639,14 +1640,33 @@ public sealed class MainWindowViewModel :
     private static int GlobalSearchScore(string query, string primary, string searchable)
     {
         if (query.Length == 0) return 10;
-        var tokens = query.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (!tokens.All(token => searchable.Contains(token, StringComparison.OrdinalIgnoreCase))) return -1;
+        var terms = FlexibleFilterMatcher.SplitFilterTerms(query);
+        if (terms.Count == 0) return 10;
+        if (!terms.All(term => MatchesGlobalSearchTerm(term, searchable))) return -1;
         if (primary.Equals(query, StringComparison.OrdinalIgnoreCase)) return 1000;
         if (primary.StartsWith(query, StringComparison.OrdinalIgnoreCase)) return 900;
         if (primary.Contains(query, StringComparison.OrdinalIgnoreCase)) return 800;
         if (searchable.StartsWith(query, StringComparison.OrdinalIgnoreCase)) return 700;
-        if (searchable.Contains(query, StringComparison.OrdinalIgnoreCase)) return 600 + Math.Min(tokens.Length, 20);
+        if (searchable.Contains(query, StringComparison.OrdinalIgnoreCase)) return 600 + Math.Min(terms.Count, 20);
         return 500;
+    }
+
+    private static bool MatchesGlobalSearchTerm(string term, string searchable)
+    {
+        if (searchable.Contains(term, StringComparison.OrdinalIgnoreCase)) return true;
+        if (FlexibleFilterMatcher.IsComparisonQuery(term) || FlexibleFilterMatcher.TryParseAmount(term, out _))
+        {
+            foreach (var segment in searchable.Split('|', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+            {
+                if (decimal.TryParse(segment, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                        CultureInfo.InvariantCulture, out var numericValue) &&
+                    FlexibleFilterMatcher.MatchesAmount(numericValue, term))
+                    return true;
+            }
+            return false;
+        }
+        var words = term.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        return words.Length > 1 && words.All(word => searchable.Contains(word, StringComparison.OrdinalIgnoreCase));
     }
 
     private static string GlobalSearchRecordText(object? record)

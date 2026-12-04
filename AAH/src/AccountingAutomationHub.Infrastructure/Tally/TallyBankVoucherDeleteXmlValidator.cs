@@ -8,9 +8,9 @@ namespace AccountingAutomationHub.Infrastructure.Tally;
 /// MASTERID. Fix24 may delete a positively source-linked later MASTERID before the retained
 /// first local source is recreated, but the exact delete MASTERID is always mandatory.
 /// </summary>
-internal static class TallyBankVoucherDeleteXmlValidator
+public static class TallyBankVoucherDeleteXmlValidator
 {
-    internal static void Validate(
+    public static void Validate(
         string xml,
         string expectedCompanyName,
         IReadOnlyList<TallyBankVoucherDeleteExpectation> expected)

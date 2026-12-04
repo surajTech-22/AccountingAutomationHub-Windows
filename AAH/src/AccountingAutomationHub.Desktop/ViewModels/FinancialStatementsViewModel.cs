@@ -1204,7 +1204,7 @@ public sealed class FinancialStatementsViewModel : PageViewModel
             return false;
 
         tb.Clear(); stock.Clear(); debtors.Clear(); creditors.Clear();
-        var masters = snapshot.Masters;
+        var masters = snapshot.Masters.Where(x => !x.IsArchived).ToArray();
         var ledgers = masters.Where(x => x.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase)).ToArray();
         var groupParents = masters
             .Where(x => x.Type.Equals("Group", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(x.Name))

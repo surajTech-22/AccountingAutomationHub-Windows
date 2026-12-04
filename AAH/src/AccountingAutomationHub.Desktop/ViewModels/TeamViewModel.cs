@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using System.Windows.Threading;
 using AccountingAutomationHub.Desktop.Commands;
 using AccountingAutomationHub.Desktop.Services;
+using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Governance;
 using AccountingAutomationHub.Infrastructure.Governance;
 using Microsoft.Win32;
@@ -163,7 +164,7 @@ public sealed class TeamViewModel : PageViewModel, IDisposable
     private void ApplyMessageFilter()
     {
         if(SelectedConversation is null){VisibleMessages.Clear();return;}var q=SearchText.Trim();var rows=Messages.Where(x=>x.ConversationKey.Equals(SelectedConversation.Key,StringComparison.OrdinalIgnoreCase));
-        if(q.Length>0)rows=rows.Where(x=>(x.DisplayBody?.Contains(q,StringComparison.OrdinalIgnoreCase)??false)||(x.SenderUserName?.Contains(q,StringComparison.OrdinalIgnoreCase)??false)||(x.Priority?.Contains(q,StringComparison.OrdinalIgnoreCase)??false)||(x.ReactionSummary?.Contains(q,StringComparison.OrdinalIgnoreCase)??false));
+        if(q.Length>0)rows=rows.Where(x=>FlexibleFilterMatcher.MatchesMultiTermQuery(q,term=>(x.DisplayBody?.Contains(term,StringComparison.OrdinalIgnoreCase)??false)||(x.SenderUserName?.Contains(term,StringComparison.OrdinalIgnoreCase)??false)||(x.Priority?.Contains(term,StringComparison.OrdinalIgnoreCase)??false)||(x.ReactionSummary?.Contains(term,StringComparison.OrdinalIgnoreCase)??false)));
         VisibleMessages.ReplaceWith(rows.OrderBy(x=>x.CreatedUtc));
     }
 

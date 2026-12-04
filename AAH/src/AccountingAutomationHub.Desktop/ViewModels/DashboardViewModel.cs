@@ -1218,7 +1218,16 @@ public sealed class DashboardViewModel :
     public bool AutoSyncCreateVouchers { get => _autoSyncCreateVouchers; set { if (SetProperty(ref _autoSyncCreateVouchers, value)) PersistAutoSyncPreference("CreateVouchers", value); } }
     public bool AutoSyncAlterMasters { get => _autoSyncAlterMasters; set { if (SetProperty(ref _autoSyncAlterMasters, value)) PersistAutoSyncPreference("AlterMasters", value); } }
     public bool AutoSyncAlterVouchers { get => _autoSyncAlterVouchers; set { if (SetProperty(ref _autoSyncAlterVouchers, value)) PersistAutoSyncPreference("AlterVouchers", value); } }
-    public bool AutoSyncDelete { get => _autoSyncDelete; set { if (SetProperty(ref _autoSyncDelete, value)) PersistAutoSyncPreference("Delete", value); } }
+    public bool AutoSyncDelete
+    {
+        get => _autoSyncDelete;
+        set
+        {
+            if (!SetProperty(ref _autoSyncDelete, value)) return;
+            PersistAutoSyncPreference("Delete", value);
+            if (value && IsTallyAutoSyncEnabled) QueueExistingEligibleTallyExport();
+        }
+    }
     // Fix20: OFF by default; only confirmed DeletedInTally rows may be restored.
     // This is NOT Auto Delete and never broadens Manual Export permissions.
     public bool AutoSyncRecreate
@@ -4080,9 +4089,7 @@ public sealed class DashboardViewModel :
             }
             if (AutoSyncDelete)
             {
-                // Deletion is intentionally never inferred by the automatic voucher path.
-                // The switch is persisted separately for future explicit delete workflows.
-                TallyAutoSyncStatus = "Auto Delete is enabled in settings, but automatic deletion remains fail-closed; CREATE/ALTER sync continues only.";
+                TallyAutoSyncStatus = "Auto Delete is active: verified unbound newer duplicate Tally MASTERIDs will be cleaned up during sync.";
             }
 
             if (_tallyCoordinator.IsBusy)
@@ -4332,6 +4339,7 @@ public sealed class DashboardViewModel :
                 IncludeRecurringCash = IsTallyAutoSyncFull || AutoSyncRecurring,
                 AllowBankSuspenseForUnmapped = AutoSyncBankImportSuspense,
                 AutoRecreateConfirmedTallyDeletions = AutoSyncRecreate,
+                AllowVerifiedDuplicateDelete = AutoSyncDelete,
                 GenerateDiagnosticPack = true,
                 GenerateDiagnosticPackOnlyWhenMaterial = true
             }));

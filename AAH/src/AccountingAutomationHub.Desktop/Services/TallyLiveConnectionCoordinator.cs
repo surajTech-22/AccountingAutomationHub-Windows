@@ -1884,6 +1884,12 @@ public sealed class TallyLiveConnectionCoordinator :
                 !preWriteMarker.HasReliableAlterId;
             await SynchronizeLinkedCompanyAsync(client, company, "Final export freshness", preWriteMarker,
                 forceFullBaseline: preWriteFull);
+            if (request.AllowVerifiedDuplicateDelete)
+            {
+                var deletedDuplicates = await CleanupVerifiedDuplicateVouchersAsync(
+                    client, company, result.FromDate, result.ToDate, cancellationToken);
+                result.TallyDeleted += deletedDuplicates;
+            }
             var authorityAlterId = _repository.GetBankSyncState(client.Id, client.FinancialYear, company.CompanyKey)?.LastAlterId ?? preWriteMarker.LastAlterId;
             ConnectionStatus = "Tally connected • import in progress";
             LastOperationStatus = $"Authority current at ALTERID {authorityAlterId:N0}. Using prepared local XML/duplicate decisions…";
@@ -3227,9 +3233,14 @@ Tally-style report availability
             // considered ready only when it covers the live Ledger count and every row
             // has both stable identifiers. A partial historical backfill may never allow
             // Voucher export to rely on stale Ledger names.
-            var liveLedgerMasters = _masterRepository.Get(client.Id, client.FinancialYear, includeArchived: false)
+            var unresolvedMergeSourceIds = _masterRepository
+                .GetUnresolvedPendingTallyMasterMerges(client.Id, client.FinancialYear, company.CompanyKey)
+                .Select(item => item.SourcePersistentId)
+                .ToHashSet();
+            var liveLedgerMasters = _masterRepository.Get(client.Id, client.FinancialYear, includeArchived: true)
                 .Where(master => master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
-                                 MasterAuthority.IsTallySource(master.Source))
+                                 MasterAuthority.IsTallySource(master.Source) &&
+                                 (!master.IsArchived || unresolvedMergeSourceIds.Contains(master.PersistentId)))
                 .ToArray();
             var ledgerMasterIdentityReady = marker.LedgerCount <= 0
                 ? liveLedgerMasters.Length == 0 || liveLedgerMasters.All(master =>
@@ -3361,8 +3372,10 @@ Tally-style report availability
                         $"{reason}: live Tally Voucher authority synchronized");
                 LastOperationStatus = $"{reason}: complete baseline ready • ALTERID {baselineAlterId:N0} • {vouchers.Count:N0} FY Voucher indexes + {fullVouchers.Count:N0} complete Voucher object(s) • missing bound {missingVoucherBindings.Missing:N0} (delete-candidate {missingVoucherBindings.MissingCandidates:N0}, rebind {missingVoucherBindings.RebindRequired:N0}).";
             }
-            else if ((!marker.HasReliableAlterId || marker.LastAlterId <= state!.LastAlterId) &&
-                     postImportNativeAlterId <= (state?.LastAlterId ?? 0))
+            else if (marker.HasReliableAlterId &&
+                     marker.LastAlterId <= state!.LastAlterId &&
+                     postImportNativeAlterId <= (state?.LastAlterId ?? 0) &&
+                     marker.Token.Equals(state!.LastTallyChangeToken, StringComparison.Ordinal))
             {
                 // FIXED41: a pulse token/count may never be acknowledged unless the local
                 // Master + active-FY Voucher authority is already proved complete. This
@@ -3444,13 +3457,34 @@ Tally-style report availability
                 LastOperationStatus = currentState.LastStatus;
             }
 
+            // Link duplicate detection + cleanup right after baseline/delta authority sync and BEFORE
+            // pending ledger merge alters, so any unbound newer duplicate MASTERIDs are cleaned up first
+            // and original bound MASTERIDs can then be altered cleanly in place.
+            var autoDuplicatesDeleted = await CleanupVerifiedDuplicateVouchersAsync(
+                client, company, fromDate, toDate, CancellationToken.None);
+
             // Fix52: after the one normal baseline/delta has refreshed the shared
             // complete FY authority, apply any durable Ledger FROM -> INTO merge rules
             // directly from that cache. This stage performs writes only; it never asks
-            // Tally to resend a pre-write Voucher. The next normal 5-second delta is
-            // the verification/update path, exactly like the Inter-Bank workflow.
-            await ProcessPendingTallyLedgerMergeAliasesFromAuthorityAsync(
+            // Tally to resend a pre-write Voucher.
+            var mergeWroteToTally = await ProcessPendingTallyLedgerMergeAliasesFromAuthorityAsync(
                 client, company, fromDate, toDate, CancellationToken.None);
+
+            if (autoDuplicatesDeleted > 0 || mergeWroteToTally)
+            {
+                await RefreshAuthorityDeltaAfterWriteAsync(
+                    client, company, fromDate, toDate, CancellationToken.None);
+                if (mergeWroteToTally)
+                {
+                    var finalizedMasterWrite = await ProcessPendingTallyLedgerMergeAliasesFromAuthorityAsync(
+                        client, company, fromDate, toDate, CancellationToken.None);
+                    if (finalizedMasterWrite)
+                    {
+                        await RefreshAuthorityDeltaAfterWriteAsync(
+                            client, company, fromDate, toDate, CancellationToken.None);
+                    }
+                }
+            }
 
             var reportAuthorityState = _repository.GetBankSyncState(
                 client.Id, client.FinancialYear, company.CompanyKey);
@@ -3485,8 +3519,16 @@ Tally-style report availability
         ClientProfile client,
         TallyVoucherChangeMarker marker)
     {
-        var live = _masterRepository.Get(client.Id, client.FinancialYear, includeArchived: false)
-            .Where(master => MasterAuthority.IsTallySource(master.Source))
+        var companyKey = _repository.GetLinkForClient(client.Id)?.CompanyKey ?? string.Empty;
+        var unresolvedMergeSourceIds = companyKey.Length > 0
+            ? _masterRepository
+                .GetUnresolvedPendingTallyMasterMerges(client.Id, client.FinancialYear, companyKey)
+                .Select(item => item.SourcePersistentId)
+                .ToHashSet()
+            : [];
+        var live = _masterRepository.Get(client.Id, client.FinancialYear, includeArchived: true)
+            .Where(master => MasterAuthority.IsTallySource(master.Source) &&
+                             (!master.IsArchived || unresolvedMergeSourceIds.Contains(master.PersistentId)))
             .ToArray();
         var ledgers = live.Where(master => master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase)).ToArray();
         var groups = live.Where(master => master.Type.Equals("Group", StringComparison.OrdinalIgnoreCase)).ToArray();
@@ -3650,7 +3692,147 @@ Tally-style report availability
         }
     }
 
-    private async Task ProcessPendingTallyLedgerMergeAliasesFromAuthorityAsync(
+    private async Task<int> CleanupVerifiedDuplicateVouchersAsync(
+        ClientProfile client,
+        TallyCompanyInfo company,
+        DateTime fromDate,
+        DateTime toDate,
+        CancellationToken cancellationToken)
+    {
+        var fyIndex = _repository.GetVoucherIndexRange(
+            company.CompanyKey, client.FinancialYear, fromDate.Date, toDate.Date);
+        if (fyIndex.Count < 2) return 0;
+
+        var boundMasterIds = _repository.GetAllBoundVoucherMasterIds(
+            client.Id, client.FinancialYear, company.CompanyKey);
+        var mergeAliases = new Dictionary<string, string>(
+            _masterRepository.GetLedgerMergeAliases(client.Id, client.FinancialYear),
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var pendingMerge in _masterRepository.GetUnresolvedPendingTallyMasterMerges(
+                     client.Id, client.FinancialYear, company.CompanyKey)
+                 .Where(item => item.SourceType.Equals("Ledger", StringComparison.OrdinalIgnoreCase)))
+        {
+            var key = TallyMasterIdentity.Key(pendingMerge.SourceName);
+            var target = pendingMerge.TargetName.Trim();
+            if (key.Length > 0 && target.Length > 0)
+                mergeAliases[key] = target;
+        }
+
+        var plans = TallyDuplicateVoucherCleanupPlanner.Build(fyIndex, boundMasterIds, mergeAliases);
+        if (plans.Count == 0) return 0;
+
+        var expectations = plans
+            .Select(plan => new TallyBankVoucherDeleteExpectation(
+                plan.Date, plan.VoucherType, plan.MasterId, plan.RetainedMasterId, plan.LiveIdentityKey))
+            .ToArray();
+
+        static IEnumerable<TallyBankVoucherDeleteExpectation[]> BuildBatches(
+            IReadOnlyList<TallyBankVoucherDeleteExpectation> items)
+        {
+            if (items.Count == 0) yield break;
+            yield return new[] { items[0] };
+            if (items.Count == 1) yield break;
+            foreach (var chunk in items.Skip(1).Chunk(25))
+                yield return chunk;
+        }
+
+        var totalDeleted = 0;
+        var deletedMasterIds = new List<string>();
+        foreach (var batch in BuildBatches(expectations))
+        {
+            var deleteXml = TallyBankVoucherDeleteXmlBuilder.Build(company.Name, batch);
+            TallyBankVoucherDeleteXmlValidator.Validate(deleteXml, company.Name, batch);
+            var responseText = await _httpService.ImportXmlAsync(deleteXml, cancellationToken).ConfigureAwait(false);
+            var response = TallyHttpService.ParseImportResponse(responseText);
+            if (response.Errors > 0 || !string.IsNullOrWhiteSpace(response.LineError) || response.Deleted == 0)
+            {
+                throw new InvalidOperationException(
+                    $"Tally rejected duplicate voucher DELETE batch: Deleted={response.Deleted}; Errors={response.Errors}; {response.LineError}");
+            }
+
+            totalDeleted += response.Deleted;
+            foreach (var item in batch)
+                deletedMasterIds.Add(item.MasterId);
+        }
+
+        if (deletedMasterIds.Count > 0)
+        {
+            _repository.DeleteVoucherIndexByMasterIds(
+                company.CompanyKey, client.FinancialYear, deletedMasterIds);
+            _repository.DeleteVoucherXmlAuthorityByMasterIds(
+                company.CompanyKey, client.FinancialYear, deletedMasterIds);
+
+            var currentState = _repository.GetBankSyncState(
+                client.Id, client.FinancialYear, company.CompanyKey);
+            if (currentState is not null)
+            {
+                currentState.LastFyVoucherCount = _repository.GetVoucherIndexRange(
+                    company.CompanyKey, client.FinancialYear, fromDate.Date, toDate.Date).Count;
+                currentState.LastIncrementalSyncUtc = DateTime.UtcNow;
+                currentState.LastStatus =
+                    $"Auto-deleted {totalDeleted:N0} verified duplicate Tally voucher(s) (unbound newer copies only).";
+                _repository.UpsertBankSyncState(currentState);
+            }
+
+            LastOperationStatus =
+                $"Deleted {totalDeleted:N0} verified duplicate Tally voucher(s) cleanly by MASTERID.";
+            AutomationDiagnosticLog.Write(
+                "TALLY-DUPLICATE-DELETE",
+                $"Deleted {totalDeleted:N0} duplicate MASTERID(s): {string.Join(", ", deletedMasterIds.Take(15))}",
+                client.ClientCode);
+            _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Journal, LastOperationStatus);
+        }
+
+        return totalDeleted;
+    }
+
+    private async Task RefreshAuthorityDeltaAfterWriteAsync(
+        ClientProfile client,
+        TallyCompanyInfo company,
+        DateTime fromDate,
+        DateTime toDate,
+        CancellationToken cancellationToken)
+    {
+        var currentState = _repository.GetBankSyncState(client.Id, client.FinancialYear, company.CompanyKey);
+        if (currentState is null) return;
+
+        var postMarker = await _httpService.GetVoucherChangeMarkerAsync(company, cancellationToken).ConfigureAwait(false);
+        var previousCheckpoint = currentState.LastAlterId;
+        var hasNewerAlterId = postMarker.HasReliableAlterId && postMarker.LastAlterId > previousCheckpoint;
+        if (hasNewerAlterId)
+        {
+            var delta = await _httpService.ExportAuthorityChangesAfterAlterIdAsync(
+                company, fromDate.Date, toDate.Date, previousCheckpoint, cancellationToken).ConfigureAwait(false);
+            var masterDelta = await Task.Run(() => _masterSyncService.SynchronizeDelta(
+                delta.Xml, client.Id, client.FinancialYear, company.Name), cancellationToken).ConfigureAwait(false);
+            _repository.UpsertVoucherIndexRecords(company.CompanyKey, client.FinancialYear, delta.Vouchers);
+            _repository.UpsertVoucherXmlAuthority(company.CompanyKey, client.FinancialYear, delta.FullVouchers);
+            currentState.LastAlterId = Math.Max(currentState.LastAlterId, Math.Max(postMarker.LastAlterId, delta.MaxAlterId));
+            if (masterDelta.UpsertedObjects > 0)
+            {
+                await _accountingRefreshCoordinator.RefreshAsync(client, cancellationToken).ConfigureAwait(false);
+                _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Masters,
+                    "Post-write Tally master authority updated");
+            }
+            if (delta.Vouchers.Count > 0 || delta.FullVouchers.Count > 0)
+            {
+                _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Journal,
+                    "Post-write Tally voucher authority updated");
+            }
+        }
+
+        currentState.LastTallyChangeToken = postMarker.Token;
+        if (postMarker.VoucherCount > 0)
+            currentState.LastVoucherCount = postMarker.VoucherCount;
+        currentState.LastFyVoucherCount = _repository.GetVoucherIndexRange(
+            company.CompanyKey, client.FinancialYear, fromDate.Date, toDate.Date).Count;
+        currentState.LastIncrementalSyncUtc = DateTime.UtcNow;
+        currentState.LastStatus = $"Post-write Tally authority refreshed through ALTERID {currentState.LastAlterId:N0}.";
+        _repository.UpsertBankSyncState(currentState);
+        _repository.UpdateAuthorityCheckpoint(client.Id, company, postMarker, currentState.LastStatus);
+    }
+
+    private async Task<bool> ProcessPendingTallyLedgerMergeAliasesFromAuthorityAsync(
         ClientProfile client,
         TallyCompanyInfo company,
         DateTime fromDate,
@@ -3661,8 +3843,9 @@ Tally-style report availability
                 client.Id, client.FinancialYear, company.CompanyKey)
             .Where(item => item.SourceType.Equals("Ledger", StringComparison.OrdinalIgnoreCase))
             .ToArray();
-        if (pending.Length == 0) return;
+        if (pending.Length == 0) return false;
 
+        var wroteToTally = false;
         // This cache was refreshed by the normal baseline/delta immediately before this
         // method. Do not perform a marker, index, full-Voucher or report read here.
         var fyIndex = _repository.GetVoucherIndexRange(
@@ -3696,6 +3879,17 @@ Tally-style report availability
                 var liveTargetName = tallyTarget?.Name ?? canonicalTargetName;
                 var targetWasCreated = false;
 
+                var repairedOverrides = _masterRepository.RepairMergedSalesCustomerOverrides(
+                    client.Id, client.FinancialYear, item.SourceName, liveTargetName);
+                if (repairedOverrides > 0)
+                {
+                    _liveChangeHub.Publish(
+                        client.Id,
+                        client.FinancialYear,
+                        AccountingLiveArea.Sales,
+                        $"Repaired {repairedOverrides:N0} merged Sales customer override reference(s)");
+                }
+
                 // Vouchers cannot be altered to a Ledger that does not yet exist. Create
                 // only the target Master when necessary; this is a write, not an authority
                 // reread, and subsequent pulses will absorb it through the Master delta.
@@ -3719,6 +3913,7 @@ Tally-style report availability
                     await _httpService.UpsertAccountingMasterAsync(
                         company, createTarget, "Create", cancellationToken);
                     targetWasCreated = true;
+                    wroteToTally = true;
                 }
 
                 var sourceMasterIds = fyIndex
@@ -3743,14 +3938,13 @@ Tally-style report availability
                     ConnectionStatus = $"Tally connected • applying merge rule to {snapshots.Count:N0} cached voucher(s)";
                     var response = await _httpService.AlterVoucherLedgerReferencesAsync(
                         company, snapshots, item.SourceName, liveTargetName, cancellationToken);
+                    wroteToTally = true;
 
-                    // Do not reread/verify here. The next ordinary 5-second ALTERID delta
-                    // will replace these exact cached Voucher objects. If FROM remains in
-                    // that refreshed authority, this same durable rule stays Pending and is
-                    // safely retried; the user never has to intervene or re-run Merge.
+                    // Refresh the post-write delta immediately after returning so the altered vouchers
+                    // move FROM out of TallyVoucherIndex without leaving Pending stuck until another edit.
                     var status =
                         $"Durable merge '{item.SourceName}' -> '{liveTargetName}': sent ALTER for {snapshots.Count:N0} cached FY Voucher(s) " +
-                        $"(Tally Altered={response.Altered}; Ignored={response.Ignored}; Errors={response.Errors}). Awaiting normal authority delta.";
+                        $"(Tally Created={response.Created}; Altered={response.Altered}; Ignored={response.Ignored}; Errors={response.Errors}). Updating authority delta.";
                     _masterRepository.UpdatePendingTallyMasterMergeStatus(
                         item.Id, durableWatchEstablished ? "Watching" : "Pending", status);
                     _masterRepository.Archive(item.SourcePersistentId, archived: true);
@@ -3783,6 +3977,7 @@ Tally-style report availability
                     ConnectionStatus = $"Tally connected • applying merged opening balance to '{liveTargetName}'";
                     await _httpService.UpsertAccountingMasterAsync(
                         company, alterTarget, "Alter", cancellationToken);
+                    wroteToTally = true;
                 }
 
                 var tallySource = synchronizedMasters.FirstOrDefault(master =>
@@ -3797,6 +3992,7 @@ Tally-style report availability
                     {
                         await _httpService.DeleteAccountingMasterAsync(
                             company, "Ledger", tallySource.Name, cancellationToken);
+                        wroteToTally = true;
                     }
                     catch (Exception deleteException) when (deleteException is not OperationCanceledException)
                     {
@@ -3829,6 +4025,8 @@ Tally-style report availability
                     $"Durable Ledger merge '{item.SourceName}' -> '{item.TargetName}' remains queued and will retry on the next Tally authority pulse: {exception.Message}";
             }
         }
+
+        return wroteToTally;
     }
 
     private async Task<bool> ProcessPendingTallyMasterMergesAsync(
@@ -3956,7 +4154,17 @@ Tally-style report availability
     {
         if (!string.IsNullOrWhiteSpace(voucher.Reference))
         {
-            return $"REF|{voucher.Reference.Trim().ToUpperInvariant()}";
+            var normalizedNarration = string.Join(
+                " ",
+                (voucher.Narration ?? string.Empty).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+            return string.Join(
+                "|",
+                "REF",
+                voucher.Reference.Trim().ToUpperInvariant(),
+                voucher.VoucherDate?.ToString("yyyyMMdd", CultureInfo.InvariantCulture) ?? string.Empty,
+                voucher.VoucherType.Trim().ToUpperInvariant(),
+                Math.Abs(voucher.Amount).ToString("0.00", CultureInfo.InvariantCulture),
+                normalizedNarration.ToUpperInvariant());
         }
 
         return string.Join(

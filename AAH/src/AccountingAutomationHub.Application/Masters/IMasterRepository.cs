@@ -13,5 +13,7 @@ public interface IMasterRepository
     MasterRecord? FindNormalizedDuplicate(long clientId, string financialYear, string type, string name, long excludePersistentId = 0, bool ignoreArchivedTally = false);
     IReadOnlyList<IReadOnlyList<MasterRecord>> GetNormalizedDuplicateGroups(long clientId, string financialYear);
     string ResolveCanonicalName(long clientId, string financialYear, string type, string name);
+    IReadOnlyDictionary<string, string> GetLedgerMergeAliases(long clientId, string financialYear);
+    int RepairMergedSalesCustomerOverrides(long clientId, string financialYear, string oldName, string newName);
     void Archive(long persistentId, bool archived);
 }

@@ -418,14 +418,14 @@ public sealed class ActionCenterViewModel : PageViewModel
 
         var filtered = _allOpen.Where(item =>
             (module.Equals("All Modules", StringComparison.OrdinalIgnoreCase) || item.Module.Equals(module, StringComparison.OrdinalIgnoreCase)) &&
-            (search.Length == 0 ||
-             item.ClientName.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-             item.FinancialYear.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-             item.Module.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-             item.ActionType.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-             item.Title.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-             item.Detail.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-             FlexibleFilterMatcher.MatchesDate(item.CreatedUtc.ToLocalTime(), search)));
+            FlexibleFilterMatcher.MatchesMultiTermQuery(search, term =>
+                item.ClientName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                item.FinancialYear.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                item.Module.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                item.ActionType.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                item.Title.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                item.Detail.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                FlexibleFilterMatcher.MatchesDate(item.CreatedUtc.ToLocalTime(), term)));
 
         Actions.Clear();
         foreach (var item in filtered.OrderBy(item => item.CreatedUtc).ThenBy(item => item.PersistentId)) Actions.Add(item);
@@ -499,7 +499,10 @@ public sealed class ActionCenterViewModel : PageViewModel
         HeaderCanonicalOptions.Clear();
         var search = ActionHeaderSearchText.Trim();
         foreach (var field in ImportHeaderMappingCatalog.GetFields(SelectedHeaderMappingModule)
-                     .Where(field => search.Length == 0 || field.DisplayName.Contains(search, StringComparison.OrdinalIgnoreCase) || field.Key.Contains(search, StringComparison.OrdinalIgnoreCase)))
+                     .Where(field => FlexibleFilterMatcher.MatchesMultiTermQuery(
+                         search,
+                         term => field.DisplayName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                                 field.Key.Contains(term, StringComparison.OrdinalIgnoreCase))))
             HeaderCanonicalOptions.Add(new ActionHeaderCanonicalOption(field.Key, field.DisplayName, field.Required));
     }
 

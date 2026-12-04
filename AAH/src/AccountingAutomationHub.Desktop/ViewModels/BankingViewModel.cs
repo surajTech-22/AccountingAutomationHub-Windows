@@ -1369,8 +1369,14 @@ public sealed class BankingViewModel : PageViewModel
             "BANK" => source.Select(row => row.BankAccountName ?? string.Empty),
             _ => []
         };
-        return values.Select(value => value.Trim()).Where(value => value.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(value => value, StringComparer.OrdinalIgnoreCase).ToArray();
+        var rawList = values.Select(value => (value ?? string.Empty).Trim()).ToArray();
+        var hasBlanks = rawList.Any(value => value.Length == 0);
+        var distinct = rawList.Where(value => value.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(value => value, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (hasBlanks) distinct.Insert(0, "(Blanks)");
+        return distinct;
     }
 
     public IReadOnlyList<string> GetLedgerMappingHeaderValues(string column)
@@ -1387,8 +1393,14 @@ public sealed class BankingViewModel : PageViewModel
             "STATUS" => LedgerMappingRows.Select(row => row.Status ?? string.Empty),
             _ => []
         };
-        return values.Select(value => value.Trim()).Where(value => value.Length > 0)
-            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(value => value, StringComparer.OrdinalIgnoreCase).ToArray();
+        var rawList = values.Select(value => (value ?? string.Empty).Trim()).ToArray();
+        var hasBlanks = rawList.Any(value => value.Length == 0);
+        var distinct = rawList.Where(value => value.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(value => value, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (hasBlanks) distinct.Insert(0, "(Blanks)");
+        return distinct;
     }
 
     public void OpenPendingLedgerMappingFromDashboard()
@@ -4233,16 +4245,31 @@ public sealed class BankingViewModel : PageViewModel
     private static bool MatchesLedgerMappingColumnFilter(
         LedgerMappingWorkbenchRow row,
         string column,
-        string filterText)
+        string filterText) =>
+        FlexibleFilterMatcher.MatchesMultiTermQuery(filterText, term =>
+            MatchesLedgerMappingSingleTerm(row, column, term));
+
+    private static bool MatchesLedgerMappingSingleTerm(
+        LedgerMappingWorkbenchRow row,
+        string column,
+        string rawTerm)
     {
-        var needle = (filterText ?? string.Empty).Trim();
+        var needle = (rawTerm ?? string.Empty).Trim();
         if (needle.Length == 0) return true;
         var exact = needle.StartsWith("=", StringComparison.Ordinal);
         if (exact) needle = needle[1..].Trim();
+        if (needle.Length == 0) return true;
 
-        bool Has(string? value, string text) => exact
-            ? string.Equals((value ?? string.Empty).Trim(), text, StringComparison.OrdinalIgnoreCase)
-            : (value ?? string.Empty).Contains(text, StringComparison.OrdinalIgnoreCase);
+        var blanksMode = needle.Equals("(Blanks)", StringComparison.OrdinalIgnoreCase);
+        var nonBlanksMode = needle.Equals("(Non-Blanks)", StringComparison.OrdinalIgnoreCase);
+
+        bool Has(string? value, string text) => blanksMode
+            ? string.IsNullOrWhiteSpace(value)
+            : nonBlanksMode
+                ? !string.IsNullOrWhiteSpace(value)
+                : exact
+                    ? string.Equals((value ?? string.Empty).Trim(), text, StringComparison.OrdinalIgnoreCase)
+                    : (value ?? string.Empty).Contains(text, StringComparison.OrdinalIgnoreCase);
 
         return column.ToUpperInvariant() switch
         {
@@ -4289,33 +4316,53 @@ public sealed class BankingViewModel : PageViewModel
     private static bool MatchesBankStatementColumnFilter(
         BankTransactionRecord row,
         string column,
-        string filterText)
+        string filterText) =>
+        FlexibleFilterMatcher.MatchesMultiTermQuery(filterText, term =>
+            MatchesBankStatementSingleTerm(row, column, term));
+
+    private static bool MatchesBankStatementSingleTerm(
+        BankTransactionRecord row,
+        string column,
+        string rawTerm)
     {
-        var needle = (filterText ?? string.Empty).Trim();
+        var needle = (rawTerm ?? string.Empty).Trim();
         if (needle.Length == 0) return true;
         var isComparison = FlexibleFilterMatcher.IsComparisonQuery(needle);
-        var hasComma = needle.Contains(',', StringComparison.Ordinal);
-        var exact = !isComparison && !hasComma && needle.StartsWith("=", StringComparison.Ordinal);
+        var exact = !isComparison && needle.StartsWith("=", StringComparison.Ordinal);
         if (exact) needle = needle[1..].Trim();
         if (needle.Length == 0) return true;
 
-        bool Has(string? value, string text) => exact
-            ? string.Equals((value ?? string.Empty).Trim(), text, StringComparison.OrdinalIgnoreCase)
-            : (value ?? string.Empty).Contains(text, StringComparison.OrdinalIgnoreCase);
+        var blanksMode = needle.Equals("(Blanks)", StringComparison.OrdinalIgnoreCase);
+        var nonBlanksMode = needle.Equals("(Non-Blanks)", StringComparison.OrdinalIgnoreCase);
+
+        bool Has(string? value, string text) => blanksMode
+            ? string.IsNullOrWhiteSpace(value)
+            : nonBlanksMode
+                ? !string.IsNullOrWhiteSpace(value)
+                : exact
+                    ? string.Equals((value ?? string.Empty).Trim(), text, StringComparison.OrdinalIgnoreCase)
+                    : (value ?? string.Empty).Contains(text, StringComparison.OrdinalIgnoreCase);
 
         var debit = row.Debit.ToString("N2");
         var credit = row.Credit.ToString("N2");
         var runningBalance = row.RunningBalance?.ToString("N2") ?? string.Empty;
 
-        var matchDate = FlexibleFilterMatcher.MatchesDate(row.TransactionDate, needle, exactOnly: exact);
-        var matchDebit = FlexibleFilterMatcher.MatchesAmount(row.Debit, needle, exactOnly: exact, ignoreZeroForLessThan: true) ||
-                         (!isComparison && !hasComma && (Has(debit, needle) || Has(row.Debit.ToString(CultureInfo.InvariantCulture), needle)));
-        var matchCredit = FlexibleFilterMatcher.MatchesAmount(row.Credit, needle, exactOnly: exact, ignoreZeroForLessThan: true) ||
-                          (!isComparison && !hasComma && (Has(credit, needle) || Has(row.Credit.ToString(CultureInfo.InvariantCulture), needle)));
-        var matchBalance = (row.RunningBalance.HasValue &&
-                            (FlexibleFilterMatcher.MatchesAmount(row.RunningBalance.Value, needle, exactOnly: exact, ignoreZeroForLessThan: false) ||
-                             (!isComparison && !hasComma && Has(row.RunningBalance.Value.ToString(CultureInfo.InvariantCulture), needle)))) ||
-                           (!isComparison && !hasComma && Has(runningBalance, needle));
+        var matchDate = !blanksMode && !nonBlanksMode &&
+                        FlexibleFilterMatcher.MatchesDate(row.TransactionDate, needle, exactOnly: exact);
+        var matchDebit = !blanksMode && !nonBlanksMode &&
+                         (FlexibleFilterMatcher.MatchesAmount(row.Debit, needle, exactOnly: exact, ignoreZeroForLessThan: true) ||
+                          (!isComparison && (Has(debit, needle) || Has(row.Debit.ToString(CultureInfo.InvariantCulture), needle))));
+        var matchCredit = !blanksMode && !nonBlanksMode &&
+                          (FlexibleFilterMatcher.MatchesAmount(row.Credit, needle, exactOnly: exact, ignoreZeroForLessThan: true) ||
+                           (!isComparison && (Has(credit, needle) || Has(row.Credit.ToString(CultureInfo.InvariantCulture), needle))));
+        var matchBalance = blanksMode
+            ? !row.RunningBalance.HasValue
+            : nonBlanksMode
+                ? row.RunningBalance.HasValue
+                : (row.RunningBalance.HasValue &&
+                   (FlexibleFilterMatcher.MatchesAmount(row.RunningBalance.Value, needle, exactOnly: exact, ignoreZeroForLessThan: false) ||
+                    (!isComparison && Has(row.RunningBalance.Value.ToString(CultureInfo.InvariantCulture), needle)))) ||
+                  (!isComparison && Has(runningBalance, needle));
 
         return column.ToUpperInvariant() switch
         {
@@ -4357,18 +4404,22 @@ public sealed class BankingViewModel : PageViewModel
         RefreshLedgerMappingDetailSelectionState();
     }
 
-    private static bool MatchesLedgerMappingDetailFilter(LedgerMappingDetailRow detail, string column, string needle)
+    private static bool MatchesLedgerMappingDetailFilter(LedgerMappingDetailRow detail, string column, string needle) =>
+        FlexibleFilterMatcher.MatchesMultiTermQuery(needle, term =>
+            MatchesLedgerMappingDetailSingleTerm(detail, column, term));
+
+    private static bool MatchesLedgerMappingDetailSingleTerm(LedgerMappingDetailRow detail, string column, string rawTerm)
     {
+        var needle = (rawTerm ?? string.Empty).Trim();
         if (needle.Length == 0) return true;
         var isComparison = FlexibleFilterMatcher.IsComparisonQuery(needle);
-        var hasComma = needle.Contains(',', StringComparison.Ordinal);
         static bool Has(string? value, string text) => (value ?? string.Empty).Contains(text, StringComparison.OrdinalIgnoreCase);
         var matchDate = FlexibleFilterMatcher.MatchesDate(detail.Date, needle);
         var matchDebit = FlexibleFilterMatcher.MatchesAmount(detail.Debit, needle, ignoreZeroForLessThan: true) ||
-                         (!isComparison && !hasComma && (Has(detail.Debit.ToString("N2"), needle) ||
+                         (!isComparison && (Has(detail.Debit.ToString("N2"), needle) ||
                           Has(detail.Debit.ToString(CultureInfo.InvariantCulture), needle)));
         var matchCredit = FlexibleFilterMatcher.MatchesAmount(detail.Credit, needle, ignoreZeroForLessThan: true) ||
-                          (!isComparison && !hasComma && (Has(detail.Credit.ToString("N2"), needle) ||
+                          (!isComparison && (Has(detail.Credit.ToString("N2"), needle) ||
                            Has(detail.Credit.ToString(CultureInfo.InvariantCulture), needle)));
         var rowNo = detail.RowNo.ToString(CultureInfo.InvariantCulture);
 
@@ -8125,7 +8176,7 @@ public sealed class BankingViewModel : PageViewModel
             if (fallbackOperator.Equals("Any", StringComparison.OrdinalIgnoreCase)) return true;
             return fallbackValue.HasValue && BulkAmountMatches(amount, fallbackOperator, fallbackValue.Value, fallbackTo);
         }
-        foreach (var raw in text.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        foreach (var raw in FlexibleFilterMatcher.SplitFilterTerms(text))
         {
             var term = raw.Replace("₹", string.Empty).Replace(",", string.Empty).Trim();
             string op; string valueText;

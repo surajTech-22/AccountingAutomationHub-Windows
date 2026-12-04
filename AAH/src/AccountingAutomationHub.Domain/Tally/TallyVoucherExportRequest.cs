@@ -31,6 +31,10 @@ public sealed class TallyVoucherExportRequest
     // Recreate never means restoring RebindRequired, missing identity or live conflicts.
     public bool AutoRecreateConfirmedTallyDeletions { get; init; }
 
+    // Opt-in duplicate cleanup (used by AutoSyncDelete / sync): deletes strictly verified
+    // unbound newer duplicate MASTERIDs whose identity matches an older retained voucher.
+    public bool AllowVerifiedDuplicateDelete { get; init; }
+
     // Manual exports retain the full diagnostic pack. High-frequency Auto Sync uses
     // the same write/verification path but skips the expensive per-run diagnostic ZIP;
     // failures still remain in normal Tally status/diagnostic logging.

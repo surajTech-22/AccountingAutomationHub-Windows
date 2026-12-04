@@ -3040,6 +3040,64 @@ public sealed class SqliteTallyRepository
         command.ExecuteNonQuery();
     }
 
+    public IReadOnlySet<string> GetAllBoundVoucherMasterIds(
+        long clientId,
+        string financialYear,
+        string companyKey)
+    {
+        var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(financialYear) || string.IsNullOrWhiteSpace(companyKey))
+            return ids;
+
+        using var connection = OpenConnection();
+        var fy = financialYear.Trim();
+        var cKey = companyKey.Trim();
+
+        if (AuthorityTableExists(connection, "TallySourceBindings"))
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText =
+                """
+                SELECT DISTINCT TRIM(TallyMasterId)
+                FROM TallySourceBindings
+                WHERE FinancialYear=$Fy AND CompanyKey=$CompanyKey COLLATE NOCASE
+                  AND TRIM(TallyMasterId)<>'';
+                """;
+            cmd.Parameters.AddWithValue("$Fy", fy);
+            cmd.Parameters.AddWithValue("$CompanyKey", cKey);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = reader.GetString(0).Trim();
+                if (id.Length > 0) ids.Add(id);
+            }
+        }
+
+        if (AuthorityTableExists(connection, "BankTallyExportLinks"))
+        {
+            using var bankCmd = connection.CreateCommand();
+            bankCmd.CommandText =
+                """
+                SELECT DISTINCT TRIM(TallyMasterId)
+                FROM BankTallyExportLinks
+                WHERE ClientId=$ClientId AND FinancialYear=$Fy
+                  AND CompanyKey=$CompanyKey COLLATE NOCASE
+                  AND TRIM(TallyMasterId)<>'';
+                """;
+            bankCmd.Parameters.AddWithValue("$ClientId", clientId);
+            bankCmd.Parameters.AddWithValue("$Fy", fy);
+            bankCmd.Parameters.AddWithValue("$CompanyKey", cKey);
+            using var reader = bankCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = reader.GetString(0).Trim();
+                if (id.Length > 0) ids.Add(id);
+            }
+        }
+
+        return ids;
+    }
+
     public TallyVoucherIndexRecord? FindVoucherByMasterId(string companyKey, string financialYear, string masterId)
     {
         if (string.IsNullOrWhiteSpace(masterId)) return null;

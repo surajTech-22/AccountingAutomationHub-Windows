@@ -2597,9 +2597,9 @@ public sealed class SalesImportViewModel :
     {
         var q = (B2CSearchText ?? string.Empty).Trim();
         bool Match(SalesB2CCustomerMatchRow row) =>
-            q.Length == 0 ||
-            row.SourceName.Contains(q, StringComparison.CurrentCultureIgnoreCase) ||
-            row.CustomerName.Contains(q, StringComparison.CurrentCultureIgnoreCase);
+            FlexibleFilterMatcher.MatchesMultiTermQuery(q, term =>
+                row.SourceName.Contains(term, StringComparison.CurrentCultureIgnoreCase) ||
+                row.CustomerName.Contains(term, StringComparison.CurrentCultureIgnoreCase));
 
         ReplaceRows(B2CVisibleCustomers, B2CCustomers.Where(Match));
         ReplaceRows(B2CMatchedCustomers, B2CCustomers.Where(row => row.IsMatched && Match(row)));
@@ -3133,24 +3133,26 @@ public sealed class SalesImportViewModel :
     private void RefreshB2BFilteredLists()
     {
         var searchText = AccountingText.CleanWhitespace(B2BSearchText);
-        var gstinSearch = NormalizeGstin(searchText);
 
-        static bool Matches(SalesB2BCustomerMatchRow row, string searchText, string gstinSearch)
+        static bool Matches(SalesB2BCustomerMatchRow row, string searchText)
         {
-            if (searchText.Length == 0) return true;
-            return row.Gstin.Contains(searchText, StringComparison.OrdinalIgnoreCase) ||
-                   (gstinSearch.Length > 0 && row.Gstin.Contains(gstinSearch, StringComparison.OrdinalIgnoreCase)) ||
-                   row.CustomerName.Contains(searchText, StringComparison.OrdinalIgnoreCase) ||
-                   row.RecipientName.Contains(searchText, StringComparison.OrdinalIgnoreCase) ||
-                   row.TradeName.Contains(searchText, StringComparison.OrdinalIgnoreCase);
+            return FlexibleFilterMatcher.MatchesMultiTermQuery(searchText, term =>
+            {
+                var gstinTerm = NormalizeGstin(term);
+                return row.Gstin.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                       (gstinTerm.Length > 0 && row.Gstin.Contains(gstinTerm, StringComparison.OrdinalIgnoreCase)) ||
+                       row.CustomerName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                       row.RecipientName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                       row.TradeName.Contains(term, StringComparison.OrdinalIgnoreCase);
+            });
         }
 
         B2BMatchedCustomers.Clear();
-        foreach (var row in B2BCustomers.Where(row => row.IsMatched && Matches(row, searchText, gstinSearch)))
+        foreach (var row in B2BCustomers.Where(row => row.IsMatched && Matches(row, searchText)))
             B2BMatchedCustomers.Add(row);
 
         B2BUnmatchedCustomers.Clear();
-        foreach (var row in B2BCustomers.Where(row => !row.IsMatched && Matches(row, searchText, gstinSearch)))
+        foreach (var row in B2BCustomers.Where(row => !row.IsMatched && Matches(row, searchText)))
             B2BUnmatchedCustomers.Add(row);
     }
 

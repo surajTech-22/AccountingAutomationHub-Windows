@@ -114,7 +114,7 @@ public static class DataGridColumnFilterBehavior
         }
 
         BindView(grid, state);
-        ApplySearchSortCommands(state);
+        ApplySearchSortCommands(grid, state);
         if (state.View?.CanFilter == true) ApplyFilters(grid, state);
         else QueueTotalsRefresh(grid);
     }
@@ -333,13 +333,13 @@ public static class DataGridColumnFilterBehavior
         var label = column.Header?.ToString()?.Trim() ?? path;
 
         var sortAscending = new MenuItem { Header = "Sort ascending" };
-        sortAscending.Click += (_, _) => ApplySort(state, path, ListSortDirection.Ascending);
+        sortAscending.Click += (_, _) => ApplySort(grid, state, path, ListSortDirection.Ascending);
         menu.Items.Add(sortAscending);
         var sortDescending = new MenuItem { Header = "Sort descending" };
-        sortDescending.Click += (_, _) => ApplySort(state, path, ListSortDirection.Descending);
+        sortDescending.Click += (_, _) => ApplySort(grid, state, path, ListSortDirection.Descending);
         menu.Items.Add(sortDescending);
         var clearSort = new MenuItem { Header = "Clear sort" };
-        clearSort.Click += (_, _) => { if (state.View?.CanSort == true) { state.View.SortDescriptions.Clear(); foreach (var gridColumn in grid.Columns) gridColumn.SortDirection = null; state.View.Refresh(); } };
+        clearSort.Click += (_, _) => { if (state.View?.CanSort == true) { state.View.SortDescriptions.Clear(); foreach (var gridColumn in grid.Columns) gridColumn.SortDirection = null; SafeRefreshView(grid, state.View); } };
         menu.Items.Add(clearSort);
         var clearAllSortAndFilters = new MenuItem { Header = "Clear all sort & filters", FontWeight = FontWeights.SemiBold };
         clearAllSortAndFilters.Click += (_, _) => ClearAllSortAndFilters(grid);
@@ -352,7 +352,11 @@ public static class DataGridColumnFilterBehavior
             var options = rows.GroupBy(row => IsBlank(row.Value) ? "(Blanks)" : FormatValue(row.Value), StringComparer.CurrentCultureIgnoreCase)
                 .OrderBy(group => group.Key, StringComparer.CurrentCultureIgnoreCase)
                 .Select(group => (group.Key, group.Count())).ToArray();
-            var window = new ColumnValueFilterWindow(label, options) { Owner = Window.GetWindow(grid) };
+            var initialSelected = state.Filters.TryGetValue(column, out var activeFilter) &&
+                                  activeFilter.Kind == FilterKind.Multi
+                ? activeFilter.SelectedValues
+                : null;
+            var window = new ColumnValueFilterWindow(label, options, initialSelected) { Owner = Window.GetWindow(grid) };
             if (window.ShowDialog() != true) return;
             if (window.SelectedValues.Count == options.Length) state.Filters.Remove(column);
             else state.Filters[column] = ColumnFilter.Multi(path, window.SelectedValues);
@@ -505,12 +509,36 @@ public static class DataGridColumnFilterBehavior
         }
     }
 
-    private static void ApplySort(GridFilterState state, string path, ListSortDirection direction)
+    private static void ApplySort(DataGrid? grid, GridFilterState state, string path, ListSortDirection direction)
     {
         if (state.View?.CanSort != true || string.IsNullOrWhiteSpace(path)) return;
         state.View.SortDescriptions.Clear();
         state.View.SortDescriptions.Add(new SortDescription(path, direction));
-        state.View.Refresh();
+        SafeRefreshView(grid, state.View);
+    }
+
+    private static void SafeRefreshView(DataGrid? grid, ICollectionView view)
+    {
+        if (grid is not null)
+        {
+            try
+            {
+                grid.CommitEdit(DataGridEditingUnit.Cell, true);
+                grid.CommitEdit(DataGridEditingUnit.Row, true);
+            }
+            catch
+            {
+                // Ignore commit rejections when no edit is active.
+            }
+        }
+
+        if (view is IEditableCollectionView editable)
+        {
+            if (editable.IsEditingItem) { try { editable.CommitEdit(); } catch { } }
+            if (editable.IsAddingNew) { try { editable.CommitNew(); } catch { } }
+        }
+
+        view.Refresh();
     }
 
     private static void ApplyFilters(DataGrid grid, GridFilterState state)
@@ -570,7 +598,7 @@ public static class DataGridColumnFilterBehavior
                     }
                     return false;
                 };
-                state.View.Refresh();
+                SafeRefreshView(grid, state.View);
                 QueueTotalsRefresh(grid);
             }), System.Windows.Threading.DispatcherPriority.Background);
         }, TaskScheduler.Default);
@@ -1153,12 +1181,12 @@ public static class DataGridColumnFilterBehavior
         return true;
     }
 
-    private static void ApplySearchSortCommands(GridFilterState state)
+    private static void ApplySearchSortCommands(DataGrid grid, GridFilterState state)
     {
         foreach (var term in state.SearchTerms)
         {
             if (TryParseSortCommand(term, state, out var path, out var direction))
-                ApplySort(state, path, direction);
+                ApplySort(grid, state, path, direction);
         }
     }
 
@@ -1438,7 +1466,10 @@ public static class DataGridColumnFilterBehavior
         _ => Convert.ToString(value, CultureInfo.CurrentCulture)?.Trim() ?? string.Empty
     };
 
-    private static bool IsBlank(object? value) => value is null || (value is string text && string.IsNullOrWhiteSpace(text));
+    private static bool IsBlank(object? value) =>
+        value is null ||
+        value == DBNull.Value ||
+        (value is string text && string.IsNullOrWhiteSpace(text));
 
     private static Button? FindFilterButton(DependencyObject header)
     {
