@@ -20,7 +20,7 @@
     <Color x:Key="TextPrimaryColor">#0F172A</Color>
     <Color x:Key="TextSecondaryColor">#475569</Color>
     <Color x:Key="BorderColor">#D8E2EE</Color>
-    <Color x:Key="BorderStrongColor">#CBD5E1</Color>
+    <Color x:Key="BorderStrongColor">#94A3B8</Color>
     <Color x:Key="SuccessColor">#16A34A</Color>
     <Color x:Key="SuccessSoftColor">#DCFCE7</Color>
     <Color x:Key="SuccessTextColor">#166534</Color>

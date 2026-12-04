@@ -69,7 +69,7 @@ public static class AppearanceService
             SetBrush(resources, "TextPrimaryBrush", "#F1F5F9");
             SetBrush(resources, "TextSecondaryBrush", "#94A3B8");
             SetBrush(resources, "BorderBrush", "#25344E");
-            SetBrush(resources, "BorderStrongBrush", "#3B4D6B");
+            SetBrush(resources, "BorderStrongBrush", "#475569");
             SetBrush(resources, "SuccessBrush", "#22C55E");
             SetBrush(resources, "SuccessSoftBrush", "#123526");
             SetBrush(resources, "SuccessTextBrush", "#86EFAC");
@@ -99,7 +99,7 @@ public static class AppearanceService
             SetBrush(resources, "TextPrimaryBrush", "#0F172A");
             SetBrush(resources, "TextSecondaryBrush", "#475569");
             SetBrush(resources, "BorderBrush", "#D8E2EE");
-            SetBrush(resources, "BorderStrongBrush", "#CBD5E1");
+            SetBrush(resources, "BorderStrongBrush", "#94A3B8");
             SetBrush(resources, "SuccessBrush", "#16A34A");
             SetBrush(resources, "SuccessSoftBrush", "#DCFCE7");
             SetBrush(resources, "SuccessTextBrush", "#166534");

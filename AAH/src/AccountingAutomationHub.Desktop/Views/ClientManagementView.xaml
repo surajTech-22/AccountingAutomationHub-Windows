@@ -31,6 +31,7 @@
                     </Border>
                     <StackPanel VerticalAlignment="Center">
                         <TextBlock Text="Client Directory"
+                                   behaviors:MotionBehaviors.ScrambleOnHover="True"
                                    FontSize="24"
                                    FontWeight="SemiBold"
                                    Cursor="Hand"
@@ -97,6 +98,9 @@
 
             <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Padding="16"
                     behaviors:MotionBehaviors.HoverLift="True"
+                    behaviors:MotionBehaviors.RevealGlow="True"
+                    behaviors:MotionBehaviors.HoverShimmer="True"
+                    behaviors:MotionBehaviors.ClickRipple="True"
                     behaviors:MotionBehaviors.EntranceStaggerIndex="0">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -111,6 +115,7 @@
                                    FontSize="10.5"
                                    FontWeight="SemiBold" />
                         <TextBlock Text="{Binding TotalCount}"
+                                   behaviors:MotionBehaviors.RollNumber="True"
                                    FontSize="25"
                                    FontWeight="Bold"
                                    Margin="0,4,0,0" />
@@ -123,6 +128,9 @@
 
             <Border Grid.Column="2" Style="{StaticResource CardBorderStyle}" Padding="16"
                     behaviors:MotionBehaviors.HoverLift="True"
+                    behaviors:MotionBehaviors.RevealGlow="True"
+                    behaviors:MotionBehaviors.HoverShimmer="True"
+                    behaviors:MotionBehaviors.ClickRipple="True"
                     behaviors:MotionBehaviors.EntranceStaggerIndex="1">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -137,6 +145,7 @@
                                    FontSize="10.5"
                                    FontWeight="SemiBold" />
                         <TextBlock Text="{Binding ActiveCount}"
+                                   behaviors:MotionBehaviors.RollNumber="True"
                                    FontSize="25"
                                    FontWeight="Bold"
                                    Margin="0,4,0,0" />
@@ -149,6 +158,9 @@
 
             <Border Grid.Column="4" Style="{StaticResource CardBorderStyle}" Padding="16"
                     behaviors:MotionBehaviors.HoverLift="True"
+                    behaviors:MotionBehaviors.RevealGlow="True"
+                    behaviors:MotionBehaviors.HoverShimmer="True"
+                    behaviors:MotionBehaviors.ClickRipple="True"
                     behaviors:MotionBehaviors.EntranceStaggerIndex="2">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -163,6 +175,7 @@
                                    FontSize="10.5"
                                    FontWeight="SemiBold" />
                         <TextBlock Text="{Binding GstinCount}"
+                                   behaviors:MotionBehaviors.RollNumber="True"
                                    FontSize="25"
                                    FontWeight="Bold"
                                    Margin="0,4,0,0" />
@@ -175,6 +188,9 @@
 
             <Border Grid.Column="6" Style="{StaticResource CardBorderStyle}" Padding="16"
                     behaviors:MotionBehaviors.HoverLift="True"
+                    behaviors:MotionBehaviors.RevealGlow="True"
+                    behaviors:MotionBehaviors.HoverShimmer="True"
+                    behaviors:MotionBehaviors.ClickRipple="True"
                     behaviors:MotionBehaviors.EntranceStaggerIndex="3">
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -189,11 +205,13 @@
                                    FontSize="10.5"
                                    FontWeight="SemiBold" />
                         <TextBlock Text="{Binding NeedsProfileCount}"
+                                   behaviors:MotionBehaviors.RollNumber="True"
                                    FontSize="25"
                                    FontWeight="Bold"
                                    Margin="0,4,0,0" />
                     </StackPanel>
-                    <Border Grid.Column="2" Width="36" Height="36" CornerRadius="10" Background="{DynamicResource WarningSoftBrush}" VerticalAlignment="Center">
+                    <Border Grid.Column="2" Width="36" Height="36" CornerRadius="10" Background="{DynamicResource WarningSoftBrush}"
+                            behaviors:MotionBehaviors.HoverWiggle="True" VerticalAlignment="Center">
                         <iconPacks:PackIconMaterial Kind="AccountAlertOutline" Width="18" Height="18" Foreground="{DynamicResource WarningBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
                     </Border>
                 </Grid>

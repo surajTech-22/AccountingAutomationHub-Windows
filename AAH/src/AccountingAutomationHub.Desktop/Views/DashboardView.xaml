@@ -73,6 +73,7 @@
             <Setter Property="CornerRadius" Value="9"/>
             <Setter Property="Padding" Value="13"/>
             <Setter Property="behaviors:MotionBehaviors.HoverLift" Value="True"/>
+            <Setter Property="behaviors:MotionBehaviors.RevealGlow" Value="True"/>
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
                     <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
@@ -86,13 +87,6 @@
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="CornerRadius" Value="10"/>
             <Setter Property="Padding" Value="15"/>
-            <Setter Property="behaviors:MotionBehaviors.HoverLift" Value="True"/>
-            <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}"/>
-                    <Setter Property="Background" Value="{DynamicResource HoverSurfaceBrush}"/>
-                </Trigger>
-            </Style.Triggers>
         </Style>
         <Style x:Key="PeriodStatusTileStyle" TargetType="Border">
             <Setter Property="Background" Value="{DynamicResource NeutralTileBrush}"/>
@@ -103,6 +97,9 @@
             <Setter Property="Margin" Value="3"/>
             <Setter Property="MinWidth" Value="64"/>
             <Setter Property="behaviors:MotionBehaviors.HoverLift" Value="True"/>
+            <Setter Property="behaviors:MotionBehaviors.RevealGlow" Value="True"/>
+            <Setter Property="behaviors:MotionBehaviors.ClickRipple" Value="True"/>
+            <Setter Property="behaviors:MotionBehaviors.SpringPop" Value="True"/>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding StatusState}" Value="Green">
                     <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/>
@@ -132,6 +129,8 @@
             <Setter Property="Margin" Value="3"/>
             <Setter Property="MinWidth" Value="64"/>
             <Setter Property="behaviors:MotionBehaviors.HoverLift" Value="True"/>
+            <Setter Property="behaviors:MotionBehaviors.RevealGlow" Value="True"/>
+            <Setter Property="behaviors:MotionBehaviors.ClickRipple" Value="True"/>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding StatusState}" Value="Green">
                     <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/>
@@ -258,7 +257,7 @@
                         <WrapPanel Grid.Column="1" HorizontalAlignment="Right">
                             <Button Content="Open / Link Folder" Command="{Binding OpenLinkedFolderCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Margin="0,0,8,0" ToolTip="Open the linked folder. If it moved, locate and recover it; if no folder is linked, link one to this Client/FY."/><Button Content="Generate Excel" Command="{Binding ExportDiagnosticExcelCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Margin="0,0,8,0"/>
                             <Button Content="Generate CSV" Command="{Binding ExportDiagnosticCsvCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Margin="0,0,8,0"/>
-                            <Button Content="Clear All Data" Command="{Binding ClearAllDataCommand}" Padding="13,8" FontWeight="SemiBold" Cursor="Hand" Background="{DynamicResource ActionRequiredSoftBrush}" Foreground="{DynamicResource ActionRequiredTextBrush}" BorderBrush="{DynamicResource ActionRequiredBrush}" BorderThickness="1" ToolTip="Clear all accounting/module data for the selected Client/FY while preserving the Client, Settings, Automation Folder and Tally link"/>
+                            <Button Content="Clear All Data" Command="{Binding ClearAllDataCommand}" behaviors:MotionBehaviors.ShakeOnClick="True" behaviors:MotionBehaviors.HoverWiggle="True" Padding="13,8" FontWeight="SemiBold" Cursor="Hand" Background="{DynamicResource ActionRequiredSoftBrush}" Foreground="{DynamicResource ActionRequiredTextBrush}" BorderBrush="{DynamicResource ActionRequiredBrush}" BorderThickness="1" ToolTip="Clear all accounting/module data for the selected Client/FY while preserving the Client, Settings, Automation Folder and Tally link"/>
                         </WrapPanel>
                     </Grid>
                     <Grid Margin="0,12,0,0">
@@ -321,14 +320,14 @@
                 </Grid>
             </Border>
 
-            <Border Margin="0,14,0,0" Style="{StaticResource CardBorderStyle}" AllowDrop="True" DragOver="UniversalDumpTile_DragOver" Drop="UniversalDumpTile_Drop" MouseLeftButtonUp="UniversalDumpTile_Click" Cursor="Hand" ToolTip="Drop supported files or folders here. AAH will classify and route them through Universal Dump.">
+            <Border Margin="0,14,0,0" Style="{StaticResource CardBorderStyle}" behaviors:MotionBehaviors.RevealGlow="True" AllowDrop="True" DragOver="UniversalDumpTile_DragOver" Drop="UniversalDumpTile_Drop" MouseLeftButtonUp="UniversalDumpTile_Click" Cursor="Hand" ToolTip="Drop supported files or folders here. AAH will classify and route them through Universal Dump.">
                 <Grid MinHeight="104">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <Border Width="64" Height="64" CornerRadius="14" Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Center" Margin="0,0,14,0">
+                    <Border Width="64" Height="64" CornerRadius="14" Background="{DynamicResource AccentSoftBrush}" behaviors:MotionBehaviors.HoverWiggle="True" behaviors:MotionBehaviors.HoverShimmer="True" VerticalAlignment="Center" Margin="0,0,14,0">
                         <TextBlock Text="⇩" FontSize="32" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock Text="UNIVERSAL DUMP" FontSize="16" FontWeight="SemiBold"/>
+                        <TextBlock Text="UNIVERSAL DUMP" behaviors:MotionBehaviors.ScrambleOnHover="True" FontSize="16" FontWeight="SemiBold"/>
                         <TextBlock Text="Drop mixed Bank / GST / Purchase / Sales / Cash / Journal files here" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
                         <TextBlock Text="AAH classifies locally and routes each supported file to the correct module." FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
                     </StackPanel>
@@ -347,7 +346,12 @@
                     <ItemsControl ItemsSource="{Binding AccountingSummaryMetrics}">
                         <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="2"/></ItemsPanelTemplate></ItemsControl.ItemsPanel><ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border MinHeight="92" Margin="4" Padding="9" CornerRadius="8" Cursor="Hand" MouseLeftButtonUp="AccountingMetric_MouseLeftButtonUp">
+                                <Border MinHeight="92" Margin="4" Padding="9" CornerRadius="8" Cursor="Hand"
+                                        behaviors:MotionBehaviors.HoverLift="True"
+                                        behaviors:MotionBehaviors.RevealGlow="True"
+                                        behaviors:MotionBehaviors.ClickRipple="True"
+                                        behaviors:MotionBehaviors.SpringPop="True"
+                                        MouseLeftButtonUp="AccountingMetric_MouseLeftButtonUp">
                                     <Border.Style>
                                         <Style TargetType="Border">
                                             <Setter Property="Background" Value="{DynamicResource AppBackgroundBrush}"/>
@@ -364,7 +368,7 @@
                                     <Grid>
  <StackPanel Margin="1">
   <TextBlock Text="{Binding Label}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>
-  <TextBlock Text="{Binding Value, StringFormat={}{0:N0}}" FontSize="21" FontWeight="SemiBold" Margin="0,4,0,0"/>
+  <TextBlock Text="{Binding Value, StringFormat={}{0:N0}}" behaviors:MotionBehaviors.RollNumber="True" FontSize="21" FontWeight="SemiBold" Margin="0,4,0,0"/>
   <TextBlock Text="{Binding Detail}" FontSize="9" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,3,0,0"/>
   <Button Margin="0,4,0,0" Padding="0" Background="Transparent" BorderThickness="0" HorizontalContentAlignment="Left"
           Foreground="{DynamicResource AccentBrush}" Cursor="Hand" Click="BankPendingMapping_Click"
@@ -412,10 +416,14 @@
                     <StackPanel Orientation="Horizontal" Margin="0,6,0,0"><TextBlock Text="Files imported: " FontSize="9" Foreground="{DynamicResource TextSecondaryBrush}"/><TextBlock Text="{Binding AutoImportSuccessfulFiles, StringFormat={}{0:N0}}" FontSize="9" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel><StackPanel Orientation="Horizontal" Margin="0,1,0,0"><TextBlock Text="Transactions imported: " FontSize="9"/><TextBlock Text="{Binding AutoImportTransactionCount, StringFormat={}{0:N0}}" FontSize="9" FontWeight="SemiBold"/></StackPanel><ItemsControl ItemsSource="{Binding AutoImportSummaryMetrics}" Margin="0,9,0,0">
                         <ItemsControl.ItemsPanel><ItemsPanelTemplate><UniformGrid Columns="1"/></ItemsPanelTemplate></ItemsControl.ItemsPanel><ItemsControl.ItemTemplate>
                             <DataTemplate>
-                                <Border MinHeight="74" Margin="4" Padding="9" CornerRadius="8" Background="{DynamicResource AppBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Cursor="Hand" MouseLeftButtonUp="AccountingMetric_MouseLeftButtonUp" ToolTip="Open this module">
+                                <Border MinHeight="74" Margin="4" Padding="9" CornerRadius="8" Background="{DynamicResource AppBackgroundBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Cursor="Hand"
+                                        behaviors:MotionBehaviors.HoverLift="True"
+                                        behaviors:MotionBehaviors.RevealGlow="True"
+                                        behaviors:MotionBehaviors.ClickRipple="True"
+                                        MouseLeftButtonUp="AccountingMetric_MouseLeftButtonUp" ToolTip="Open this module">
                                     <StackPanel>
                                         <TextBlock Text="{Binding Label}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                        <TextBlock Text="{Binding Value, StringFormat={}{0:N0}}" FontSize="21" FontWeight="SemiBold" Margin="0,3,0,0"/>
+                                        <TextBlock Text="{Binding Value, StringFormat={}{0:N0}}" behaviors:MotionBehaviors.RollNumber="True" FontSize="21" FontWeight="SemiBold" Margin="0,3,0,0"/>
                                         <TextBlock Text="{Binding Detail}" FontSize="9" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0"/>
                                     </StackPanel>
                                 </Border>
@@ -484,15 +492,15 @@
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel>
-                                <TextBlock Text="{Binding TallyLinkStatus}" FontWeight="SemiBold" FontSize="14"/>
+                                <TextBlock Text="{Binding TallyLinkStatus}" FontWeight="SemiBold" FontSize="14" TextWrapping="Wrap"/>
                                 <TextBlock Text="{Binding TallyIdentityMatchText}" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" FontSize="11" Margin="0,5,0,0"/>
                                 <TextBlock Text="{Binding TallyActionStatus}" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" FontSize="10" Margin="0,5,0,0"/>
                                 <WrapPanel>
                                     <Button Content="🔗 Link / Confirm" Command="{Binding ConfirmTallyLinkCommand}" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,8,0" Visibility="{Binding HasPendingTallySelection, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                                     <Button Content="Cancel" Command="{Binding CancelTallySelectionCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Margin="0,0,8,0" Visibility="{Binding HasPendingTallySelection, Converter={StaticResource BooleanToVisibilityConverter}}"/>
-                                    <Button Content="⛓ Unlink Company" Command="{Binding RequestUnlinkTallyCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Visibility="{Binding HasConfirmedTallyLink, Converter={StaticResource BooleanToVisibilityConverter}}" Background="{DynamicResource ActionRequiredSoftBrush}" Foreground="{DynamicResource ActionRequiredTextBrush}" BorderBrush="{DynamicResource ActionRequiredBrush}"/>
+                                    <Button Content="⛓ Unlink Company" Command="{Binding RequestUnlinkTallyCommand}" behaviors:MotionBehaviors.ShakeOnClick="True" behaviors:MotionBehaviors.HoverWiggle="True" Style="{StaticResource DashboardSecondaryButtonStyle}" Visibility="{Binding HasConfirmedTallyLink, Converter={StaticResource BooleanToVisibilityConverter}}" Background="{DynamicResource ActionRequiredSoftBrush}" Foreground="{DynamicResource ActionRequiredTextBrush}" BorderBrush="{DynamicResource ActionRequiredBrush}"/>
                                 </WrapPanel>
-                                <Border Margin="0,10,0,0" Padding="10" CornerRadius="8" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1" Background="{DynamicResource WarningSoftBrush}" Visibility="{Binding UnlinkConfirmationPending, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                <Border Margin="0,10,0,0" Padding="10" CornerRadius="8" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1" Background="{DynamicResource WarningSoftBrush}" behaviors:MotionBehaviors.ShakeOnError="True" Visibility="{Binding UnlinkConfirmationPending, Converter={StaticResource BooleanToVisibilityConverter}}">
                                     <StackPanel>
                                         <TextBlock Text="Unlink this Tally company from the client? Existing masters, accounting data and history will be retained." TextWrapping="Wrap"/>
                                         <WrapPanel Margin="0,8,0,0">

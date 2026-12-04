@@ -14,6 +14,8 @@
         WindowStyle="None"
         ResizeMode="CanResize"
         Background="{DynamicResource AppBackgroundBrush}"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Display"
         PreviewKeyDown="MainWindow_PreviewKeyDown">
     <!-- Inherited Fix95 source-gate marker only: Return to the Accounting / Audit workspace selector -->
 
@@ -50,7 +52,7 @@
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
                     <ContentControl Content="AAH" ContentTemplate="{StaticResource AahBrandMarkTemplate}" Width="30" Height="30"/>
                     <StackPanel Margin="9,0,0,0" VerticalAlignment="Center">
-                        <TextBlock Text="Accounting Automation Hub" FontWeight="SemiBold" FontSize="12.5"/>
+                        <TextBlock Text="Accounting Automation Hub" behaviors:MotionBehaviors.ScrambleOnHover="True" FontWeight="SemiBold" FontSize="12.5"/>
                         <TextBlock Text="Accounts • Audit • Automation" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10.5"/>
                     </StackPanel>
                 </StackPanel>
@@ -72,9 +74,9 @@
                                    FontWeight="SemiBold"
                                    VerticalAlignment="Center"
                                    Margin="0,0,5,0" />
-                        <ComboBox Width="152"
+                        <ComboBox Width="166"
                                   Height="26"
-                                  Padding="7,2"
+                                  Padding="6,2,2,2"
                                   ItemsSource="{Binding TopClientChoices}"
                                   SelectedItem="{Binding SelectedTopClientChoice, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                   DisplayMemberPath="DisplayName"
@@ -86,9 +88,9 @@
                                    FontWeight="SemiBold"
                                    VerticalAlignment="Center"
                                    Margin="8,0,5,0" />
-                        <ComboBox Width="84"
+                        <ComboBox Width="102"
                                   Height="26"
-                                  Padding="7,2"
+                                  Padding="6,2,2,2"
                                   ItemsSource="{Binding TopFinancialYearChoices}"
                                   SelectedItem="{Binding SelectedTopFinancialYearChoice, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                   DisplayMemberPath="DisplayText"
@@ -101,7 +103,7 @@
                         Grid.Column="3"
                         Margin="6,5,4,5"
                         Padding="8,2"
-                        MaxWidth="372"
+                        MaxWidth="400"
                         CornerRadius="8"
                         Background="{DynamicResource SurfaceAltBrush}"
                         BorderBrush="{DynamicResource BorderBrush}"
@@ -118,7 +120,7 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <Grid Width="12" Height="12" VerticalAlignment="Center" Margin="0,0,5,0">
-                            <Ellipse Width="8" Height="8" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Ellipse Width="8" Height="8" HorizontalAlignment="Center" VerticalAlignment="Center" behaviors:MotionBehaviors.PulseBeacon="True">
                                 <Ellipse.Style>
                                     <Style TargetType="Ellipse">
                                         <Setter Property="Fill" Value="{DynamicResource TextSecondaryBrush}"/>
@@ -152,7 +154,7 @@
                         <ComboBox Grid.Column="2"
                                   Height="26"
                                   Width="148"
-                                  Padding="7,2"
+                                  Padding="6,2,2,2"
                                   ItemsSource="{Binding TallyCompanies}"
                                   SelectedItem="{Binding SelectedTallyCompany, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                   DisplayMemberPath="DisplayText"
@@ -194,6 +196,7 @@
                             shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button Style="{StaticResource WindowCommandButtonStyle}"
                             Content="Exit"
+                            behaviors:MotionBehaviors.ShakeOnClick="True"
                             ToolTip="Exit Completely — close AAH and the tray app after current work finishes"
                             AutomationProperties.Name="Exit Completely"
                             Click="ExitCompletely_Click" />
@@ -233,7 +236,7 @@
             </Grid>
         </Border>
 
-        <Border x:Name="RemoteAssistActiveBar" Grid.Row="1" Visibility="Collapsed" Background="#B42318" BorderBrush="#7A1A12" BorderThickness="0,0,0,2" Padding="12,9">
+        <Border x:Name="RemoteAssistActiveBar" Grid.Row="1" Visibility="Collapsed" behaviors:MotionBehaviors.ShakeOnError="True" Background="#B42318" BorderBrush="#7A1A12" BorderThickness="0,0,0,2" Padding="12,9">
             <Grid>
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <StackPanel>
@@ -470,7 +473,7 @@
                                 <ColumnDefinition Width="32" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <Border Width="26" Height="26" CornerRadius="7" Background="#1EFFFFFF" VerticalAlignment="Center">
+                            <Border Width="26" Height="26" CornerRadius="7" Background="#1EFFFFFF" behaviors:MotionBehaviors.HoverWiggle="True" VerticalAlignment="Center">
                                 <iconPacks:PackIconMaterial Kind="CogOutline" Width="14" Height="14" Foreground="#CBD5E1" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                             <TextBlock Grid.Column="1" Text="Settings" Foreground="#CBD5E1" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
@@ -528,6 +531,7 @@
                                     VerticalAlignment="Center"
                                     Margin="0,0,14,0">
                             <TextBlock Text="{Binding WorkspacePageTitle}"
+                                       behaviors:MotionBehaviors.ScrambleOnChange="True"
                                        FontSize="20"
                                        FontWeight="SemiBold"
                                        TextTrimming="CharacterEllipsis" />
@@ -571,17 +575,7 @@
                             </Button>
                             <Border x:Name="AutomaticGstSyncBadge" Background="{DynamicResource AccentSoftBrush}" CornerRadius="15" Padding="11,6" Visibility="{Binding HasActiveWorkspace, Converter={StaticResource BooleanToVisibilityConverter}}">
                                 <StackPanel Orientation="Horizontal">
-                                    <Ellipse Width="7" Height="7" Fill="{DynamicResource AccentBrush}" Margin="0,0,7,0">
-                                        <Ellipse.Triggers>
-                                            <EventTrigger RoutedEvent="Loaded">
-                                                <BeginStoryboard>
-                                                    <Storyboard RepeatBehavior="Forever" AutoReverse="True" Timeline.DesiredFrameRate="10">
-                                                        <DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.35" Duration="0:0:1.4" />
-                                                    </Storyboard>
-                                                </BeginStoryboard>
-                                            </EventTrigger>
-                                        </Ellipse.Triggers>
-                                    </Ellipse>
+                                    <Ellipse Width="7" Height="7" Fill="{DynamicResource AccentBrush}" Margin="0,0,7,0" behaviors:MotionBehaviors.PulseBeacon="True" VerticalAlignment="Center"/>
                                     <TextBlock Text="Automatic GST sync enabled" Foreground="{DynamicResource AccentBrush}" FontSize="11" FontWeight="SemiBold"/>
                                 </StackPanel>
                             </Border>

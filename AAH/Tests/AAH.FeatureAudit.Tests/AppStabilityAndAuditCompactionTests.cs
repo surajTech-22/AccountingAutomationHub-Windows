@@ -602,6 +602,7 @@ internal static class AppStabilityAndAuditCompactionTests
         var mainWindowXaml = File.ReadAllText(Path.Combine(desktopDir, "MainWindow.xaml"));
         var colorsXaml = File.ReadAllText(Path.Combine(desktopDir, "Themes", "Colors.xaml"));
         var controlsXaml = File.ReadAllText(Path.Combine(desktopDir, "Themes", "Controls.xaml"));
+        var dashboardXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "DashboardView.xaml"));
         var appearanceCs = File.ReadAllText(Path.Combine(desktopDir, "Services", "AppearanceService.cs"));
         var portalXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "PortalLoginsView.xaml"));
         var fsXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "FinancialStatementsView.xaml"));
@@ -634,8 +635,18 @@ internal static class AppStabilityAndAuditCompactionTests
               appearanceCs.Contains("Spacious", StringComparison.Ordinal) &&
               appearanceCs.Contains("RowHoverBrush", StringComparison.Ordinal),
             "AppearanceService must freeze theme brushes and support Light/Dark/High Contrast/Spacious modes.");
+        var cardStyleStart = controlsXaml.IndexOf("<Style x:Key=\"CardBorderStyle\"", StringComparison.Ordinal);
+        var cardStyleEnd = controlsXaml.IndexOf("</Style>", cardStyleStart, StringComparison.Ordinal);
+        var cardStyleSlice = controlsXaml[cardStyleStart..cardStyleEnd];
+        var innerCardStart = dashboardXaml.IndexOf("<Style x:Key=\"InnerCardStyle\"", StringComparison.Ordinal);
+        var innerCardEnd = dashboardXaml.IndexOf("</Style>", innerCardStart, StringComparison.Ordinal);
+        var innerCardSlice = dashboardXaml[innerCardStart..innerCardEnd];
+
         Check(!controlsXaml.Contains("<Setter Property=\"ToolTipService.ToolTip\"", StringComparison.Ordinal) &&
               !controlsXaml.Contains("ColorAnimation", StringComparison.Ordinal) &&
+              !cardStyleSlice.Contains("DropShadowEffect", StringComparison.Ordinal) &&
+              !innerCardSlice.Contains("HoverLift", StringComparison.Ordinal) &&
+              controlsXaml.Contains("ControlTemplate.Resources", StringComparison.Ordinal) &&
               controlsXaml.Contains("TargetType=\"Button\"", StringComparison.Ordinal) &&
               controlsXaml.Contains("TargetType=\"ToggleButton\"", StringComparison.Ordinal) &&
               controlsXaml.Contains("TargetType=\"ComboBox\"", StringComparison.Ordinal) &&
@@ -648,29 +659,45 @@ internal static class AppStabilityAndAuditCompactionTests
               controlsXaml.Contains("TargetType=\"ToolTip\"", StringComparison.Ordinal) &&
               controlsXaml.Contains("TargetType=\"ScrollBar\"", StringComparison.Ordinal) &&
               controlsXaml.Contains("TargetType=\"PasswordBox\"", StringComparison.Ordinal),
-            "Controls.xaml must preserve OverflowToolTipManager behavior, avoid ColorAnimation on frozen brushes, and provide animated Fluent styles.");
+            "Controls.xaml must keep ClearType crisp (no CardBorderStyle DropShadowEffect), propagate button foregrounds, avoid outer InnerCard HoverLift, and animate all controls.");
         Check(appXaml.Contains("MinRowHeight", StringComparison.Ordinal) &&
               appXaml.Contains("Value=\"NaN\"", StringComparison.Ordinal) &&
               !appXaml.Contains("Property=\"RowHeight\" Value=\"{DynamicResource GridRowHeight}\"", StringComparison.Ordinal) &&
+              appXaml.Contains("Padding\" Value=\"7,2,6,2\"", StringComparison.Ordinal) &&
               appXaml.Contains("NavigationIconKindConverter", StringComparison.Ordinal),
-            "App.xaml must use MinRowHeight instead of fixed RowHeight so multi-line rows never clip.");
+            "App.xaml must use MinRowHeight and DataGridCell left padding so multi-line rows and selection rails never clip or overlap text.");
         Check(mainWindowXaml.Contains("x:Name=\"TallyTopPanel\"", StringComparison.Ordinal) &&
-              mainWindowXaml.Contains("MaxWidth=\"372\"", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("MaxWidth=\"400\"", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("UseLayoutRounding=\"True\"", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("TextOptions.TextFormattingMode=\"Display\"", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("MotionBehaviors.ScrambleOnChange", StringComparison.Ordinal) &&
               mainWindowXaml.Contains("NavigationIconKindConverter", StringComparison.Ordinal) &&
               mainWindowXaml.Contains("RowDefinition Height=\"Auto\"", StringComparison.Ordinal),
-            "MainWindow.xaml must keep TallyTopPanel compact and the sidebar footer unclipped.");
+            "MainWindow.xaml must keep TallyTopPanel compact, enable ClearType layout rounding, scramble page titles, and leave the sidebar footer unclipped.");
         Check(clientViewXaml.Contains("MotionBehaviors.HoverLift", StringComparison.Ordinal) &&
               clientViewXaml.Contains("MotionBehaviors.SlideInFromRight", StringComparison.Ordinal) &&
               clientViewXaml.Contains("MotionBehaviors.EntranceStaggerIndex", StringComparison.Ordinal) &&
+              clientViewXaml.Contains("MotionBehaviors.RollNumber", StringComparison.Ordinal) &&
               clientViewXaml.Contains("BasedOn=\"{StaticResource {x:Type DataGridRow}}\"", StringComparison.Ordinal),
             "ClientManagementView.xaml must include card/panel animations and inherit multi-line DataGridRow styling.");
         Check(motionBehaviorsCs.Contains("HoverLiftProperty", StringComparison.Ordinal) &&
               motionBehaviorsCs.Contains("SlideInFromRightProperty", StringComparison.Ordinal) &&
               motionBehaviorsCs.Contains("EntranceStaggerIndexProperty", StringComparison.Ordinal) &&
               motionBehaviorsCs.Contains("SpinOnClickProperty", StringComparison.Ordinal) &&
+              motionBehaviorsCs.Contains("ScrambleOnChangeProperty", StringComparison.Ordinal) &&
+              motionBehaviorsCs.Contains("ScrambleOnHoverProperty", StringComparison.Ordinal) &&
+              motionBehaviorsCs.Contains("RollNumberProperty", StringComparison.Ordinal) &&
+              motionBehaviorsCs.Contains("ShakeOnClickProperty", StringComparison.Ordinal) &&
+              motionBehaviorsCs.Contains("ShakeOnErrorProperty", StringComparison.Ordinal) &&
+              motionBehaviorsCs.Contains("HoverWiggleProperty", StringComparison.Ordinal) &&
+              motionBehaviorsCs.Contains("ClickRippleProperty", StringComparison.Ordinal) &&
+              motionBehaviorsCs.Contains("HoverShimmerProperty", StringComparison.Ordinal) &&
+              motionBehaviorsCs.Contains("RevealGlowProperty", StringComparison.Ordinal) &&
+              motionBehaviorsCs.Contains("SpringPopProperty", StringComparison.Ordinal) &&
+              motionBehaviorsCs.Contains("PulseBeaconProperty", StringComparison.Ordinal) &&
               navIconConverterCs.Contains("PackIconMaterialKind.ViewDashboardOutline", StringComparison.Ordinal) &&
               cachedHostCs.Contains("AnimateExit", StringComparison.Ordinal),
-            "MotionBehaviors, NavigationIconKindConverter, and CachedPageHost transitions must be present.");
+            "MotionBehaviors must expose all motion/effect behaviors alongside NavigationIconKindConverter and CachedPageHost transitions.");
         Check(portalXaml.Contains("<PasswordBox x:Name=\"GstPasswordBox\"", StringComparison.Ordinal) &&
               portalXaml.Contains("<PasswordBox x:Name=\"ItPasswordBox\"", StringComparison.Ordinal) &&
               portalXaml.Contains("GstPasswordRevealToggle", StringComparison.Ordinal) &&

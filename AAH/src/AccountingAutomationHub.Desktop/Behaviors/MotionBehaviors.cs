@@ -1,17 +1,26 @@
 using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Shapes;
+using System.Windows.Threading;
 
 namespace AccountingAutomationHub.Desktop.Behaviors;
 
 /// <summary>
-/// Reusable GPU-composited motion behaviors (Opacity + TransformGroup only,
-/// never ColorAnimation on frozen theme brushes) for cards, buttons,
-/// slide-out panels, staggered tiles, spin-on-click icons, and overlays.
+/// GPU-composited and Adorner-backed motion behaviors for AAH WPF controls:
+/// HoverLift, SlideInFromRight, EntranceStaggerIndex, SpinOnClick, OverlayFadeIn,
+/// ScrambleOnChange, ScrambleOnHover, RollNumber, ShakeOnClick, ShakeOnError,
+/// HoverWiggle, SpringPop, ClickRipple, HoverShimmer, RevealGlow, and PulseBeacon.
 /// </summary>
 public static class MotionBehaviors
 {
@@ -50,14 +59,119 @@ public static class MotionBehaviors
             typeof(MotionBehaviors),
             new PropertyMetadata(false, OnOverlayFadeInChanged));
 
-    private static readonly DependencyProperty WasVisibleStateProperty =
+    public static readonly DependencyProperty ScrambleOnChangeProperty =
         DependencyProperty.RegisterAttached(
-            "WasVisibleState",
+            "ScrambleOnChange",
             typeof(bool),
             typeof(MotionBehaviors),
-            new PropertyMetadata(false));
+            new PropertyMetadata(false, OnScrambleOnChangeChanged));
+
+    public static readonly DependencyProperty ScrambleOnHoverProperty =
+        DependencyProperty.RegisterAttached(
+            "ScrambleOnHover",
+            typeof(bool),
+            typeof(MotionBehaviors),
+            new PropertyMetadata(false, OnScrambleOnHoverChanged));
+
+    public static readonly DependencyProperty RollNumberProperty =
+        DependencyProperty.RegisterAttached(
+            "RollNumber",
+            typeof(bool),
+            typeof(MotionBehaviors),
+            new PropertyMetadata(false, OnRollNumberChanged));
+
+    public static readonly DependencyProperty ShakeOnClickProperty =
+        DependencyProperty.RegisterAttached(
+            "ShakeOnClick",
+            typeof(bool),
+            typeof(MotionBehaviors),
+            new PropertyMetadata(false, OnShakeOnClickChanged));
+
+    public static readonly DependencyProperty ShakeOnErrorProperty =
+        DependencyProperty.RegisterAttached(
+            "ShakeOnError",
+            typeof(bool),
+            typeof(MotionBehaviors),
+            new PropertyMetadata(false, OnShakeOnErrorChanged));
+
+    public static readonly DependencyProperty HoverWiggleProperty =
+        DependencyProperty.RegisterAttached(
+            "HoverWiggle",
+            typeof(bool),
+            typeof(MotionBehaviors),
+            new PropertyMetadata(false, OnHoverWiggleChanged));
+
+    public static readonly DependencyProperty SpringPopProperty =
+        DependencyProperty.RegisterAttached(
+            "SpringPop",
+            typeof(bool),
+            typeof(MotionBehaviors),
+            new PropertyMetadata(false, OnSpringPopChanged));
+
+    public static readonly DependencyProperty ClickRippleProperty =
+        DependencyProperty.RegisterAttached(
+            "ClickRipple",
+            typeof(bool),
+            typeof(MotionBehaviors),
+            new PropertyMetadata(false, OnClickRippleChanged));
+
+    public static readonly DependencyProperty HoverShimmerProperty =
+        DependencyProperty.RegisterAttached(
+            "HoverShimmer",
+            typeof(bool),
+            typeof(MotionBehaviors),
+            new PropertyMetadata(false, OnHoverShimmerChanged));
+
+    public static readonly DependencyProperty RevealGlowProperty =
+        DependencyProperty.RegisterAttached(
+            "RevealGlow",
+            typeof(bool),
+            typeof(MotionBehaviors),
+            new PropertyMetadata(false, OnRevealGlowChanged));
+
+    public static readonly DependencyProperty PulseBeaconProperty =
+        DependencyProperty.RegisterAttached(
+            "PulseBeacon",
+            typeof(bool),
+            typeof(MotionBehaviors),
+            new PropertyMetadata(false, OnPulseBeaconChanged));
+
+    private static readonly DependencyProperty WasVisibleStateProperty =
+        DependencyProperty.RegisterAttached("WasVisibleState", typeof(bool), typeof(MotionBehaviors), new PropertyMetadata(false));
+
+    private static readonly DependencyProperty IsTextAnimatingProperty =
+        DependencyProperty.RegisterAttached("IsTextAnimating", typeof(bool), typeof(MotionBehaviors), new PropertyMetadata(false));
+
+    private static readonly DependencyProperty OriginalRealTextProperty =
+        DependencyProperty.RegisterAttached("OriginalRealText", typeof(string), typeof(MotionBehaviors), new PropertyMetadata(string.Empty));
+
+    private static readonly DependencyProperty ActiveTextTimerProperty =
+        DependencyProperty.RegisterAttached("ActiveTextTimer", typeof(DispatcherTimer), typeof(MotionBehaviors), new PropertyMetadata(null));
+
+    private static readonly DependencyProperty ActiveShimmerTimestampProperty =
+        DependencyProperty.RegisterAttached("ActiveShimmerTimestamp", typeof(long), typeof(MotionBehaviors), new PropertyMetadata(0L));
+
+    private static readonly DependencyProperty ActiveRevealAdornerProperty =
+        DependencyProperty.RegisterAttached("ActiveRevealAdorner", typeof(RevealGlowAdorner), typeof(MotionBehaviors), new PropertyMetadata(null));
+
+    private static readonly DependencyProperty ActivePulseAdornerProperty =
+        DependencyProperty.RegisterAttached("ActivePulseAdorner", typeof(PulseBeaconAdorner), typeof(MotionBehaviors), new PropertyMetadata(null));
+
+    private static readonly DependencyProperty ScrambleDescriptorAttachedProperty =
+        DependencyProperty.RegisterAttached("ScrambleDescriptorAttached", typeof(bool), typeof(MotionBehaviors), new PropertyMetadata(false));
+
+    private static readonly DependencyProperty RollDescriptorAttachedProperty =
+        DependencyProperty.RegisterAttached("RollDescriptorAttached", typeof(bool), typeof(MotionBehaviors), new PropertyMetadata(false));
 
     private static readonly CubicEase EaseOut = new() { EasingMode = EasingMode.EaseOut };
+    private static readonly DependencyPropertyDescriptor? TextPropertyDescriptor =
+        DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
+
+    private static readonly EventHandler ScrambleTextChangedHandler = OnScrambleTextPropertyChanged;
+    private static readonly EventHandler RollTextChangedHandler = OnRollTextPropertyChanged;
+
+    private const string ScrambleUpperGlyphs = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    private const string ScrambleLowerGlyphs = "abcdefghjkmnpqrstuvwxyz23456789";
 
     static MotionBehaviors()
     {
@@ -78,6 +192,41 @@ public static class MotionBehaviors
 
     public static bool GetOverlayFadeIn(DependencyObject obj) => (bool)obj.GetValue(OverlayFadeInProperty);
     public static void SetOverlayFadeIn(DependencyObject obj, bool value) => obj.SetValue(OverlayFadeInProperty, value);
+
+    public static bool GetScrambleOnChange(DependencyObject obj) => (bool)obj.GetValue(ScrambleOnChangeProperty);
+    public static void SetScrambleOnChange(DependencyObject obj, bool value) => obj.SetValue(ScrambleOnChangeProperty, value);
+
+    public static bool GetScrambleOnHover(DependencyObject obj) => (bool)obj.GetValue(ScrambleOnHoverProperty);
+    public static void SetScrambleOnHover(DependencyObject obj, bool value) => obj.SetValue(ScrambleOnHoverProperty, value);
+
+    public static bool GetRollNumber(DependencyObject obj) => (bool)obj.GetValue(RollNumberProperty);
+    public static void SetRollNumber(DependencyObject obj, bool value) => obj.SetValue(RollNumberProperty, value);
+
+    public static bool GetShakeOnClick(DependencyObject obj) => (bool)obj.GetValue(ShakeOnClickProperty);
+    public static void SetShakeOnClick(DependencyObject obj, bool value) => obj.SetValue(ShakeOnClickProperty, value);
+
+    public static bool GetShakeOnError(DependencyObject obj) => (bool)obj.GetValue(ShakeOnErrorProperty);
+    public static void SetShakeOnError(DependencyObject obj, bool value) => obj.SetValue(ShakeOnErrorProperty, value);
+
+    public static bool GetHoverWiggle(DependencyObject obj) => (bool)obj.GetValue(HoverWiggleProperty);
+    public static void SetHoverWiggle(DependencyObject obj, bool value) => obj.SetValue(HoverWiggleProperty, value);
+
+    public static bool GetSpringPop(DependencyObject obj) => (bool)obj.GetValue(SpringPopProperty);
+    public static void SetSpringPop(DependencyObject obj, bool value) => obj.SetValue(SpringPopProperty, value);
+
+    public static bool GetClickRipple(DependencyObject obj) => (bool)obj.GetValue(ClickRippleProperty);
+    public static void SetClickRipple(DependencyObject obj, bool value) => obj.SetValue(ClickRippleProperty, value);
+
+    public static bool GetHoverShimmer(DependencyObject obj) => (bool)obj.GetValue(HoverShimmerProperty);
+    public static void SetHoverShimmer(DependencyObject obj, bool value) => obj.SetValue(HoverShimmerProperty, value);
+
+    public static bool GetRevealGlow(DependencyObject obj) => (bool)obj.GetValue(RevealGlowProperty);
+    public static void SetRevealGlow(DependencyObject obj, bool value) => obj.SetValue(RevealGlowProperty, value);
+
+    public static bool GetPulseBeacon(DependencyObject obj) => (bool)obj.GetValue(PulseBeaconProperty);
+    public static void SetPulseBeacon(DependencyObject obj, bool value) => obj.SetValue(PulseBeaconProperty, value);
+
+    #region HoverLift
 
     private static void OnHoverLiftChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
@@ -100,25 +249,25 @@ public static class MotionBehaviors
     {
         if (sender is not UIElement element || !element.IsEnabled) return;
         var (_, translate, _) = EnsureTransformGroup(element);
-        Animate(translate, TranslateTransform.YProperty, -2.5, 130);
+        Animate(translate, TranslateTransform.YProperty, -2.0, 125);
     }
 
     private static void OnHoverLiftMouseLeave(object sender, MouseEventArgs e)
     {
         if (sender is not UIElement element) return;
         var (scale, translate, _) = EnsureTransformGroup(element);
-        Animate(translate, TranslateTransform.YProperty, 0, 150);
-        Animate(scale, ScaleTransform.ScaleXProperty, 1.0, 120);
-        Animate(scale, ScaleTransform.ScaleYProperty, 1.0, 120);
+        Animate(translate, TranslateTransform.YProperty, 0.0, 140);
+        Animate(scale, ScaleTransform.ScaleXProperty, 1.0, 115);
+        Animate(scale, ScaleTransform.ScaleYProperty, 1.0, 115);
     }
 
     private static void OnHoverLiftMouseDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is not UIElement element || !element.IsEnabled) return;
         var (scale, translate, _) = EnsureTransformGroup(element);
-        Animate(translate, TranslateTransform.YProperty, -0.5, 70);
-        Animate(scale, ScaleTransform.ScaleXProperty, 0.985, 70);
-        Animate(scale, ScaleTransform.ScaleYProperty, 0.985, 70);
+        Animate(translate, TranslateTransform.YProperty, 0.0, 65);
+        Animate(scale, ScaleTransform.ScaleXProperty, 0.985, 65);
+        Animate(scale, ScaleTransform.ScaleYProperty, 0.985, 65);
     }
 
     private static void OnHoverLiftMouseUp(object sender, MouseButtonEventArgs e)
@@ -127,8 +276,12 @@ public static class MotionBehaviors
         var (scale, translate, _) = EnsureTransformGroup(element);
         Animate(scale, ScaleTransform.ScaleXProperty, 1.0, 110);
         Animate(scale, ScaleTransform.ScaleYProperty, 1.0, 110);
-        Animate(translate, TranslateTransform.YProperty, element.IsMouseOver ? -2.5 : 0, 110);
+        Animate(translate, TranslateTransform.YProperty, element.IsMouseOver ? -2.0 : 0.0, 110);
     }
+
+    #endregion
+
+    #region SlideInFromRight / Stagger / SpinOnClick / OverlayFadeIn
 
     private static void OnSlideInFromRightChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
@@ -152,8 +305,7 @@ public static class MotionBehaviors
     private static void OnSlideInIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (sender is not FrameworkElement element) return;
-        var visible = e.NewValue is true;
-        if (visible)
+        if (e.NewValue is true)
             PlaySlideInFromRight(element);
         else
             element.SetValue(WasVisibleStateProperty, false);
@@ -166,14 +318,8 @@ public static class MotionBehaviors
         element.BeginAnimation(UIElement.OpacityProperty, null);
         translate.BeginAnimation(TranslateTransform.XProperty, null);
 
-        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(210))
-        {
-            EasingFunction = EaseOut
-        };
-        var slide = new DoubleAnimation(44, 0, TimeSpan.FromMilliseconds(220))
-        {
-            EasingFunction = EaseOut
-        };
+        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(210)) { EasingFunction = EaseOut };
+        var slide = new DoubleAnimation(44, 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = EaseOut };
         element.BeginAnimation(UIElement.OpacityProperty, fade);
         translate.BeginAnimation(TranslateTransform.XProperty, slide);
     }
@@ -220,16 +366,8 @@ public static class MotionBehaviors
         element.Opacity = 0;
         translate.Y = 12;
 
-        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200))
-        {
-            BeginTime = delay,
-            EasingFunction = EaseOut
-        };
-        var rise = new DoubleAnimation(12, 0, TimeSpan.FromMilliseconds(210))
-        {
-            BeginTime = delay,
-            EasingFunction = EaseOut
-        };
+        var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)) { BeginTime = delay, EasingFunction = EaseOut };
+        var rise = new DoubleAnimation(12, 0, TimeSpan.FromMilliseconds(210)) { BeginTime = delay, EasingFunction = EaseOut };
         element.BeginAnimation(UIElement.OpacityProperty, fade);
         translate.BeginAnimation(TranslateTransform.YProperty, rise);
     }
@@ -245,14 +383,20 @@ public static class MotionBehaviors
     private static void OnSpinButtonClick(object sender, RoutedEventArgs e)
     {
         if (sender is not ButtonBase button) return;
-        var target = button.Content as UIElement ?? button;
+        var target = FindSpinTarget(button);
         var (_, _, rotate) = EnsureTransformGroup(target);
         rotate.BeginAnimation(RotateTransform.AngleProperty, null);
-        var spin = new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(420))
-        {
-            EasingFunction = EaseOut
-        };
+        var spin = new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(420)) { EasingFunction = EaseOut };
         rotate.BeginAnimation(RotateTransform.AngleProperty, spin);
+    }
+
+    private static UIElement FindSpinTarget(ButtonBase button)
+    {
+        if (button.Content is UIElement direct && direct is not Panel)
+            return direct;
+        if (button.Content is Panel panel && panel.Children.Count > 0)
+            return panel.Children[0];
+        return button;
     }
 
     private static void OnOverlayFadeInChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -278,6 +422,954 @@ public static class MotionBehaviors
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, sx);
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, sy);
     }
+
+    #endregion
+
+    #region ScrambleOnChange / ScrambleOnHover / RollNumber
+
+    private static void OnScrambleOnChangeChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not TextBlock tb) return;
+        tb.Loaded -= OnScrambleLoaded;
+        tb.Unloaded -= OnTextBehaviorUnloaded;
+        DetachScrambleDescriptor(tb);
+
+        if (e.NewValue is true)
+        {
+            tb.Loaded += OnScrambleLoaded;
+            tb.Unloaded += OnTextBehaviorUnloaded;
+            if (tb.IsLoaded)
+                AttachScrambleDescriptor(tb);
+        }
+    }
+
+    private static void OnScrambleLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not TextBlock tb) return;
+        AttachScrambleDescriptor(tb);
+        var current = tb.Text ?? string.Empty;
+        tb.SetValue(OriginalRealTextProperty, current);
+    }
+
+    private static void AttachScrambleDescriptor(TextBlock tb)
+    {
+        if (TextPropertyDescriptor is null || (bool)tb.GetValue(ScrambleDescriptorAttachedProperty)) return;
+        tb.SetValue(ScrambleDescriptorAttachedProperty, true);
+        TextPropertyDescriptor.AddValueChanged(tb, ScrambleTextChangedHandler);
+    }
+
+    private static void DetachScrambleDescriptor(TextBlock tb)
+    {
+        if (TextPropertyDescriptor is null || !(bool)tb.GetValue(ScrambleDescriptorAttachedProperty)) return;
+        TextPropertyDescriptor.RemoveValueChanged(tb, ScrambleTextChangedHandler);
+        tb.SetValue(ScrambleDescriptorAttachedProperty, false);
+    }
+
+    private static void OnScrambleTextPropertyChanged(object? sender, EventArgs e)
+    {
+        if (sender is not TextBlock tb) return;
+        if ((bool)tb.GetValue(IsTextAnimatingProperty)) return;
+
+        var nextText = tb.Text ?? string.Empty;
+        var prevReal = (string)tb.GetValue(OriginalRealTextProperty);
+        if (string.Equals(nextText, prevReal, StringComparison.Ordinal)) return;
+
+        tb.SetValue(OriginalRealTextProperty, nextText);
+        if (!tb.IsVisible || string.IsNullOrWhiteSpace(nextText) || nextText.Length > 64)
+        {
+            StopActiveTextTimer(tb);
+            return;
+        }
+
+        StartScrambleTimer(tb, nextText, 240);
+    }
+
+    private static void OnScrambleOnHoverChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not TextBlock tb) return;
+        tb.MouseEnter -= OnScrambleHoverEnter;
+        tb.Unloaded -= OnTextBehaviorUnloaded;
+
+        if (e.NewValue is true)
+        {
+            tb.MouseEnter += OnScrambleHoverEnter;
+            tb.Unloaded += OnTextBehaviorUnloaded;
+        }
+    }
+
+    private static void OnScrambleHoverEnter(object sender, MouseEventArgs e)
+    {
+        if (sender is not TextBlock tb) return;
+        if (tb.GetValue(ActiveTextTimerProperty) is DispatcherTimer running && running.IsEnabled)
+            return;
+
+        var realText = tb.Text ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(realText) || realText.Length > 64) return;
+        tb.SetValue(OriginalRealTextProperty, realText);
+        StartScrambleTimer(tb, realText, 210);
+    }
+
+    private static void StartScrambleTimer(TextBlock tb, string realText, int durationMs)
+    {
+        StopActiveTextTimer(tb);
+
+        var startTicks = Stopwatch.GetTimestamp();
+        var durationTicks = durationMs * Stopwatch.Frequency / 1000.0;
+        var timer = new DispatcherTimer(DispatcherPriority.Render, tb.Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(22)
+        };
+
+        var frameSeed = 0;
+        var buffer = new StringBuilder(realText.Length);
+        timer.Tick += (_, _) =>
+        {
+            if (!tb.IsLoaded || !tb.IsVisible)
+            {
+                StopAndRestoreRealText(tb, timer, realText);
+                return;
+            }
+
+            var elapsed = Stopwatch.GetTimestamp() - startTicks;
+            var progress = Math.Clamp(elapsed / durationTicks, 0.0, 1.0);
+            if (progress >= 1.0)
+            {
+                StopAndRestoreRealText(tb, timer, realText);
+                return;
+            }
+
+            frameSeed++;
+            var revealCount = (int)Math.Floor(progress * realText.Length);
+            buffer.Clear();
+            for (var i = 0; i < realText.Length; i++)
+            {
+                var c = realText[i];
+                if (i < revealCount || !char.IsLetterOrDigit(c))
+                {
+                    buffer.Append(c);
+                }
+                else
+                {
+                    var palette = char.IsLower(c) ? ScrambleLowerGlyphs : ScrambleUpperGlyphs;
+                    var glyphIdx = Math.Abs((i * 17 + frameSeed * 13 + c) % palette.Length);
+                    buffer.Append(palette[glyphIdx]);
+                }
+            }
+
+            tb.SetValue(IsTextAnimatingProperty, true);
+            try
+            {
+                tb.SetCurrentValue(TextBlock.TextProperty, buffer.ToString());
+            }
+            finally
+            {
+                tb.SetValue(IsTextAnimatingProperty, false);
+            }
+        };
+
+        tb.SetValue(ActiveTextTimerProperty, timer);
+        timer.Start();
+    }
+
+    private static void OnRollNumberChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not TextBlock tb) return;
+        tb.Loaded -= OnRollLoaded;
+        tb.IsVisibleChanged -= OnRollIsVisibleChanged;
+        tb.Unloaded -= OnTextBehaviorUnloaded;
+        DetachRollDescriptor(tb);
+
+        if (e.NewValue is true)
+        {
+            tb.Loaded += OnRollLoaded;
+            tb.IsVisibleChanged += OnRollIsVisibleChanged;
+            tb.Unloaded += OnTextBehaviorUnloaded;
+            if (tb.IsLoaded)
+                AttachRollDescriptor(tb);
+        }
+    }
+
+    private static void AttachRollDescriptor(TextBlock tb)
+    {
+        if (TextPropertyDescriptor is null || (bool)tb.GetValue(RollDescriptorAttachedProperty)) return;
+        tb.SetValue(RollDescriptorAttachedProperty, true);
+        TextPropertyDescriptor.AddValueChanged(tb, RollTextChangedHandler);
+    }
+
+    private static void DetachRollDescriptor(TextBlock tb)
+    {
+        if (TextPropertyDescriptor is null || !(bool)tb.GetValue(RollDescriptorAttachedProperty)) return;
+        TextPropertyDescriptor.RemoveValueChanged(tb, RollTextChangedHandler);
+        tb.SetValue(RollDescriptorAttachedProperty, false);
+    }
+
+    private static void OnRollLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not TextBlock tb) return;
+        AttachRollDescriptor(tb);
+        var current = tb.Text ?? string.Empty;
+        tb.SetValue(OriginalRealTextProperty, current);
+        if (tb.IsVisible)
+            TryStartRollNumber(tb, current);
+    }
+
+    private static void OnRollIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (sender is not TextBlock tb) return;
+        if (e.NewValue is true)
+        {
+            var target = tb.Text ?? string.Empty;
+            if (!string.IsNullOrEmpty(target))
+            {
+                tb.SetValue(OriginalRealTextProperty, target);
+                TryStartRollNumber(tb, target);
+            }
+        }
+        else
+        {
+            StopActiveTextTimerAndRestore(tb);
+        }
+    }
+
+    private static void OnRollTextPropertyChanged(object? sender, EventArgs e)
+    {
+        if (sender is not TextBlock tb) return;
+        if ((bool)tb.GetValue(IsTextAnimatingProperty)) return;
+
+        var nextText = tb.Text ?? string.Empty;
+        var prevReal = (string)tb.GetValue(OriginalRealTextProperty);
+        if (string.Equals(nextText, prevReal, StringComparison.Ordinal)) return;
+
+        tb.SetValue(OriginalRealTextProperty, nextText);
+        if (tb.IsVisible)
+            TryStartRollNumber(tb, nextText);
+        else
+            StopActiveTextTimer(tb);
+    }
+
+    private static void TryStartRollNumber(TextBlock tb, string realText)
+    {
+        StopActiveTextTimer(tb);
+
+        var trimmed = realText.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > 18) return;
+
+        if (!decimal.TryParse(trimmed, NumberStyles.Integer | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var targetVal))
+            return;
+
+        if (targetVal <= 0 || targetVal > 1_000_000_000m) return;
+
+        var useThousands = trimmed.Contains(',', StringComparison.Ordinal);
+        var startTicks = Stopwatch.GetTimestamp();
+        var durationTicks = 300.0 * Stopwatch.Frequency / 1000.0;
+        var timer = new DispatcherTimer(DispatcherPriority.Render, tb.Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(20)
+        };
+
+        timer.Tick += (_, _) =>
+        {
+            if (!tb.IsLoaded || !tb.IsVisible)
+            {
+                StopAndRestoreRealText(tb, timer, realText);
+                return;
+            }
+
+            var elapsed = Stopwatch.GetTimestamp() - startTicks;
+            var t = Math.Clamp(elapsed / durationTicks, 0.0, 1.0);
+            if (t >= 1.0)
+            {
+                StopAndRestoreRealText(tb, timer, realText);
+                return;
+            }
+
+            var eased = 1.0 - Math.Pow(1.0 - t, 3.0);
+            var stepValue = (long)Math.Round((double)targetVal * eased);
+            var display = useThousands
+                ? stepValue.ToString("N0", CultureInfo.InvariantCulture)
+                : stepValue.ToString("F0", CultureInfo.InvariantCulture);
+
+            tb.SetValue(IsTextAnimatingProperty, true);
+            try
+            {
+                tb.SetCurrentValue(TextBlock.TextProperty, display);
+            }
+            finally
+            {
+                tb.SetValue(IsTextAnimatingProperty, false);
+            }
+        };
+
+        tb.SetValue(ActiveTextTimerProperty, timer);
+        timer.Start();
+    }
+
+    private static void OnTextBehaviorUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not TextBlock tb) return;
+        StopActiveTextTimerAndRestore(tb);
+        DetachScrambleDescriptor(tb);
+        DetachRollDescriptor(tb);
+    }
+
+    private static void StopActiveTextTimer(TextBlock tb)
+    {
+        if (tb.GetValue(ActiveTextTimerProperty) is DispatcherTimer timer)
+        {
+            timer.Stop();
+            tb.ClearValue(ActiveTextTimerProperty);
+        }
+    }
+
+    private static void StopActiveTextTimerAndRestore(TextBlock tb)
+    {
+        if (tb.GetValue(ActiveTextTimerProperty) is DispatcherTimer timer)
+        {
+            var realText = (string)tb.GetValue(OriginalRealTextProperty);
+            StopAndRestoreRealText(tb, timer, realText);
+        }
+    }
+
+    private static void StopAndRestoreRealText(TextBlock tb, DispatcherTimer timer, string realText)
+    {
+        timer.Stop();
+        tb.ClearValue(ActiveTextTimerProperty);
+        if (string.IsNullOrEmpty(realText)) return;
+
+        tb.SetValue(IsTextAnimatingProperty, true);
+        try
+        {
+            tb.SetCurrentValue(TextBlock.TextProperty, realText);
+        }
+        finally
+        {
+            tb.SetValue(IsTextAnimatingProperty, false);
+        }
+    }
+
+    #endregion
+
+    #region ShakeOnClick / ShakeOnError / HoverWiggle / SpringPop
+
+    private static void OnShakeOnClickChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not UIElement element) return;
+        element.PreviewMouseLeftButtonDown -= OnShakeClickDown;
+        if (e.NewValue is true)
+            element.PreviewMouseLeftButtonDown += OnShakeClickDown;
+    }
+
+    private static void OnShakeClickDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is UIElement element && element.IsEnabled)
+            PlayHorizontalShake(element, 4, 230);
+    }
+
+    private static void OnShakeOnErrorChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not FrameworkElement element) return;
+        element.Loaded -= OnShakeErrorLoaded;
+        element.IsVisibleChanged -= OnShakeErrorVisibleChanged;
+        if (e.NewValue is true)
+        {
+            element.Loaded += OnShakeErrorLoaded;
+            element.IsVisibleChanged += OnShakeErrorVisibleChanged;
+        }
+    }
+
+    private static void OnShakeErrorLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement element && element.IsVisible && !(bool)element.GetValue(WasVisibleStateProperty))
+        {
+            element.SetValue(WasVisibleStateProperty, true);
+            PlayHorizontalShake(element, 6, 320);
+        }
+    }
+
+    private static void OnShakeErrorVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (sender is not FrameworkElement element) return;
+        if (e.NewValue is true)
+        {
+            element.SetValue(WasVisibleStateProperty, true);
+            PlayHorizontalShake(element, 6, 320);
+        }
+        else
+        {
+            element.SetValue(WasVisibleStateProperty, false);
+        }
+    }
+
+    private static void PlayHorizontalShake(UIElement element, double amplitude, int durationMs)
+    {
+        var (_, translate, _) = EnsureTransformGroup(element);
+        translate.BeginAnimation(TranslateTransform.XProperty, null);
+
+        var kf = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(durationMs) };
+        kf.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromPercent(0.0)));
+        kf.KeyFrames.Add(new LinearDoubleKeyFrame(-amplitude, KeyTime.FromPercent(0.18)));
+        kf.KeyFrames.Add(new LinearDoubleKeyFrame(amplitude, KeyTime.FromPercent(0.38)));
+        kf.KeyFrames.Add(new LinearDoubleKeyFrame(-Math.Round(amplitude * 0.65), KeyTime.FromPercent(0.58)));
+        kf.KeyFrames.Add(new LinearDoubleKeyFrame(Math.Round(amplitude * 0.4), KeyTime.FromPercent(0.78)));
+        kf.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromPercent(1.0)));
+        translate.BeginAnimation(TranslateTransform.XProperty, kf);
+    }
+
+    private static void OnHoverWiggleChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not UIElement element) return;
+        element.MouseEnter -= OnHoverWiggleEnter;
+        if (e.NewValue is true)
+            element.MouseEnter += OnHoverWiggleEnter;
+    }
+
+    private static void OnHoverWiggleEnter(object sender, MouseEventArgs e)
+    {
+        if (sender is not UIElement element || !element.IsEnabled) return;
+        var (_, _, rotate) = EnsureTransformGroup(element);
+        rotate.BeginAnimation(RotateTransform.AngleProperty, null);
+
+        var kf = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(340) };
+        kf.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromPercent(0.0)));
+        kf.KeyFrames.Add(new LinearDoubleKeyFrame(-8, KeyTime.FromPercent(0.2)));
+        kf.KeyFrames.Add(new LinearDoubleKeyFrame(8, KeyTime.FromPercent(0.45)));
+        kf.KeyFrames.Add(new LinearDoubleKeyFrame(-4, KeyTime.FromPercent(0.7)));
+        kf.KeyFrames.Add(new LinearDoubleKeyFrame(3, KeyTime.FromPercent(0.85)));
+        kf.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromPercent(1.0)));
+        rotate.BeginAnimation(RotateTransform.AngleProperty, kf);
+    }
+
+    private static void OnSpringPopChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not UIElement element) return;
+        element.PreviewMouseLeftButtonUp -= OnSpringPopUp;
+        if (e.NewValue is true)
+            element.PreviewMouseLeftButtonUp += OnSpringPopUp;
+    }
+
+    private static void OnSpringPopUp(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not UIElement element || !element.IsEnabled) return;
+        var (scale, _, _) = EnsureTransformGroup(element);
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+
+        var popX = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(210) };
+        popX.KeyFrames.Add(new LinearDoubleKeyFrame(0.95, KeyTime.FromPercent(0.0)));
+        popX.KeyFrames.Add(new LinearDoubleKeyFrame(1.04, KeyTime.FromPercent(0.48)));
+        popX.KeyFrames.Add(new LinearDoubleKeyFrame(1.0, KeyTime.FromPercent(1.0)));
+
+        var popY = popX.Clone();
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, popX);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, popY);
+    }
+
+    #endregion
+
+    #region ClickRipple / HoverShimmer / RevealGlow / PulseBeacon (Adorners)
+
+    private static void OnClickRippleChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not FrameworkElement element) return;
+        element.PreviewMouseLeftButtonDown -= OnRippleMouseDown;
+        if (e.NewValue is true)
+            element.PreviewMouseLeftButtonDown += OnRippleMouseDown;
+    }
+
+    private static void OnRippleMouseDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement element || !element.IsEnabled || !element.IsVisible) return;
+        var layer = AdornerLayer.GetAdornerLayer(element);
+        if (layer is null) return;
+
+        var center = e.GetPosition(element);
+        var color = ResolveEffectColor(element, preferWhiteForAccentSurface: true);
+        var cornerRadius = ResolveCornerRadius(element);
+        var adorner = new RippleAdorner(element, layer, center, color, cornerRadius);
+        layer.Add(adorner);
+    }
+
+    private static void OnHoverShimmerChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not FrameworkElement element) return;
+        element.MouseEnter -= OnShimmerMouseEnter;
+        if (e.NewValue is true)
+            element.MouseEnter += OnShimmerMouseEnter;
+    }
+
+    private static void OnShimmerMouseEnter(object sender, MouseEventArgs e)
+    {
+        if (sender is not FrameworkElement element || !element.IsEnabled || !element.IsVisible) return;
+        var now = Stopwatch.GetTimestamp();
+        var last = (long)element.GetValue(ActiveShimmerTimestampProperty);
+        if (last != 0 && (now - last) * 1000.0 / Stopwatch.Frequency < 320)
+            return;
+
+        element.SetValue(ActiveShimmerTimestampProperty, now);
+        var layer = AdornerLayer.GetAdornerLayer(element);
+        if (layer is null) return;
+
+        var adorner = new ShimmerAdorner(element, layer, ResolveCornerRadius(element));
+        layer.Add(adorner);
+    }
+
+    private static void OnRevealGlowChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not FrameworkElement element) return;
+        element.MouseEnter -= OnRevealMouseEnter;
+        element.MouseMove -= OnRevealMouseMove;
+        element.MouseLeave -= OnRevealMouseLeave;
+        element.Unloaded -= OnRevealUnloaded;
+
+        if (e.NewValue is true)
+        {
+            element.MouseEnter += OnRevealMouseEnter;
+            element.MouseMove += OnRevealMouseMove;
+            element.MouseLeave += OnRevealMouseLeave;
+            element.Unloaded += OnRevealUnloaded;
+        }
+        else
+        {
+            DetachRevealAdorner(element);
+        }
+    }
+
+    private static void OnRevealMouseEnter(object sender, MouseEventArgs e)
+    {
+        if (sender is not FrameworkElement element || !element.IsVisible) return;
+        var layer = AdornerLayer.GetAdornerLayer(element);
+        if (layer is null) return;
+
+        DetachRevealAdorner(element);
+        var color = ResolveEffectColor(element, preferWhiteForAccentSurface: false);
+        var adorner = new RevealGlowAdorner(element, layer, color, ResolveCornerRadius(element), e.GetPosition(element));
+        element.SetValue(ActiveRevealAdornerProperty, adorner);
+        layer.Add(adorner);
+    }
+
+    private static void OnRevealMouseMove(object sender, MouseEventArgs e)
+    {
+        if (sender is not FrameworkElement element) return;
+        if (element.GetValue(ActiveRevealAdornerProperty) is RevealGlowAdorner adorner)
+            adorner.UpdatePointer(e.GetPosition(element));
+    }
+
+    private static void OnRevealMouseLeave(object sender, MouseEventArgs e)
+    {
+        if (sender is FrameworkElement element)
+            DetachRevealAdorner(element);
+    }
+
+    private static void OnRevealUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement element)
+            DetachRevealAdorner(element);
+    }
+
+    private static void DetachRevealAdorner(FrameworkElement element)
+    {
+        if (element.GetValue(ActiveRevealAdornerProperty) is RevealGlowAdorner adorner)
+        {
+            adorner.Detach();
+            element.ClearValue(ActiveRevealAdornerProperty);
+        }
+    }
+
+    private static void OnPulseBeaconChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not FrameworkElement element) return;
+        element.Loaded -= OnPulseLoaded;
+        element.IsVisibleChanged -= OnPulseIsVisibleChanged;
+        element.Unloaded -= OnPulseUnloaded;
+
+        if (e.NewValue is true)
+        {
+            element.Loaded += OnPulseLoaded;
+            element.IsVisibleChanged += OnPulseIsVisibleChanged;
+            element.Unloaded += OnPulseUnloaded;
+            if (element.IsLoaded && element.IsVisible)
+                AttachPulseAdorner(element);
+        }
+        else
+        {
+            DetachPulseAdorner(element);
+        }
+    }
+
+    private static void OnPulseLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement element && element.IsVisible)
+            AttachPulseAdorner(element);
+    }
+
+    private static void OnPulseIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        if (sender is not FrameworkElement element) return;
+        if (e.NewValue is true && element.IsLoaded)
+            AttachPulseAdorner(element);
+        else
+            DetachPulseAdorner(element);
+    }
+
+    private static void OnPulseUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement element)
+            DetachPulseAdorner(element);
+    }
+
+    private static void AttachPulseAdorner(FrameworkElement element)
+    {
+        if (element.GetValue(ActivePulseAdornerProperty) is not null) return;
+        var layer = AdornerLayer.GetAdornerLayer(element);
+        if (layer is null) return;
+
+        var color = ResolveDotColor(element);
+        var adorner = new PulseBeaconAdorner(element, layer, color);
+        element.SetValue(ActivePulseAdornerProperty, adorner);
+        layer.Add(adorner);
+    }
+
+    private static void DetachPulseAdorner(FrameworkElement element)
+    {
+        if (element.GetValue(ActivePulseAdornerProperty) is PulseBeaconAdorner adorner)
+        {
+            adorner.Detach();
+            element.ClearValue(ActivePulseAdornerProperty);
+        }
+    }
+
+    private static Color ResolveEffectColor(FrameworkElement element, bool preferWhiteForAccentSurface)
+    {
+        if (preferWhiteForAccentSurface)
+        {
+            var bg = (element as Control)?.Background ?? (element as Border)?.Background;
+            if (bg is SolidColorBrush scb)
+            {
+                var luma = 0.2126 * scb.Color.R + 0.7152 * scb.Color.G + 0.0722 * scb.Color.B;
+                if (scb.Color.A > 180 && luma < 145)
+                    return Colors.White;
+            }
+        }
+
+        if (element.TryFindResource("AccentBrush") is SolidColorBrush accent)
+            return accent.Color;
+        return Color.FromRgb(0x25, 0x63, 0xEB);
+    }
+
+    private static Color ResolveDotColor(FrameworkElement element)
+    {
+        if (element is Shape shape && shape.Fill is SolidColorBrush fill)
+            return fill.Color;
+        if (element.TryFindResource("AccentBrush") is SolidColorBrush accent)
+            return accent.Color;
+        return Color.FromRgb(0x22, 0xC5, 0x5E);
+    }
+
+    private static double ResolveCornerRadius(FrameworkElement element)
+    {
+        if (element is Border border)
+            return Math.Max(border.CornerRadius.TopLeft, 4);
+        return 8;
+    }
+
+    private sealed class RippleAdorner : Adorner
+    {
+        private readonly AdornerLayer _layer;
+        private readonly Point _center;
+        private readonly Color _color;
+        private readonly double _cornerRadius;
+        private readonly double _maxRadius;
+        private readonly long _startTimestamp;
+        private readonly double _durationTicks;
+        private bool _detached;
+
+        public RippleAdorner(FrameworkElement adorned, AdornerLayer layer, Point center, Color color, double cornerRadius)
+            : base(adorned)
+        {
+            _layer = layer;
+            _center = center;
+            _color = color;
+            _cornerRadius = cornerRadius;
+            IsHitTestVisible = false;
+
+            var size = adorned.RenderSize;
+            var dx = Math.Max(center.X, Math.Max(0, size.Width - center.X));
+            var dy = Math.Max(center.Y, Math.Max(0, size.Height - center.Y));
+            _maxRadius = Math.Max(24, Math.Sqrt(dx * dx + dy * dy) + 6);
+            _startTimestamp = Stopwatch.GetTimestamp();
+            _durationTicks = 0.36 * Stopwatch.Frequency;
+
+            CompositionTarget.Rendering += OnRendering;
+            adorned.Unloaded += OnAdornedUnloaded;
+        }
+
+        private void OnAdornedUnloaded(object sender, RoutedEventArgs e) => Detach();
+
+        private void OnRendering(object? sender, EventArgs e)
+        {
+            if (_detached) return;
+            if (AdornedElement is not FrameworkElement fe || !fe.IsVisible || !fe.IsLoaded)
+            {
+                Detach();
+                return;
+            }
+
+            if (Stopwatch.GetTimestamp() - _startTimestamp >= _durationTicks)
+            {
+                Detach();
+                return;
+            }
+
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext drawingContext)
+        {
+            if (_detached) return;
+            var size = AdornedElement.RenderSize;
+            if (size.Width <= 0 || size.Height <= 0) return;
+
+            var t = Math.Clamp((Stopwatch.GetTimestamp() - _startTimestamp) / _durationTicks, 0.0, 1.0);
+            var eased = 1.0 - Math.Pow(1.0 - t, 3.0);
+            var radius = _maxRadius * eased;
+            var alpha = (byte)(66 * (1.0 - t));
+            if (alpha <= 1) return;
+
+            var brush = new SolidColorBrush(Color.FromArgb(alpha, _color.R, _color.G, _color.B));
+            brush.Freeze();
+
+            drawingContext.PushClip(new RectangleGeometry(new Rect(new Point(0, 0), size), _cornerRadius, _cornerRadius));
+            drawingContext.DrawEllipse(brush, null, _center, radius, radius);
+            drawingContext.Pop();
+        }
+
+        public void Detach()
+        {
+            if (_detached) return;
+            _detached = true;
+            CompositionTarget.Rendering -= OnRendering;
+            if (AdornedElement is FrameworkElement fe)
+                fe.Unloaded -= OnAdornedUnloaded;
+            _layer.Remove(this);
+        }
+    }
+
+    private sealed class ShimmerAdorner : Adorner
+    {
+        private readonly AdornerLayer _layer;
+        private readonly double _cornerRadius;
+        private readonly long _startTimestamp;
+        private readonly double _durationTicks;
+        private bool _detached;
+
+        public ShimmerAdorner(FrameworkElement adorned, AdornerLayer layer, double cornerRadius)
+            : base(adorned)
+        {
+            _layer = layer;
+            _cornerRadius = cornerRadius;
+            IsHitTestVisible = false;
+            _startTimestamp = Stopwatch.GetTimestamp();
+            _durationTicks = 0.40 * Stopwatch.Frequency;
+
+            CompositionTarget.Rendering += OnRendering;
+            adorned.Unloaded += OnAdornedUnloaded;
+        }
+
+        private void OnAdornedUnloaded(object sender, RoutedEventArgs e) => Detach();
+
+        private void OnRendering(object? sender, EventArgs e)
+        {
+            if (_detached) return;
+            if (AdornedElement is not FrameworkElement fe || !fe.IsVisible || !fe.IsLoaded)
+            {
+                Detach();
+                return;
+            }
+
+            if (Stopwatch.GetTimestamp() - _startTimestamp >= _durationTicks)
+            {
+                Detach();
+                return;
+            }
+
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext drawingContext)
+        {
+            if (_detached) return;
+            var size = AdornedElement.RenderSize;
+            if (size.Width <= 0 || size.Height <= 0) return;
+
+            var t = Math.Clamp((Stopwatch.GetTimestamp() - _startTimestamp) / _durationTicks, 0.0, 1.0);
+            var eased = 1.0 - Math.Pow(1.0 - t, 2.4);
+            var sweepOffset = -0.35 + (1.70 * eased);
+
+            var brush = new LinearGradientBrush
+            {
+                StartPoint = new Point(0, 0),
+                EndPoint = new Point(1, 0.25)
+            };
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), sweepOffset - 0.22));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(44, 255, 255, 255), sweepOffset));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(0, 255, 255, 255), sweepOffset + 0.22));
+            brush.Freeze();
+
+            drawingContext.PushClip(new RectangleGeometry(new Rect(new Point(0, 0), size), _cornerRadius, _cornerRadius));
+            drawingContext.DrawRectangle(brush, null, new Rect(new Point(0, 0), size));
+            drawingContext.Pop();
+        }
+
+        public void Detach()
+        {
+            if (_detached) return;
+            _detached = true;
+            CompositionTarget.Rendering -= OnRendering;
+            if (AdornedElement is FrameworkElement fe)
+                fe.Unloaded -= OnAdornedUnloaded;
+            _layer.Remove(this);
+        }
+    }
+
+    private sealed class RevealGlowAdorner : Adorner
+    {
+        private readonly AdornerLayer _layer;
+        private readonly Color _color;
+        private readonly double _cornerRadius;
+        private Point _pointer;
+        private bool _detached;
+
+        public RevealGlowAdorner(FrameworkElement adorned, AdornerLayer layer, Color color, double cornerRadius, Point initialPointer)
+            : base(adorned)
+        {
+            _layer = layer;
+            _color = color;
+            _cornerRadius = cornerRadius;
+            _pointer = initialPointer;
+            IsHitTestVisible = false;
+        }
+
+        public void UpdatePointer(Point pt)
+        {
+            if (_detached) return;
+            _pointer = pt;
+            InvalidateVisual();
+        }
+
+        protected override void OnRender(DrawingContext drawingContext)
+        {
+            if (_detached) return;
+            var size = AdornedElement.RenderSize;
+            if (size.Width <= 0 || size.Height <= 0) return;
+
+            var rx = 115.0 / size.Width;
+            var ry = 115.0 / size.Height;
+            var rel = new Point(_pointer.X / size.Width, _pointer.Y / size.Height);
+
+            var brush = new RadialGradientBrush
+            {
+                MappingMode = BrushMappingMode.RelativeToBoundingBox,
+                Center = rel,
+                GradientOrigin = rel,
+                RadiusX = rx,
+                RadiusY = ry
+            };
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(32, _color.R, _color.G, _color.B), 0.0));
+            brush.GradientStops.Add(new GradientStop(Color.FromArgb(0, _color.R, _color.G, _color.B), 1.0));
+            brush.Freeze();
+
+            drawingContext.PushClip(new RectangleGeometry(new Rect(new Point(0, 0), size), _cornerRadius, _cornerRadius));
+            drawingContext.DrawRectangle(brush, null, new Rect(new Point(0, 0), size));
+            drawingContext.Pop();
+        }
+
+        public void Detach()
+        {
+            if (_detached) return;
+            _detached = true;
+            _layer.Remove(this);
+        }
+    }
+
+    private sealed class PulseBeaconAdorner : Adorner
+    {
+        private readonly AdornerLayer _layer;
+        private readonly VisualCollection _visuals;
+        private readonly Ellipse _ring;
+        private readonly ScaleTransform _scale;
+        private readonly Storyboard _storyboard;
+        private bool _detached;
+
+        public PulseBeaconAdorner(FrameworkElement adorned, AdornerLayer layer, Color color)
+            : base(adorned)
+        {
+            _layer = layer;
+            IsHitTestVisible = false;
+            _visuals = new VisualCollection(this);
+
+            _scale = new ScaleTransform(1, 1);
+            var stroke = new SolidColorBrush(color);
+            stroke.Freeze();
+
+            _ring = new Ellipse
+            {
+                IsHitTestVisible = false,
+                Stroke = stroke,
+                StrokeThickness = 1.4,
+                Fill = Brushes.Transparent,
+                Opacity = 0.6,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = _scale
+            };
+            _visuals.Add(_ring);
+
+            var duration = TimeSpan.FromMilliseconds(1800);
+            var sx = new DoubleAnimation(1.0, 2.5, duration) { RepeatBehavior = RepeatBehavior.Forever, EasingFunction = EaseOut };
+            var sy = new DoubleAnimation(1.0, 2.5, duration) { RepeatBehavior = RepeatBehavior.Forever, EasingFunction = EaseOut };
+            var op = new DoubleAnimation(0.65, 0.0, duration) { RepeatBehavior = RepeatBehavior.Forever, EasingFunction = EaseOut };
+
+            Storyboard.SetTarget(sx, _ring);
+            Storyboard.SetTargetProperty(sx, new PropertyPath("RenderTransform.(ScaleTransform.ScaleX)"));
+            Storyboard.SetTarget(sy, _ring);
+            Storyboard.SetTargetProperty(sy, new PropertyPath("RenderTransform.(ScaleTransform.ScaleY)"));
+            Storyboard.SetTarget(op, _ring);
+            Storyboard.SetTargetProperty(op, new PropertyPath(OpacityProperty));
+
+            _storyboard = new Storyboard { RepeatBehavior = RepeatBehavior.Forever };
+            Timeline.SetDesiredFrameRate(_storyboard, 12);
+            _storyboard.Children.Add(sx);
+            _storyboard.Children.Add(sy);
+            _storyboard.Children.Add(op);
+            _storyboard.Begin(_ring, true);
+        }
+
+        protected override int VisualChildrenCount => _visuals.Count;
+        protected override Visual GetVisualChild(int index) => _visuals[index];
+
+        protected override Size MeasureOverride(Size constraint)
+        {
+            var size = AdornedElement.RenderSize;
+            _ring.Measure(size);
+            return size;
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            _ring.Arrange(new Rect(new Point(0, 0), AdornedElement.RenderSize));
+            return finalSize;
+        }
+
+        public void Detach()
+        {
+            if (_detached) return;
+            _detached = true;
+            _storyboard.Stop(_ring);
+            _visuals.Clear();
+            _layer.Remove(this);
+        }
+    }
+
+    #endregion
 
     private static (ScaleTransform Scale, TranslateTransform Translate, RotateTransform Rotate) EnsureTransformGroup(UIElement element)
     {
