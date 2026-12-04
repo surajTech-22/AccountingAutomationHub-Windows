@@ -7,11 +7,16 @@
     <Color x:Key="SurfaceAltColor">#F8FAFC</Color>
     <Color x:Key="HoverSurfaceColor">#EEF4FF</Color>
     <Color x:Key="SidebarColor">#0F172A</Color>
+    <Color x:Key="SidebarGradientStartColor">#0B1220</Color>
+    <Color x:Key="SidebarGradientEndColor">#142138</Color>
     <Color x:Key="SidebarHoverColor">#1E293B</Color>
     <Color x:Key="SidebarBorderColor">#334155</Color>
     <Color x:Key="AccentColor">#2563EB</Color>
     <Color x:Key="AccentHoverColor">#1D4ED8</Color>
     <Color x:Key="AccentSoftColor">#DBEAFE</Color>
+    <Color x:Key="InfoColor">#4F46E5</Color>
+    <Color x:Key="InfoSoftColor">#EEF2FF</Color>
+    <Color x:Key="RowHoverColor">#F1F6FF</Color>
     <Color x:Key="TextPrimaryColor">#0F172A</Color>
     <Color x:Key="TextSecondaryColor">#475569</Color>
     <Color x:Key="BorderColor">#D8E2EE</Color>
@@ -35,11 +40,16 @@
     <SolidColorBrush x:Key="SurfaceAltBrush" Color="{StaticResource SurfaceAltColor}" />
     <SolidColorBrush x:Key="HoverSurfaceBrush" Color="{StaticResource HoverSurfaceColor}" />
     <SolidColorBrush x:Key="SidebarBrush" Color="{StaticResource SidebarColor}" />
+    <SolidColorBrush x:Key="SidebarGradientStartBrush" Color="{StaticResource SidebarGradientStartColor}" />
+    <SolidColorBrush x:Key="SidebarGradientEndBrush" Color="{StaticResource SidebarGradientEndColor}" />
     <SolidColorBrush x:Key="SidebarHoverBrush" Color="{StaticResource SidebarHoverColor}" />
     <SolidColorBrush x:Key="SidebarBorderBrush" Color="{StaticResource SidebarBorderColor}" />
     <SolidColorBrush x:Key="AccentBrush" Color="{StaticResource AccentColor}" />
     <SolidColorBrush x:Key="AccentHoverBrush" Color="{StaticResource AccentHoverColor}" />
     <SolidColorBrush x:Key="AccentSoftBrush" Color="{StaticResource AccentSoftColor}" />
+    <SolidColorBrush x:Key="InfoBrush" Color="{StaticResource InfoColor}" />
+    <SolidColorBrush x:Key="InfoSoftBrush" Color="{StaticResource InfoSoftColor}" />
+    <SolidColorBrush x:Key="RowHoverBrush" Color="{StaticResource RowHoverColor}" />
     <SolidColorBrush x:Key="TextPrimaryBrush" Color="{StaticResource TextPrimaryColor}" />
     <SolidColorBrush x:Key="TextSecondaryBrush" Color="{StaticResource TextSecondaryColor}" />
     <SolidColorBrush x:Key="BorderBrush" Color="{StaticResource BorderColor}" />

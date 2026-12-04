@@ -1,4 +1,4 @@
-﻿<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:iconPacks="http://metro.mahapps.com/winfx/xaml/iconpacks" x:Class="AccountingAutomationHub.Desktop.Views.DashboardView" x:Name="DashboardRoot" Loaded="DashboardView_Loaded" Unloaded="DashboardView_Unloaded" PreviewMouseDown="DashboardView_PreviewMouseDown">
+﻿<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:iconPacks="http://metro.mahapps.com/winfx/xaml/iconpacks" xmlns:behaviors="clr-namespace:AccountingAutomationHub.Desktop.Behaviors" x:Class="AccountingAutomationHub.Desktop.Views.DashboardView" x:Name="DashboardRoot" Loaded="DashboardView_Loaded" Unloaded="DashboardView_Unloaded" PreviewMouseDown="DashboardView_PreviewMouseDown">
     <UserControl.Resources>
         <Style x:Key="DashboardSecondaryButtonStyle" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
@@ -21,15 +21,36 @@
                     <ControlTemplate TargetType="{x:Type ToggleButton}">
                         <Grid Width="{TemplateBinding Width}" Height="{TemplateBinding Height}">
                             <Border x:Name="Track" Background="{TemplateBinding Background}" CornerRadius="13"/>
-                            <Border x:Name="Thumb" Width="20" Height="20" CornerRadius="10" Background="White" HorizontalAlignment="Left" Margin="3,0,0,0">
+                            <Border x:Name="ActiveTrack" Background="{DynamicResource AccentBrush}" CornerRadius="13" Opacity="0"/>
+                            <Border x:Name="Thumb" Width="20" Height="20" CornerRadius="10" Background="White" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="3,0,0,0">
+                                <Border.RenderTransform>
+                                    <TranslateTransform x:Name="ThumbSlide" X="0"/>
+                                </Border.RenderTransform>
                                 <Border.Effect><DropShadowEffect BlurRadius="3" ShadowDepth="1" Opacity="0.25"/></Border.Effect>
                             </Border>
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource AccentBrush}"/>
-                                <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
-                                <Setter TargetName="Thumb" Property="Margin" Value="0,0,3,0"/>
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="ActiveTrack" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.16"/>
+                                            <DoubleAnimation Storyboard.TargetName="ThumbSlide" Storyboard.TargetProperty="X" To="24" Duration="0:0:0.17">
+                                                <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="ActiveTrack" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.15"/>
+                                            <DoubleAnimation Storyboard.TargetName="ThumbSlide" Storyboard.TargetProperty="X" To="0" Duration="0:0:0.16">
+                                                <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter Property="Opacity" Value="0.92"/>
@@ -51,6 +72,7 @@
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="CornerRadius" Value="9"/>
             <Setter Property="Padding" Value="13"/>
+            <Setter Property="behaviors:MotionBehaviors.HoverLift" Value="True"/>
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
                     <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
@@ -64,6 +86,7 @@
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="CornerRadius" Value="10"/>
             <Setter Property="Padding" Value="15"/>
+            <Setter Property="behaviors:MotionBehaviors.HoverLift" Value="True"/>
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
                     <Setter Property="BorderBrush" Value="{DynamicResource BorderStrongBrush}"/>
@@ -79,6 +102,7 @@
             <Setter Property="Padding" Value="8,7"/>
             <Setter Property="Margin" Value="3"/>
             <Setter Property="MinWidth" Value="64"/>
+            <Setter Property="behaviors:MotionBehaviors.HoverLift" Value="True"/>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding StatusState}" Value="Green">
                     <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/>
@@ -107,6 +131,7 @@
             <Setter Property="Padding" Value="8,7"/>
             <Setter Property="Margin" Value="3"/>
             <Setter Property="MinWidth" Value="64"/>
+            <Setter Property="behaviors:MotionBehaviors.HoverLift" Value="True"/>
             <Style.Triggers>
                 <DataTrigger Binding="{Binding StatusState}" Value="Green">
                     <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/>
@@ -174,7 +199,10 @@
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="All Search" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,14,0"/>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,14,0">
+                        <iconPacks:PackIconMaterial Kind="Magnify" Width="15" Height="15" Foreground="{DynamicResource AccentBrush}" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="All Search" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </StackPanel>
                     <ComboBox x:Name="AllSearchBox" Grid.Column="1" IsEditable="True" IsTextSearchEnabled="False" StaysOpenOnEdit="True"
                               DisplayMemberPath="DisplayText" KeyDown="AllSearchBox_KeyDown" MinWidth="260"
                               ToolTip="Search everything in this Client/FY: modules, Ledger/Group Masters, Stock Items/aliases/units/conversions, Purchase/Sales invoices and vouchers, Journal vouchers/mappings, Bank statements/transactions/reconciliation/transfers/mappings, Cash, GST returns/ledgers/Nil periods, 26AS, statements and Action rows"/>
@@ -1059,7 +1087,8 @@
     <!-- Compact GSTIN-only management panel: never navigates to the full client editor. -->
     <Border x:Name="GstinManagementPanel" Grid.ZIndex="20" HorizontalAlignment="Right"
             Width="455" MaxWidth="455" Visibility="Collapsed" Background="{DynamicResource SurfaceBrush}"
-            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0">
+            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0"
+            behaviors:MotionBehaviors.SlideInFromRight="True">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>

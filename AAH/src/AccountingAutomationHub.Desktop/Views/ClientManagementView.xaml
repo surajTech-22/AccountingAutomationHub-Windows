@@ -1,6 +1,8 @@
 <UserControl x:Class="AccountingAutomationHub.Desktop.Views.ClientManagementView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:iconPacks="http://metro.mahapps.com/winfx/xaml/iconpacks"
+             xmlns:behaviors="clr-namespace:AccountingAutomationHub.Desktop.Behaviors"
              PreviewKeyDown="ClientManagementView_PreviewKeyDown">
     <Grid Background="{DynamicResource AppBackgroundBrush}">
         <Grid.RowDefinitions>
@@ -20,38 +22,62 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <StackPanel>
-                    <TextBlock Text="Client Directory"
-                               FontSize="25"
-                               FontWeight="SemiBold"
-                               Cursor="Hand"
-                               ToolTip="In Group Wise view: click to go back one Group; double-click to return to the top directory"
-                               PreviewMouseLeftButtonDown="ClientDirectoryTitle_PreviewMouseLeftButtonDown" />
-                    <TextBlock x:Name="ClientDirectorySubtitle" Text="Open a client workspace, maintain profiles, and control client-wise remote availability and AAH user access."
-                               Foreground="{DynamicResource TextSecondaryBrush}"
-                               Margin="0,6,0,0" />
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="42" Height="42" CornerRadius="10" Background="{DynamicResource AccentSoftBrush}"
+                            Margin="0,0,14,0" VerticalAlignment="Center">
+                        <iconPacks:PackIconMaterial Kind="AccountMultipleOutline" Width="21" Height="21"
+                                                    Foreground="{DynamicResource AccentBrush}"
+                                                    HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                    <StackPanel VerticalAlignment="Center">
+                        <TextBlock Text="Client Directory"
+                                   FontSize="24"
+                                   FontWeight="SemiBold"
+                                   Cursor="Hand"
+                                   ToolTip="In Group Wise view: click to go back one Group; double-click to return to the top directory"
+                                   PreviewMouseLeftButtonDown="ClientDirectoryTitle_PreviewMouseLeftButtonDown" />
+                        <TextBlock x:Name="ClientDirectorySubtitle" Text="Open a client workspace, maintain profiles, and control client-wise remote availability and AAH user access."
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   Margin="0,4,0,0" />
+                    </StackPanel>
                 </StackPanel>
 
                 <StackPanel Grid.Column="1"
                             Orientation="Horizontal"
                             VerticalAlignment="Center">
-                    <Button Content="Open Selected"
-                            Command="{Binding SetCurrentCommand}"
-                            Padding="16,9"
-                            Margin="0,0,8,0" />
+                    <Button Command="{Binding SetCurrentCommand}"
+                            Padding="14,9"
+                            Margin="0,0,8,0">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <iconPacks:PackIconMaterial Kind="FolderOpenOutline" Width="14" Height="14" Margin="0,0,7,0" VerticalAlignment="Center" />
+                            <TextBlock Text="Open Selected" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </Button>
                     <StackPanel x:Name="ClientMaintenanceActions" Orientation="Horizontal">
-                        <Button Content="Client Groups"
-                                Command="{Binding OpenGroupManagerCommand}"
-                                Padding="16,9"
+                        <Button Command="{Binding OpenGroupManagerCommand}"
+                                Padding="14,9"
                                 Margin="0,0,8,0"
-                                ToolTip="Organise Clients with Firm, Company, CA, Auditor and Company Group hierarchy"/>
-                        <Button Content="Edit Selected"
-                                Command="{Binding EditSelectedCommand}"
-                                Padding="16,9"
-                                Margin="0,0,8,0" />
-                        <Button Content="＋ Add New Client"
-                                Command="{Binding NewCommand}"
-                                Style="{StaticResource PrimaryButtonStyle}" />
+                                ToolTip="Organise Clients with Firm, Company, CA, Auditor and Company Group hierarchy">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <iconPacks:PackIconMaterial Kind="AccountGroupOutline" Width="14" Height="14" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                <TextBlock Text="Client Groups" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Command="{Binding EditSelectedCommand}"
+                                Padding="14,9"
+                                Margin="0,0,8,0">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <iconPacks:PackIconMaterial Kind="PencilOutline" Width="14" Height="14" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                <TextBlock Text="Edit Selected" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button Command="{Binding NewCommand}"
+                                Style="{StaticResource PrimaryButtonStyle}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <iconPacks:PackIconMaterial Kind="Plus" Width="15" Height="15" Foreground="White" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                <TextBlock Text="Add New Client" Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
                     </StackPanel>
                 </StackPanel>
             </Grid>
@@ -69,56 +95,108 @@
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
 
-            <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Padding="16">
-                <StackPanel>
-                    <TextBlock Text="TOTAL CLIENTS"
-                               Foreground="{DynamicResource TextSecondaryBrush}"
-                               FontSize="10"
-                               FontWeight="SemiBold" />
-                    <TextBlock Text="{Binding TotalCount}"
-                               FontSize="24"
-                               FontWeight="SemiBold"
-                               Margin="0,5,0,0" />
-                </StackPanel>
+            <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Padding="16"
+                    behaviors:MotionBehaviors.HoverLift="True"
+                    behaviors:MotionBehaviors.EntranceStaggerIndex="0">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="4" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Background="{DynamicResource AccentBrush}" CornerRadius="2" />
+                    <StackPanel Grid.Column="1" Margin="12,0,8,0">
+                        <TextBlock Text="TOTAL CLIENTS"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   FontSize="10.5"
+                                   FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding TotalCount}"
+                                   FontSize="25"
+                                   FontWeight="Bold"
+                                   Margin="0,4,0,0" />
+                    </StackPanel>
+                    <Border Grid.Column="2" Width="36" Height="36" CornerRadius="10" Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Center">
+                        <iconPacks:PackIconMaterial Kind="AccountGroupOutline" Width="18" Height="18" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </Grid>
             </Border>
 
-            <Border Grid.Column="2" Style="{StaticResource CardBorderStyle}" Padding="16">
-                <StackPanel>
-                    <TextBlock Text="ACTIVE"
-                               Foreground="{DynamicResource TextSecondaryBrush}"
-                               FontSize="10"
-                               FontWeight="SemiBold" />
-                    <TextBlock Text="{Binding ActiveCount}"
-                               FontSize="24"
-                               FontWeight="SemiBold"
-                               Margin="0,5,0,0" />
-                </StackPanel>
+            <Border Grid.Column="2" Style="{StaticResource CardBorderStyle}" Padding="16"
+                    behaviors:MotionBehaviors.HoverLift="True"
+                    behaviors:MotionBehaviors.EntranceStaggerIndex="1">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="4" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Background="{DynamicResource SuccessBrush}" CornerRadius="2" />
+                    <StackPanel Grid.Column="1" Margin="12,0,8,0">
+                        <TextBlock Text="ACTIVE"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   FontSize="10.5"
+                                   FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding ActiveCount}"
+                                   FontSize="25"
+                                   FontWeight="Bold"
+                                   Margin="0,4,0,0" />
+                    </StackPanel>
+                    <Border Grid.Column="2" Width="36" Height="36" CornerRadius="10" Background="{DynamicResource SuccessSoftBrush}" VerticalAlignment="Center">
+                        <iconPacks:PackIconMaterial Kind="CheckCircleOutline" Width="18" Height="18" Foreground="{DynamicResource SuccessBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </Grid>
             </Border>
 
-            <Border Grid.Column="4" Style="{StaticResource CardBorderStyle}" Padding="16">
-                <StackPanel>
-                    <TextBlock Text="GSTIN AVAILABLE"
-                               Foreground="{DynamicResource TextSecondaryBrush}"
-                               FontSize="10"
-                               FontWeight="SemiBold" />
-                    <TextBlock Text="{Binding GstinCount}"
-                               FontSize="24"
-                               FontWeight="SemiBold"
-                               Margin="0,5,0,0" />
-                </StackPanel>
+            <Border Grid.Column="4" Style="{StaticResource CardBorderStyle}" Padding="16"
+                    behaviors:MotionBehaviors.HoverLift="True"
+                    behaviors:MotionBehaviors.EntranceStaggerIndex="2">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="4" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Background="{DynamicResource InfoBrush}" CornerRadius="2" />
+                    <StackPanel Grid.Column="1" Margin="12,0,8,0">
+                        <TextBlock Text="GSTIN AVAILABLE"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   FontSize="10.5"
+                                   FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding GstinCount}"
+                                   FontSize="25"
+                                   FontWeight="Bold"
+                                   Margin="0,4,0,0" />
+                    </StackPanel>
+                    <Border Grid.Column="2" Width="36" Height="36" CornerRadius="10" Background="{DynamicResource InfoSoftBrush}" VerticalAlignment="Center">
+                        <iconPacks:PackIconMaterial Kind="CardAccountDetailsOutline" Width="18" Height="18" Foreground="{DynamicResource InfoBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </Grid>
             </Border>
 
-            <Border Grid.Column="6" Style="{StaticResource CardBorderStyle}" Padding="16">
-                <StackPanel>
-                    <TextBlock Text="PROFILE REVIEW"
-                               Foreground="{DynamicResource TextSecondaryBrush}"
-                               FontSize="10"
-                               FontWeight="SemiBold" />
-                    <TextBlock Text="{Binding NeedsProfileCount}"
-                               FontSize="24"
-                               FontWeight="SemiBold"
-                               Margin="0,5,0,0" />
-                </StackPanel>
+            <Border Grid.Column="6" Style="{StaticResource CardBorderStyle}" Padding="16"
+                    behaviors:MotionBehaviors.HoverLift="True"
+                    behaviors:MotionBehaviors.EntranceStaggerIndex="3">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="4" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <Border Grid.Column="0" Background="{DynamicResource WarningBrush}" CornerRadius="2" />
+                    <StackPanel Grid.Column="1" Margin="12,0,8,0">
+                        <TextBlock Text="PROFILE REVIEW"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   FontSize="10.5"
+                                   FontWeight="SemiBold" />
+                        <TextBlock Text="{Binding NeedsProfileCount}"
+                                   FontSize="25"
+                                   FontWeight="Bold"
+                                   Margin="0,4,0,0" />
+                    </StackPanel>
+                    <Border Grid.Column="2" Width="36" Height="36" CornerRadius="10" Background="{DynamicResource WarningSoftBrush}" VerticalAlignment="Center">
+                        <iconPacks:PackIconMaterial Kind="AccountAlertOutline" Width="18" Height="18" Foreground="{DynamicResource WarningBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    </Border>
+                </Grid>
             </Border>
         </Grid>
 
@@ -137,11 +215,36 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <TextBox x:Name="ClientSearchBox"
-                         Grid.Column="0"
-                         Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
-                         Padding="11,8"
-                         ToolTip="Search Client Code, Client Name, Trade Name, Legal Name, GSTIN, PAN or State" />
+                <Grid Grid.Column="0">
+                    <TextBox x:Name="ClientSearchBox"
+                             Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
+                             Padding="32,8,11,8"
+                             ToolTip="Search Client Code, Client Name, Trade Name, Legal Name, GSTIN, PAN or State" />
+                    <iconPacks:PackIconMaterial Kind="Magnify" Width="15" Height="15"
+                                                Foreground="{DynamicResource TextSecondaryBrush}"
+                                                HorizontalAlignment="Left" VerticalAlignment="Center"
+                                                Margin="11,0,0,0" IsHitTestVisible="False" />
+                    <TextBlock Text="Search client code, name, GSTIN, PAN, or state..."
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               Opacity="0.65"
+                               Margin="33,0,12,0"
+                               VerticalAlignment="Center"
+                               IsHitTestVisible="False">
+                        <TextBlock.Style>
+                            <Style TargetType="TextBlock">
+                                <Setter Property="Visibility" Value="Collapsed" />
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding Text, ElementName=ClientSearchBox}" Value="">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Text, ElementName=ClientSearchBox}" Value="{x:Null}">
+                                        <Setter Property="Visibility" Value="Visible" />
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </TextBlock.Style>
+                    </TextBlock>
+                </Grid>
 
                 <ComboBox Grid.Column="2"
                           ItemsSource="{Binding FinancialYearFilters}"
@@ -176,15 +279,36 @@
                             <ControlTemplate TargetType="{x:Type ToggleButton}">
                                 <Border x:Name="SwitchTrack" Background="{DynamicResource SurfaceAltBrush}"
                                         BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12">
-                                    <Ellipse x:Name="SwitchThumb" Width="18" Height="18" Margin="2"
+                                    <Ellipse x:Name="SwitchThumb" Width="18" Height="18" Margin="2,0,0,0"
                                              HorizontalAlignment="Left" VerticalAlignment="Center"
                                              Fill="#0F766E"
-                                             Stroke="{DynamicResource SurfaceBrush}" StrokeThickness="1"/>
+                                             Stroke="{DynamicResource SurfaceBrush}" StrokeThickness="1">
+                                        <Ellipse.RenderTransform>
+                                            <TranslateTransform x:Name="SwitchSlide" X="0" />
+                                        </Ellipse.RenderTransform>
+                                    </Ellipse>
                                 </Border>
                                 <ControlTemplate.Triggers>
                                     <Trigger Property="IsChecked" Value="True">
-                                        <Setter TargetName="SwitchThumb" Property="HorizontalAlignment" Value="Right"/>
-                                        <Setter TargetName="SwitchThumb" Property="Fill" Value="#2563EB"/>
+                                        <Setter TargetName="SwitchThumb" Property="Fill" Value="{DynamicResource AccentBrush}"/>
+                                        <Trigger.EnterActions>
+                                            <BeginStoryboard>
+                                                <Storyboard>
+                                                    <DoubleAnimation Storyboard.TargetName="SwitchSlide" Storyboard.TargetProperty="X" To="22" Duration="0:0:0.17">
+                                                        <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                                    </DoubleAnimation>
+                                                </Storyboard>
+                                            </BeginStoryboard>
+                                        </Trigger.EnterActions>
+                                        <Trigger.ExitActions>
+                                            <BeginStoryboard>
+                                                <Storyboard>
+                                                    <DoubleAnimation Storyboard.TargetName="SwitchSlide" Storyboard.TargetProperty="X" To="0" Duration="0:0:0.16">
+                                                        <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                                    </DoubleAnimation>
+                                                </Storyboard>
+                                            </BeginStoryboard>
+                                        </Trigger.ExitActions>
                                     </Trigger>
                                     <Trigger Property="IsMouseOver" Value="True">
                                         <Setter TargetName="SwitchTrack" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
@@ -210,9 +334,14 @@
                 </StackPanel>
 
                 <Button Grid.Column="6"
-                        Content="Refresh"
                         Command="{Binding ReloadCommand}"
-                        Padding="14,8" />
+                        behaviors:MotionBehaviors.SpinOnClick="True"
+                        Padding="14,8">
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <iconPacks:PackIconMaterial Kind="Refresh" Width="14" Height="14" Margin="0,0,6,0" VerticalAlignment="Center" />
+                        <TextBlock Text="Refresh" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Button>
             </Grid>
         </Border>
 
@@ -249,19 +378,19 @@
                       PreviewMouseLeftButtonDown="ClientGrid_PreviewMouseLeftButtonDown"
                       MouseDoubleClick="ClientGrid_MouseDoubleClick">
                 <DataGrid.RowStyle>
-                    <Style TargetType="DataGridRow">
-                        <Setter Property="MinHeight" Value="34"/>
+                    <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+                        <Setter Property="MinHeight" Value="44"/>
                         <Setter Property="ToolTip" Value="{Binding DirectoryToolTip}"/>
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding IsGroup}" Value="True">
-                                <Setter Property="MinHeight" Value="46"/>
-                                <Setter Property="Background" Value="#FAFCFF"/>
+                                <Setter Property="MinHeight" Value="48"/>
+                                <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}"/>
                             </DataTrigger>
                         </Style.Triggers>
                     </Style>
                 </DataGrid.RowStyle>
                 <DataGrid.Columns>
-                    <DataGridTemplateColumn Width="115" MinWidth="105">
+                    <DataGridTemplateColumn Width="128" MinWidth="116">
                         <DataGridTemplateColumn.Header>
                             <Button Command="{Binding DataContext.ToggleSortCommand, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                     CommandParameter="ClientCode"
@@ -511,25 +640,31 @@
                                         CornerRadius="9"
                                         Padding="8,3"
                                         HorizontalAlignment="Left">
-                                    <TextBlock x:Name="StatusText"
-                                               Text="Active"
-                                               Foreground="{DynamicResource SuccessTextBrush}"
-                                               FontSize="10.5"
-                                               FontWeight="SemiBold" />
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse x:Name="StatusDot" Width="6" Height="6" Margin="0,0,5,0" Fill="{DynamicResource SuccessBrush}" />
+                                        <TextBlock x:Name="StatusText"
+                                                   Text="Active"
+                                                   Foreground="{DynamicResource SuccessTextBrush}"
+                                                   FontSize="10.5"
+                                                   FontWeight="SemiBold" />
+                                    </StackPanel>
                                 </Border>
                                 <DataTemplate.Triggers>
                                     <DataTrigger Binding="{Binding IsArchived}" Value="True">
                                         <Setter TargetName="StatusBadge" Property="Background" Value="{DynamicResource NeutralTileBrush}" />
+                                        <Setter TargetName="StatusDot" Property="Fill" Value="{DynamicResource TextSecondaryBrush}" />
                                         <Setter TargetName="StatusText" Property="Text" Value="Archived" />
                                         <Setter TargetName="StatusText" Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding IsGroup}" Value="True">
                                         <Setter TargetName="StatusBadge" Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                                        <Setter TargetName="StatusDot" Property="Fill" Value="{DynamicResource AccentBrush}" />
                                         <Setter TargetName="StatusText" Property="Text" Value="Group" />
                                         <Setter TargetName="StatusText" Property="Foreground" Value="{DynamicResource AccentBrush}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding IsNavigation}" Value="True">
                                         <Setter TargetName="StatusBadge" Property="Background" Value="{DynamicResource SurfaceAltBrush}" />
+                                        <Setter TargetName="StatusDot" Property="Fill" Value="{DynamicResource TextSecondaryBrush}" />
                                         <Setter TargetName="StatusText" Property="Text" Value="Back" />
                                         <Setter TargetName="StatusText" Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
                                     </DataTrigger>
@@ -563,6 +698,7 @@
                 BorderBrush="{DynamicResource BorderBrush}"
                 BorderThickness="1,0,0,0"
                 Visibility="{Binding IsEditorOpen, Converter={StaticResource BooleanToVisibilityConverter}}"
+                behaviors:MotionBehaviors.SlideInFromRight="True"
                 Panel.ZIndex="10">
             <Grid>
                 <Grid.RowDefinitions>

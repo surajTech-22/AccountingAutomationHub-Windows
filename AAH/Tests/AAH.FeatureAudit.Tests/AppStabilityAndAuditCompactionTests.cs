@@ -598,18 +598,24 @@ internal static class AppStabilityAndAuditCompactionTests
     {
         var root = FindRepoRoot();
         var desktopDir = Path.Combine(root, "AAH", "src", "AccountingAutomationHub.Desktop");
+        var appXaml = File.ReadAllText(Path.Combine(desktopDir, "App.xaml"));
+        var mainWindowXaml = File.ReadAllText(Path.Combine(desktopDir, "MainWindow.xaml"));
         var colorsXaml = File.ReadAllText(Path.Combine(desktopDir, "Themes", "Colors.xaml"));
         var controlsXaml = File.ReadAllText(Path.Combine(desktopDir, "Themes", "Controls.xaml"));
         var appearanceCs = File.ReadAllText(Path.Combine(desktopDir, "Services", "AppearanceService.cs"));
         var portalXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "PortalLoginsView.xaml"));
         var fsXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "FinancialStatementsView.xaml"));
         var branchXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "ConsolidatedBranchDashboardView.xaml"));
+        var clientViewXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "ClientManagementView.xaml"));
         var auditWindowXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "AuditAdvancedVoucherWorkbenchWindow.xaml"));
         var auditPresXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "AuditModulePresentationView.xaml"));
         var mobileVmCs = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "MobileLinkViewModel.cs"));
         var guardCs = File.ReadAllText(Path.Combine(desktopDir, "Services", "NetworkReadOnlyUiGuard.cs"));
         var netApiCs = File.ReadAllText(Path.Combine(desktopDir, "Services", "FullUiNetworkClientApi.cs"));
         var salesGridCs = File.ReadAllText(Path.Combine(desktopDir, "Views", "SalesRecordsGrid.xaml.cs"));
+        var motionBehaviorsCs = File.ReadAllText(Path.Combine(desktopDir, "Behaviors", "MotionBehaviors.cs"));
+        var navIconConverterCs = File.ReadAllText(Path.Combine(desktopDir, "Converters", "NavigationIconKindConverter.cs"));
+        var cachedHostCs = File.ReadAllText(Path.Combine(desktopDir, "Controls", "CachedPageHost.cs"));
         var teamVmCs = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "TeamViewModel.cs"));
         var workVmCs = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "WorkViewModel.cs"));
         var adminVmCs = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "AdministrationViewModel.cs"));
@@ -618,17 +624,53 @@ internal static class AppStabilityAndAuditCompactionTests
         Check(colorsXaml.Contains("HoverSurfaceBrush", StringComparison.Ordinal) &&
               colorsXaml.Contains("SuccessSoftBrush", StringComparison.Ordinal) &&
               colorsXaml.Contains("WarningSoftBrush", StringComparison.Ordinal) &&
-              colorsXaml.Contains("NeutralTileBrush", StringComparison.Ordinal),
+              colorsXaml.Contains("NeutralTileBrush", StringComparison.Ordinal) &&
+              colorsXaml.Contains("InfoSoftBrush", StringComparison.Ordinal) &&
+              colorsXaml.Contains("RowHoverBrush", StringComparison.Ordinal),
             "Colors.xaml must expose expanded light/dark/high-contrast semantic brushes.");
         Check(appearanceCs.Contains("ApplyToResources", StringComparison.Ordinal) &&
               appearanceCs.Contains("brush.Freeze();", StringComparison.Ordinal) &&
               appearanceCs.Contains("High Contrast", StringComparison.Ordinal) &&
-              appearanceCs.Contains("Spacious", StringComparison.Ordinal),
+              appearanceCs.Contains("Spacious", StringComparison.Ordinal) &&
+              appearanceCs.Contains("RowHoverBrush", StringComparison.Ordinal),
             "AppearanceService must freeze theme brushes and support Light/Dark/High Contrast/Spacious modes.");
         Check(!controlsXaml.Contains("<Setter Property=\"ToolTipService.ToolTip\"", StringComparison.Ordinal) &&
+              !controlsXaml.Contains("ColorAnimation", StringComparison.Ordinal) &&
               controlsXaml.Contains("TargetType=\"Button\"", StringComparison.Ordinal) &&
+              controlsXaml.Contains("TargetType=\"ToggleButton\"", StringComparison.Ordinal) &&
+              controlsXaml.Contains("TargetType=\"ComboBox\"", StringComparison.Ordinal) &&
+              controlsXaml.Contains("PART_EditableTextBox", StringComparison.Ordinal) &&
+              controlsXaml.Contains("TargetType=\"CheckBox\"", StringComparison.Ordinal) &&
+              controlsXaml.Contains("TargetType=\"RadioButton\"", StringComparison.Ordinal) &&
+              controlsXaml.Contains("TargetType=\"TabItem\"", StringComparison.Ordinal) &&
+              controlsXaml.Contains("TargetType=\"Expander\"", StringComparison.Ordinal) &&
+              controlsXaml.Contains("TargetType=\"TreeViewItem\"", StringComparison.Ordinal) &&
+              controlsXaml.Contains("TargetType=\"ToolTip\"", StringComparison.Ordinal) &&
+              controlsXaml.Contains("TargetType=\"ScrollBar\"", StringComparison.Ordinal) &&
               controlsXaml.Contains("TargetType=\"PasswordBox\"", StringComparison.Ordinal),
-            "Controls.xaml must preserve OverflowToolTipManager behavior and provide implicit Fluent control styles.");
+            "Controls.xaml must preserve OverflowToolTipManager behavior, avoid ColorAnimation on frozen brushes, and provide animated Fluent styles.");
+        Check(appXaml.Contains("MinRowHeight", StringComparison.Ordinal) &&
+              appXaml.Contains("Value=\"NaN\"", StringComparison.Ordinal) &&
+              !appXaml.Contains("Property=\"RowHeight\" Value=\"{DynamicResource GridRowHeight}\"", StringComparison.Ordinal) &&
+              appXaml.Contains("NavigationIconKindConverter", StringComparison.Ordinal),
+            "App.xaml must use MinRowHeight instead of fixed RowHeight so multi-line rows never clip.");
+        Check(mainWindowXaml.Contains("x:Name=\"TallyTopPanel\"", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("MaxWidth=\"372\"", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("NavigationIconKindConverter", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("RowDefinition Height=\"Auto\"", StringComparison.Ordinal),
+            "MainWindow.xaml must keep TallyTopPanel compact and the sidebar footer unclipped.");
+        Check(clientViewXaml.Contains("MotionBehaviors.HoverLift", StringComparison.Ordinal) &&
+              clientViewXaml.Contains("MotionBehaviors.SlideInFromRight", StringComparison.Ordinal) &&
+              clientViewXaml.Contains("MotionBehaviors.EntranceStaggerIndex", StringComparison.Ordinal) &&
+              clientViewXaml.Contains("BasedOn=\"{StaticResource {x:Type DataGridRow}}\"", StringComparison.Ordinal),
+            "ClientManagementView.xaml must include card/panel animations and inherit multi-line DataGridRow styling.");
+        Check(motionBehaviorsCs.Contains("HoverLiftProperty", StringComparison.Ordinal) &&
+              motionBehaviorsCs.Contains("SlideInFromRightProperty", StringComparison.Ordinal) &&
+              motionBehaviorsCs.Contains("EntranceStaggerIndexProperty", StringComparison.Ordinal) &&
+              motionBehaviorsCs.Contains("SpinOnClickProperty", StringComparison.Ordinal) &&
+              navIconConverterCs.Contains("PackIconMaterialKind.ViewDashboardOutline", StringComparison.Ordinal) &&
+              cachedHostCs.Contains("AnimateExit", StringComparison.Ordinal),
+            "MotionBehaviors, NavigationIconKindConverter, and CachedPageHost transitions must be present.");
         Check(portalXaml.Contains("<PasswordBox x:Name=\"GstPasswordBox\"", StringComparison.Ordinal) &&
               portalXaml.Contains("<PasswordBox x:Name=\"ItPasswordBox\"", StringComparison.Ordinal) &&
               portalXaml.Contains("GstPasswordRevealToggle", StringComparison.Ordinal) &&

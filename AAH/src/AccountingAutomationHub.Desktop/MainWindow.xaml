@@ -2,6 +2,8 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        xmlns:iconPacks="http://metro.mahapps.com/winfx/xaml/iconpacks"
+        xmlns:behaviors="clr-namespace:AccountingAutomationHub.Desktop.Behaviors"
         xmlns:controls="clr-namespace:AccountingAutomationHub.Desktop.Controls"
         Title="Accounting Automation Hub"
         Width="1440"
@@ -40,7 +42,8 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition x:Name="TitleBrandColumn" Width="236" />
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition x:Name="TopToolColumn" Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition x:Name="TopToolColumn" Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
@@ -52,21 +55,26 @@
                     </StackPanel>
                 </StackPanel>
 
-                <Grid Grid.Column="1"
-                      Margin="8,5"
-                      HorizontalAlignment="Center"
-                      VerticalAlignment="Center"
-                      shell:WindowChrome.IsHitTestVisibleInChrome="True"
-                      ToolTip="{Binding ApplicationState}">
+                <Border Grid.Column="1"
+                        Margin="6,5"
+                        Padding="8,2"
+                        CornerRadius="8"
+                        Background="{DynamicResource SurfaceAltBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}"
+                        BorderThickness="1"
+                        VerticalAlignment="Center"
+                        shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                        ToolTip="{Binding ApplicationState}">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <TextBlock Text="Client"
                                    Foreground="{DynamicResource TextSecondaryBrush}"
-                                   FontSize="11"
+                                   FontSize="10.5"
                                    FontWeight="SemiBold"
                                    VerticalAlignment="Center"
                                    Margin="0,0,5,0" />
-                        <ComboBox Width="160"
-                                  Height="29"
+                        <ComboBox Width="152"
+                                  Height="26"
+                                  Padding="7,2"
                                   ItemsSource="{Binding TopClientChoices}"
                                   SelectedItem="{Binding SelectedTopClientChoice, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                   DisplayMemberPath="DisplayName"
@@ -74,92 +82,103 @@
                                   ToolTip="Change the active Accounting client. AAH paints the prepared Client/FY cache first and refreshes authority in the background." />
                         <TextBlock Text="FY"
                                    Foreground="{DynamicResource TextSecondaryBrush}"
-                                   FontSize="11"
+                                   FontSize="10.5"
                                    FontWeight="SemiBold"
                                    VerticalAlignment="Center"
                                    Margin="8,0,5,0" />
-                        <ComboBox Width="90"
-                                  Height="29"
+                        <ComboBox Width="84"
+                                  Height="26"
+                                  Padding="7,2"
                                   ItemsSource="{Binding TopFinancialYearChoices}"
                                   SelectedItem="{Binding SelectedTopFinancialYearChoice, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                   DisplayMemberPath="DisplayText"
                                   VerticalContentAlignment="Center"
                                   ToolTip="Change the Financial Year for the selected client." />
                     </StackPanel>
-                </Grid>
+                </Border>
 
-                <Grid x:Name="TallyTopPanel" Grid.Column="2"
-                      Margin="6,5,6,5"
-                      VerticalAlignment="Center"
-                      shell:WindowChrome.IsHitTestVisibleInChrome="True"
-                      ToolTip="{Binding TallyConnectionStatus}">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="16" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="32" />
-                    </Grid.ColumnDefinitions>
-                    <Grid Width="14" Height="14" VerticalAlignment="Center" Margin="0,0,4,0">
-                        <Ellipse Width="8" Height="8" HorizontalAlignment="Center" VerticalAlignment="Center">
-                            <Ellipse.Style>
-                                <Style TargetType="Ellipse">
-                                    <Setter Property="Fill" Value="{DynamicResource TextSecondaryBrush}"/>
-                                    <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsTallyConnected}" Value="True"><Setter Property="Fill" Value="{DynamicResource SuccessBrush}"/></DataTrigger>
-                                        <DataTrigger Binding="{Binding IsTallyBusy}" Value="True">
-                                            <Setter Property="Fill" Value="{DynamicResource AccentBrush}"/>
-                                            <DataTrigger.EnterActions>
-                                                <BeginStoryboard Name="BusyPulse">
-                                                    <Storyboard RepeatBehavior="Forever" AutoReverse="True" Timeline.DesiredFrameRate="12">
-                                                        <DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.25" Duration="0:0:0.55"/>
-                                                    </Storyboard>
-                                                </BeginStoryboard>
-                                            </DataTrigger.EnterActions>
-                                            <DataTrigger.ExitActions><StopStoryboard BeginStoryboardName="BusyPulse"/></DataTrigger.ExitActions>
-                                        </DataTrigger>
-                                    </Style.Triggers>
-                                </Style>
-                            </Ellipse.Style>
-                        </Ellipse>
-                    </Grid>
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,6,0">
-                        <TextBlock Text="TALLY"
-                                   Foreground="{DynamicResource TextSecondaryBrush}"
-                                   FontSize="10"
-                                   FontWeight="SemiBold" />
-                        <TextBlock Text="{Binding TallyConnectionStatus}"
+                <Border x:Name="TallyTopPanel"
+                        Grid.Column="3"
+                        Margin="6,5,4,5"
+                        Padding="8,2"
+                        MaxWidth="372"
+                        CornerRadius="8"
+                        Background="{DynamicResource SurfaceAltBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}"
+                        BorderThickness="1"
+                        VerticalAlignment="Center"
+                        shell:WindowChrome.IsHitTestVisibleInChrome="True"
+                        ToolTip="{Binding TallyConnectionStatus}">
+                    <Grid VerticalAlignment="Center">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Grid Width="12" Height="12" VerticalAlignment="Center" Margin="0,0,5,0">
+                            <Ellipse Width="8" Height="8" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Ellipse.Style>
+                                    <Style TargetType="Ellipse">
+                                        <Setter Property="Fill" Value="{DynamicResource TextSecondaryBrush}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsTallyConnected}" Value="True"><Setter Property="Fill" Value="{DynamicResource SuccessBrush}"/></DataTrigger>
+                                            <DataTrigger Binding="{Binding IsTallyBusy}" Value="True">
+                                                <Setter Property="Fill" Value="{DynamicResource AccentBrush}"/>
+                                                <DataTrigger.EnterActions>
+                                                    <BeginStoryboard Name="BusyPulse">
+                                                        <Storyboard RepeatBehavior="Forever" AutoReverse="True" Timeline.DesiredFrameRate="12">
+                                                            <DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.25" Duration="0:0:0.55"/>
+                                                        </Storyboard>
+                                                    </BeginStoryboard>
+                                                </DataTrigger.EnterActions>
+                                                <DataTrigger.ExitActions><StopStoryboard BeginStoryboardName="BusyPulse"/></DataTrigger.ExitActions>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Ellipse.Style>
+                            </Ellipse>
+                        </Grid>
+                        <TextBlock Grid.Column="1"
+                                   Text="{Binding TallyConnectionStatus}"
                                    Foreground="{DynamicResource TextSecondaryBrush}"
                                    FontSize="10.5"
-                                   MaxWidth="135"
+                                   FontWeight="SemiBold"
+                                   VerticalAlignment="Center"
+                                   MaxWidth="78"
+                                   Margin="0,0,6,0"
                                    TextTrimming="CharacterEllipsis" />
-                    </StackPanel>
-                    <ComboBox Grid.Column="2"
-                              Height="29"
-                              MinWidth="150"
-                              ItemsSource="{Binding TallyCompanies}"
-                              SelectedItem="{Binding SelectedTallyCompany, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                              DisplayMemberPath="DisplayText"
-                              ToolTip="Select an open Tally company. It is not authority for this client until Link is confirmed."
-                              VerticalContentAlignment="Center" />
-                    <Button Grid.Column="3"
-                            Content="{Binding TallyLinkActionLabel}"
-                            Command="{Binding ConfirmTopTallyLinkCommand}"
-                            Height="29"
-                            Margin="4,0,0,0"
-                            Padding="8,0"
-                            ToolTip="{Binding TallyLinkActionTooltip}" />
-                    <Button Grid.Column="4"
-                            Width="29"
-                            Height="29"
-                            Margin="4,0,0,0"
-                            Command="{Binding RefreshTallyCommand}"
-                            Content="↻"
-                            FontSize="15"
-                            Padding="0"
-                            ToolTip="Refresh open Tally companies" />
-                </Grid>
-                <Border x:Name="NetworkModeBanner" Grid.Column="2" Visibility="Collapsed" Margin="6,5" Padding="7,3" CornerRadius="6" Background="{DynamicResource WarningSoftBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                        <ComboBox Grid.Column="2"
+                                  Height="26"
+                                  Width="148"
+                                  Padding="7,2"
+                                  ItemsSource="{Binding TallyCompanies}"
+                                  SelectedItem="{Binding SelectedTallyCompany, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                  DisplayMemberPath="DisplayText"
+                                  ToolTip="Select an open Tally company. It is not authority for this client until Link is confirmed."
+                                  VerticalContentAlignment="Center" />
+                        <Button Grid.Column="3"
+                                Content="{Binding TallyLinkActionLabel}"
+                                Command="{Binding ConfirmTopTallyLinkCommand}"
+                                Height="26"
+                                Margin="5,0,0,0"
+                                Padding="8,0"
+                                FontSize="11.5"
+                                ToolTip="{Binding TallyLinkActionTooltip}" />
+                        <Button Grid.Column="4"
+                                Width="26"
+                                Height="26"
+                                Margin="4,0,0,0"
+                                Command="{Binding RefreshTallyCommand}"
+                                behaviors:MotionBehaviors.SpinOnClick="True"
+                                Padding="0"
+                                ToolTip="Refresh open Tally companies">
+                            <iconPacks:PackIconMaterial Kind="Refresh" Width="13" Height="13" />
+                        </Button>
+                    </Grid>
+                </Border>
+                <Border x:Name="NetworkModeBanner" Grid.Column="3" Visibility="Collapsed" Margin="6,5" Padding="7,3" CornerRadius="6" Background="{DynamicResource WarningSoftBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1" shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                         <TextBlock x:Name="NetworkIdentityText" Text="LAN · Read only" Foreground="{DynamicResource WarningTextBrush}" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="190"/>
                         <TextBlock x:Name="RemoteAssistText" Text="REMOTE ASSIST" Visibility="Collapsed" Foreground="{DynamicResource ActionRequiredTextBrush}" FontWeight="Bold" VerticalAlignment="Center" Margin="8,0,0,0" MaxWidth="310" TextTrimming="CharacterEllipsis" ToolTip="Remote Assist is active. Helper elevation never changes the signed-in AAH user permissions."/>
@@ -170,7 +189,7 @@
                     </StackPanel>
                 </Border>
 
-                <StackPanel Grid.Column="3"
+                <StackPanel Grid.Column="4"
                             Orientation="Horizontal"
                             shell:WindowChrome.IsHitTestVisibleInChrome="True">
                     <Button Style="{StaticResource WindowCommandButtonStyle}"
@@ -240,29 +259,43 @@
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
-                        <RowDefinition Height="58" />
-                        <RowDefinition Height="72" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
+                    <Border Grid.RowSpan="4" IsHitTestVisible="False">
+                        <Border.Background>
+                            <LinearGradientBrush StartPoint="0,0" EndPoint="0.4,1">
+                                <GradientStop Color="#14FFFFFF" Offset="0" />
+                                <GradientStop Color="#00FFFFFF" Offset="0.45" />
+                                <GradientStop Color="#14000000" Offset="1" />
+                            </LinearGradientBrush>
+                        </Border.Background>
+                    </Border>
 
                     <StackPanel Grid.Row="0">
                     <Button Command="{Binding CloseWorkspaceCommand}"
                             Margin="10,10,10,8"
-                            Padding="10,8"
-                            Background="Transparent"
-                            BorderThickness="0"
+                            Padding="11,9"
+                            Background="#14FFFFFF"
+                            BorderBrush="#22FFFFFF"
+                            BorderThickness="1"
                             Cursor="Hand"
                             HorizontalContentAlignment="Stretch"
                             ToolTip="Close this client workspace and return to the Client Directory">
                         <StackPanel>
-                            <TextBlock Text="WORKSPACE"
-                                       Foreground="#94A3B8"
-                                       FontWeight="SemiBold"
-                                       FontSize="10" />
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <iconPacks:PackIconMaterial Kind="Domain" Width="12" Height="12" Foreground="#93C5FD" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                <TextBlock Text="WORKSPACE"
+                                           Foreground="#94A3B8"
+                                           FontWeight="SemiBold"
+                                           FontSize="10"
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
                             <TextBlock Text="{Binding WorkspaceButtonText}"
                                        Foreground="White"
                                        FontWeight="SemiBold"
                                        FontSize="14"
-                                       Margin="0,6,0,0"
+                                       Margin="0,5,0,0"
                                        TextTrimming="CharacterEllipsis" />
                             <TextBlock Text="{Binding CurrentClientDetail}"
                                        Foreground="#94A3B8"
@@ -295,11 +328,71 @@
                                     <Setter Property="Margin" Value="0,2,0,2"/>
                                     <Setter Property="Foreground" Value="White"/>
                                     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-                                    <Style.Triggers>
-                                        <Trigger Property="IsSelected" Value="True">
-                                            <Setter Property="Background" Value="#1D4ED8"/>
-                                        </Trigger>
-                                    </Style.Triggers>
+                                    <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                                    <Setter Property="Cursor" Value="Hand"/>
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="{x:Type ListBoxItem}">
+                                                <Grid>
+                                                    <Border x:Name="BranchHoverBg" Background="#1AFFFFFF" CornerRadius="7" Opacity="0" />
+                                                    <Border x:Name="BranchActiveBg" Background="#1D4ED8" CornerRadius="7" Opacity="0" />
+                                                    <Border Padding="{TemplateBinding Padding}">
+                                                        <ContentPresenter x:Name="BranchContent">
+                                                            <ContentPresenter.RenderTransform>
+                                                                <TranslateTransform x:Name="BranchSlide" X="0" />
+                                                            </ContentPresenter.RenderTransform>
+                                                        </ContentPresenter>
+                                                    </Border>
+                                                    <Border x:Name="BranchRail" Width="3" Height="18" CornerRadius="1.5" Background="#93C5FD"
+                                                            HorizontalAlignment="Left" VerticalAlignment="Center" Margin="2,0,0,0" Opacity="0" RenderTransformOrigin="0.5,0.5">
+                                                        <Border.RenderTransform>
+                                                            <ScaleTransform x:Name="BranchRailScale" ScaleX="1" ScaleY="0.2" />
+                                                        </Border.RenderTransform>
+                                                    </Border>
+                                                </Grid>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Trigger.EnterActions>
+                                                            <BeginStoryboard>
+                                                                <Storyboard>
+                                                                    <DoubleAnimation Storyboard.TargetName="BranchHoverBg" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.11" />
+                                                                    <DoubleAnimation Storyboard.TargetName="BranchSlide" Storyboard.TargetProperty="X" To="3" Duration="0:0:0.12" />
+                                                                </Storyboard>
+                                                            </BeginStoryboard>
+                                                        </Trigger.EnterActions>
+                                                        <Trigger.ExitActions>
+                                                            <BeginStoryboard>
+                                                                <Storyboard>
+                                                                    <DoubleAnimation Storyboard.TargetName="BranchHoverBg" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.11" />
+                                                                    <DoubleAnimation Storyboard.TargetName="BranchSlide" Storyboard.TargetProperty="X" To="0" Duration="0:0:0.12" />
+                                                                </Storyboard>
+                                                            </BeginStoryboard>
+                                                        </Trigger.ExitActions>
+                                                    </Trigger>
+                                                    <Trigger Property="IsSelected" Value="True">
+                                                        <Trigger.EnterActions>
+                                                            <BeginStoryboard>
+                                                                <Storyboard>
+                                                                    <DoubleAnimation Storyboard.TargetName="BranchActiveBg" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.15" />
+                                                                    <DoubleAnimation Storyboard.TargetName="BranchRail" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.15" />
+                                                                    <DoubleAnimation Storyboard.TargetName="BranchRailScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.16" />
+                                                                </Storyboard>
+                                                            </BeginStoryboard>
+                                                        </Trigger.EnterActions>
+                                                        <Trigger.ExitActions>
+                                                            <BeginStoryboard>
+                                                                <Storyboard>
+                                                                    <DoubleAnimation Storyboard.TargetName="BranchActiveBg" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.12" />
+                                                                    <DoubleAnimation Storyboard.TargetName="BranchRail" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.12" />
+                                                                    <DoubleAnimation Storyboard.TargetName="BranchRailScale" Storyboard.TargetProperty="ScaleY" To="0.2" Duration="0:0:0.12" />
+                                                                </Storyboard>
+                                                            </BeginStoryboard>
+                                                        </Trigger.ExitActions>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
                                 </Style>
                             </ListBox.ItemContainerStyle>
                             <ListBox.ItemTemplate>
@@ -331,17 +424,17 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <Border Width="25"
-                                            Height="25"
+                                    <Border Width="26"
+                                            Height="26"
                                             CornerRadius="7"
-                                            Background="#26FFFFFF"
+                                            Background="#1EFFFFFF"
                                             VerticalAlignment="Center">
-                                        <TextBlock Text="{Binding Icon}"
-                                                   Foreground="{Binding RelativeSource={RelativeSource AncestorType=ListBoxItem}, Path=Foreground}"
-                                                   FontWeight="Bold"
-                                                   FontSize="12"
-                                                   HorizontalAlignment="Center"
-                                                   VerticalAlignment="Center" />
+                                        <iconPacks:PackIconMaterial Kind="{Binding Title, Converter={StaticResource NavigationIconKindConverter}}"
+                                                                    Width="14"
+                                                                    Height="14"
+                                                                    Foreground="{Binding RelativeSource={RelativeSource AncestorType=ListBoxItem}, Path=Foreground}"
+                                                                    HorizontalAlignment="Center"
+                                                                    VerticalAlignment="Center" />
                                     </Border>
                                     <TextBlock Grid.Column="1"
                                                Text="{Binding Title}"
@@ -363,10 +456,11 @@
 
                     <Button Grid.Row="2"
                             Command="{Binding OpenSettingsCommand}"
-                            Margin="10,5,10,5"
-                            Padding="10,7"
-                            Background="Transparent"
-                            BorderThickness="0"
+                            Margin="10,4,10,4"
+                            Padding="12,8"
+                            Background="#0DFFFFFF"
+                            BorderBrush="#1AFFFFFF"
+                            BorderThickness="1"
                             Foreground="#CBD5E1"
                             Cursor="Hand"
                             HorizontalContentAlignment="Stretch"
@@ -376,8 +470,8 @@
                                 <ColumnDefinition Width="32" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            <Border Width="25" Height="25" CornerRadius="7" Background="#26FFFFFF" VerticalAlignment="Center">
-                                <TextBlock Text="⚙" Foreground="#CBD5E1" FontWeight="Bold" FontSize="12" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <Border Width="26" Height="26" CornerRadius="7" Background="#1EFFFFFF" VerticalAlignment="Center">
+                                <iconPacks:PackIconMaterial Kind="CogOutline" Width="14" Height="14" Foreground="#CBD5E1" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Border>
                             <TextBlock Grid.Column="1" Text="Settings" Foreground="#CBD5E1" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
                         </Grid>
@@ -386,7 +480,7 @@
                     <Border Grid.Row="3"
                             BorderBrush="{DynamicResource SidebarBorderBrush}"
                             BorderThickness="0,1,0,0"
-                            Padding="20,12">
+                            Padding="16,10,16,12">
                         <StackPanel>
                             <TextBlock Text="VERSION"
                                        Foreground="#94A3B8"
@@ -396,16 +490,17 @@
                                        Foreground="#E2E8F0"
                                        FontSize="12"
                                        FontWeight="SemiBold"
-                                       Margin="0,3,0,0" />
+                                       Margin="0,2,0,0" />
                             <TextBlock Text="Fast Cache • Review Sync • Auto Import • Excel Parity • Tally"
                                        Foreground="#94A3B8"
-                                       FontSize="10.5"
+                                       FontSize="10"
                                        TextWrapping="Wrap"
                                        ToolTip="Accounting Automation Hub v4.0.0 — Governance, Universal Dump, Import Jobs/Undo, Cash &amp; Journal Automation, Excel VBA Parity &amp; Tally Integration"
                                        Margin="0,2,0,0" />
                             <TextBlock Text="Ctrl+H  Keyboard shortcuts"
-                                       Foreground="#94A3B8"
+                                       Foreground="#93C5FD"
                                        FontSize="10.5"
+                                       FontWeight="SemiBold"
                                        Margin="0,4,0,0" />
                         </StackPanel>
                     </Border>
@@ -444,13 +539,51 @@
                         </StackPanel>
 
                         <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                            <Button Content="WORKSPACE" Click="AuditWorkspace_Click" Focusable="False" Padding="11,6" Margin="0,0,8,0" ToolTip="Return to the Accounting / Audit / Income Tax workspace selector" />
-                            <Button Content="LOGOUT" Click="WorkspaceLogout_Click" Focusable="False" Padding="11,6" Margin="0,0,8,0" ToolTip="Return to the Accounting / Audit / Income Tax workspace chooser" />
-                            <Button x:Name="UndoButton" Content="Undo" Click="Undo_Click" Focusable="False" Padding="11,6" Margin="0,0,8,0" ToolTip="Undo the current editor/grid change (Ctrl+Z)" />
-                            <Button Content="Calculator" Click="Calculator_Click" Focusable="False" Padding="11,6" Margin="0,0,8,0" ToolTip="Open the universal calculator (Ctrl+Alt+C)" />
-                            <Button Content="Chat" Click="Chat_Click" Focusable="False" Padding="11,6" Margin="0,0,8,0" ToolTip="Open Team &amp; Chat" />
-                            <Border x:Name="AutomaticGstSyncBadge" Background="{DynamicResource AccentSoftBrush}" CornerRadius="15" Padding="11,5" Visibility="{Binding HasActiveWorkspace, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                <StackPanel Orientation="Horizontal"><Ellipse Width="7" Height="7" Fill="{DynamicResource AccentBrush}" Margin="0,0,7,0"/><TextBlock Text="Automatic GST sync enabled" Foreground="{DynamicResource AccentBrush}" FontSize="11" FontWeight="SemiBold"/></StackPanel>
+                            <Button Style="{StaticResource HeaderUtilityButtonStyle}" Click="AuditWorkspace_Click" Focusable="False" Margin="0,0,8,0" ToolTip="Return to the Accounting / Audit / Income Tax workspace selector">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <iconPacks:PackIconMaterial Kind="BriefcaseOutline" Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="WORKSPACE" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource HeaderUtilityButtonStyle}" Click="WorkspaceLogout_Click" Focusable="False" Margin="0,0,8,0" ToolTip="Return to the Accounting / Audit / Income Tax workspace chooser">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <iconPacks:PackIconMaterial Kind="Logout" Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="LOGOUT" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button x:Name="UndoButton" Style="{StaticResource HeaderUtilityButtonStyle}" Click="Undo_Click" Focusable="False" Margin="0,0,8,0" ToolTip="Undo the current editor/grid change (Ctrl+Z)">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <iconPacks:PackIconMaterial Kind="UndoVariant" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Undo" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource HeaderUtilityButtonStyle}" Click="Calculator_Click" Focusable="False" Margin="0,0,8,0" ToolTip="Open the universal calculator (Ctrl+Alt+C)">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <iconPacks:PackIconMaterial Kind="CalculatorVariantOutline" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Calculator" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource HeaderUtilityButtonStyle}" Click="Chat_Click" Focusable="False" Margin="0,0,8,0" ToolTip="Open Team &amp; Chat">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <iconPacks:PackIconMaterial Kind="ChatOutline" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Chat" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Border x:Name="AutomaticGstSyncBadge" Background="{DynamicResource AccentSoftBrush}" CornerRadius="15" Padding="11,6" Visibility="{Binding HasActiveWorkspace, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                <StackPanel Orientation="Horizontal">
+                                    <Ellipse Width="7" Height="7" Fill="{DynamicResource AccentBrush}" Margin="0,0,7,0">
+                                        <Ellipse.Triggers>
+                                            <EventTrigger RoutedEvent="Loaded">
+                                                <BeginStoryboard>
+                                                    <Storyboard RepeatBehavior="Forever" AutoReverse="True" Timeline.DesiredFrameRate="10">
+                                                        <DoubleAnimation Storyboard.TargetProperty="Opacity" From="1" To="0.35" Duration="0:0:1.4" />
+                                                    </Storyboard>
+                                                </BeginStoryboard>
+                                            </EventTrigger>
+                                        </Ellipse.Triggers>
+                                    </Ellipse>
+                                    <TextBlock Text="Automatic GST sync enabled" Foreground="{DynamicResource AccentBrush}" FontSize="11" FontWeight="SemiBold"/>
+                                </StackPanel>
                             </Border>
                         </StackPanel>
                     </Grid>
@@ -467,6 +600,7 @@
                         Grid.RowSpan="3"
                         Panel.ZIndex="1000"
                         Visibility="Collapsed"
+                        behaviors:MotionBehaviors.OverlayFadeIn="True"
                         HorizontalContentAlignment="Stretch"
                         VerticalContentAlignment="Stretch"/>
     </Grid>
