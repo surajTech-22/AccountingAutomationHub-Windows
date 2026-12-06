@@ -62,14 +62,17 @@ public sealed record GstLedgerCandidate(
     string ParentGroup,
     string TallyMasterId,
     bool IsLiveTally,
-    bool IsAahDefault)
+    bool IsAahDefault,
+    string SourceLabel = "")
 {
     public string SourceBadge =>
-        IsLiveTally
-            ? "Live Tally"
-            : IsAahDefault
-                ? "AAH Default"
-                : "AAH Local";
+        !string.IsNullOrWhiteSpace(SourceLabel)
+            ? SourceLabel
+            : IsLiveTally
+                ? "Live Tally"
+                : IsAahDefault
+                    ? "AAH Default"
+                    : "AAH Local";
 }
 
 public sealed class GstAccountLedgerMappingProfile
@@ -300,15 +303,46 @@ public static class GstAccountLedgerCatalog
         @"(?<![0-9.])(28|18|14|12|9|6|5|3|2\.5|1\.5|0\.25|0\.1|0\.05|1|0)(?![0-9])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    public static bool IsTallyMaster(MasterRecord master)
+    {
+        if (master.IsArchived || !master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase))
+            return false;
+        if (!string.IsNullOrWhiteSpace(master.TallyMasterId))
+            return true;
+        var source = (master.Source ?? string.Empty).Trim();
+        return source.Contains("Tally", StringComparison.OrdinalIgnoreCase) ||
+               source.Equals("Previous FY carry-forward", StringComparison.OrdinalIgnoreCase) ||
+               source.Equals("Local / Unbound", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static string ResolveTallySourceLabel(MasterRecord master)
+    {
+        if (!IsTallyMaster(master)) return string.Empty;
+        if (!string.IsNullOrWhiteSpace(master.TallyMasterId)) return "Live Tally";
+        var source = (master.Source ?? string.Empty).Trim();
+        if (source.Equals("Previous FY carry-forward", StringComparison.OrdinalIgnoreCase)) return "Prev FY Tally";
+        if (source.Equals("Local / Unbound", StringComparison.OrdinalIgnoreCase)) return "Tally Book";
+        return "Tally";
+    }
+
+    public static string ResolveTallySourceLabel(string? ledgerName, IReadOnlyList<MasterRecord> masters)
+    {
+        var key = TallyMasterIdentity.Key(ledgerName);
+        if (key.Length == 0 || masters.Count == 0) return string.Empty;
+        var matches = masters
+            .Where(m => TallyMasterIdentity.Key(m.Name).Equals(key, StringComparison.OrdinalIgnoreCase) && IsTallyMaster(m))
+            .OrderByDescending(m => !string.IsNullOrWhiteSpace(m.TallyMasterId))
+            .ToArray();
+        return matches.Length > 0 ? ResolveTallySourceLabel(matches[0]) : string.Empty;
+    }
+
     public static bool IsLiveTallyLedger(string? ledgerName, IReadOnlyList<MasterRecord> masters)
     {
         var key = TallyMasterIdentity.Key(ledgerName);
         if (key.Length == 0 || masters.Count == 0) return false;
         return masters.Any(m =>
-            !m.IsArchived &&
-            m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
             TallyMasterIdentity.Key(m.Name).Equals(key, StringComparison.OrdinalIgnoreCase) &&
-            !string.IsNullOrWhiteSpace(m.TallyMasterId));
+            IsTallyMaster(m));
     }
 
     public static string ResolveMasterId(string? ledgerName, IReadOnlyList<MasterRecord> masters)
@@ -433,7 +467,8 @@ public static class GstAccountLedgerCatalog
                 continue;
 
             var key = TallyMasterIdentity.Key(name);
-            var isTally = !string.IsNullOrWhiteSpace(master.TallyMasterId);
+            var isTally = IsTallyMaster(master);
+            var sourceLabel = ResolveTallySourceLabel(master);
             var isAahDefault = !isTally && key.Equals(defaultAahKey, StringComparison.OrdinalIgnoreCase);
 
             var candidate = new GstLedgerCandidate(
@@ -441,9 +476,12 @@ public static class GstAccountLedgerCatalog
                 (master.Parent ?? string.Empty).Trim(),
                 (master.TallyMasterId ?? string.Empty).Trim(),
                 isTally,
-                isAahDefault);
+                isAahDefault,
+                sourceLabel);
 
-            if (!byKey.TryGetValue(key, out var existing) || (!existing.IsLiveTally && candidate.IsLiveTally))
+            if (!byKey.TryGetValue(key, out var existing) ||
+                (!existing.IsLiveTally && candidate.IsLiveTally) ||
+                (string.IsNullOrWhiteSpace(existing.TallyMasterId) && !string.IsNullOrWhiteSpace(candidate.TallyMasterId)))
                 byKey[key] = candidate;
         }
 

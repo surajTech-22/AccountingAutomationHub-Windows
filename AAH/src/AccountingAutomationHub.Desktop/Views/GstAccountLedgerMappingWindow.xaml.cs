@@ -28,6 +28,7 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
     private bool _splitLocalInterstate;
     private bool _useCommonBusinessLedger;
     private bool _useCommonTaxLedgers;
+    private bool _showUnusedSlabs;
     private bool _saveRulesForFutureImports = true;
     private bool _applyToExistingRows = true;
     private string _footerSummaryText = string.Empty;
@@ -69,10 +70,13 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
             !m.IsArchived &&
             m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
             !string.IsNullOrWhiteSpace(m.TallyMasterId));
-        HasLiveTallyLedgers = liveCount > 0;
+        var tallyCount = _masters.Count(GstAccountLedgerCatalog.IsTallyMaster);
+        HasLiveTallyLedgers = tallyCount > 0;
         LiveTallyStatusText = liveCount > 0
             ? $"{liveCount:N0} Live Tally ledger{(liveCount == 1 ? string.Empty : "s")} synced"
-            : "No Live Tally ledgers synced (using AAH ledgers)";
+            : tallyCount > 0
+                ? $"{tallyCount:N0} Tally / Previous FY ledger{(tallyCount == 1 ? string.Empty : "s")} available"
+                : "No Tally ledgers synced yet (using AAH ledgers)";
 
         RebuildRows();
     }
@@ -125,6 +129,19 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
             if (_useCommonTaxLedgers == value) return;
             CaptureDraftTargets();
             _useCommonTaxLedgers = value;
+            OnPropertyChanged();
+            RebuildRows();
+        }
+    }
+
+    public bool ShowUnusedSlabs
+    {
+        get => _showUnusedSlabs;
+        set
+        {
+            if (_showUnusedSlabs == value) return;
+            CaptureDraftTargets();
+            _showUnusedSlabs = value;
             OnPropertyChanged();
             RebuildRows();
         }
@@ -302,8 +319,16 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
         string slotTitle,
         string slotSubtitle)
     {
-        var defaultAah = GstAccountLedgerMappingProfile.DefaultAahLedgerName(_module, role, rateKey, supplyScope, variant);
         var (count, distinctLedgers) = InspectSlotRows(role, rateKey, supplyScope, variant);
+        if (count == 0 &&
+            !_showUnusedSlabs &&
+            HasAnyEligibleModuleRows() &&
+            _savedProfile.FindExactRuleTarget(role, rateKey, supplyScope, variant) is null)
+        {
+            return;
+        }
+
+        var defaultAah = GstAccountLedgerMappingProfile.DefaultAahLedgerName(_module, role, rateKey, supplyScope, variant);
 
         var currentIsMixed = distinctLedgers.Count > 1;
         var currentSummary = distinctLedgers.Count == 1
@@ -345,6 +370,16 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
                 UpdateFooterSummary();
         };
         Rows.Add(row);
+    }
+
+    private bool HasAnyEligibleModuleRows()
+    {
+        if (_module == GstAccountLedgerModules.Purchase)
+            return _purchaseRows.Any(r => PurchaseTreatmentPolicy.IsTallyPurchaseVoucherSource(r) && !r.IsGstIncludedInCost);
+
+        return _salesRows.Any(r =>
+            r.Destination.Equals("Sales", StringComparison.OrdinalIgnoreCase) ||
+            r.Destination.Equals("Credit Note", StringComparison.OrdinalIgnoreCase));
     }
 
     private IEnumerable<decimal> CollectObservedInvoiceRates()
@@ -558,7 +593,7 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
     {
         var tallyCount = Rows.Count(r => r.TargetIsLiveTally);
         var total = Rows.Count;
-        FooterSummaryText = $"{tallyCount:N0} of {total:N0} slot(s) mapped to Live Tally ledgers; {total - tallyCount:N0} on AAH / custom names.";
+        FooterSummaryText = $"{tallyCount:N0} of {total:N0} slot(s) mapped to Tally ledgers; {total - tallyCount:N0} on AAH / custom names.";
     }
 
     private void Apply_Click(object sender, RoutedEventArgs e)

@@ -2875,18 +2875,8 @@ public sealed class SalesImportViewModel :
             .ToArray();
         var rows = preloadedRows ?? AllRows;
 
-        var observedSales = new[]
-            {
-                "Exempted Sales",
-                "Sales @ 5%",
-                "Sales @ 12%",
-                "Sales @ 18%",
-                "Sales @ 28%",
-                "Sales",
-                "Local Sales",
-                "Interstate Sales"
-            }
-            .Concat(rows.Select(r => r.SalesLedger))
+        var observedSales = rows
+            .Select(r => r.SalesLedger)
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .Select(name => name.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -2901,25 +2891,8 @@ public sealed class SalesImportViewModel :
             .ToArray();
         ReplaceRows(SalesAccountLedgerOptions, salesOptions);
 
-        var observedTax = new[]
-            {
-                "Output IGST @ 5%",
-                "Output IGST @ 12%",
-                "Output IGST @ 18%",
-                "Output IGST @ 28%",
-                "Output IGST",
-                "Output CGST @ 2.5%",
-                "Output CGST @ 6%",
-                "Output CGST @ 9%",
-                "Output CGST @ 14%",
-                "Output CGST",
-                "Output SGST @ 2.5%",
-                "Output SGST @ 6%",
-                "Output SGST @ 9%",
-                "Output SGST @ 14%",
-                "Output SGST"
-            }
-            .Concat(rows.SelectMany(r => new[] { r.IgstLedger, r.CgstLedger, r.SgstLedger }))
+        var observedTax = rows
+            .SelectMany(r => new[] { r.IgstLedger, r.CgstLedger, r.SgstLedger })
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .Select(name => name.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)

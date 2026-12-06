@@ -458,6 +458,8 @@ public sealed class SqliteMasterRepository : IMasterRepository
                 verifiedLinkedTallyMasterNames.Contains(MasterIdentityKey(source)))
                 continue;
             var duplicateKey = MasterIdentityKey(source);
+            var isLedgerOrGroup = source.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) ||
+                                  source.Type.Equals("Group", StringComparison.OrdinalIgnoreCase);
             MasterRecord? existing = null;
             var sourceTallyId = source.TallyMasterId.Trim();
             if (IsTallyMaster(source) && sourceTallyId.Length > 0 &&
@@ -488,6 +490,19 @@ public sealed class SqliteMasterRepository : IMasterRepository
                         saved.PersistentId > 0).ToArray();
                     if (uniqueBound.Length == 1)
                         existing = uniqueBound[0];
+                }
+
+                if (existing is null && !isLedgerOrGroup)
+                {
+                    // UX_Masters_ClientFyNonLedgerGroupNameType enforces uniqueness on
+                    // (ClientId, FinancialYear, Name, Type) without Company. Match an
+                    // existing exact-name (or same normalized key) row — e.g. Previous FY
+                    // carry-forward Voucher Types seeded under the AAH client name before
+                    // the FY Tally book ("... 26-27") syncs live — so Upsert updates it
+                    // in-place instead of failing with SQLite Error 19.
+                    existing = sameNameCandidates.FirstOrDefault(saved =>
+                                   saved.Name.Trim().Equals(source.Name.Trim(), StringComparison.OrdinalIgnoreCase))
+                               ?? sameNameCandidates.FirstOrDefault();
                 }
             }
 
@@ -638,10 +653,16 @@ public sealed class SqliteMasterRepository : IMasterRepository
                 SET IsArchived=1, UpdatedUtc=$Now
                 WHERE standard.ClientId=$ClientId AND standard.FinancialYear=$Fy
                   AND standard.IsArchived=0 AND standard.IsUserEdited=0
-                  AND UPPER(TRIM(standard.Source))='STANDARD HIERARCHY'
+                  AND (
+                        (UPPER(TRIM(standard.Source))='STANDARD HIERARCHY'
+                         AND UPPER(TRIM(standard.Type)) IN ('LEDGER','GROUP'))
+                        OR
+                        (UPPER(TRIM(standard.Source))='PREVIOUS FY CARRY-FORWARD'
+                         AND UPPER(TRIM(standard.Type))='GROUP'
+                         AND TRIM(standard.TallyGuid)='')
+                      )
                   AND TRIM(standard.TallyMasterId)=''
                   AND (standard.OpeningBalance IS NULL OR ABS(standard.OpeningBalance)<0.005)
-                  AND UPPER(TRIM(standard.Type)) IN ('LEDGER','GROUP')
                   AND 1 = (
                       SELECT COUNT(*)
                       FROM Masters AS live
@@ -653,6 +674,10 @@ public sealed class SqliteMasterRepository : IMasterRepository
                         AND live.Company=$LinkedCompany COLLATE NOCASE
                         AND INSTR(UPPER(live.Source),'TALLY')>0
                         AND TRIM(live.TallyMasterId)<>''
+                        AND (
+                              UPPER(TRIM(standard.Source))='STANDARD HIERARCHY'
+                              OR TRIM(live.Parent)=TRIM(standard.Parent) COLLATE NOCASE
+                            )
                   );
                 """;
             retire.Parameters.AddWithValue("$ClientId", clientId);
@@ -754,13 +779,15 @@ public sealed class SqliteMasterRepository : IMasterRepository
             (record.OpeningBalance.HasValue &&
              Math.Abs(record.OpeningBalance.Value) >= 0.005m))
             return false;
-        // Manual/new Ledger and previous-FY entries are user-owned, not
-        // module-generated candidates. User-owned local Ledgers remain editable.
+        // Manual/new Ledger and user-owned entries remain editable; an unbound
+        // Previous FY carry-forward ledger can retire once the linked Live Tally
+        // book confirms the exact same-name + same-parent live MASTERID ledger.
         var source = record.Source.Trim();
         return source.Length > 0 &&
                !source.Equals("Manual", StringComparison.OrdinalIgnoreCase) &&
                !source.Equals("Local / Unbound", StringComparison.OrdinalIgnoreCase) &&
-               !source.Contains("Previous", StringComparison.OrdinalIgnoreCase);
+               (source.Equals("Previous FY carry-forward", StringComparison.OrdinalIgnoreCase) ||
+                !source.Contains("Previous", StringComparison.OrdinalIgnoreCase));
     }
 
     private static IReadOnlyList<(string Name, string MasterId)> ReadBoundBankLedgerClaims(
@@ -2389,14 +2416,17 @@ public sealed class SqliteMasterRepository : IMasterRepository
     private static string UpsertIncomingIdentityKey(MasterRecord record)
     {
         var type = string.IsNullOrWhiteSpace(record.Type) ? "Ledger" : record.Type.Trim();
-        if (IsTallyMaster(record) &&
-            (type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) || type.Equals("Group", StringComparison.OrdinalIgnoreCase)))
+        var isLedgerOrGroup = type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) ||
+                              type.Equals("Group", StringComparison.OrdinalIgnoreCase);
+        if (IsTallyMaster(record) && isLedgerOrGroup)
         {
             var masterId = record.TallyMasterId.Trim();
             if (masterId.Length > 0) return $"{type.ToUpperInvariant()}\u001f{TallyCompanyMasterScope.BookKey(record)}\u001fMID\u001f{masterId}";
             var guid = record.TallyGuid.Trim();
             if (guid.Length > 0) return $"{type.ToUpperInvariant()}\u001f{TallyCompanyMasterScope.BookKey(record)}\u001fGUID\u001f{guid.ToUpperInvariant()}";
         }
+        if (!isLedgerOrGroup)
+            return MasterIdentityKey(record);
         return TallyCompanyMasterScope.BookKey(record) + "\u001f" +
                MasterIdentityKey(record);
     }

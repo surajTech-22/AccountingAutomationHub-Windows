@@ -43,6 +43,7 @@ internal static class TallyAndFilterRegressionTests
         TestConsolidatedWrapperParityAndTopBarUnclippedContracts();
         TestWorkspaceSelectorSettingsAndScannerAnimations();
         TestPurchaseSalesGstLedgerMappingAndViceVersa();
+        TestPreviousFyCarryForwardLiveTallySyncNoUniqueCollision();
         Console.WriteLine("PASS all Tally sync/alter/cleanup/merge, Bank mapping swap, and comma multi-filter regression tests.");
     }
 
@@ -1506,6 +1507,50 @@ internal static class TallyAndFilterRegressionTests
                       GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, tiedMasters) is null,
                 "Ambiguous equal-score Tally tax candidates must return null instead of guessing.");
 
+            // 1b. Previous FY carry-forward & Local / Unbound book Tally ledger recognition (Balaji Trading Co names)
+            IReadOnlyList<MasterRecord> carryAndBookMasters =
+            [
+                new() { Name = "Purchase Accounts", Parent = "Primary", Type = "Group", Source = "Previous FY carry-forward", TallyMasterId = "" },
+                new() { Name = "Duties & Taxes", Parent = "Current Liabilities", Type = "Group", Source = "Previous FY carry-forward", TallyMasterId = "" },
+                new() { Name = "Purchase @0%", Parent = "Purchase Accounts", Type = "Ledger", Source = "Previous FY carry-forward", TallyMasterId = "" },
+                new() { Name = "Igst Purchase @5%", Parent = "Purchase Accounts", Type = "Ledger", Source = "Previous FY carry-forward", TallyMasterId = "" },
+                new() { Name = "Igst Input @5%", Parent = "Duties & Taxes", Type = "Ledger", Source = "Previous FY carry-forward", TallyMasterId = "" },
+                new() { Name = "CGST Input @ 2.5%", Parent = "Duties & Taxes", Type = "Ledger", Source = "Previous FY carry-forward", TallyMasterId = "" },
+                new() { Name = "Central Tax", Parent = "Duties & Taxes", Type = "Ledger", Source = "Previous FY carry-forward", TallyMasterId = "" },
+                new() { Name = "State Tax", Parent = "Duties & Taxes", Type = "Ledger", Source = "Local / Unbound", TallyMasterId = "" }
+            ];
+            Check(carryAndBookMasters.Where(m => m.Type == "Ledger").All(GstAccountLedgerCatalog.IsTallyMaster),
+                "All Previous FY carry-forward and Local / Unbound ledgers must be recognized as Tally masters.");
+            Check(GstAccountLedgerCatalog.IsLiveTallyLedger("Purchase @0%", carryAndBookMasters) &&
+                  GstAccountLedgerCatalog.IsLiveTallyLedger("State Tax", carryAndBookMasters),
+                "IsLiveTallyLedger must recognize carried-forward and book Tally ledgers.");
+            Check(GstAccountLedgerCatalog.ResolveTallySourceLabel("Purchase @0%", carryAndBookMasters) == "Prev FY Tally" &&
+                  GstAccountLedgerCatalog.ResolveTallySourceLabel("Igst Purchase @5%", carryAndBookMasters) == "Prev FY Tally" &&
+                  GstAccountLedgerCatalog.ResolveTallySourceLabel("Igst Input @5%", carryAndBookMasters) == "Prev FY Tally" &&
+                  GstAccountLedgerCatalog.ResolveTallySourceLabel("CGST Input @ 2.5%", carryAndBookMasters) == "Prev FY Tally" &&
+                  GstAccountLedgerCatalog.ResolveTallySourceLabel("Central Tax", carryAndBookMasters) == "Prev FY Tally" &&
+                  GstAccountLedgerCatalog.ResolveTallySourceLabel("State Tax", carryAndBookMasters) == "Tally Book",
+                "ResolveTallySourceLabel must distinguish 'Prev FY Tally' and 'Tally Book'.");
+            Check(GstAccountLedgerCatalog.SuggestLiveTallyMatch(
+                      GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "0",
+                      GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, carryAndBookMasters)?.Name == "Purchase @0%" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(
+                      GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "5",
+                      GstAccountLedgerScopes.Interstate, GstLedgerVariants.Normal, carryAndBookMasters)?.Name == "Igst Purchase @5%" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(
+                      GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Igst, "5",
+                      GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, carryAndBookMasters)?.Name == "Igst Input @5%" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(
+                      GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, "2.5",
+                      GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, carryAndBookMasters)?.Name == "CGST Input @ 2.5%" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(
+                      GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, GstAccountLedgerRateKeys.All,
+                      GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, carryAndBookMasters)?.Name == "Central Tax" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(
+                      GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Sgst, GstAccountLedgerRateKeys.All,
+                      GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, carryAndBookMasters)?.Name == "State Tax",
+                "SuggestLiveTallyMatch must match carried-forward and book Tally ledgers for Purchase/IGST/CGST/SGST slots.");
+
             // 2. Repository round-trip & split/common resolution tests
             var purchaseProfile = new GstAccountLedgerMappingProfile(
                 GstAccountLedgerModules.Purchase,
@@ -1883,11 +1928,18 @@ internal static class TallyAndFilterRegressionTests
             Check(mappingWinXaml.Contains("SplitLocalInterstate", StringComparison.Ordinal) &&
                   mappingWinXaml.Contains("UseCommonBusinessLedger", StringComparison.Ordinal) &&
                   mappingWinXaml.Contains("UseCommonTaxLedgers", StringComparison.Ordinal) &&
+                  mappingWinXaml.Contains("ShowUnusedSlabs", StringComparison.Ordinal) &&
+                  mappingWinXaml.Contains("Show unused slabs", StringComparison.Ordinal) &&
+                  mappingWinXaml.Contains("Width=\"90\"", StringComparison.Ordinal) &&
                   mappingWinXaml.Contains("SuggestFromTally_Click", StringComparison.Ordinal) &&
                   mappingWinXaml.Contains("ResetDefaults_Click", StringComparison.Ordinal) &&
                   mappingWinXaml.Contains("SwitchRow_Click", StringComparison.Ordinal) &&
                   mappingWinXaml.Contains("QuickFlipLabel", StringComparison.Ordinal),
-                "GstAccountLedgerMappingWindow must expose all 3 toggles, Suggest, Reset, and vice-versa QuickFlip actions.");
+                "GstAccountLedgerMappingWindow must expose all 4 toggles, Suggest, Reset, Rows width 90, and vice-versa QuickFlip actions.");
+
+            Check(purchaseViewXaml.Contains("<WrapPanel", StringComparison.Ordinal) &&
+                  salesViewXaml.Contains("<WrapPanel", StringComparison.Ordinal),
+                "PurchaseImportView and SalesImportView must use WrapPanel for action toolbars so Ledger Mapping and Clear Module never clip.");
         }
         finally
         {
@@ -1895,6 +1947,178 @@ internal static class TallyAndFilterRegressionTests
             ApplicationDataPaths.ConfigureRootOverride(null);
             if (Directory.Exists(tempRoot))
                 Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private static void TestPreviousFyCarryForwardLiveTallySyncNoUniqueCollision()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(),
+            "AAH-PrevFy-LiveSync-" + Guid.NewGuid().ToString("N") + ".db");
+        var cs = new SqliteConnectionStringBuilder
+        {
+            DataSource = dbPath,
+            Mode = SqliteOpenMode.ReadWriteCreate,
+            Cache = SqliteCacheMode.Private
+        }.ToString();
+
+        const long clientId = 18;
+        const string fy = "2026-27";
+        const string aahClientCompany = "Balaji Trading Co";
+        const string liveTallyCompany = "Balaji Trading Co 26-27";
+        const string bookGuid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+        static MasterRecord CarryRow(string name, string type, string parent, string source = "Previous FY carry-forward") => new()
+        {
+            ClientId = clientId,
+            FinancialYear = fy,
+            Name = name,
+            Type = type,
+            Parent = parent,
+            Company = aahClientCompany,
+            Source = source,
+            TallyMasterId = string.Empty,
+            TallyGuid = string.Empty
+        };
+
+        static MasterRecord LiveRow(string name, string type, string parent, string masterId) => new()
+        {
+            ClientId = clientId,
+            FinancialYear = fy,
+            Name = name,
+            Type = type,
+            Parent = parent,
+            Company = liveTallyCompany,
+            Source = "Live Tally",
+            TallyMasterId = masterId,
+            TallyGuid = $"{bookGuid}-{int.Parse(masterId, CultureInfo.InvariantCulture):x8}",
+            TallyAlterId = int.Parse(masterId, CultureInfo.InvariantCulture)
+        };
+
+        try
+        {
+            using (var sql = new SqliteConnection(cs))
+            {
+                sql.Open();
+                using var setup = sql.CreateCommand();
+                setup.CommandText =
+                    """
+                    CREATE TABLE Clients (Id INTEGER PRIMARY KEY);
+                    INSERT INTO Clients(Id) VALUES (18);
+                    CREATE TABLE TallyClientLinks (
+                        ClientId INTEGER NOT NULL,
+                        CompanyName TEXT NOT NULL,
+                        FinancialYear TEXT NOT NULL
+                    );
+                    INSERT INTO TallyClientLinks(ClientId, CompanyName, FinancialYear)
+                    VALUES (18, 'Balaji Trading Co 26-27', '2026-27');
+                    """;
+                setup.ExecuteNonQuery();
+            }
+
+            var repo = new SqliteMasterRepository(cs);
+            repo.Initialize();
+
+            // Pre-seed Standard hierarchy + Previous FY carry-forward masters under client company ("Balaji Trading Co")
+            MasterRecord[] carrySeed =
+            [
+                CarryRow("Purchase Accounts", "Group", "Primary", "Standard hierarchy"),
+                CarryRow("Duties & Taxes", "Group", "Current Liabilities", "Standard hierarchy"),
+                CarryRow("Attendance", "Voucher Type", "Attendance"),
+                CarryRow("Purchase", "Voucher Type", "Purchase"),
+                CarryRow("Sales", "Voucher Type", "Sales"),
+                CarryRow("Custom Branch Group", "Group", "Sundry Debtors"),
+                CarryRow("Purchase @0%", "Ledger", "Purchase Accounts"),
+                CarryRow("Igst Purchase @5%", "Ledger", "Purchase Accounts"),
+                CarryRow("CGST Input @ 2.5%", "Ledger", "Duties & Taxes"),
+                CarryRow("Edited Parent Carry Ledger", "Ledger", "Current Liabilities"),
+                CarryRow("Only In Prev FY Party", "Ledger", "Sundry Creditors"),
+                CarryRow("Manual Local Ledger", "Ledger", "Duties & Taxes", "Manual")
+            ];
+            repo.Upsert(clientId, fy, carrySeed);
+
+            // Live Tally syncs under book name "Balaji Trading Co 26-27" with live MASTERIDs & GUIDs.
+            // Must NOT throw SQLite Error 19 on Voucher Types, and must retire duplicate carry-forward shadows.
+            MasterRecord[] liveSync =
+            [
+                LiveRow("Attendance", "Voucher Type", "Attendance", "1"),
+                LiveRow("Purchase", "Voucher Type", "Purchase", "2"),
+                LiveRow("Sales", "Voucher Type", "Sales", "3"),
+                LiveRow("Purchase Accounts", "Group", "Primary", "10"),
+                LiveRow("Duties & Taxes", "Group", "Current Liabilities", "11"),
+                LiveRow("Custom Branch Group", "Group", "Sundry Debtors", "12"),
+                LiveRow("Purchase @0%", "Ledger", "Purchase Accounts", "614"),
+                LiveRow("Purchase @ 5%", "Ledger", "Purchase Accounts", "613"),
+                LiveRow("Igst Purchase @5%", "Ledger", "Purchase Accounts", "794"),
+                LiveRow("CGST Input @ 2.5%", "Ledger", "Duties & Taxes", "617"),
+                LiveRow("Edited Parent Carry Ledger", "Ledger", "Duties & Taxes", "801"),
+                LiveRow("Manual Local Ledger", "Ledger", "Duties & Taxes", "802")
+            ];
+            repo.Upsert(clientId, fy, liveSync);
+
+            var all = repo.Get(clientId, fy, includeArchived: true);
+
+            // 1. Voucher Types updated in-place to Live Tally ("Balaji Trading Co 26-27"), never duplicated
+            foreach (var vtName in new[] { "Attendance", "Purchase", "Sales" })
+            {
+                var matches = all.Where(m => m.Type == "Voucher Type" && m.Name.Equals(vtName, StringComparison.OrdinalIgnoreCase)).ToArray();
+                Check(matches.Length == 1 && !matches[0].IsArchived &&
+                      matches[0].Source == "Live Tally" &&
+                      matches[0].Company == liveTallyCompany &&
+                      matches[0].TallyMasterId.Length > 0,
+                    $"Voucher Type '{vtName}' was not cleanly updated in-place to Live Tally.");
+            }
+
+            // 2. Matched carry-forward Ledgers & Group retired in favor of Live Tally (zero duplicate active rows)
+            foreach (var ledgerName in new[] { "Purchase @0%", "Igst Purchase @5%", "CGST Input @ 2.5%" })
+            {
+                var matches = all.Where(m => m.Type == "Ledger" && m.Name.Equals(ledgerName, StringComparison.OrdinalIgnoreCase)).ToArray();
+                Check(matches.Count(m => !m.IsArchived) == 1 &&
+                      matches.Single(m => !m.IsArchived).Source == "Live Tally" &&
+                      matches.Single(m => !m.IsArchived).TallyMasterId.Length > 0 &&
+                      matches.Count(m => m.IsArchived && m.Source == "Previous FY carry-forward") == 1,
+                    $"Carry-forward Ledger '{ledgerName}' was not cleanly retired once Live Tally synced.");
+            }
+
+            var customGroupMatches = all.Where(m => m.Type == "Group" && m.Name == "Custom Branch Group").ToArray();
+            Check(customGroupMatches.Count(m => !m.IsArchived) == 1 &&
+                  customGroupMatches.Single(m => !m.IsArchived).TallyMasterId == "12" &&
+                  customGroupMatches.Count(m => m.IsArchived && m.Source == "Previous FY carry-forward") == 1,
+                "Carry-forward Group 'Custom Branch Group' was not retired when Live Tally synced matching group.");
+
+            // 3. Mismatched parent, carry-forward-only party, and Manual ledger all remain active
+            var editedParent = all.Where(m => m.Type == "Ledger" && m.Name == "Edited Parent Carry Ledger").ToArray();
+            Check(editedParent.Count(m => !m.IsArchived) == 2,
+                "Parent-mismatched Previous FY carry-forward ledger must remain active for review.");
+            Check(all.Count(m => !m.IsArchived && m.Name == "Only In Prev FY Party") == 1,
+                "Carry-forward ledger absent from Live Tally must remain active.");
+            var manual = all.Where(m => m.Type == "Ledger" && m.Name == "Manual Local Ledger").ToArray();
+            Check(manual.Count(m => !m.IsArchived) == 2 &&
+                  manual.Any(m => !m.IsArchived && m.Source == "Manual") &&
+                  manual.Any(m => !m.IsArchived && m.Source == "Live Tally"),
+                "User Manual ledger must remain unretired alongside Live Tally.");
+
+            // 4. Re-running Previous FY carry-forward upsert must NOT overwrite Live Tally Voucher Types or revive retired Ledgers
+            repo.Upsert(clientId, fy, carrySeed);
+            var afterReimport = repo.Get(clientId, fy, includeArchived: true);
+            foreach (var vtName in new[] { "Attendance", "Purchase", "Sales" })
+            {
+                var vt = afterReimport.Single(m => m.Type == "Voucher Type" && m.Name == vtName);
+                Check(vt.Source == "Live Tally" && vt.Company == liveTallyCompany,
+                    $"Re-running Previous FY carry-forward overwrote Live Tally Voucher Type '{vtName}'.");
+            }
+            foreach (var ledgerName in new[] { "Purchase @0%", "Igst Purchase @5%", "CGST Input @ 2.5%" })
+            {
+                var active = afterReimport.Where(m => !m.IsArchived && m.Type == "Ledger" && m.Name == ledgerName).ToArray();
+                Check(active.Length == 1 && active[0].Source == "Live Tally",
+                    $"Re-running Previous FY carry-forward revived retired duplicate ledger '{ledgerName}'.");
+            }
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            try { File.Delete(dbPath); } catch (IOException) { }
+            try { File.Delete(dbPath + "-wal"); } catch (IOException) { }
+            try { File.Delete(dbPath + "-shm"); } catch (IOException) { }
         }
     }
 

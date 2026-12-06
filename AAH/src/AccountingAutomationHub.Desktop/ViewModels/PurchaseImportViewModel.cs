@@ -3302,20 +3302,9 @@ public sealed class PurchaseImportViewModel :
             .ToArray();
         var rows = preloadedRows ?? AllRows;
 
-        var observedPurchase = new[]
-            {
-                "Exempted Purchase",
-                "Purchase @ 5%",
-                "Purchase @ 12%",
-                "Purchase @ 18%",
-                "Purchase @ 28%",
-                "Purchase",
-                "Local Purchase",
-                "Interstate Purchase"
-            }
-            .Concat(rows
-                .Where(r => !r.IsGstIncludedInCost)
-                .Select(r => r.PurchaseLedger))
+        var observedPurchase = rows
+            .Where(r => !r.IsGstIncludedInCost)
+            .Select(r => r.PurchaseLedger)
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .Select(name => name.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -3330,27 +3319,9 @@ public sealed class PurchaseImportViewModel :
             .ToArray();
         ReplaceRows(PurchaseAccountLedgerOptions, purchaseOptions);
 
-        var observedTax = new[]
-            {
-                "Input IGST @ 5%",
-                "Input IGST @ 12%",
-                "Input IGST @ 18%",
-                "Input IGST @ 28%",
-                "Input IGST",
-                "Input CGST @ 2.5%",
-                "Input CGST @ 6%",
-                "Input CGST @ 9%",
-                "Input CGST @ 14%",
-                "Input CGST",
-                "Input SGST @ 2.5%",
-                "Input SGST @ 6%",
-                "Input SGST @ 9%",
-                "Input SGST @ 14%",
-                "Input SGST"
-            }
-            .Concat(rows
-                .Where(r => !r.IsGstIncludedInCost)
-                .SelectMany(r => new[] { r.IgstLedger, r.CgstLedger, r.SgstLedger }))
+        var observedTax = rows
+            .Where(r => !r.IsGstIncludedInCost)
+            .SelectMany(r => new[] { r.IgstLedger, r.CgstLedger, r.SgstLedger })
             .Where(name => !string.IsNullOrWhiteSpace(name))
             .Select(name => name.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)

@@ -335,54 +335,19 @@
                         Padding="9"
                         BorderBrush="{DynamicResource BorderBrush}"
                         BorderThickness="0,0,0,1">
-                    <DockPanel LastChildFill="True">
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Content="Reimport Sales"
-                                    Command="{Binding ReimportCommand}"
-                                    Style="{StaticResource SecondaryButtonStyle}"
-                                    ToolTip="For multiple-GSTIN clients, choose which registrations to reimport. Uses the same GSTR-1 Sales importer and retains other GSTIN records."/>
-                            <Button x:Name="ReimportSalesMonthButton"
-                                    Content="▼"
-                                    Click="ReimportSalesMonthButton_Click"
-                                    IsEnabled="{Binding CanReimportSales}"
-                                    Style="{StaticResource SecondaryButtonStyle}"
-                                    Margin="2,0,6,0"
-                                    MinWidth="30"
-                                    Padding="7,4"
-                                    ToolTip="Reimport one Sales month and choose the GSTINs; other GSTINs and Sales months remain unchanged.">
-                                <Button.ContextMenu>
-                                    <ContextMenu Placement="Bottom">
-                                        <MenuItem Header="April" Tag="4" Click="ReimportSalesMonthMenuItem_Click" />
-                                        <MenuItem Header="May" Tag="5" Click="ReimportSalesMonthMenuItem_Click" />
-                                        <MenuItem Header="June" Tag="6" Click="ReimportSalesMonthMenuItem_Click" />
-                                        <MenuItem Header="July" Tag="7" Click="ReimportSalesMonthMenuItem_Click" />
-                                        <MenuItem Header="August" Tag="8" Click="ReimportSalesMonthMenuItem_Click" />
-                                        <MenuItem Header="September" Tag="9" Click="ReimportSalesMonthMenuItem_Click" />
-                                        <MenuItem Header="October" Tag="10" Click="ReimportSalesMonthMenuItem_Click" />
-                                        <MenuItem Header="November" Tag="11" Click="ReimportSalesMonthMenuItem_Click" />
-                                        <MenuItem Header="December" Tag="12" Click="ReimportSalesMonthMenuItem_Click" />
-                                        <MenuItem Header="January" Tag="1" Click="ReimportSalesMonthMenuItem_Click" />
-                                        <MenuItem Header="February" Tag="2" Click="ReimportSalesMonthMenuItem_Click" />
-                                        <MenuItem Header="March" Tag="3" Click="ReimportSalesMonthMenuItem_Click" />
-                                    </ContextMenu>
-                                </Button.ContextMenu>
-                            </Button>
-                            <Button Content="Import Sales Register" Command="{Binding ManualImportCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,2,0"/>
-                            <Button Content="Remap" Command="{Binding RemapSalesRegisterCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,0" Padding="8,4" MinWidth="54" ToolTip="Open and replace the saved Sales Register mapping without importing rows."/>
-                            <Button Content="Item Names" Command="{Binding ItemNameMappingCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,0" ToolTip="Enter/select an Item Name and apply it to all inventory-eligible entries or only selected entries. Blank Item Name rows are included."/>
-                            <Button Content="Units" Command="{Binding UnitMappingCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,0"/>
-                            <Button Content="Quantity Conversion" Command="{Binding QuantityConversionCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,0"/>
-                            <Button Content="Ledger Mapping" Command="{Binding LedgerMappingCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,0" ToolTip="Map Sales, IGST, CGST and SGST ledgers between AAH defaults and Live Tally ledgers (with Local/Interstate split or single common ledger toggles)."/>
-                            <Button Content="Clear Module" Command="{Binding ClearModuleCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,0" ToolTip="Clear only this Client + FY Sales/Credit Note transactions from AAH. Masters, mappings, source links and Tally vouchers are preserved."/>
-                            
-                        </StackPanel>
-                        <StackPanel>
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <StackPanel Grid.Row="0">
                             <TextBlock Text="Sales and Credit Note rows are editable"
                                        FontSize="11"
                                        FontWeight="SemiBold" />
                             <TextBlock Text="Sales and Credit Note edits save automatically and refresh the linked Journal and GST/GSTR-3B views. Optional Sales columns appear only when imported data contains them; Item Name, Unit and Quantity Conversion tools remain client-specific."
                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                        FontSize="9"
+                                       TextWrapping="Wrap"
                                        Margin="0,2,0,0" />
                             <TextBlock Text="{Binding EditStatusText, Mode=OneWay}"
                                        Foreground="{DynamicResource AccentBrush}"
@@ -390,7 +355,50 @@
                                        FontWeight="SemiBold"
                                        Margin="0,2,0,0" />
                         </StackPanel>
-                    </DockPanel>
+                        <WrapPanel Grid.Row="1" Orientation="Horizontal" Margin="0,7,0,0">
+                            <StackPanel Orientation="Horizontal" Margin="0,2,6,2">
+                                <Button Content="Reimport Sales"
+                                        Command="{Binding ReimportCommand}"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        ToolTip="For multiple-GSTIN clients, choose which registrations to reimport. Uses the same GSTR-1 Sales importer and retains other GSTIN records."/>
+                                <Button x:Name="ReimportSalesMonthButton"
+                                        Content="▼"
+                                        Click="ReimportSalesMonthButton_Click"
+                                        IsEnabled="{Binding CanReimportSales}"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Margin="2,0,0,0"
+                                        MinWidth="30"
+                                        Padding="7,4"
+                                        ToolTip="Reimport one Sales month and choose the GSTINs; other GSTINs and Sales months remain unchanged.">
+                                    <Button.ContextMenu>
+                                        <ContextMenu Placement="Bottom">
+                                            <MenuItem Header="April" Tag="4" Click="ReimportSalesMonthMenuItem_Click" />
+                                            <MenuItem Header="May" Tag="5" Click="ReimportSalesMonthMenuItem_Click" />
+                                            <MenuItem Header="June" Tag="6" Click="ReimportSalesMonthMenuItem_Click" />
+                                            <MenuItem Header="July" Tag="7" Click="ReimportSalesMonthMenuItem_Click" />
+                                            <MenuItem Header="August" Tag="8" Click="ReimportSalesMonthMenuItem_Click" />
+                                            <MenuItem Header="September" Tag="9" Click="ReimportSalesMonthMenuItem_Click" />
+                                            <MenuItem Header="October" Tag="10" Click="ReimportSalesMonthMenuItem_Click" />
+                                            <MenuItem Header="November" Tag="11" Click="ReimportSalesMonthMenuItem_Click" />
+                                            <MenuItem Header="December" Tag="12" Click="ReimportSalesMonthMenuItem_Click" />
+                                            <MenuItem Header="January" Tag="1" Click="ReimportSalesMonthMenuItem_Click" />
+                                            <MenuItem Header="February" Tag="2" Click="ReimportSalesMonthMenuItem_Click" />
+                                            <MenuItem Header="March" Tag="3" Click="ReimportSalesMonthMenuItem_Click" />
+                                        </ContextMenu>
+                                    </Button.ContextMenu>
+                                </Button>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,2,6,2">
+                                <Button Content="Import Sales Register" Command="{Binding ManualImportCommand}" Style="{StaticResource SecondaryButtonStyle}"/>
+                                <Button Content="Remap" Command="{Binding RemapSalesRegisterCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="2,0,0,0" Padding="8,4" MinWidth="54" ToolTip="Open and replace the saved Sales Register mapping without importing rows."/>
+                            </StackPanel>
+                            <Button Content="Item Names" Command="{Binding ItemNameMappingCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,2,6,2" ToolTip="Enter/select an Item Name and apply it to all inventory-eligible entries or only selected entries. Blank Item Name rows are included."/>
+                            <Button Content="Units" Command="{Binding UnitMappingCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,2,6,2"/>
+                            <Button Content="Quantity Conversion" Command="{Binding QuantityConversionCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,2,6,2"/>
+                            <Button Content="Ledger Mapping" Command="{Binding LedgerMappingCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,2,6,2" ToolTip="Map Sales, IGST, CGST and SGST ledgers between AAH defaults and Live Tally ledgers (with Local/Interstate split or single common ledger toggles)."/>
+                            <Button Content="Clear Module" Command="{Binding ClearModuleCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,2,0,2" ToolTip="Clear only this Client + FY Sales/Credit Note transactions from AAH. Masters, mappings, source links and Tally vouchers are preserved."/>
+                        </WrapPanel>
+                    </Grid>
                 </Border>
 
                 <TabControl x:Name="RecordsTabs" Grid.Row="1">

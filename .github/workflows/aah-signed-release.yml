@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.707)"
+        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.708)"
         required: true
-        default: "v4.0.0.707"
+        default: "v4.0.0.708"
         type: string
       publish_signed_draft:
         description: "Legacy signed DRAFT mode; requires PFX secrets"
@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   build-android-signed:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.707]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.708]') }}
     name: Build signed AAHMobile APK (optional if secrets configured)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -122,14 +122,14 @@ jobs:
 
   build-channel:
     needs: [build-android-signed]
-    # v4.0.0.707: Purchase & Sales account and IGST/CGST/SGST ledger mapping with Local/Interstate split, common ledger toggles, vice-versa Live Tally <-> AAH selection, inline grid selectors, and GST Journal/Master sync netting & safety guards.
+    # v4.0.0.708: Fix Live Tally master sync UNIQUE constraint failure over Previous FY carry-forward Voucher Types, safely retire matched carry-forward Ledger/Group shadows, recognize carried-forward/book Tally ledgers in Purchase/Sales Ledger Mapping, hide unused 0-row GST slabs by default (with Show unused slabs toggle), remove unused grid dropdown defaults, and fix dialog/toolbar clipping.
     # pull requests, branch drift, failed builds, or unrelated commits.
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.707]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.708]') }}
     name: Build AAH Setup and verified auto-update release
     runs-on: windows-latest
     timeout-minutes: 85
     env:
-      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.707' }}
+      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.708' }}
       PUBLISH_DRAFT: ${{ inputs.publish_signed_draft }}
       PUBLISH_CHECKSUM: ${{ inputs.publish_checksum_release || github.event_name == 'workflow_run' }}
       AAH_CODESIGN_PFX_B64: ${{ secrets.AAH_CODESIGN_PFX_B64 }}
@@ -439,7 +439,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.707: Purchase & Sales account and IGST/CGST/SGST ledger mapping with Local/Interstate split, common ledger toggles, vice-versa Live Tally <-> AAH selection, inline grid selectors, and GST Journal/Master sync netting & safety guards."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.708: Fix Live Tally master sync UNIQUE constraint failure over Previous FY carry-forward Voucher Types, safely retire matched carry-forward Ledger/Group shadows, recognize carried-forward/book Tally ledgers in Purchase/Sales Ledger Mapping, hide unused 0-row GST slabs by default (with Show unused slabs toggle), remove unused grid dropdown defaults, and fix dialog/toolbar clipping."
           if ($LASTEXITCODE -ne 0) { throw 'Draft release publishing failed.' }
           Write-Host "Signed DRAFT created. No end-user device was updated. Stable release remains disabled."
 
@@ -473,7 +473,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.707: Purchase & Sales account and IGST/CGST/SGST ledger mapping with Local/Interstate split, common ledger toggles, vice-versa Live Tally <-> AAH selection, inline grid selectors, and GST Journal/Master sync netting & safety guards."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.708: Fix Live Tally master sync UNIQUE constraint failure over Previous FY carry-forward Voucher Types, safely retire matched carry-forward Ledger/Group shadows, recognize carried-forward/book Tally ledgers in Purchase/Sales Ledger Mapping, hide unused 0-row GST slabs by default (with Show unused slabs toggle), remove unused grid dropdown defaults, and fix dialog/toolbar clipping."
           if ($LASTEXITCODE -ne 0) { throw 'Verified GitHub checksum release creation failed.' }
           $release=gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
           if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or

@@ -3,9 +3,9 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:AccountingAutomationHub.Desktop.Controls"
         Title="{Binding WindowTitle}"
-        Width="1020"
+        Width="1060"
         Height="680"
-        MinWidth="840"
+        MinWidth="900"
         MinHeight="500"
         WindowStartupLocation="CenterOwner"
         ResizeMode="CanResize"
@@ -141,8 +141,13 @@
                     <CheckBox Content="Single common IGST / CGST / SGST ledgers"
                               IsChecked="{Binding UseCommonTaxLedgers, Mode=TwoWay}"
                               FontWeight="SemiBold"
-                              Margin="0,2,12,2"
+                              Margin="0,2,18,2"
                               ToolTip="Use one shared IGST, one CGST, and one SGST ledger across all tax rates (e.g. Tally 'Input CGST' or 'CGST')." />
+                    <CheckBox Content="Show unused slabs"
+                              IsChecked="{Binding ShowUnusedSlabs, Mode=TwoWay}"
+                              FontWeight="SemiBold"
+                              Margin="0,2,0,2"
+                              ToolTip="Also show GST rate slabs that currently have 0 invoices in this Client/FY." />
                 </WrapPanel>
                 <Grid Grid.Row="1" Margin="0,8,0,0">
                     <Grid.ColumnDefinitions>
@@ -192,7 +197,7 @@
                       RowHeight="42"
                       AlternatingRowBackground="{DynamicResource SurfaceAltBrush}">
                 <DataGrid.Columns>
-                    <DataGridTemplateColumn Header="Ledger Slot" Width="210" IsReadOnly="True">
+                    <DataGridTemplateColumn Header="Ledger Slot" Width="220" IsReadOnly="True">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <StackPanel VerticalAlignment="Center" Margin="6,2">
@@ -205,7 +210,7 @@
 
                     <DataGridTextColumn Header="Rows"
                                         Binding="{Binding RowCountText, Mode=OneWay}"
-                                        Width="72"
+                                        Width="90"
                                         IsReadOnly="True" />
 
                     <DataGridTemplateColumn Header="Current Ledger" Width="230" IsReadOnly="True">
@@ -296,7 +301,7 @@
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
 
-                    <DataGridTemplateColumn Header="Switch" Width="92" IsReadOnly="True">
+                    <DataGridTemplateColumn Header="Switch" Width="96" IsReadOnly="True">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <Button Content="{Binding QuickFlipLabel}"

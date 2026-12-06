@@ -14,13 +14,16 @@ public sealed class GstLedgerOptionItem : ISuggestionTextItem
     public string TallyMasterId { get; init; } = string.Empty;
     public bool IsLiveTally { get; init; }
     public bool IsAahDefault { get; init; }
+    public string SourceLabel { get; init; } = string.Empty;
 
     public string SourceBadge =>
-        IsLiveTally
-            ? "Live Tally"
-            : IsAahDefault
-                ? "AAH Default"
-                : "AAH Local";
+        !string.IsNullOrWhiteSpace(SourceLabel)
+            ? SourceLabel
+            : IsLiveTally
+                ? "Live Tally"
+                : IsAahDefault
+                    ? "AAH Default"
+                    : "AAH Local";
 
     public string SuggestionValue => Name;
 
@@ -39,7 +42,8 @@ public sealed class GstLedgerOptionItem : ISuggestionTextItem
             ParentGroup = candidate.ParentGroup,
             TallyMasterId = candidate.TallyMasterId,
             IsLiveTally = candidate.IsLiveTally,
-            IsAahDefault = candidate.IsAahDefault
+            IsAahDefault = candidate.IsAahDefault,
+            SourceLabel = candidate.SourceLabel
         };
 }
 
@@ -105,7 +109,7 @@ public sealed class GstLedgerMappingRow : INotifyPropertyChanged
         CurrentIsMixed
             ? "Mixed"
             : CurrentIsLiveTally
-                ? "Live Tally"
+                ? ResolveTallyBadge(CurrentLedgerSummary)
                 : string.IsNullOrWhiteSpace(CurrentLedgerSummary) || CurrentLedgerSummary == "—"
                     ? "Default"
                     : "AAH";
@@ -146,10 +150,16 @@ public sealed class GstLedgerMappingRow : INotifyPropertyChanged
         string.IsNullOrWhiteSpace(_targetLedgerName)
             ? "Default"
             : TargetIsLiveTally
-                ? "Live Tally"
+                ? ResolveTallyBadge(_targetLedgerName)
                 : string.Equals(_targetLedgerName.Trim(), CanonicalAahDefault, StringComparison.OrdinalIgnoreCase)
                     ? "AAH Default"
                     : "AAH / Custom";
+
+    private string ResolveTallyBadge(string? ledgerName)
+    {
+        var label = GstAccountLedgerCatalog.ResolveTallySourceLabel(ledgerName, _masters);
+        return string.IsNullOrWhiteSpace(label) ? "Tally" : label;
+    }
 
     public bool HasAnyLiveTallyOption => TargetOptions.Any(o => o.IsLiveTally);
 
@@ -178,7 +188,7 @@ public sealed class GstLedgerMappingRow : INotifyPropertyChanged
 
     public string ResolveTargetSource() =>
         TargetIsLiveTally
-            ? "Live Tally"
+            ? ResolveTallyBadge(TargetLedgerName)
             : string.Equals(TargetLedgerName.Trim(), CanonicalAahDefault, StringComparison.OrdinalIgnoreCase)
                 ? "AAH Default"
                 : "AAH Local";
@@ -236,7 +246,7 @@ public sealed class GstLedgerMappingRow : INotifyPropertyChanged
             var tallyProbe = !string.IsNullOrWhiteSpace(TargetLedgerName) &&
                              GstAccountLedgerCatalog.IsLiveTallyLedger(TargetLedgerName, _masters)
                 ? TargetLedgerName
-                : _masters.FirstOrDefault(m => !m.IsArchived && !string.IsNullOrWhiteSpace(m.TallyMasterId))?.Name ?? string.Empty;
+                : _masters.FirstOrDefault(GstAccountLedgerCatalog.IsTallyMaster)?.Name ?? string.Empty;
             candidates = GstAccountLedgerCatalog.GetViceVersaCandidates(
                 Module, Role, RateKey, SupplyScope, Variant, tallyProbe, _masters);
         }
