@@ -1,13 +1,23 @@
 using System.Globalization;
 using System.Reflection;
 using System.Xml.Linq;
+using AccountingAutomationHub.Application.Purchases;
+using AccountingAutomationHub.Application.Sales;
 using AccountingAutomationHub.Domain.Banking;
+using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Common;
+using AccountingAutomationHub.Domain.Journals;
 using AccountingAutomationHub.Domain.Masters;
+using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Domain.Sales;
 using AccountingAutomationHub.Domain.Tally;
 using AccountingAutomationHub.Infrastructure.Banking;
+using AccountingAutomationHub.Infrastructure.Clients;
+using AccountingAutomationHub.Infrastructure.Gst;
+using AccountingAutomationHub.Infrastructure.Journals;
 using AccountingAutomationHub.Infrastructure.Masters;
+using AccountingAutomationHub.Infrastructure.Persistence;
+using AccountingAutomationHub.Infrastructure.Purchases;
 using AccountingAutomationHub.Infrastructure.Sales;
 using AccountingAutomationHub.Infrastructure.Tally;
 using Microsoft.Data.Sqlite;
@@ -32,6 +42,7 @@ internal static class TallyAndFilterRegressionTests
         TestClearStaleSyncErrorWhenCurrent();
         TestConsolidatedWrapperParityAndTopBarUnclippedContracts();
         TestWorkspaceSelectorSettingsAndScannerAnimations();
+        TestPurchaseSalesGstLedgerMappingAndViceVersa();
         Console.WriteLine("PASS all Tally sync/alter/cleanup/merge, Bank mapping swap, and comma multi-filter regression tests.");
     }
 
@@ -1371,6 +1382,520 @@ internal static class TallyAndFilterRegressionTests
               rendererKt.Contains("Scanner Animation", StringComparison.Ordinal) &&
               gradleKts.Contains("4.0.0.702-mobile47", StringComparison.Ordinal),
             "Android source bundle must include all 4 animated scanner styles, ShutterProgressRingView, Settings switcher, and version 4.0.0.702-mobile47.");
+    }
+
+    private static void TestPurchaseSalesGstLedgerMappingAndViceVersa()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-gst-ledger-map-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+
+            const string fy = "2025-26";
+            const string clientGstin = "29ABCDE1234F1Z5";
+
+            var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "MAP01",
+                ClientName = "Ledger Mapping Test Traders",
+                Gstin = clientGstin,
+                Pan = "ABCDE1234F",
+                FinancialYear = fy
+            });
+
+            var masterRepo = new SqliteMasterRepository();
+            masterRepo.Initialize();
+            var mappingRepo = new SqliteGstAccountLedgerMappingRepository();
+            mappingRepo.Initialize();
+            var purchaseRepo = new SqlitePurchaseRecordRepository(dbPath);
+            purchaseRepo.Initialize();
+            var salesRepo = new SqliteSalesRecordRepository(dbPath);
+            salesRepo.Initialize();
+            var journalRepo = new SqliteJournalRepository();
+            journalRepo.Initialize();
+            var gstRepo = new SqliteGstRepository(dbPath);
+            gstRepo.Initialize();
+
+            // 1. Vice-versa ordering & live Tally match suggestion catalog tests
+            IReadOnlyList<MasterRecord> catalogMasters =
+            [
+                new() { Name = "Purchase Accounts", Parent = "Primary", Type = "Group", Source = "Live Tally", TallyMasterId = "10" },
+                new() { Name = "Sales Accounts", Parent = "Primary", Type = "Group", Source = "Live Tally", TallyMasterId = "11" },
+                new() { Name = "Duties & Taxes", Parent = "Current Liabilities", Type = "Group", Source = "Live Tally", TallyMasterId = "12" },
+                new() { Name = "Purchases @ 18% Tally", Parent = "Purchase Accounts", Type = "Ledger", Source = "Live Tally", TallyMasterId = "101" },
+                new() { Name = "Local Purchase GST 18%", Parent = "Purchase Accounts", Type = "Ledger", Source = "Live Tally", TallyMasterId = "102" },
+                new() { Name = "OMS Interstate Purchase 18%", Parent = "Purchase Accounts", Type = "Ledger", Source = "Live Tally", TallyMasterId = "103" },
+                new() { Name = "Tally Sales 18%", Parent = "Sales Accounts", Type = "Ledger", Source = "Live Tally", TallyMasterId = "201" },
+                new() { Name = "CGST", Parent = "Duties & Taxes", Type = "Ledger", Source = "Live Tally", TallyMasterId = "301" },
+                new() { Name = "SGST", Parent = "Duties & Taxes", Type = "Ledger", Source = "Live Tally", TallyMasterId = "302" },
+                new() { Name = "IGST", Parent = "Duties & Taxes", Type = "Ledger", Source = "Live Tally", TallyMasterId = "303" },
+                new() { Name = "Input CGST @ 9%", Parent = "Duties & Taxes", Type = "Ledger", Source = "Purchase sync", TallyMasterId = "" }
+            ];
+
+            // When current selection is AAH ("Purchase @ 18%"), Live Tally candidates must come FIRST.
+            var whenAah = GstAccountLedgerCatalog.GetViceVersaCandidates(
+                GstAccountLedgerModules.Purchase,
+                GstAccountLedgerRoles.Purchase,
+                "18",
+                GstAccountLedgerScopes.Any,
+                GstLedgerVariants.Normal,
+                "Purchase @ 18%",
+                catalogMasters);
+            Check(whenAah.Count > 0 && whenAah[0].IsLiveTally,
+                "Vice-versa catalog must show Live Tally ledgers first when current ledger is an AAH default.");
+
+            // When current selection is Live Tally ("Purchases @ 18% Tally"), AAH Default must come FIRST.
+            var whenTally = GstAccountLedgerCatalog.GetViceVersaCandidates(
+                GstAccountLedgerModules.Purchase,
+                GstAccountLedgerRoles.Purchase,
+                "18",
+                GstAccountLedgerScopes.Any,
+                GstLedgerVariants.Normal,
+                "Purchases @ 18% Tally",
+                catalogMasters);
+            Check(whenTally.Count > 0 &&
+                  !whenTally[0].IsLiveTally &&
+                  whenTally[0].IsAahDefault &&
+                  whenTally[0].Name == "Purchase @ 18%",
+                "Vice-versa catalog must show AAH default first when current ledger is a Live Tally ledger.");
+
+            // SuggestLiveTallyMatch: local vs interstate scope, ambiguous tie rejection, and Not-shown-in-2B isolation
+            var suggestedLocal = GstAccountLedgerCatalog.SuggestLiveTallyMatch(
+                GstAccountLedgerModules.Purchase,
+                GstAccountLedgerRoles.Purchase,
+                "18",
+                GstAccountLedgerScopes.Local,
+                GstLedgerVariants.Normal,
+                catalogMasters);
+            Check(suggestedLocal?.Name == "Local Purchase GST 18%",
+                $"Expected Local Tally suggestion 'Local Purchase GST 18%', got '{suggestedLocal?.Name}'.");
+
+            var suggestedInterstate = GstAccountLedgerCatalog.SuggestLiveTallyMatch(
+                GstAccountLedgerModules.Purchase,
+                GstAccountLedgerRoles.Purchase,
+                "18",
+                GstAccountLedgerScopes.Interstate,
+                GstLedgerVariants.Normal,
+                catalogMasters);
+            Check(suggestedInterstate?.Name == "OMS Interstate Purchase 18%",
+                $"Expected Interstate Tally suggestion 'OMS Interstate Purchase 18%', got '{suggestedInterstate?.Name}'.");
+
+            var suggestedNotIn2B = GstAccountLedgerCatalog.SuggestLiveTallyMatch(
+                GstAccountLedgerModules.Purchase,
+                GstAccountLedgerRoles.Cgst,
+                "9",
+                GstAccountLedgerScopes.Any,
+                GstLedgerVariants.NotShownIn2B,
+                catalogMasters);
+            Check(suggestedNotIn2B is null,
+                $"NotShownIn2B slot must not auto-suggest ordinary Tally CGST ledger '{suggestedNotIn2B?.Name}'.");
+
+            IReadOnlyList<MasterRecord> tiedMasters =
+            [
+                new() { Name = "Duties & Taxes", Parent = "Current Liabilities", Type = "Group", Source = "Live Tally", TallyMasterId = "12" },
+                new() { Name = "CGST @ 9% A", Parent = "Duties & Taxes", Type = "Ledger", Source = "Live Tally", TallyMasterId = "401" },
+                new() { Name = "CGST @ 9% B", Parent = "Duties & Taxes", Type = "Ledger", Source = "Live Tally", TallyMasterId = "402" }
+            ];
+            Check(GstAccountLedgerCatalog.SuggestLiveTallyMatch(
+                      GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, "9",
+                      GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, tiedMasters) is null,
+                "Ambiguous equal-score Tally tax candidates must return null instead of guessing.");
+
+            // 2. Repository round-trip & split/common resolution tests
+            var purchaseProfile = new GstAccountLedgerMappingProfile(
+                GstAccountLedgerModules.Purchase,
+                new GstAccountLedgerMappingSettings(
+                    SplitLocalInterstate: true,
+                    UseCommonBusinessLedger: false,
+                    UseCommonTaxLedgers: true),
+                [
+                    new(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "18", GstAccountLedgerScopes.Local, GstLedgerVariants.Normal, "Local Purchase GST 18%", "102", "Live Tally"),
+                    new(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "18", GstAccountLedgerScopes.Interstate, GstLedgerVariants.Normal, "OMS Interstate Purchase 18%", "103", "Live Tally"),
+                    new(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Igst, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "IGST", "303", "Live Tally"),
+                    new(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "CGST", "301", "Live Tally"),
+                    new(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Sgst, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "SGST", "302", "Live Tally")
+                ]);
+            mappingRepo.SaveProfile(client.Id, fy, purchaseProfile);
+            var reloadedProfile = mappingRepo.GetProfile(client.Id, fy, GstAccountLedgerModules.Purchase);
+            Check(reloadedProfile.Settings.SplitLocalInterstate &&
+                  !reloadedProfile.Settings.UseCommonBusinessLedger &&
+                  reloadedProfile.Settings.UseCommonTaxLedgers &&
+                  reloadedProfile.Rules.Count == 5,
+                "Purchase ledger mapping profile did not round-trip settings and rules accurately.");
+
+            // Business rule falls back from NotShownIn2B/RCM to Normal, while tax rules remain strictly isolated per variant.
+            Check(reloadedProfile.ResolvePurchaseBusinessLedger(18m, 0m, GstLedgerVariants.NotShownIn2B, isInterstate: false) == "Local Purchase GST 18%" &&
+                  reloadedProfile.ResolvePurchaseBusinessLedger(18m, 180m, GstLedgerVariants.Rcm, isInterstate: true) == "OMS Interstate Purchase 18%" &&
+                  reloadedProfile.ResolvePurchaseTaxLedger("CGST", 18m, GstLedgerVariants.Normal) == "CGST" &&
+                  reloadedProfile.ResolvePurchaseTaxLedger("CGST", 5m, GstLedgerVariants.Normal) == "CGST" &&
+                  reloadedProfile.ResolvePurchaseTaxLedger("CGST", 18m, GstLedgerVariants.NotShownIn2B) is null &&
+                  reloadedProfile.ResolvePurchaseTaxLedger("CGST", 18m, GstLedgerVariants.Rcm) is null,
+                "Purchase business fallback or tax variant isolation behaved incorrectly.");
+
+            // Common business ledger check
+            var commonBizProfile = new GstAccountLedgerMappingProfile(
+                GstAccountLedgerModules.Purchase,
+                new GstAccountLedgerMappingSettings(UseCommonBusinessLedger: true),
+                [new(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "Purchases @ 18% Tally", "101", "Live Tally")]);
+            Check(commonBizProfile.ResolvePurchaseBusinessLedger(5m, 0m) == "Purchases @ 18% Tally" &&
+                  commonBizProfile.ResolvePurchaseBusinessLedger(28m, 280m) == "Purchases @ 18% Tally",
+                "UseCommonBusinessLedger did not resolve ALL rule across different slabs.");
+
+            // 3. Purchase persistence, reimport retention, Cost/2B guards, and bulk revert to AAH
+            var importMonth = new DateTime(2025, 5, 1);
+            PurchaseAutoImportResult BuildPurchaseBatch(string fingerprint) => new()
+            {
+                ClientGstin = clientGstin,
+                FinancialYear = fy,
+                CompanyName = client.ClientName,
+                SourceFingerprint = fingerprint,
+                Verification = new PurchaseSourceVerification
+                {
+                    TwoA = new PurchaseFormVerification { Form = "2A" },
+                    TwoB = new PurchaseFormVerification { Form = "2B" }
+                },
+                SourceManifest = [],
+                Issues = [],
+                Warnings = [],
+                Summary = new(),
+                Records =
+                [
+                    new PurchaseImportRecord
+                    {
+                        ClientGstin = clientGstin,
+                        CompanyName = client.ClientName,
+                        Destination = "Purchase",
+                        ReconciliationStatus = "Matched",
+                        GstApplicability = PurchaseTreatmentPolicy.ShownInTwoB,
+                        SupplierGstin = "29SUPPL1234F1Z5",
+                        SupplierName = "Local Vendor",
+                        DocumentNumber = "PUR-LOC-1",
+                        DocumentDate = new DateTime(2025, 5, 10),
+                        GstDate = new DateTime(2025, 5, 10),
+                        Rate = 18m,
+                        TaxableValue = 1000m,
+                        Cgst = 90m,
+                        Sgst = 90m,
+                        DocumentValue = 1180m,
+                        Source2AFile = "2a.json",
+                        Source2BFile = "2b.json"
+                    },
+                    new PurchaseImportRecord
+                    {
+                        ClientGstin = clientGstin,
+                        CompanyName = client.ClientName,
+                        Destination = "Purchase",
+                        ReconciliationStatus = "Matched",
+                        GstApplicability = PurchaseTreatmentPolicy.GstIncludedInCost,
+                        SupplierGstin = "29COSTV1234F1Z5",
+                        SupplierName = "Cafe Vendor",
+                        DocumentNumber = "PUR-COST-1",
+                        DocumentDate = new DateTime(2025, 5, 11),
+                        GstDate = new DateTime(2025, 5, 11),
+                        Rate = 18m,
+                        TaxableValue = 500m,
+                        Cgst = 45m,
+                        Sgst = 45m,
+                        DocumentValue = 590m,
+                        PurchaseLedger = "Tea & Refreshments",
+                        Source2AFile = "2a.json",
+                        Source2BFile = "2b.json"
+                    },
+                    new PurchaseImportRecord
+                    {
+                        ClientGstin = clientGstin,
+                        CompanyName = client.ClientName,
+                        Destination = "2B Only",
+                        ReconciliationStatus = "2B Only",
+                        GstApplicability = PurchaseTreatmentPolicy.NotIncludedInPurchase,
+                        SupplierGstin = "29TWOBV1234F1Z5",
+                        SupplierName = "TwoB Vendor",
+                        DocumentNumber = "PUR-2B-1",
+                        DocumentDate = new DateTime(2025, 5, 12),
+                        GstDate = new DateTime(2025, 5, 12),
+                        Rate = 18m,
+                        TaxableValue = 300m,
+                        Cgst = 27m,
+                        Sgst = 27m,
+                        DocumentValue = 354m,
+                        Source2BFile = "2b.json"
+                    }
+                ]
+            };
+
+            purchaseRepo.ReplaceAutomaticImportMonth(client.Id, fy, BuildPurchaseBatch("P-FP-1"), importMonth);
+            purchaseRepo.ReplaceAutomaticImportMonth(client.Id, fy, BuildPurchaseBatch("P-FP-2"), importMonth);
+
+            purchaseRepo.SaveManualImport(client.Id, fy, new PurchaseManualImportResult
+            {
+                SourcePath = @"C:\temp\manual-pur.xlsx",
+                PurchaseRows = 1,
+                Records =
+                [
+                    new PurchaseImportRecord
+                    {
+                        ClientGstin = clientGstin,
+                        CompanyName = client.ClientName,
+                        ImportMode = "Manual Import",
+                        Destination = "Purchase",
+                        ReconciliationStatus = "Manual Purchase Register - Books",
+                        SupplierGstin = "27MANUL1234F1Z5",
+                        SupplierName = "Interstate Manual Vendor",
+                        DocumentNumber = "MAN-PUR-1",
+                        DocumentDate = new DateTime(2025, 5, 13),
+                        GstDate = new DateTime(2025, 5, 13),
+                        Rate = 18m,
+                        TaxableValue = 500m,
+                        Igst = 90m,
+                        DocumentValue = 590m
+                    }
+                ]
+            }, replaceExisting: false);
+
+            var savedPurchases = purchaseRepo.GetRecords(client.Id, fy);
+            var purLocal = savedPurchases.Single(r => r.DocumentNumber == "PUR-LOC-1");
+            var purCost = savedPurchases.Single(r => r.DocumentNumber == "PUR-COST-1");
+            var purTwoB = savedPurchases.Single(r => r.DocumentNumber == "PUR-2B-1");
+            var purManual = savedPurchases.Single(r => r.DocumentNumber == "MAN-PUR-1");
+
+            Check(purLocal.PurchaseLedger == "Local Purchase GST 18%" && purLocal.CgstLedger == "CGST" && purLocal.SgstLedger == "SGST",
+                $"Normal Purchase did not retain mapped Tally ledgers after reimport: '{purLocal.PurchaseLedger}' / '{purLocal.CgstLedger}' / '{purLocal.SgstLedger}'.");
+            Check(purManual.PurchaseLedger == "OMS Interstate Purchase 18%" && purManual.IgstLedger == "IGST",
+                $"Manual Purchase did not receive mapped interstate Tally ledgers: '{purManual.PurchaseLedger}' / '{purManual.IgstLedger}'.");
+            Check(purCost.PurchaseLedger == "Tea & Refreshments" && string.IsNullOrEmpty(purCost.CgstLedger) && string.IsNullOrEmpty(purCost.SgstLedger),
+                $"GST included in cost row must keep Indirect Expense ledger and blank GST ledgers (got Dest='{purCost.Destination}', App='{purCost.GstApplicability}', Ledger='{purCost.PurchaseLedger}', IgstL='{purCost.IgstLedger}', CgstL='{purCost.CgstLedger}', SgstL='{purCost.SgstLedger}').");
+            Check(purTwoB.Destination == "2B Only" && string.IsNullOrEmpty(purTwoB.PurchaseLedger) && string.IsNullOrEmpty(purTwoB.CgstLedger),
+                "Unpromoted 2B Only row must remain empty and unposted.");
+
+            // Vice-versa bulk flip back to AAH defaults on active rows must NOT disturb Cost / 2B Only
+            var revertPurchaseToAah = new GstAccountLedgerMappingProfile(
+                GstAccountLedgerModules.Purchase,
+                new GstAccountLedgerMappingSettings(),
+                [
+                    new(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "18", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "Purchase @ 18%"),
+                    new(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, "9", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "Input CGST @ 9%"),
+                    new(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Sgst, "9", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "Input SGST @ 9%")
+                ]);
+            foreach (var r in new[] { purLocal, purCost, purTwoB })
+                PurchaseTreatmentPolicy.ApplyAccountingShape(r, revertPurchaseToAah, forceReplaceMappedLedgers: true);
+            Check(purLocal.PurchaseLedger == "Purchase @ 18%" && purLocal.CgstLedger == "Input CGST @ 9%" && purLocal.SgstLedger == "Input SGST @ 9%",
+                $"Vice-versa force flip back to AAH failed: '{purLocal.PurchaseLedger}' / '{purLocal.CgstLedger}'.");
+            Check(purCost.PurchaseLedger == "Tea & Refreshments" && string.IsNullOrEmpty(purCost.CgstLedger) &&
+                  purTwoB.Destination == "2B Only" && string.IsNullOrEmpty(purTwoB.PurchaseLedger),
+                "Bulk ApplyAccountingShape violated Cost or 2B-only safety guard.");
+
+            // Re-apply Tally profile before UpdateRecords + Sales/Journal/MasterSync end-to-end verification
+            PurchaseTreatmentPolicy.ApplyAccountingShape(purLocal, purchaseProfile, forceReplaceMappedLedgers: true);
+            Check(purchaseRepo.UpdateRecords(client.Id, [purLocal, purManual]) == 2,
+                "UpdateRecords failed for combined auto + manual Purchase records.");
+
+            // 4. Sales mapping profile, manual/auto persistence & Tally Voucher XML protection
+            var salesProfile = new GstAccountLedgerMappingProfile(
+                GstAccountLedgerModules.Sales,
+                new GstAccountLedgerMappingSettings(UseCommonTaxLedgers: true),
+                [
+                    new(GstAccountLedgerModules.Sales, GstAccountLedgerRoles.Sales, "18", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "Tally Sales 18%", "201", "Live Tally"),
+                    new(GstAccountLedgerModules.Sales, GstAccountLedgerRoles.Igst, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "IGST", "303", "Live Tally"),
+                    new(GstAccountLedgerModules.Sales, GstAccountLedgerRoles.Cgst, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "CGST", "301", "Live Tally"),
+                    new(GstAccountLedgerModules.Sales, GstAccountLedgerRoles.Sgst, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "SGST", "302", "Live Tally")
+                ]);
+            mappingRepo.SaveProfile(client.Id, fy, salesProfile);
+
+            salesRepo.ReplaceAutomaticImportMonth(client.Id, fy, new SalesAutoImportResult
+            {
+                ClientGstin = clientGstin,
+                FinancialYear = fy,
+                CompanyName = client.ClientName,
+                SourceFingerprint = "S-FP-1",
+                Records =
+                [
+                    new SalesImportRecord
+                    {
+                        ClientGstin = clientGstin,
+                        CompanyName = client.ClientName,
+                        Destination = "Sales",
+                        CustomerGstin = "29CUSTM1234F1Z5",
+                        CustomerName = "Customer Alpha",
+                        DocumentNumber = "SAL-1",
+                        DocumentDate = new DateTime(2025, 5, 15),
+                        GstDate = new DateTime(2025, 5, 15),
+                        Rate = 18m,
+                        TaxableValue = 2000m,
+                        Cgst = 180m,
+                        Sgst = 180m,
+                        DocumentValue = 2360m,
+                        AccountingAmount = 2000m
+                    },
+                    new SalesImportRecord
+                    {
+                        ClientGstin = clientGstin,
+                        CompanyName = client.ClientName,
+                        Destination = "Sales",
+                        SourceOrigin = "Tally Voucher XML",
+                        CustomerGstin = "29CUSTM1234F1Z5",
+                        CustomerName = "Customer Alpha",
+                        DocumentNumber = "SAL-XML-1",
+                        DocumentDate = new DateTime(2025, 5, 16),
+                        GstDate = new DateTime(2025, 5, 16),
+                        Rate = 18m,
+                        TaxableValue = 100m,
+                        Igst = 18m,
+                        DocumentValue = 118m,
+                        AccountingAmount = 100m,
+                        SalesLedger = "Original XML Sales",
+                        IgstLedger = "Original XML IGST"
+                    }
+                ]
+            }, importMonth);
+
+            salesRepo.SaveManualImport(client.Id, fy, new SalesManualImportResult
+            {
+                SourcePath = @"C:\temp\manual-sal.xlsx",
+                SalesRows = 1,
+                Records =
+                [
+                    new SalesImportRecord
+                    {
+                        ClientGstin = clientGstin,
+                        CompanyName = client.ClientName,
+                        ImportMode = "Manual Import",
+                        Destination = "Sales",
+                        CustomerGstin = "29CUSTM1234F1Z5",
+                        CustomerName = "Customer Alpha",
+                        DocumentNumber = "MAN-SAL-1",
+                        DocumentDate = new DateTime(2025, 5, 18),
+                        GstDate = new DateTime(2025, 5, 18),
+                        Rate = 18m,
+                        TaxableValue = 1000m,
+                        Cgst = 90m,
+                        Sgst = 90m,
+                        DocumentValue = 1180m,
+                        AccountingAmount = 1000m
+                    }
+                ]
+            }, replaceExisting: false);
+
+            var savedSales = salesRepo.GetRecords(client.Id, fy);
+            var autoSale = savedSales.Single(r => r.DocumentNumber == "SAL-1");
+            var xmlSale = savedSales.Single(r => r.DocumentNumber == "SAL-XML-1");
+            var manualSale = savedSales.Single(r => r.DocumentNumber == "MAN-SAL-1");
+            Check(autoSale.SalesLedger == "Tally Sales 18%" && autoSale.CgstLedger == "CGST" && autoSale.SgstLedger == "SGST",
+                $"Automatic Sales did not receive mapped Tally ledgers: '{autoSale.SalesLedger}' / '{autoSale.CgstLedger}'.");
+            Check(manualSale.SalesLedger == "Tally Sales 18%" && manualSale.CgstLedger == "CGST" && manualSale.SgstLedger == "SGST",
+                "Manual Sales did not receive mapped Tally ledgers.");
+            Check(xmlSale.SalesLedger == "Original XML Sales" && xmlSale.IgstLedger == "Original XML IGST",
+                "Tally Voucher XML row was unexpectedly overwritten on import.");
+
+            // Remove XML IGST row before journal generation so May 2025 compares auto CGST/SGST netting cleanly
+            // (or keep it: Output CGST=180 Dr, Output SGST=180 Dr, Output XML IGST=18 Dr vs Input CGST=90 Cr, Input SGST=90 Cr, Input IGST=90 Cr!).
+            // 5. GstJournalGenerationService netting check on exact shared Tally ledgers ("CGST", "SGST")
+            var journalService = new GstJournalGenerationService(journalRepo, purchaseRepo, salesRepo);
+            var generatedCount = journalService.Generate(client.Id, fy);
+            Check(generatedCount == 1, $"Expected 1 monthly GST journal voucher for May 2025, generated {generatedCount}.");
+            var voucher = journalRepo.GetVouchers(client.Id, fy).Single();
+            var totalDr = voucher.Lines.Sum(l => l.DebitAmount);
+            var totalCr = voucher.Lines.Sum(l => l.CreditAmount);
+            Check(totalDr > 0m && totalDr == totalCr,
+                $"GST Journal voucher out of balance: Dr={totalDr}, Cr={totalCr}.");
+
+            var cgstLines = voucher.Lines.Where(l => l.LedgerName.Equals("CGST", StringComparison.OrdinalIgnoreCase)).ToArray();
+            var sgstLines = voucher.Lines.Where(l => l.LedgerName.Equals("SGST", StringComparison.OrdinalIgnoreCase)).ToArray();
+            Check(cgstLines.Length == 1 && cgstLines[0].DrCr == "Dr" && cgstLines[0].Amount == 90m &&
+                  sgstLines.Length == 1 && sgstLines[0].DrCr == "Dr" && sgstLines[0].Amount == 90m,
+                $"Shared Tally CGST/SGST ledgers were not netted cleanly (180 - 90 = 90 Dr): CGST=[{string.Join(", ", cgstLines.Select(l => l.DrCr + ":" + l.Amount))}].");
+
+            // 6. MasterSynchronizationService: preserve Live Tally MASTERID, protect user-edited, archive obsolete auto slot ledgers
+            masterRepo.Upsert(client.Id, fy,
+            [
+                new MasterRecord { Name = "Purchase Accounts", Parent = "Primary", Type = "Group", Company = client.ClientName, Source = "Live Tally", TallyMasterId = "10" },
+                new MasterRecord { Name = "Sales Accounts", Parent = "Primary", Type = "Group", Company = client.ClientName, Source = "Live Tally", TallyMasterId = "11" },
+                new MasterRecord { Name = "Duties & Taxes", Parent = "Current Liabilities", Type = "Group", Company = client.ClientName, Source = "Live Tally", TallyMasterId = "12" },
+                new MasterRecord { Name = "Local Purchase GST 18%", Parent = "Purchase Accounts", Type = "Ledger", Company = client.ClientName, Source = "Live Tally", TallyMasterId = "102" },
+                new MasterRecord { Name = "OMS Interstate Purchase 18%", Parent = "Purchase Accounts", Type = "Ledger", Company = client.ClientName, Source = "Live Tally", TallyMasterId = "103" },
+                new MasterRecord { Name = "Tally Sales 18%", Parent = "Sales Accounts", Type = "Ledger", Company = client.ClientName, Source = "Live Tally", TallyMasterId = "201" },
+                new MasterRecord { Name = "CGST", Parent = "Duties & Taxes", Type = "Ledger", Company = client.ClientName, Source = "Live Tally", TallyMasterId = "301" },
+                new MasterRecord { Name = "SGST", Parent = "Duties & Taxes", Type = "Ledger", Company = client.ClientName, Source = "Live Tally", TallyMasterId = "302" },
+                new MasterRecord { Name = "IGST", Parent = "Duties & Taxes", Type = "Ledger", Company = client.ClientName, Source = "Live Tally", TallyMasterId = "303" },
+                new MasterRecord { Name = "Input CGST @ 9%", Parent = "Duties & Taxes", Type = "Ledger", Source = "Purchase sync", TallyMasterId = "" },
+                new MasterRecord { Name = "Purchase @ 18%", Parent = "Purchase Accounts", Type = "Ledger", Source = "Purchase sync", TallyMasterId = "" },
+                new MasterRecord { Name = "Output CGST @ 9%", Parent = "Duties & Taxes", Type = "Ledger", Source = "Sales sync", TallyMasterId = "" }
+            ]);
+            masterRepo.Upsert(client.Id, fy,
+            [
+                new MasterRecord { Name = "Purchase @ 5%", Parent = "Purchase Accounts", Type = "Ledger", Source = "Purchase sync", TallyMasterId = "", IsUserEdited = true }
+            ], markUserEdited: true);
+
+            var syncService = new MasterSynchronizationService(masterRepo, purchaseRepo, salesRepo, journalRepo);
+            syncService.Synchronize(client.Id, fy, client.ClientName);
+
+            var allMastersAfter = masterRepo.Get(client.Id, fy, includeArchived: true);
+            Check(allMastersAfter.Count(m => m.Type == "Ledger" && m.Name == "CGST" && !m.IsArchived && m.TallyMasterId == "301") == 1,
+                "Live Tally 'CGST' master must stay unique and keep TallyMasterId '301'.");
+            Check(allMastersAfter.Single(m => m.Name == "Input CGST @ 9%").IsArchived &&
+                  allMastersAfter.Single(m => m.Name == "Purchase @ 18%").IsArchived &&
+                  allMastersAfter.Single(m => m.Name == "Output CGST @ 9%").IsArchived,
+                "Obsolete unused auto-generated Purchase/Sales slot ledgers were not archived.");
+            var pur5Matches = allMastersAfter.Where(m => m.Name == "Purchase @ 5%").ToArray();
+            var cgstMatches = allMastersAfter.Where(m => m.Name == "CGST").ToArray();
+            Check(pur5Matches.Length == 1 && !pur5Matches[0].IsArchived &&
+                  cgstMatches.Length == 1 && !cgstMatches[0].IsArchived,
+                $"MasterSynchronizationService unexpectedly duplicated or archived user-edited / Live Tally master. Pur5=[{string.Join("; ", pur5Matches.Select(m => $"{m.Type}:{m.Source}:{m.TallyMasterId}:Arch={m.IsArchived}"))}], CGST=[{string.Join("; ", cgstMatches.Select(m => $"{m.Type}:{m.Source}:{m.TallyMasterId}:Arch={m.IsArchived}"))}].");
+
+            // Clear profile check
+            mappingRepo.ClearProfile(client.Id, fy, GstAccountLedgerModules.Purchase);
+            Check(!mappingRepo.GetProfile(client.Id, fy, GstAccountLedgerModules.Purchase).HasRules,
+                "ClearProfile did not remove saved Purchase ledger mapping rules.");
+
+            // 7. UI & XAML wiring contracts
+            var root = FindRepoRootForTallyTests();
+            var desktopDir = Path.Combine(root, "AAH", "src", "AccountingAutomationHub.Desktop");
+            var purchaseViewXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "PurchaseImportView.xaml"));
+            var salesViewXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "SalesImportView.xaml"));
+            var purchaseGridXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "PurchaseRecordsGrid.xaml"));
+            var salesGridXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "SalesRecordsGrid.xaml"));
+            var salesGridCode = File.ReadAllText(Path.Combine(desktopDir, "Views", "SalesRecordsGrid.xaml.cs"));
+            var mappingWinXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "GstAccountLedgerMappingWindow.xaml"));
+
+            Check(purchaseViewXaml.Contains("LedgerMappingCommand", StringComparison.Ordinal) &&
+                  purchaseViewXaml.Contains("Ledger Mapping", StringComparison.Ordinal) &&
+                  salesViewXaml.Contains("LedgerMappingCommand", StringComparison.Ordinal) &&
+                  salesViewXaml.Contains("Ledger Mapping", StringComparison.Ordinal),
+                "PurchaseImportView and SalesImportView must expose Ledger Mapping toolbar buttons bound to LedgerMappingCommand.");
+
+            Check(purchaseGridXaml.Contains("PurchaseAccountLedgerOptions", StringComparison.Ordinal) &&
+                  purchaseGridXaml.Contains("PurchaseTaxLedgerOptions", StringComparison.Ordinal) &&
+                  purchaseGridXaml.Contains("TaxLedger_DropDownClosed", StringComparison.Ordinal) &&
+                  purchaseGridXaml.Contains("<DataTrigger Binding=\"{Binding IsGstIncludedInCost}\" Value=\"True\">", StringComparison.Ordinal) &&
+                  purchaseGridXaml.Contains("IndirectExpenseLedgerNames", StringComparison.Ordinal),
+                "PurchaseRecordsGrid must use PurchaseAccountLedgerOptions/PurchaseTaxLedgerOptions and preserve IndirectExpenseLedgerNames for GST included in cost.");
+
+            Check(salesGridXaml.Contains("SalesAccountLedgerOptions", StringComparison.Ordinal) &&
+                  salesGridXaml.Contains("SalesTaxLedgerOptions", StringComparison.Ordinal) &&
+                  salesGridXaml.Contains("LedgerSelector_DropDownClosed", StringComparison.Ordinal) &&
+                  salesGridCode.Contains("ColumnKind.LedgerSelector", StringComparison.Ordinal),
+                "SalesRecordsGrid must expose searchable Sales & Output GST ledger selectors.");
+
+            Check(mappingWinXaml.Contains("SplitLocalInterstate", StringComparison.Ordinal) &&
+                  mappingWinXaml.Contains("UseCommonBusinessLedger", StringComparison.Ordinal) &&
+                  mappingWinXaml.Contains("UseCommonTaxLedgers", StringComparison.Ordinal) &&
+                  mappingWinXaml.Contains("SuggestFromTally_Click", StringComparison.Ordinal) &&
+                  mappingWinXaml.Contains("ResetDefaults_Click", StringComparison.Ordinal) &&
+                  mappingWinXaml.Contains("SwitchRow_Click", StringComparison.Ordinal) &&
+                  mappingWinXaml.Contains("QuickFlipLabel", StringComparison.Ordinal),
+                "GstAccountLedgerMappingWindow must expose all 3 toggles, Suggest, Reset, and vice-versa QuickFlip actions.");
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
     }
 
     private static string FindRepoRootForTallyTests()

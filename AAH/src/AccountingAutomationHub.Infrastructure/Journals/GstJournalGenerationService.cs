@@ -1,3 +1,4 @@
+using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Journals;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
@@ -323,8 +324,10 @@ public sealed class GstJournalGenerationService(
         var lines = new List<JournalLine>();
 
         // Standard workbook adjustment: Output GST Dr, Input GST Cr.
-        AddGroupedLines(lines, totals.OutputLines, "Dr", "Output Tax");
-        AddGroupedLines(lines, totals.NormalInputLines, "Cr", "Normal Input Tax");
+        // If Sales and Purchase share the exact same Tally tax ledger (e.g. single "CGST"),
+        // net overlapping entries so one voucher never emits conflicting Dr/Cr lines
+        // for the exact same ledger while preserving separate Output/Input ledgers untouched.
+        AddNettedStandardTaxLines(lines, totals.OutputLines, totals.NormalInputLines);
 
         // RCM applicability controls only these lines:
         // - Same Month: take credit directly from the same RCM Input ledger (Cr).
@@ -548,6 +551,55 @@ public sealed class GstJournalGenerationService(
                 row.SgstLedger, settings.TemporaryRcmSgstLedger, "SGST", row.Rate / 2m),
             "SGST",
             sign * row.Sgst);
+    }
+
+    private static void AddNettedStandardTaxLines(
+        ICollection<JournalLine> target,
+        IDictionary<LedgerTaxKey, decimal> outputLines,
+        IDictionary<LedgerTaxKey, decimal> normalInputLines)
+    {
+        var inputByIdentity = new Dictionary<(string Identity, string TaxHead), decimal>();
+        foreach (var (key, value) in normalInputLines)
+        {
+            var id = (TallyMasterIdentity.Key(key.LedgerName), key.TaxHead);
+            inputByIdentity[id] = inputByIdentity.TryGetValue(id, out var existing)
+                ? existing + value
+                : value;
+        }
+
+        var handledSharedKeys = new HashSet<(string Identity, string TaxHead)>();
+        var nettedOutputs = new Dictionary<LedgerTaxKey, decimal>();
+        foreach (var (key, outVal) in outputLines)
+        {
+            var id = (TallyMasterIdentity.Key(key.LedgerName), key.TaxHead);
+            if (inputByIdentity.TryGetValue(id, out var inVal))
+            {
+                handledSharedKeys.Add(id);
+                var net = Round(outVal - inVal);
+                if (net > 0m)
+                {
+                    AddSignedLine(target, key.LedgerName, net, "Dr", key.TaxHead, "Output Tax");
+                }
+                else if (net < 0m)
+                {
+                    AddSignedLine(target, key.LedgerName, Math.Abs(net), "Cr", key.TaxHead, "Normal Input Tax");
+                }
+            }
+            else
+            {
+                nettedOutputs[key] = outVal;
+            }
+        }
+
+        AddGroupedLines(target, nettedOutputs, "Dr", "Output Tax");
+        var remainingInputs = new Dictionary<LedgerTaxKey, decimal>();
+        foreach (var (key, value) in normalInputLines)
+        {
+            var id = (TallyMasterIdentity.Key(key.LedgerName), key.TaxHead);
+            if (!handledSharedKeys.Contains(id))
+                remainingInputs[key] = value;
+        }
+        AddGroupedLines(target, remainingInputs, "Cr", "Normal Input Tax");
     }
 
     private static void AddGroupedLines(

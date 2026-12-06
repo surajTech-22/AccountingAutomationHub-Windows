@@ -3,8 +3,10 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using AccountingAutomationHub.Application.Masters;
 using AccountingAutomationHub.Application.Sales;
+using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Sales;
 using AccountingAutomationHub.Domain.Gst;
+using AccountingAutomationHub.Infrastructure.Masters;
 using AccountingAutomationHub.Infrastructure.Purchases;
 using AccountingAutomationHub.Infrastructure.Imports;
 using AccountingAutomationHub.Infrastructure.Persistence;
@@ -776,9 +778,19 @@ public sealed class SqliteSalesRecordRepository :
             batchId = Convert.ToInt64(insertBatch.ExecuteScalar(), CultureInfo.InvariantCulture);
         }
 
+        var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmpty(
+            connection, transaction, clientId, financialYear, GstAccountLedgerModules.Sales);
+
         var inserted = 0;
         foreach (var record in result.Records)
         {
+            if ((ledgerProfile.HasRules ||
+                 record.SourceSection.Equals("Mobile Link", StringComparison.OrdinalIgnoreCase)) &&
+                !record.SourceOrigin.Equals("Tally Voucher XML", StringComparison.OrdinalIgnoreCase))
+            {
+                SalesLedgerPolicy.ApplyLedgerMappings(record, ledgerProfile, forceReplaceCurrent: false);
+            }
+
             var key = ManualDuplicateKey(record);
             if (!existingKeys.Add(key)) continue;
             using var insert = connection.CreateCommand();
@@ -1222,10 +1234,18 @@ public sealed class SqliteSalesRecordRepository :
                 CultureInfo.InvariantCulture);
         }
 
+        var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmpty(
+            connection, transaction, clientId, financialYear, GstAccountLedgerModules.Sales);
+
         var inserted = 0;
 
         foreach (var record in recordsToPersist)
         {
+            if (ledgerProfile.HasRules &&
+                !record.SourceOrigin.Equals("Tally Voucher XML", StringComparison.OrdinalIgnoreCase))
+            {
+                SalesLedgerPolicy.ApplyLedgerMappings(record, ledgerProfile, forceReplaceCurrent: false);
+            }
             var normalizedCustomerGstin = NormalizeGstin(record.CustomerGstin);
             if (IsRegisteredB2BSection(record.SourceSection) &&
                 normalizedCustomerGstin.Length == 15 &&
@@ -1448,9 +1468,17 @@ public sealed class SqliteSalesRecordRepository :
             batchId = Convert.ToInt64(insertBatch.ExecuteScalar(), CultureInfo.InvariantCulture);
         }
 
+        var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmpty(
+            connection, transaction, clientId, financialYear, GstAccountLedgerModules.Sales);
+
         var inserted = 0;
         foreach (var record in incomingRecords)
         {
+            if (ledgerProfile.HasRules &&
+                !record.SourceOrigin.Equals("Tally Voucher XML", StringComparison.OrdinalIgnoreCase))
+            {
+                SalesLedgerPolicy.ApplyLedgerMappings(record, ledgerProfile, forceReplaceCurrent: false);
+            }
             var normalizedCustomerGstin = NormalizeGstin(record.CustomerGstin);
             if (IsRegisteredB2BSection(record.SourceSection) &&
                 normalizedCustomerGstin.Length == 15 &&

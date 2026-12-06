@@ -15,6 +15,10 @@ public sealed class PurchaseImportRecord : INotifyPropertyChanged
 
     private string _gstApplicability = string.Empty;
     private string _purchaseLedger = string.Empty;
+    private string _igstLedger = string.Empty;
+    private string _cgstLedger = string.Empty;
+    private string _sgstLedger = string.Empty;
+    private string _itemPurchaseLedger = string.Empty;
     private string _reconciliationStatus = string.Empty;
     private decimal _rate;
     private bool _rateKnown = true;
@@ -240,9 +244,23 @@ public sealed class PurchaseImportRecord : INotifyPropertyChanged
         set => SetField(ref _purchaseLedger, value ?? string.Empty);
     }
 
-    public string IgstLedger { get; set; } = string.Empty;
-    public string CgstLedger { get; set; } = string.Empty;
-    public string SgstLedger { get; set; } = string.Empty;
+    public string IgstLedger
+    {
+        get => _igstLedger;
+        set => SetField(ref _igstLedger, value ?? string.Empty);
+    }
+
+    public string CgstLedger
+    {
+        get => _cgstLedger;
+        set => SetField(ref _cgstLedger, value ?? string.Empty);
+    }
+
+    public string SgstLedger
+    {
+        get => _sgstLedger;
+        set => SetField(ref _sgstLedger, value ?? string.Empty);
+    }
 
     // Fix94: Purchase/Debit Note inventory parity with Sales. These fields are optional,
     // so GST-return-only Purchase rows continue to work as accounting-only vouchers.
@@ -253,7 +271,11 @@ public sealed class PurchaseImportRecord : INotifyPropertyChanged
     public decimal ItemRate { get; set; }
     public decimal BilledQuantity { get; set; }
     public decimal ItemAmount { get; set; }
-    public string ItemPurchaseLedger { get; set; } = string.Empty;
+    public string ItemPurchaseLedger
+    {
+        get => _itemPurchaseLedger;
+        set => SetField(ref _itemPurchaseLedger, value ?? string.Empty);
+    }
     public decimal AccountingAmount { get; set; }
     public string Godown { get; set; } = string.Empty;
     public string BatchName { get; set; } = string.Empty;

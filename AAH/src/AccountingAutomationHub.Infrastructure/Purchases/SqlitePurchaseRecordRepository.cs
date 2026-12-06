@@ -3,7 +3,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using AccountingAutomationHub.Application.Masters;
 using AccountingAutomationHub.Application.Purchases;
+using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
+using AccountingAutomationHub.Infrastructure.Masters;
 using AccountingAutomationHub.Infrastructure.Persistence;
 using AccountingAutomationHub.Infrastructure.Imports;
 using Microsoft.Data.Sqlite;
@@ -355,6 +357,9 @@ public sealed class SqlitePurchaseRecordRepository :
         command.Parameters.AddWithValue("$ClientId", clientId);
         command.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
 
+        var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmpty(
+            connection, null, clientId, financialYear, GstAccountLedgerModules.Purchase);
+
         using var reader = command.ExecuteReader();
         var records = new List<PurchaseImportRecord>();
         var repaired = new List<PurchaseImportRecord>();
@@ -370,7 +375,7 @@ public sealed class SqlitePurchaseRecordRepository :
             var beforeCgstLedger = ReadString(reader, "CgstLedger");
             var beforeSgstLedger = ReadString(reader, "SgstLedger");
             var storedJson = ReadString(reader, "RecordJson");
-            var record = ReadPurchaseRecord(reader);
+            var record = ReadPurchaseRecord(reader, ledgerProfile);
             var rateKnownNeedsPersist = !record.RateKnown &&
                                         !storedJson.Contains("\"RateKnown\":false", StringComparison.OrdinalIgnoreCase);
             var rateBeforeRepair = record.Rate;
@@ -397,7 +402,7 @@ public sealed class SqlitePurchaseRecordRepository :
             // reconciliation remains authoritative for Shown/Not shown; a deliberate
             // GST-included-in-cost treatment is retained. This also guarantees Journal
             // and GSTR-3B calculations never consume a contradictory persisted row.
-            PurchaseTreatmentPolicy.ApplyAccountingShape(record);
+            PurchaseTreatmentPolicy.ApplyAccountingShape(record, ledgerProfile);
 
             if (!string.Equals(beforeDestination, record.Destination, StringComparison.Ordinal) ||
                 !string.Equals(beforeTreatment, record.GstApplicability, StringComparison.Ordinal) ||
@@ -443,6 +448,9 @@ public sealed class SqlitePurchaseRecordRepository :
             """;
         command.Parameters.AddWithValue("$ClientId", clientId);
         command.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
+        var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmpty(
+            connection, null, clientId, financialYear, GstAccountLedgerModules.Purchase);
+
         using var reader = command.ExecuteReader();
         var records = new List<PurchaseImportRecord>();
         var originalJson = new Dictionary<long, string>();
@@ -458,7 +466,7 @@ public sealed class SqlitePurchaseRecordRepository :
             var beforeIgstLedger = ReadString(reader, "IgstLedger");
             var beforeCgstLedger = ReadString(reader, "CgstLedger");
             var beforeSgstLedger = ReadString(reader, "SgstLedger");
-            var row = ReadPurchaseRecord(reader);
+            var row = ReadPurchaseRecord(reader, ledgerProfile);
             if (!row.IsUserEdited && PurchaseTreatmentPolicy.IsMobileLinkImport(row))
             {
                 if (!clientIdentityLoaded &&
@@ -480,7 +488,7 @@ public sealed class SqlitePurchaseRecordRepository :
                     row.CompanyName = clientIdentity.ClientName;
 
                 RepairRateFromTaxEvidence(row);
-                PurchaseTreatmentPolicy.ApplyAccountingShape(row);
+                PurchaseTreatmentPolicy.ApplyAccountingShape(row, ledgerProfile);
 
                 if (!string.Equals(beforeTreatment, row.GstApplicability, StringComparison.Ordinal) ||
                     !string.Equals(beforeClientGstin, row.ClientGstin, StringComparison.Ordinal) ||
@@ -697,11 +705,21 @@ public sealed class SqlitePurchaseRecordRepository :
             batchId = Convert.ToInt64(insertBatch.ExecuteScalar(), CultureInfo.InvariantCulture);
         }
 
+        var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmpty(
+            connection, transaction, clientId, financialYear, GstAccountLedgerModules.Purchase);
+
         var inserted = 0;
         foreach (var record in result.Records)
         {
             RepairRateFromTaxEvidence(record);
-            PurchaseTreatmentPolicy.ApplyAccountingShape(record);
+            PurchaseTreatmentPolicy.ApplyAccountingShape(record, ledgerProfile);
+            if (ledgerProfile.HasRules &&
+                record.HasInventory &&
+                (string.IsNullOrWhiteSpace(record.ItemPurchaseLedger) ||
+                 PurchaseTreatmentPolicy.IsAutomaticPurchaseLedger(record.ItemPurchaseLedger)))
+            {
+                record.ItemPurchaseLedger = record.PurchaseLedger;
+            }
             var key = ManualDuplicateKey(record);
             if (!existingKeys.Add(key)) continue;
 
@@ -876,13 +894,23 @@ public sealed class SqlitePurchaseRecordRepository :
             incomingRecords,
             preservedUserEdits);
 
+        var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmptyByConnectionString(
+            _connectionString, clientId, financialYear, GstAccountLedgerModules.Purchase);
+
         // GST Treatment is a required accounting classification. A legacy blank
         // user edit must never survive a fresh source rebuild, and no fresh row may
         // be persisted before its source/RCM treatment has been resolved.
         foreach (var record in incomingRecords)
         {
             RepairRateFromTaxEvidence(record);
-            PurchaseTreatmentPolicy.ApplyAccountingShape(record);
+            PurchaseTreatmentPolicy.ApplyAccountingShape(record, ledgerProfile);
+            if (ledgerProfile.HasRules &&
+                record.HasInventory &&
+                (string.IsNullOrWhiteSpace(record.ItemPurchaseLedger) ||
+                 PurchaseTreatmentPolicy.IsAutomaticPurchaseLedger(record.ItemPurchaseLedger)))
+            {
+                record.ItemPurchaseLedger = record.PurchaseLedger;
+            }
         }
 
         using var connection = OpenConnection();
@@ -1236,10 +1264,20 @@ public sealed class SqlitePurchaseRecordRepository :
         AppendManualTwoBRateLines(incomingRecords, preservedUserEdits);
         PreserveUserEdits(incomingRecords, preservedUserEdits);
 
+        var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmptyByConnectionString(
+            _connectionString, clientId, financialYear, GstAccountLedgerModules.Purchase);
+
         foreach (var record in incomingRecords)
         {
             RepairRateFromTaxEvidence(record);
-            PurchaseTreatmentPolicy.ApplyAccountingShape(record);
+            PurchaseTreatmentPolicy.ApplyAccountingShape(record, ledgerProfile);
+            if (ledgerProfile.HasRules &&
+                record.HasInventory &&
+                (string.IsNullOrWhiteSpace(record.ItemPurchaseLedger) ||
+                 PurchaseTreatmentPolicy.IsAutomaticPurchaseLedger(record.ItemPurchaseLedger)))
+            {
+                record.ItemPurchaseLedger = record.PurchaseLedger;
+            }
         }
 
         using var connection = OpenConnection();
@@ -1660,7 +1698,9 @@ public sealed class SqlitePurchaseRecordRepository :
         if (record.BatchId <= 0)
             throw new InvalidOperationException("A saved Purchase batch is required before adding a GST rate line.");
 
-        PurchaseTreatmentPolicy.ApplyAccountingShape(record);
+        var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmptyByConnectionString(
+            _connectionString, clientId, financialYear, GstAccountLedgerModules.Purchase);
+        PurchaseTreatmentPolicy.ApplyAccountingShape(record, ledgerProfile);
         record.IsUserEdited = true;
 
         using var connection = OpenConnection();
@@ -1852,16 +1892,36 @@ public sealed class SqlitePurchaseRecordRepository :
         }
 
         using var connection = OpenConnection();
+        var profilesByFy = new Dictionary<string, GstAccountLedgerMappingProfile>(StringComparer.OrdinalIgnoreCase);
         using var transaction = connection.BeginTransaction();
         var updated = 0;
 
         foreach (var record in materialized)
         {
+            string? rowFy;
+            using (var fyCmd = connection.CreateCommand())
+            {
+                fyCmd.Transaction = transaction;
+                fyCmd.CommandText = "SELECT FinancialYear FROM PurchaseRecords WHERE Id = $Id AND ClientId = $ClientId LIMIT 1;";
+                fyCmd.Parameters.AddWithValue("$Id", record.PersistentId);
+                fyCmd.Parameters.AddWithValue("$ClientId", clientId);
+                rowFy = fyCmd.ExecuteScalar()?.ToString()?.Trim();
+            }
+
+            var ledgerProfile = GstAccountLedgerMappingProfile.Empty(GstAccountLedgerModules.Purchase);
+            if (!string.IsNullOrWhiteSpace(rowFy) &&
+                !profilesByFy.TryGetValue(rowFy, out ledgerProfile))
+            {
+                ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmpty(
+                    connection, transaction, clientId, rowFy, GstAccountLedgerModules.Purchase);
+                profilesByFy[rowFy] = ledgerProfile;
+            }
+
             // Persist only a fully-resolved treatment. This protects the database
             // from a transient blank produced while an editable selector is changing
             // focus/options and keeps Journal/GSTR-3B consumers on the same invariant.
             RepairRateFromTaxEvidence(record);
-            PurchaseTreatmentPolicy.ApplyAccountingShape(record);
+            PurchaseTreatmentPolicy.ApplyAccountingShape(record, ledgerProfile);
             record.IsUserEdited = true;
 
             using var command = connection.CreateCommand();
@@ -1904,8 +1964,7 @@ public sealed class SqlitePurchaseRecordRepository :
                     IsUserEdited = 1
                 WHERE
                     Id = $Id
-                    AND ClientId = $ClientId
-                    AND (ImportMode = 'Auto Import' OR SourceSection = 'Mobile Link');
+                    AND ClientId = $ClientId;
                 """;
 
             command.Parameters.AddWithValue("$Destination", record.Destination);
@@ -2310,7 +2369,8 @@ public sealed class SqlitePurchaseRecordRepository :
         ?? string.Empty;
 
     private static PurchaseImportRecord ReadPurchaseRecord(
-        SqliteDataReader reader)
+        SqliteDataReader reader,
+        GstAccountLedgerMappingProfile? ledgerProfile = null)
     {
         var json = ReadString(reader, "RecordJson");
         PurchaseImportRecord? record = null;
@@ -2416,7 +2476,7 @@ public sealed class SqlitePurchaseRecordRepository :
             }
 
             RepairRateFromTaxEvidence(record);
-            PurchaseTreatmentPolicy.ApplyAccountingShape(record);
+            PurchaseTreatmentPolicy.ApplyAccountingShape(record, ledgerProfile);
         }
 
         return record;

@@ -1,10 +1,13 @@
 using System.Collections;
 using System.Collections.Specialized;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
+using System.Windows.Input;
 using System.Windows.Threading;
+using AccountingAutomationHub.Desktop.Controls;
 using AccountingAutomationHub.Desktop.ViewModels;
 using AccountingAutomationHub.Domain.Sales;
 using AccountingAutomationHub.Domain.Gst;
@@ -20,6 +23,7 @@ public partial class SalesRecordsGrid : UserControl
 
     private INotifyCollectionChanged? _observableSource;
     private readonly List<(ColumnDescriptor Descriptor, DataGridColumn Column)> _builtColumns = [];
+    private readonly ConditionalWeakTable<SearchableComboBox, SelectorEditState> _selectorEditStates = new();
     private decimal[] _lastRateOptions = [];
     private DispatcherOperation? _pendingRebuild;
 
@@ -106,8 +110,20 @@ public partial class SalesRecordsGrid : UserControl
         SearchFilterBar.RefreshFields();
     }
 
-    private static DataGridColumn CreateColumn(ColumnDescriptor descriptor, IReadOnlyList<decimal> rateOptions)
+    private DataGridColumn CreateColumn(ColumnDescriptor descriptor, IReadOnlyList<decimal> rateOptions)
     {
+        if (descriptor.Kind == ColumnKind.LedgerSelector && !string.IsNullOrWhiteSpace(descriptor.TemplateKey))
+        {
+            return new DataGridTemplateColumn
+            {
+                Header = descriptor.Header,
+                SortMemberPath = descriptor.PropertyName,
+                Width = descriptor.Width,
+                IsReadOnly = true,
+                CellTemplate = TryFindResource(descriptor.TemplateKey) as DataTemplate
+            };
+        }
+
         if (descriptor.Kind == ColumnKind.GstRate)
         {
             return new DataGridComboBoxColumn
@@ -197,8 +213,92 @@ public partial class SalesRecordsGrid : UserControl
             DispatcherPriority.Background);
     }
 
-    private enum ColumnKind { Text, Decimal, Date, Boolean, GstRate }
-    private sealed record ColumnDescriptor(string Header, string PropertyName, double Width, bool Core = false, bool ReadOnly = false, ColumnKind Kind = ColumnKind.Text, string? Format = null);
+    private void LedgerSelector_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is SearchableComboBox { DataContext: SalesImportRecord row } combo)
+            ArmSelectorEdit(combo, ReadLedgerSelectorValue(row, combo.Tag?.ToString()));
+    }
+
+    private void LedgerSelector_DropDownClosed(object sender, EventArgs e)
+    {
+        if (sender is SearchableComboBox { DataContext: SalesImportRecord row } combo)
+            ScheduleAutomaticSaveIfValueChanged(combo, row, () => ReadLedgerSelectorValue(row, combo.Tag?.ToString()), finalizeIfUnchanged: false);
+    }
+
+    private void LedgerSelector_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is SearchableComboBox { DataContext: SalesImportRecord row } combo)
+            ScheduleAutomaticSaveIfValueChanged(combo, row, () => ReadLedgerSelectorValue(row, combo.Tag?.ToString()), finalizeIfUnchanged: true);
+    }
+
+    private static string ReadLedgerSelectorValue(SalesImportRecord row, string? tag) =>
+        tag?.ToUpperInvariant() switch
+        {
+            "IGST" => row.IgstLedger,
+            "CGST" => row.CgstLedger,
+            "SGST" => row.SgstLedger,
+            _ => row.SalesLedger
+        };
+
+    private void ArmSelectorEdit(SearchableComboBox combo, string value)
+    {
+        var state = _selectorEditStates.GetValue(combo, _ => new SelectorEditState());
+        if (state.IsArmed) return;
+        state.OriginalValue = (value ?? string.Empty).Trim();
+        state.IsArmed = true;
+    }
+
+    private void ScheduleAutomaticSaveIfValueChanged(
+        SearchableComboBox combo,
+        SalesImportRecord row,
+        Func<string> readCurrentValue,
+        bool finalizeIfUnchanged)
+    {
+        if (!_selectorEditStates.TryGetValue(combo, out var state) || !state.IsArmed)
+            return;
+
+        Dispatcher.BeginInvoke(
+            () =>
+            {
+                if (!_selectorEditStates.TryGetValue(combo, out var deferredState) || !deferredState.IsArmed)
+                    return;
+
+                var current = (readCurrentValue() ?? string.Empty).Trim();
+                if (string.Equals(deferredState.OriginalValue, current, StringComparison.Ordinal))
+                {
+                    if (finalizeIfUnchanged) deferredState.IsArmed = false;
+                    return;
+                }
+
+                deferredState.OriginalValue = current;
+                ScheduleAutomaticSave(row);
+            },
+            DispatcherPriority.Background);
+    }
+
+    private void ScheduleAutomaticSave(SalesImportRecord row)
+    {
+        if (DataContext is not SalesImportViewModel { CanEditSales: true }) return;
+        Dispatcher.BeginInvoke(
+            () =>
+            {
+                RecordsGrid.CommitEdit(DataGridEditingUnit.Cell, true);
+                RecordsGrid.CommitEdit(DataGridEditingUnit.Row, true);
+
+                if (DataContext is SalesImportViewModel viewModel)
+                    viewModel.QueueAutomaticSave(row);
+            },
+            DispatcherPriority.Background);
+    }
+
+    private sealed class SelectorEditState
+    {
+        public string OriginalValue { get; set; } = string.Empty;
+        public bool IsArmed { get; set; }
+    }
+
+    private enum ColumnKind { Text, Decimal, Date, Boolean, GstRate, LedgerSelector }
+    private sealed record ColumnDescriptor(string Header, string PropertyName, double Width, bool Core = false, bool ReadOnly = false, ColumnKind Kind = ColumnKind.Text, string? Format = null, string? TemplateKey = null);
 
     private static readonly IReadOnlyList<ColumnDescriptor> ColumnDescriptors =
     [
@@ -220,10 +320,10 @@ public partial class SalesRecordsGrid : UserControl
         new("SGST", nameof(SalesImportRecord.Sgst), 86, false, false, ColumnKind.Decimal),
         new("Cess", nameof(SalesImportRecord.Cess), 82, false, false, ColumnKind.Decimal),
         new("Round Off", nameof(SalesImportRecord.RoundOff), 88, false, false, ColumnKind.Decimal),
-        new("Sales Ledger", nameof(SalesImportRecord.SalesLedger), 155, true),
-        new("IGST Ledger", nameof(SalesImportRecord.IgstLedger), 170),
-        new("CGST Ledger", nameof(SalesImportRecord.CgstLedger), 170),
-        new("SGST Ledger", nameof(SalesImportRecord.SgstLedger), 170),
+        new("Sales Ledger", nameof(SalesImportRecord.SalesLedger), 205, true, false, ColumnKind.LedgerSelector, null, "SalesLedgerCellTemplate"),
+        new("IGST Ledger", nameof(SalesImportRecord.IgstLedger), 200, false, false, ColumnKind.LedgerSelector, null, "SalesIgstLedgerCellTemplate"),
+        new("CGST Ledger", nameof(SalesImportRecord.CgstLedger), 200, false, false, ColumnKind.LedgerSelector, null, "SalesCgstLedgerCellTemplate"),
+        new("SGST Ledger", nameof(SalesImportRecord.SgstLedger), 200, false, false, ColumnKind.LedgerSelector, null, "SalesSgstLedgerCellTemplate"),
 
         new("Item Name", nameof(SalesImportRecord.ItemName), 190),
         new("HSN Code", nameof(SalesImportRecord.HsnCode), 100),

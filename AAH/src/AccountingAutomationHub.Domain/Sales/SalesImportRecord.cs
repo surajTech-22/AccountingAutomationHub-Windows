@@ -1,7 +1,17 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+
 namespace AccountingAutomationHub.Domain.Sales;
 
-public sealed class SalesImportRecord
+public sealed class SalesImportRecord : INotifyPropertyChanged
 {
+    private string _salesLedger = string.Empty;
+    private string _igstLedger = string.Empty;
+    private string _cgstLedger = string.Empty;
+    private string _sgstLedger = string.Empty;
+    private string _itemSalesLedger = string.Empty;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
     public long PersistentId { get; set; }
     public long BatchId { get; set; }
     public bool IsUserEdited { get; set; }
@@ -38,10 +48,29 @@ public sealed class SalesImportRecord
     public bool IsEffectiveMixedGstRate { get; set; }
     public string GstRateEvidence { get; set; } = string.Empty;
 
-    public string SalesLedger { get; set; } = string.Empty;
-    public string IgstLedger { get; set; } = string.Empty;
-    public string CgstLedger { get; set; } = string.Empty;
-    public string SgstLedger { get; set; } = string.Empty;
+    public string SalesLedger
+    {
+        get => _salesLedger;
+        set => SetField(ref _salesLedger, value ?? string.Empty);
+    }
+
+    public string IgstLedger
+    {
+        get => _igstLedger;
+        set => SetField(ref _igstLedger, value ?? string.Empty);
+    }
+
+    public string CgstLedger
+    {
+        get => _cgstLedger;
+        set => SetField(ref _cgstLedger, value ?? string.Empty);
+    }
+
+    public string SgstLedger
+    {
+        get => _sgstLedger;
+        set => SetField(ref _sgstLedger, value ?? string.Empty);
+    }
 
     // Inventory / item-invoice fields. These mirror the refined Excel Sales and
     // Credit Note model and are intentionally optional so accounting-only GSTR-1
@@ -53,7 +82,11 @@ public sealed class SalesImportRecord
     public decimal ItemRate { get; set; }
     public decimal BilledQuantity { get; set; }
     public decimal ItemAmount { get; set; }
-    public string ItemSalesLedger { get; set; } = string.Empty;
+    public string ItemSalesLedger
+    {
+        get => _itemSalesLedger;
+        set => SetField(ref _itemSalesLedger, value ?? string.Empty);
+    }
     public decimal AccountingAmount { get; set; }
     public string Godown { get; set; } = string.Empty;
     public string BatchName { get; set; } = string.Empty;
@@ -199,4 +232,15 @@ public sealed class SalesImportRecord
         Unit.Trim().Length > 0 &&
         (ItemSalesLedger.Trim().Length > 0 || SalesLedger.Trim().Length > 0) &&
         (Math.Abs(ItemAmount) > 0.005m || Math.Abs(TaxableValue) > 0.005m);
+
+    private bool SetField<T>(ref T field, T value, [CallerMemberName] string propertyName = "")
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return false;
+        field = value;
+        OnPropertyChanged(propertyName);
+        return true;
+    }
+
+    private void OnPropertyChanged([CallerMemberName] string propertyName = "") =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 }

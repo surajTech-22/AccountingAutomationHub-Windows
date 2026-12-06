@@ -227,6 +227,39 @@ public partial class PurchaseRecordsGrid :
             ScheduleAutomaticSaveIfValueChanged(combo, row, () => row.PurchaseLedger, finalizeIfUnchanged: true);
     }
 
+    private void TaxLedger_GotKeyboardFocus(
+        object sender,
+        System.Windows.Input.KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
+            ArmSelectorEdit(combo, ReadTaxLedgerValue(row, combo.Tag?.ToString()));
+    }
+
+    private void TaxLedger_DropDownClosed(
+        object sender,
+        EventArgs e)
+    {
+        if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
+            ScheduleAutomaticSaveIfValueChanged(combo, row, () => ReadTaxLedgerValue(row, combo.Tag?.ToString()), finalizeIfUnchanged: false);
+    }
+
+    private void TaxLedger_LostKeyboardFocus(
+        object sender,
+        System.Windows.Input.KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
+            ScheduleAutomaticSaveIfValueChanged(combo, row, () => ReadTaxLedgerValue(row, combo.Tag?.ToString()), finalizeIfUnchanged: true);
+    }
+
+    private static string ReadTaxLedgerValue(PurchaseImportRecord row, string? taxTag) =>
+        taxTag?.ToUpperInvariant() switch
+        {
+            "IGST" => row.IgstLedger,
+            "CGST" => row.CgstLedger,
+            "SGST" => row.SgstLedger,
+            _ => string.Empty
+        };
+
     private void ArmSelectorEdit(SearchableComboBox combo, string value)
     {
         var state = _selectorEditStates.GetValue(combo, _ => new SelectorEditState());
@@ -325,7 +358,10 @@ public partial class PurchaseRecordsGrid :
     {
         var header = column?.Header?.ToString() ?? string.Empty;
         return header.Equals("GST Treatment", StringComparison.OrdinalIgnoreCase) ||
-               header.Equals("Purchase / Cost Ledger", StringComparison.OrdinalIgnoreCase);
+               header.Equals("Purchase / Cost Ledger", StringComparison.OrdinalIgnoreCase) ||
+               header.Equals("IGST Ledger", StringComparison.OrdinalIgnoreCase) ||
+               header.Equals("CGST Ledger", StringComparison.OrdinalIgnoreCase) ||
+               header.Equals("SGST Ledger", StringComparison.OrdinalIgnoreCase);
     }
 
     private static SearchableComboBox? GetCurrentSelector(DataGrid grid)

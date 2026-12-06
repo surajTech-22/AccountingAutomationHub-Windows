@@ -1,0 +1,354 @@
+<Window x:Class="AccountingAutomationHub.Desktop.Views.GstAccountLedgerMappingWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:AccountingAutomationHub.Desktop.Controls"
+        Title="{Binding WindowTitle}"
+        Width="1020"
+        Height="680"
+        MinWidth="840"
+        MinHeight="500"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResize"
+        ShowInTaskbar="False"
+        PreviewKeyDown="Window_PreviewKeyDown"
+        Background="{DynamicResource AppBackgroundBrush}">
+    <Window.Resources>
+        <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
+        <DataTemplate x:Key="GstLedgerOptionItemTemplate">
+            <Grid Margin="2,2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding Name}"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
+                           VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="1"
+                           Text="{Binding ParentGroup}"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           FontSize="10.5"
+                           Margin="10,0,8,0"
+                           VerticalAlignment="Center" />
+                <Border x:Name="SourcePill"
+                        Grid.Column="2"
+                        CornerRadius="8"
+                        Padding="7,2"
+                        BorderThickness="1"
+                        Background="{DynamicResource InfoSoftBrush}"
+                        BorderBrush="{DynamicResource InfoBrush}"
+                        VerticalAlignment="Center">
+                    <TextBlock x:Name="SourcePillText"
+                               Text="{Binding SourceBadge}"
+                               FontSize="10"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource AccentBrush}" />
+                </Border>
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsLiveTally}" Value="True">
+                    <Setter TargetName="SourcePill" Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
+                    <Setter TargetName="SourcePill" Property="BorderBrush" Value="{DynamicResource SuccessBrush}" />
+                    <Setter TargetName="SourcePillText" Property="Foreground" Value="{DynamicResource SuccessTextBrush}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+    </Window.Resources>
+
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Grid Grid.Row="0" Margin="0,0,0,12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="{Binding HeadingText}"
+                           FontSize="20"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}" />
+                <TextBlock Text="{Binding SubtitleText}"
+                           FontSize="11.5"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           Margin="0,3,0,0"
+                           TextWrapping="Wrap" />
+            </StackPanel>
+            <Border Grid.Column="1"
+                    VerticalAlignment="Center"
+                    CornerRadius="12"
+                    Padding="11,5"
+                    BorderThickness="1"
+                    Margin="12,0,0,0">
+                <Border.Style>
+                    <Style TargetType="Border">
+                        <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}" />
+                        <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}" />
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding HasLiveTallyLedgers}" Value="True">
+                                <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
+                                <Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}" />
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
+                <TextBlock Text="{Binding LiveTallyStatusText}"
+                           FontSize="11"
+                           FontWeight="SemiBold">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding HasLiveTallyLedgers}" Value="True">
+                                    <Setter Property="Foreground" Value="{DynamicResource SuccessTextBrush}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
+            </Border>
+        </Grid>
+
+        <!-- Toggles & Quick Actions -->
+        <Border Grid.Row="1"
+                Style="{StaticResource CardBorderStyle}"
+                Padding="12,10"
+                Margin="0,0,0,10">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
+                <WrapPanel Grid.Row="0" VerticalAlignment="Center">
+                    <CheckBox Content="Split Local (CGST+SGST) / Interstate (IGST)"
+                              IsChecked="{Binding SplitLocalInterstate, Mode=TwoWay}"
+                              FontWeight="SemiBold"
+                              Margin="0,2,18,2"
+                              ToolTip="When enabled, separate Purchase/Sales ledgers can be mapped for Intra-State (Local) vs Inter-State supplies per rate." />
+                    <CheckBox Content="{Binding CommonBusinessLabel}"
+                              IsChecked="{Binding UseCommonBusinessLedger, Mode=TwoWay}"
+                              FontWeight="SemiBold"
+                              Margin="0,2,18,2"
+                              ToolTip="Use one shared Purchase/Sales ledger across all GST slabs instead of rate-wise ledgers." />
+                    <CheckBox Content="Single common IGST / CGST / SGST ledgers"
+                              IsChecked="{Binding UseCommonTaxLedgers, Mode=TwoWay}"
+                              FontWeight="SemiBold"
+                              Margin="0,2,12,2"
+                              ToolTip="Use one shared IGST, one CGST, and one SGST ledger across all tax rates (e.g. Tally 'Input CGST' or 'CGST')." />
+                </WrapPanel>
+                <Grid Grid.Row="1" Margin="0,8,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Vice-versa mode: Live Tally ledgers show AAH options first; AAH ledgers show Live Tally options first. Custom typed names are preserved across reimports."
+                               FontSize="10.5"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               VerticalAlignment="Center"
+                               TextWrapping="Wrap"
+                               Margin="0,0,12,0" />
+                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                        <Button Content="Suggest from Tally"
+                                Click="SuggestFromTally_Click"
+                                IsEnabled="{Binding HasLiveTallyLedgers}"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Padding="11,6"
+                                Margin="0,0,8,0"
+                                ToolTip="Auto-fill unambiguous matches from your synced Live Tally ledgers (for review before applying)." />
+                        <Button Content="Reset All to AAH Defaults"
+                                Click="ResetDefaults_Click"
+                                Style="{StaticResource SecondaryButtonStyle}"
+                                Padding="11,6"
+                                ToolTip="Switch all slots back to standard AAH rate-wise ledger names." />
+                    </StackPanel>
+                </Grid>
+            </Grid>
+        </Border>
+
+        <!-- Mapping Grid -->
+        <Border Grid.Row="2"
+                Style="{StaticResource CardBorderStyle}"
+                Padding="0">
+            <DataGrid x:Name="MappingsGrid"
+                      ItemsSource="{Binding Rows}"
+                      AutoGenerateColumns="False"
+                      CanUserAddRows="False"
+                      CanUserDeleteRows="False"
+                      CanUserSortColumns="False"
+                      HeadersVisibility="Column"
+                      GridLinesVisibility="Horizontal"
+                      RowHeaderWidth="0"
+                      SelectionMode="Single"
+                      BorderThickness="0"
+                      Background="Transparent"
+                      RowHeight="42"
+                      AlternatingRowBackground="{DynamicResource SurfaceAltBrush}">
+                <DataGrid.Columns>
+                    <DataGridTemplateColumn Header="Ledger Slot" Width="210" IsReadOnly="True">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <StackPanel VerticalAlignment="Center" Margin="6,2">
+                                    <TextBlock Text="{Binding SlotTitle}" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis" />
+                                    <TextBlock Text="{Binding SlotSubtitle}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+
+                    <DataGridTextColumn Header="Rows"
+                                        Binding="{Binding RowCountText, Mode=OneWay}"
+                                        Width="72"
+                                        IsReadOnly="True" />
+
+                    <DataGridTemplateColumn Header="Current Ledger" Width="230" IsReadOnly="True">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Grid Margin="4,0" VerticalAlignment="Center">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="{Binding CurrentLedgerSummary}"
+                                               VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis"
+                                               ToolTip="{Binding CurrentLedgerSummary}" />
+                                    <Border x:Name="CurrPill"
+                                            Grid.Column="1"
+                                            Margin="6,0,0,0"
+                                            CornerRadius="8"
+                                            Padding="6,1.5"
+                                            BorderThickness="1"
+                                            Background="{DynamicResource InfoSoftBrush}"
+                                            BorderBrush="{DynamicResource InfoBrush}"
+                                            VerticalAlignment="Center">
+                                        <TextBlock x:Name="CurrPillText"
+                                                   Text="{Binding CurrentSourceBadge}"
+                                                   FontSize="9.5"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource AccentBrush}" />
+                                    </Border>
+                                </Grid>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding CurrentIsLiveTally}" Value="True">
+                                        <Setter TargetName="CurrPill" Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
+                                        <Setter TargetName="CurrPill" Property="BorderBrush" Value="{DynamicResource SuccessBrush}" />
+                                        <Setter TargetName="CurrPillText" Property="Foreground" Value="{DynamicResource SuccessTextBrush}" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+
+                    <DataGridTemplateColumn Header="Target Ledger (AAH ↔ Live Tally)" Width="*">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Grid Margin="2,3" VerticalAlignment="Center">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <controls:SearchableComboBox x:Name="TargetCombo"
+                                                                 SourceItems="{Binding TargetOptions}"
+                                                                 ItemTemplate="{StaticResource GstLedgerOptionItemTemplate}"
+                                                                 Text="{Binding TargetLedgerName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                 AllowCustomText="True"
+                                                                 OpenOnFocus="True"
+                                                                 HandleEnterKey="False"
+                                                                 EnableMouseWheelSelection="False"
+                                                                 UpdateSourceWhileTyping="True"
+                                                                 SelectFirstVisibleOnNoMatch="False"
+                                                                 MinHeight="30"
+                                                                 Padding="6,2"
+                                                                 Background="White"
+                                                                 BorderBrush="{DynamicResource BorderBrush}" />
+                                    <Border x:Name="TargetPill"
+                                            Grid.Column="1"
+                                            Margin="6,0,2,0"
+                                            CornerRadius="8"
+                                            Padding="7,2"
+                                            BorderThickness="1"
+                                            Background="{DynamicResource InfoSoftBrush}"
+                                            BorderBrush="{DynamicResource InfoBrush}"
+                                            VerticalAlignment="Center">
+                                        <TextBlock x:Name="TargetPillText"
+                                                   Text="{Binding TargetSourceBadge}"
+                                                   FontSize="9.5"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource AccentBrush}" />
+                                    </Border>
+                                </Grid>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding TargetIsLiveTally}" Value="True">
+                                        <Setter TargetName="TargetPill" Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
+                                        <Setter TargetName="TargetPill" Property="BorderBrush" Value="{DynamicResource SuccessBrush}" />
+                                        <Setter TargetName="TargetPillText" Property="Foreground" Value="{DynamicResource SuccessTextBrush}" />
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+
+                    <DataGridTemplateColumn Header="Switch" Width="92" IsReadOnly="True">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Button Content="{Binding QuickFlipLabel}"
+                                        IsEnabled="{Binding CanQuickFlip}"
+                                        ToolTip="{Binding QuickFlipToolTip}"
+                                        Click="SwitchRow_Click"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Padding="8,4"
+                                        MinHeight="28"
+                                        Margin="4,2"
+                                        FontSize="11" />
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                </DataGrid.Columns>
+            </DataGrid>
+        </Border>
+
+        <!-- Footer -->
+        <Grid Grid.Row="3" Margin="0,12,0,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center">
+                <WrapPanel>
+                    <CheckBox Content="Save rules for future imports, reimports &amp; Mobile Link"
+                              IsChecked="{Binding SaveRulesForFutureImports, Mode=TwoWay}"
+                              Margin="0,0,16,0"
+                              FontWeight="SemiBold" />
+                    <CheckBox Content="Apply to existing rows in this Client/FY"
+                              IsChecked="{Binding ApplyToExistingRows, Mode=TwoWay}"
+                              FontWeight="SemiBold" />
+                </WrapPanel>
+                <TextBlock Text="{Binding FooterSummaryText}"
+                           FontSize="10.5"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           Margin="0,4,0,0" />
+            </StackPanel>
+            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                <Button Content="Cancel"
+                        Click="Cancel_Click"
+                        Style="{StaticResource SecondaryButtonStyle}"
+                        MinWidth="88"
+                        Padding="12,7"
+                        Margin="0,0,8,0" />
+                <Button Content="Apply &amp; Save"
+                        Click="Apply_Click"
+                        Style="{StaticResource PrimaryButtonStyle}"
+                        MinWidth="120"
+                        Padding="14,7" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</Window>

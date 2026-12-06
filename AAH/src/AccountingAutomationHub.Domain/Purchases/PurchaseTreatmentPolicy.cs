@@ -1,4 +1,5 @@
 using System.Globalization;
+using AccountingAutomationHub.Domain.Masters;
 
 namespace AccountingAutomationHub.Domain.Purchases;
 
@@ -181,7 +182,13 @@ public static class PurchaseTreatmentPolicy
     /// UI value, so reopening a client or changing the same row repeatedly cannot
     /// leave stale Purchase/Input-GST ledger state behind.
     /// </summary>
-    public static void ApplyAccountingShape(PurchaseImportRecord row)
+    public static void ApplyAccountingShape(PurchaseImportRecord row) =>
+        ApplyAccountingShape(row, null, forceReplaceMappedLedgers: false);
+
+    public static void ApplyAccountingShape(
+        PurchaseImportRecord row,
+        GstAccountLedgerMappingProfile? ledgerMappings,
+        bool forceReplaceMappedLedgers = false)
     {
         ArgumentNullException.ThrowIfNull(row);
 
@@ -202,6 +209,8 @@ public static class PurchaseTreatmentPolicy
             return;
         }
 
+        var isInterstate = HasInterstateSupplyEvidence(row);
+
         if (IsRcm(row))
         {
             row.GstApplicability = NormalizeRcmTreatment(row.GstApplicability);
@@ -211,25 +220,20 @@ public static class PurchaseTreatmentPolicy
             // debit against rate-wise RCM Payable credit. The supplier remains base-only.
             // Column A controls only later RCM reclassification (next-month / reversal);
             // it must never transfer RCM Input into an ordinary Input GST ledger.
-            if (string.IsNullOrWhiteSpace(row.PurchaseLedger))
-                row.PurchaseLedger = DefaultPurchaseLedger(row.Rate);
+            ApplyPurchaseBusinessLedger(row, ledgerMappings, GstLedgerVariants.Rcm, isInterstate, forceReplaceMappedLedgers);
 
             // RCM sheet P:R keep the rate-wise RCM Input ledger identity used by
             // the source Purchase voucher. Ordinary Input GST ledger names are never
             // substituted for these RCM Input ledgers.
-            ApplyRcmInputLedgerReferences(row);
+            ApplyRcmInputLedgerReferences(row, ledgerMappings, forceReplaceMappedLedgers);
             return;
         }
 
         if (row.IsTwoBOnlyEvidence && IsTwoBIncluded(row.GstApplicability))
         {
             row.GstApplicability = IncludedInPurchase;
-            if (string.IsNullOrWhiteSpace(row.PurchaseLedger) ||
-                IsAutomaticPurchaseLedger(row.PurchaseLedger))
-            {
-                row.PurchaseLedger = DefaultPurchaseLedger(row.Rate);
-            }
-            ApplyStandardInputLedgerReferences(row, string.Empty);
+            ApplyPurchaseBusinessLedger(row, ledgerMappings, GstLedgerVariants.Normal, isInterstate, forceReplaceMappedLedgers);
+            ApplyStandardInputLedgerReferences(row, string.Empty, ledgerMappings, forceReplaceMappedLedgers);
             return;
         }
 
@@ -240,12 +244,8 @@ public static class PurchaseTreatmentPolicy
         if (IsManualBooksImport(row))
         {
             row.GstApplicability = string.Empty;
-            if (string.IsNullOrWhiteSpace(row.PurchaseLedger) ||
-                IsAutomaticPurchaseLedger(row.PurchaseLedger))
-            {
-                row.PurchaseLedger = DefaultPurchaseLedger(row.Rate);
-            }
-            ApplyStandardInputLedgerReferences(row, string.Empty);
+            ApplyPurchaseBusinessLedger(row, ledgerMappings, GstLedgerVariants.Normal, isInterstate, forceReplaceMappedLedgers);
+            ApplyStandardInputLedgerReferences(row, string.Empty, ledgerMappings, forceReplaceMappedLedgers);
             return;
         }
 
@@ -271,16 +271,54 @@ public static class PurchaseTreatmentPolicy
             return;
         }
 
+        var variant = IsNotShownInTwoB(row.GstApplicability)
+            ? GstLedgerVariants.NotShownIn2B
+            : GstLedgerVariants.Normal;
+
+        ApplyPurchaseBusinessLedger(row, ledgerMappings, variant, isInterstate, forceReplaceMappedLedgers);
+
+        var suffix = variant == GstLedgerVariants.NotShownIn2B
+            ? " - Not shown in 2B"
+            : string.Empty;
+        ApplyStandardInputLedgerReferences(row, suffix, ledgerMappings, forceReplaceMappedLedgers);
+    }
+
+    private static void ApplyPurchaseBusinessLedger(
+        PurchaseImportRecord row,
+        GstAccountLedgerMappingProfile? ledgerMappings,
+        string variant,
+        bool isInterstate,
+        bool forceReplaceMappedLedgers)
+    {
+        var previousPurchaseLedger = (row.PurchaseLedger ?? string.Empty).Trim();
+        var mapped = ledgerMappings?.ResolvePurchaseBusinessLedger(row.Rate, row.Igst, variant, isInterstate);
+        if (forceReplaceMappedLedgers)
+        {
+            if (string.IsNullOrWhiteSpace(mapped)) return;
+            row.PurchaseLedger = mapped;
+            if (row.HasInventory &&
+                (string.IsNullOrWhiteSpace(row.ItemPurchaseLedger) ||
+                 row.ItemPurchaseLedger.Trim().Equals(previousPurchaseLedger, StringComparison.OrdinalIgnoreCase)))
+            {
+                row.ItemPurchaseLedger = mapped;
+            }
+            return;
+        }
+
         if (string.IsNullOrWhiteSpace(row.PurchaseLedger) ||
             IsAutomaticPurchaseLedger(row.PurchaseLedger))
         {
-            row.PurchaseLedger = DefaultPurchaseLedger(row.Rate);
+            row.PurchaseLedger = mapped ?? DefaultPurchaseLedger(row.Rate);
         }
+    }
 
-        var suffix = IsNotShownInTwoB(row.GstApplicability)
-            ? " - Not shown in 2B"
-            : string.Empty;
-        ApplyStandardInputLedgerReferences(row, suffix);
+    private static bool HasInterstateSupplyEvidence(PurchaseImportRecord row)
+    {
+        if (Math.Abs(row.Igst) > 0.005m) return true;
+        if (Math.Abs(row.Cgst) > 0.005m || Math.Abs(row.Sgst) > 0.005m) return false;
+        var sup = (row.SupplierGstin ?? string.Empty).Trim();
+        var cli = (row.ClientGstin ?? string.Empty).Trim();
+        return sup.Length >= 2 && cli.Length >= 2 && !sup[..2].Equals(cli[..2], StringComparison.OrdinalIgnoreCase);
     }
 
     public static string DefaultPurchaseLedger(decimal rate) =>
@@ -292,7 +330,32 @@ public static class PurchaseTreatmentPolicy
     {
         var value = (ledgerName ?? string.Empty).Trim();
         return value.Equals("Exempted Purchase", StringComparison.OrdinalIgnoreCase) ||
+               value.Equals("Purchase", StringComparison.OrdinalIgnoreCase) ||
+               value.Equals("Local Purchase", StringComparison.OrdinalIgnoreCase) ||
+               value.Equals("Interstate Purchase", StringComparison.OrdinalIgnoreCase) ||
                value.StartsWith("Purchase @ ", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsAutomaticStandardInputLedger(string? ledgerName, string taxType)
+    {
+        var value = (ledgerName ?? string.Empty).Trim();
+        if (value.Length == 0) return true;
+        var clean = value.EndsWith(" - Not shown in 2B", StringComparison.OrdinalIgnoreCase)
+            ? value[..^" - Not shown in 2B".Length].Trim()
+            : value;
+        var prefix = $"Input {taxType}";
+        return clean.Equals(prefix, StringComparison.OrdinalIgnoreCase) ||
+               clean.StartsWith(prefix + " @ ", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static bool IsAutomaticRcmInputLedger(string? ledgerName, string taxType)
+    {
+        var value = (ledgerName ?? string.Empty).Trim();
+        if (value.Length == 0) return true;
+        if (!value.EndsWith(" RCM", StringComparison.OrdinalIgnoreCase)) return false;
+        var prefix = $"Input {taxType}";
+        return value.Equals(prefix + " RCM", StringComparison.OrdinalIgnoreCase) ||
+               value.StartsWith(prefix + " @ ", StringComparison.OrdinalIgnoreCase);
     }
 
     public static decimal EffectivePurchaseLedgerAmount(PurchaseImportRecord row) =>
@@ -314,23 +377,59 @@ public static class PurchaseTreatmentPolicy
 
     private static void ApplyStandardInputLedgerReferences(
         PurchaseImportRecord row,
-        string suffix)
+        string suffix,
+        GstAccountLedgerMappingProfile? ledgerMappings,
+        bool forceReplaceMappedLedgers)
     {
-        row.IgstLedger = string.Empty;
-        row.CgstLedger = string.Empty;
-        row.SgstLedger = string.Empty;
+        var variant = suffix.Length > 0 ? GstLedgerVariants.NotShownIn2B : GstLedgerVariants.Normal;
 
         if (Math.Abs(row.Igst) > 0.005m)
         {
-            row.IgstLedger = $"Input IGST @ {FormatRate(row.Rate)}%{suffix}";
+            row.IgstLedger = ResolveUpdatedTaxLedger(
+                row.IgstLedger, "IGST", row.Rate, variant,
+                $"Input IGST @ {FormatRate(row.Rate)}%{suffix}",
+                ledgerMappings, IsAutomaticStandardInputLedger, forceReplaceMappedLedgers);
+            if (Math.Abs(row.Cgst) <= 0.005m) row.CgstLedger = string.Empty;
+            if (Math.Abs(row.Sgst) <= 0.005m) row.SgstLedger = string.Empty;
             return;
         }
 
+        if (Math.Abs(row.Igst) <= 0.005m)
+            row.IgstLedger = string.Empty;
+
         var halfRate = FormatRate(row.Rate / 2m);
-        if (Math.Abs(row.Cgst) > 0.005m)
-            row.CgstLedger = $"Input CGST @ {halfRate}%{suffix}";
-        if (Math.Abs(row.Sgst) > 0.005m)
-            row.SgstLedger = $"Input SGST @ {halfRate}%{suffix}";
+        row.CgstLedger = Math.Abs(row.Cgst) > 0.005m
+            ? ResolveUpdatedTaxLedger(
+                row.CgstLedger, "CGST", row.Rate, variant,
+                $"Input CGST @ {halfRate}%{suffix}",
+                ledgerMappings, IsAutomaticStandardInputLedger, forceReplaceMappedLedgers)
+            : string.Empty;
+
+        row.SgstLedger = Math.Abs(row.Sgst) > 0.005m
+            ? ResolveUpdatedTaxLedger(
+                row.SgstLedger, "SGST", row.Rate, variant,
+                $"Input SGST @ {halfRate}%{suffix}",
+                ledgerMappings, IsAutomaticStandardInputLedger, forceReplaceMappedLedgers)
+            : string.Empty;
+    }
+
+    private static string ResolveUpdatedTaxLedger(
+        string currentLedger,
+        string taxType,
+        decimal invoiceRate,
+        string variant,
+        string fallbackLedger,
+        GstAccountLedgerMappingProfile? ledgerMappings,
+        Func<string?, string, bool> isAutomaticPredicate,
+        bool forceReplaceMappedLedgers)
+    {
+        var mapped = ledgerMappings?.ResolvePurchaseTaxLedger(taxType, invoiceRate, variant);
+        if (forceReplaceMappedLedgers)
+            return !string.IsNullOrWhiteSpace(mapped) ? mapped : currentLedger;
+
+        return string.IsNullOrWhiteSpace(currentLedger) || isAutomaticPredicate(currentLedger, taxType)
+            ? mapped ?? fallbackLedger
+            : currentLedger;
     }
 
     public static string BuildRcmInputLedgerName(
@@ -433,23 +532,39 @@ public static class PurchaseTreatmentPolicy
     public static bool IsGeneratedRcmClassificationLedger(string? ledgerName) =>
         ExpectedGeneratedRcmParent(ledgerName).Length > 0;
 
-    private static void ApplyRcmInputLedgerReferences(PurchaseImportRecord row)
+    private static void ApplyRcmInputLedgerReferences(
+        PurchaseImportRecord row,
+        GstAccountLedgerMappingProfile? ledgerMappings,
+        bool forceReplaceMappedLedgers)
     {
-        row.IgstLedger = string.Empty;
-        row.CgstLedger = string.Empty;
-        row.SgstLedger = string.Empty;
-
         if (Math.Abs(row.Igst) > 0.005m)
         {
-            row.IgstLedger = $"Input IGST @ {FormatRate(row.Rate)}% RCM";
+            row.IgstLedger = ResolveUpdatedTaxLedger(
+                row.IgstLedger, "IGST", row.Rate, GstLedgerVariants.Rcm,
+                $"Input IGST @ {FormatRate(row.Rate)}% RCM",
+                ledgerMappings, IsAutomaticRcmInputLedger, forceReplaceMappedLedgers);
+            if (Math.Abs(row.Cgst) <= 0.005m) row.CgstLedger = string.Empty;
+            if (Math.Abs(row.Sgst) <= 0.005m) row.SgstLedger = string.Empty;
             return;
         }
 
+        if (Math.Abs(row.Igst) <= 0.005m)
+            row.IgstLedger = string.Empty;
+
         var halfRate = FormatRate(row.Rate / 2m);
-        if (Math.Abs(row.Cgst) > 0.005m)
-            row.CgstLedger = $"Input CGST @ {halfRate}% RCM";
-        if (Math.Abs(row.Sgst) > 0.005m)
-            row.SgstLedger = $"Input SGST @ {halfRate}% RCM";
+        row.CgstLedger = Math.Abs(row.Cgst) > 0.005m
+            ? ResolveUpdatedTaxLedger(
+                row.CgstLedger, "CGST", row.Rate, GstLedgerVariants.Rcm,
+                $"Input CGST @ {halfRate}% RCM",
+                ledgerMappings, IsAutomaticRcmInputLedger, forceReplaceMappedLedgers)
+            : string.Empty;
+
+        row.SgstLedger = Math.Abs(row.Sgst) > 0.005m
+            ? ResolveUpdatedTaxLedger(
+                row.SgstLedger, "SGST", row.Rate, GstLedgerVariants.Rcm,
+                $"Input SGST @ {halfRate}% RCM",
+                ledgerMappings, IsAutomaticRcmInputLedger, forceReplaceMappedLedgers)
+            : string.Empty;
     }
 
     public static string FormatRate(decimal value) =>

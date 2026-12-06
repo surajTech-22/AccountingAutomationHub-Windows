@@ -3,6 +3,49 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:controls="clr-namespace:AccountingAutomationHub.Desktop.Controls"
              xmlns:behaviors="clr-namespace:AccountingAutomationHub.Desktop.Behaviors">
+    <UserControl.Resources>
+        <DataTemplate x:Key="GstLedgerOptionItemTemplate">
+            <Grid Margin="2,2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding Name}"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
+                           VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis" />
+                <TextBlock Grid.Column="1"
+                           Text="{Binding ParentGroup}"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           FontSize="10.5"
+                           Margin="10,0,8,0"
+                           VerticalAlignment="Center" />
+                <Border x:Name="SourcePill"
+                        Grid.Column="2"
+                        CornerRadius="8"
+                        Padding="7,2"
+                        BorderThickness="1"
+                        Background="{DynamicResource InfoSoftBrush}"
+                        BorderBrush="{DynamicResource InfoBrush}"
+                        VerticalAlignment="Center">
+                    <TextBlock x:Name="SourcePillText"
+                               Text="{Binding SourceBadge}"
+                               FontSize="10"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource AccentBrush}" />
+                </Border>
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsLiveTally}" Value="True">
+                    <Setter TargetName="SourcePill" Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
+                    <Setter TargetName="SourcePill" Property="BorderBrush" Value="{DynamicResource SuccessBrush}" />
+                    <Setter TargetName="SourcePillText" Property="Foreground" Value="{DynamicResource SuccessTextBrush}" />
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+    </UserControl.Resources>
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -273,32 +316,112 @@
                     <DataTemplate>
                         <controls:SearchableComboBox x:Name="PurchaseLedgerSelector"
                                                      IsEnabled="{Binding DataContext.CanEditPurchase, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                     SourceItems="{Binding DataContext.IndirectExpenseLedgerNames, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
                                                      Text="{Binding PurchaseLedger, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                      AllowCustomText="True"
                                                      OpenOnFocus="True"
                                                      HandleEnterKey="False"
                                                      EnableMouseWheelSelection="False"
+                                                     SelectFirstVisibleOnNoMatch="False"
                                                      GotKeyboardFocus="CostLedger_GotKeyboardFocus"
                                                      DropDownClosed="CostLedger_DropDownClosed"
                                                      LostKeyboardFocus="CostLedger_LostKeyboardFocus"
-                                                     ToolTip="Choose an Indirect Expenses ledger. Entering a new Purchase / Cost Ledger name creates it under Indirect Expenses."
                                                      MinWidth="190"
+                                                     Padding="5,2"
+                                                     BorderBrush="{DynamicResource BorderBrush}"
+                                                     Background="White">
+                            <controls:SearchableComboBox.Style>
+                                <Style TargetType="controls:SearchableComboBox">
+                                    <Setter Property="SourceItems" Value="{Binding DataContext.PurchaseAccountLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}" />
+                                    <Setter Property="ItemTemplate" Value="{StaticResource GstLedgerOptionItemTemplate}" />
+                                    <Setter Property="ToolTip" Value="Select an existing Live Tally or AAH Purchase ledger, or type a custom Purchase ledger name." />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsGstIncludedInCost}" Value="True">
+                                            <Setter Property="SourceItems" Value="{Binding DataContext.IndirectExpenseLedgerNames, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}" />
+                                            <Setter Property="ItemTemplate" Value="{x:Null}" />
+                                            <Setter Property="ToolTip" Value="Choose an Indirect Expenses ledger. Entering a new Purchase / Cost Ledger name creates it under Indirect Expenses." />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </controls:SearchableComboBox.Style>
+                        </controls:SearchableComboBox>
+                    </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+            </DataGridTemplateColumn>
+            <DataGridTemplateColumn Header="IGST Ledger" SortMemberPath="IgstLedger"
+                                    IsReadOnly="True"
+                                    Width="205">
+                <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                        <controls:SearchableComboBox Tag="IGST"
+                                                     IsEnabled="{Binding DataContext.CanEditPurchase, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                     SourceItems="{Binding DataContext.PurchaseTaxLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                                     ItemTemplate="{StaticResource GstLedgerOptionItemTemplate}"
+                                                     Text="{Binding IgstLedger, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                     AllowCustomText="True"
+                                                     OpenOnFocus="True"
+                                                     HandleEnterKey="False"
+                                                     EnableMouseWheelSelection="False"
+                                                     SelectFirstVisibleOnNoMatch="False"
+                                                     GotKeyboardFocus="TaxLedger_GotKeyboardFocus"
+                                                     DropDownClosed="TaxLedger_DropDownClosed"
+                                                     LostKeyboardFocus="TaxLedger_LostKeyboardFocus"
+                                                     MinWidth="180"
                                                      Padding="5,2"
                                                      BorderBrush="{DynamicResource BorderBrush}"
                                                      Background="White" />
                     </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
             </DataGridTemplateColumn>
-            <DataGridTextColumn Header="IGST Ledger"
-                                Binding="{Binding IgstLedger, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                                Width="190" />
-            <DataGridTextColumn Header="CGST Ledger"
-                                Binding="{Binding CgstLedger, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                                Width="190" />
-            <DataGridTextColumn Header="SGST Ledger"
-                                Binding="{Binding SgstLedger, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
-                                Width="190" />
+            <DataGridTemplateColumn Header="CGST Ledger" SortMemberPath="CgstLedger"
+                                    IsReadOnly="True"
+                                    Width="205">
+                <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                        <controls:SearchableComboBox Tag="CGST"
+                                                     IsEnabled="{Binding DataContext.CanEditPurchase, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                     SourceItems="{Binding DataContext.PurchaseTaxLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                                     ItemTemplate="{StaticResource GstLedgerOptionItemTemplate}"
+                                                     Text="{Binding CgstLedger, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                     AllowCustomText="True"
+                                                     OpenOnFocus="True"
+                                                     HandleEnterKey="False"
+                                                     EnableMouseWheelSelection="False"
+                                                     SelectFirstVisibleOnNoMatch="False"
+                                                     GotKeyboardFocus="TaxLedger_GotKeyboardFocus"
+                                                     DropDownClosed="TaxLedger_DropDownClosed"
+                                                     LostKeyboardFocus="TaxLedger_LostKeyboardFocus"
+                                                     MinWidth="180"
+                                                     Padding="5,2"
+                                                     BorderBrush="{DynamicResource BorderBrush}"
+                                                     Background="White" />
+                    </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+            </DataGridTemplateColumn>
+            <DataGridTemplateColumn Header="SGST Ledger" SortMemberPath="SgstLedger"
+                                    IsReadOnly="True"
+                                    Width="205">
+                <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                        <controls:SearchableComboBox Tag="SGST"
+                                                     IsEnabled="{Binding DataContext.CanEditPurchase, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                     SourceItems="{Binding DataContext.PurchaseTaxLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                                     ItemTemplate="{StaticResource GstLedgerOptionItemTemplate}"
+                                                     Text="{Binding SgstLedger, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                     AllowCustomText="True"
+                                                     OpenOnFocus="True"
+                                                     HandleEnterKey="False"
+                                                     EnableMouseWheelSelection="False"
+                                                     SelectFirstVisibleOnNoMatch="False"
+                                                     GotKeyboardFocus="TaxLedger_GotKeyboardFocus"
+                                                     DropDownClosed="TaxLedger_DropDownClosed"
+                                                     LostKeyboardFocus="TaxLedger_LostKeyboardFocus"
+                                                     MinWidth="180"
+                                                     Padding="5,2"
+                                                     BorderBrush="{DynamicResource BorderBrush}"
+                                                     Background="White" />
+                    </DataTemplate>
+                </DataGridTemplateColumn.CellTemplate>
+            </DataGridTemplateColumn>
             <DataGridTextColumn Header="Section"
                                 Binding="{Binding SourceSection, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
                                 Width="125" />

@@ -35,6 +35,7 @@ public sealed class SalesImportViewModel :
     private readonly ISalesManualImportService _manualImportService;
     private readonly ISalesRecordRepository _salesRecordRepository;
     private readonly ISalesMappingRepository _salesMappingRepository;
+    private readonly IGstAccountLedgerMappingRepository _gstLedgerMappingRepository;
     private readonly IMasterRepository _masterRepository;
     private readonly SalesStockNormalizationService _stockNormalizationService;
     private readonly IStockMasterRepository _stockRepository;
@@ -109,7 +110,8 @@ public sealed class SalesImportViewModel :
         AccountingRefreshCoordinator refreshCoordinator,
         AccountingLiveChangeHub liveChangeHub,
         ApplicationPreferenceService? applicationPreferences = null,
-        BackgroundAutomationService? automationService = null)
+        BackgroundAutomationService? automationService = null,
+        IGstAccountLedgerMappingRepository? gstLedgerMappingRepository = null)
         : base(
             "Sales",
             "Automatic GSTR-1 plus manual inventory Sales / Credit Note")
@@ -118,6 +120,7 @@ public sealed class SalesImportViewModel :
         _manualImportService = manualImportService;
         _salesRecordRepository = salesRecordRepository;
         _salesMappingRepository = salesMappingRepository;
+        _gstLedgerMappingRepository = gstLedgerMappingRepository ?? new SqliteGstAccountLedgerMappingRepository();
         _masterRepository = masterRepository;
         _stockNormalizationService = stockNormalizationService;
         _stockRepository = stockRepository;
@@ -190,6 +193,10 @@ public sealed class SalesImportViewModel :
         QuantityConversionCommand = new RelayCommand(
             OpenQuantityConversion,
             () => !IsBusy && CanEditSales && AllRows.Any(row => !string.IsNullOrWhiteSpace(row.ItemName) && !string.IsNullOrWhiteSpace(row.Unit)));
+
+        LedgerMappingCommand = new RelayCommand(
+            OpenLedgerMapping,
+            () => !IsBusy && CanEditSales && _clientContext.CurrentClient is not null);
 
         ApplyB2BManualNameCommand = new RelayCommand(
             ApplyB2BManualName,
@@ -434,6 +441,8 @@ public sealed class SalesImportViewModel :
     public ObservableCollection<SalesB2CCustomerMatchRow> B2CMatchedCustomers { get; } = new BulkObservableCollection<SalesB2CCustomerMatchRow>();
     public ObservableCollection<SalesB2CCustomerMatchRow> B2CUnmatchedCustomers { get; } = new BulkObservableCollection<SalesB2CCustomerMatchRow>();
     public ObservableCollection<string> B2CDebtorLedgerOptions { get; } = new BulkObservableCollection<string>();
+    public ObservableCollection<GstLedgerOptionItem> SalesAccountLedgerOptions { get; } = new BulkObservableCollection<GstLedgerOptionItem>();
+    public ObservableCollection<GstLedgerOptionItem> SalesTaxLedgerOptions { get; } = new BulkObservableCollection<GstLedgerOptionItem>();
 
     public RelayCommand BrowseEReturnsRootCommand { get; }
     public RelayCommand CancelCommand { get; }
@@ -463,6 +472,7 @@ public sealed class SalesImportViewModel :
     public RelayCommand ItemNameMappingCommand { get; }
     public RelayCommand UnitMappingCommand { get; }
     public RelayCommand QuantityConversionCommand { get; }
+    public RelayCommand LedgerMappingCommand { get; }
     public RelayCommand ApplyB2BManualNameCommand { get; }
 
     public void ToggleB2BPanel()
@@ -1903,6 +1913,7 @@ public sealed class SalesImportViewModel :
                 RebuildB2CCustomerPanel(currentRows);
 
                 await _refreshCoordinator.RefreshAsync(client);
+                RefreshSalesLedgerOptions(preloadedRows: currentRows);
                 EditStatusText =
                     $"Auto-saved {updated:N0} Sales/Credit Note row(s); Journal and GST refreshed.";
             }
@@ -1923,6 +1934,7 @@ public sealed class SalesImportViewModel :
             OnPropertyChanged(nameof(HasPersistedRows));
             SaveChangesCommand.RaiseCanExecuteChanged();
             RefreshCommand.RaiseCanExecuteChanged();
+            LedgerMappingCommand.RaiseCanExecuteChanged();
 
             if (_pendingLiveEditIds.Count > 0)
                 RestartAutomaticSaveTimer();
@@ -2133,6 +2145,8 @@ public sealed class SalesImportViewModel :
             _presentedSalesFingerprint = string.Empty;
             Summary = new SalesImportSummary();
             ReplaceResultRows([], []);
+            ReplaceRows(SalesAccountLedgerOptions, []);
+            ReplaceRows(SalesTaxLedgerOptions, []);
             RefreshCommands();
             return;
         }
@@ -2161,10 +2175,13 @@ public sealed class SalesImportViewModel :
             Summary = BuildSummaryFromRecords(savedRows);
             _preparedClientId = client.Id;
             _preparedFinancialYear = FinancialYear;
+            RefreshSalesLedgerOptions(preloadedRows: savedRows);
         }
         else
         {
             ReplaceResultRows([], []);
+            ReplaceRows(SalesAccountLedgerOptions, []);
+            ReplaceRows(SalesTaxLedgerOptions, []);
             Summary = new SalesImportSummary();
             _preparedClientId = 0;
             _preparedFinancialYear = string.Empty;
@@ -2210,6 +2227,7 @@ public sealed class SalesImportViewModel :
             _preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
             _presentedSalesFingerprint.Equals(fingerprint, StringComparison.Ordinal))
         {
+            RefreshSalesLedgerOptions(snapshot.Masters, snapshot.Sales);
             StatusText = $"Sales ready • {snapshot.Sales.Count:N0} saved row(s).";
             return;
         }
@@ -2219,6 +2237,7 @@ public sealed class SalesImportViewModel :
         FinancialYear = client.FinancialYear;
         ReplaceResultRows(snapshot.Sales, []);
         Summary = BuildSummaryFromRecords(snapshot.Sales);
+        RefreshSalesLedgerOptions(snapshot.Masters, snapshot.Sales);
         _presentedSalesFingerprint = fingerprint;
         _preparedClientId = client.Id;
         _preparedFinancialYear = client.FinancialYear;
@@ -2248,6 +2267,10 @@ public sealed class SalesImportViewModel :
             hash.Add(row.Cess);
             hash.Add(row.RoundOff);
             hash.Add(row.SalesLedger, StringComparer.OrdinalIgnoreCase);
+            hash.Add(row.ItemSalesLedger, StringComparer.OrdinalIgnoreCase);
+            hash.Add(row.IgstLedger, StringComparer.OrdinalIgnoreCase);
+            hash.Add(row.CgstLedger, StringComparer.OrdinalIgnoreCase);
+            hash.Add(row.SgstLedger, StringComparer.OrdinalIgnoreCase);
         }
         return hash.ToHashCode().ToString("X8", System.Globalization.CultureInfo.InvariantCulture);
     }
@@ -2366,6 +2389,7 @@ public sealed class SalesImportViewModel :
 
         Summary = BuildSummaryFromRecords(
             savedRows);
+        RefreshSalesLedgerOptions(preloadedRows: savedRows);
     }
 
     private int RepairLegacyManualSalesGstinFromSource(
@@ -2713,6 +2737,202 @@ public sealed class SalesImportViewModel :
             .OrderBy(name => name, StringComparer.CurrentCultureIgnoreCase)
             .ToArray();
         ReplaceRows(B2CDebtorLedgerOptions, names);
+    }
+
+    private async void OpenLedgerMapping()
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null || !CanEditSales || IsBusy)
+            return;
+
+        if (_liveEditSaveRunning)
+        {
+            EditStatusText = "A live Sales save is still completing. Try Ledger Mapping again in a moment.";
+            return;
+        }
+
+        var fy = FinancialYear;
+        var masters = _masterRepository.Get(client.Id, fy, includeArchived: false).ToArray();
+        var savedProfile = _gstLedgerMappingRepository.GetProfile(client.Id, fy, GstAccountLedgerModules.Sales);
+        var savedRows = _salesRecordRepository.GetRecords(client.Id, fy).ToArray();
+
+        var window = new GstAccountLedgerMappingWindow(
+            GstAccountLedgerModules.Sales,
+            CompanyName,
+            fy,
+            masters,
+            savedProfile,
+            salesRows: savedRows)
+        {
+            Owner = System.Windows.Application.Current?.MainWindow
+        };
+
+        if (window.ShowDialog() != true)
+            return;
+
+        await ApplySalesLedgerMappingAsync(client, fy, savedRows, window);
+    }
+
+    private async Task ApplySalesLedgerMappingAsync(
+        AccountingAutomationHub.Domain.Clients.ClientProfile client,
+        string fy,
+        IReadOnlyCollection<SalesImportRecord> savedRows,
+        GstAccountLedgerMappingWindow window)
+    {
+        IsBusy = true;
+        try
+        {
+            if (window.SaveRulesForFutureImports)
+            {
+                var resultProfile = window.ResultProfile;
+                if (resultProfile.HasRules ||
+                    resultProfile.Settings.SplitLocalInterstate ||
+                    resultProfile.Settings.UseCommonBusinessLedger ||
+                    resultProfile.Settings.UseCommonTaxLedgers)
+                {
+                    _gstLedgerMappingRepository.SaveProfile(client.Id, fy, resultProfile);
+                }
+                else
+                {
+                    _gstLedgerMappingRepository.ClearProfile(client.Id, fy, GstAccountLedgerModules.Sales);
+                }
+            }
+
+            if (window.ApplyToExistingRows)
+            {
+                var targets = savedRows
+                    .Where(r => r.PersistentId > 0 &&
+                                (r.Destination.Equals("Sales", StringComparison.OrdinalIgnoreCase) ||
+                                 r.Destination.Equals("Credit Note", StringComparison.OrdinalIgnoreCase)))
+                    .ToArray();
+
+                if (targets.Length > 0)
+                {
+                    foreach (var row in targets)
+                    {
+                        _pendingLiveEditIds.Remove(row.PersistentId);
+                        SalesLedgerPolicy.ApplyLedgerMappings(
+                            row,
+                            window.EffectiveApplyProfile,
+                            forceReplaceCurrent: true);
+                    }
+
+                    NormalizeRowsForSave(client.Id, fy, targets);
+
+                    var updated = _salesRecordRepository.UpdateRecords(client.Id, targets);
+                    await _refreshCoordinator.RefreshAsync(client);
+
+                    if (_clientContext.CurrentClient?.Id == client.Id && FinancialYear == fy)
+                        LoadSavedRows(client.Id, fy, Issues.ToArray());
+                    else
+                        RefreshSalesLedgerOptions();
+
+                    _liveChangeHub.Publish(client.Id, fy, AccountingLiveArea.Masters, "Sales GST ledger mapping updated");
+                    _liveChangeHub.Publish(client.Id, fy, AccountingLiveArea.Sales, "Sales GST ledger mapping applied");
+
+                    EditStatusText = window.SaveRulesForFutureImports
+                        ? $"Applied ledger mapping to {updated:N0} Sales/Credit Note row(s) and saved rule(s) for future imports."
+                        : $"Applied ledger mapping to {updated:N0} Sales/Credit Note row(s); Journal, Masters and GST refreshed.";
+                }
+                else
+                {
+                    RefreshSalesLedgerOptions();
+                    EditStatusText = window.SaveRulesForFutureImports
+                        ? "Saved Sales & GST ledger mapping rule(s) for future imports (no saved Sales rows to update)."
+                        : "No saved Sales or Credit Note rows were available to update.";
+                }
+            }
+            else if (window.SaveRulesForFutureImports)
+            {
+                RefreshSalesLedgerOptions();
+                EditStatusText = "Saved Sales & GST ledger mapping rule(s) for future imports.";
+            }
+        }
+        catch (Exception exception)
+        {
+            EditStatusText = "Applying Sales ledger mapping needs attention: " + exception.Message;
+            System.Windows.MessageBox.Show(exception.Message, "Sales Ledger Mapping", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private void RefreshSalesLedgerOptions(
+        IReadOnlyList<MasterRecord>? preloadedMasters = null,
+        IReadOnlyCollection<SalesImportRecord>? preloadedRows = null)
+    {
+        if (_clientContext.CurrentClient is not { } client)
+        {
+            ReplaceRows(SalesAccountLedgerOptions, []);
+            ReplaceRows(SalesTaxLedgerOptions, []);
+            return;
+        }
+
+        var masters = preloadedMasters ?? _masterRepository
+            .Get(client.Id, client.FinancialYear, includeArchived: false)
+            .ToArray();
+        var rows = preloadedRows ?? AllRows;
+
+        var observedSales = new[]
+            {
+                "Exempted Sales",
+                "Sales @ 5%",
+                "Sales @ 12%",
+                "Sales @ 18%",
+                "Sales @ 28%",
+                "Sales",
+                "Local Sales",
+                "Interstate Sales"
+            }
+            .Concat(rows.Select(r => r.SalesLedger))
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var salesOptions = GstAccountLedgerCatalog.GetOptionsForGrid(
+                GstAccountLedgerModules.Sales,
+                GstAccountLedgerRoles.Sales,
+                masters,
+                observedSales)
+            .Select(GstLedgerOptionItem.FromCandidate)
+            .ToArray();
+        ReplaceRows(SalesAccountLedgerOptions, salesOptions);
+
+        var observedTax = new[]
+            {
+                "Output IGST @ 5%",
+                "Output IGST @ 12%",
+                "Output IGST @ 18%",
+                "Output IGST @ 28%",
+                "Output IGST",
+                "Output CGST @ 2.5%",
+                "Output CGST @ 6%",
+                "Output CGST @ 9%",
+                "Output CGST @ 14%",
+                "Output CGST",
+                "Output SGST @ 2.5%",
+                "Output SGST @ 6%",
+                "Output SGST @ 9%",
+                "Output SGST @ 14%",
+                "Output SGST"
+            }
+            .Concat(rows.SelectMany(r => new[] { r.IgstLedger, r.CgstLedger, r.SgstLedger }))
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var taxOptions = GstAccountLedgerCatalog.GetOptionsForGrid(
+                GstAccountLedgerModules.Sales,
+                GstAccountLedgerRoles.Igst,
+                masters,
+                observedTax)
+            .Select(GstLedgerOptionItem.FromCandidate)
+            .ToArray();
+        ReplaceRows(SalesTaxLedgerOptions, taxOptions);
     }
 
     private static bool IsUnderSundryDebtors(string parent, IReadOnlyDictionary<string, MasterRecord> groups)
@@ -3478,6 +3698,7 @@ public sealed class SalesImportViewModel :
         ItemNameMappingCommand.RaiseCanExecuteChanged();
         UnitMappingCommand.RaiseCanExecuteChanged();
         QuantityConversionCommand.RaiseCanExecuteChanged();
+        LedgerMappingCommand.RaiseCanExecuteChanged();
         ApplyB2BManualNameCommand.RaiseCanExecuteChanged();
     }
 

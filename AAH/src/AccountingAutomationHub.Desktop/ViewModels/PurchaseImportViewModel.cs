@@ -16,6 +16,7 @@ using AccountingAutomationHub.Application.Settings;
 using System.ComponentModel;
 using AccountingAutomationHub.Desktop.Collections;
 using AccountingAutomationHub.Desktop.Commands;
+using AccountingAutomationHub.Desktop.Models;
 using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Desktop.Views;
 using AccountingAutomationHub.Domain.Imports;
@@ -41,6 +42,7 @@ public sealed class PurchaseImportViewModel :
     private readonly IPurchaseAutoImportService _autoImportService;
     private readonly IPurchaseRecordRepository _purchaseRecordRepository;
     private readonly IPurchaseMappingRepository _purchaseMappingRepository;
+    private readonly IGstAccountLedgerMappingRepository _gstLedgerMappingRepository;
     private IMasterRepository? _masterRepository;
     private IStockMasterRepository? _stockRepository;
     private PurchaseStockNormalizationService? _stockNormalizationService;
@@ -99,7 +101,8 @@ public sealed class PurchaseImportViewModel :
         EReturnsRootContext eReturnsRootContext,
         ActiveClientContext clientContext,
         IImportActivityRepository activityRepository,
-        ImportActivityContext activityContext)
+        ImportActivityContext activityContext,
+        IGstAccountLedgerMappingRepository? gstLedgerMappingRepository = null)
         : base(
             "Purchase",
             "Automatic GST purchase records and manual Winman workbook support")
@@ -109,6 +112,7 @@ public sealed class PurchaseImportViewModel :
         _autoImportService = autoImportService;
         _purchaseRecordRepository = purchaseRecordRepository;
         _purchaseMappingRepository = purchaseMappingRepository;
+        _gstLedgerMappingRepository = gstLedgerMappingRepository ?? new SqliteGstAccountLedgerMappingRepository();
         _clientPreferenceRepository = clientPreferenceRepository;
         _applicationPreferenceRepository = applicationPreferenceRepository;
         _eReturnsRootContext = eReturnsRootContext;
@@ -177,6 +181,10 @@ public sealed class PurchaseImportViewModel :
         QuantityConversionCommand = new RelayCommand(
             OpenQuantityConversion,
             () => !IsBusy && CanEditPurchase && AllRows.Any(row => !string.IsNullOrWhiteSpace(row.ItemName) && !string.IsNullOrWhiteSpace(row.Unit)));
+
+        LedgerMappingCommand = new RelayCommand(
+            OpenLedgerMapping,
+            () => !IsBusy && CanEditPurchase && _clientContext.CurrentClient is not null);
 
         SaveChangesCommand = new RelayCommand(
             SaveChanges,
@@ -416,6 +424,8 @@ public sealed class PurchaseImportViewModel :
     /// created as a Manual Ledger directly under Indirect Expenses.
     /// </summary>
     public ObservableCollection<string> IndirectExpenseLedgerNames { get; } = new BulkObservableCollection<string>();
+    public ObservableCollection<GstLedgerOptionItem> PurchaseAccountLedgerOptions { get; } = new BulkObservableCollection<GstLedgerOptionItem>();
+    public ObservableCollection<GstLedgerOptionItem> PurchaseTaxLedgerOptions { get; } = new BulkObservableCollection<GstLedgerOptionItem>();
 
     public bool CanImportPurchase => DesktopPermissionService.HasPermission(_governanceRepository, GovernancePermissions.Import) &&
         (!NetworkClientRuntime.IsNetworkClient || !NetworkClientRuntime.AccountingAccessSuspended);
@@ -449,6 +459,7 @@ public sealed class PurchaseImportViewModel :
     public RelayCommand ItemNameMappingCommand { get; }
     public RelayCommand UnitMappingCommand { get; }
     public RelayCommand QuantityConversionCommand { get; }
+    public RelayCommand LedgerMappingCommand { get; }
     public RelayCommand SaveChangesCommand { get; }
     public RelayCommand RefreshCommand { get; }
     public AsyncRelayCommand ReimportCommand { get; }
@@ -2203,7 +2214,12 @@ public sealed class PurchaseImportViewModel :
         FinancialYear = client.FinancialYear;
         EditStatusText = string.Empty;
         if (loadRows) RefreshIndirectExpenseLedgerOptions();
-        else ReplaceRows(IndirectExpenseLedgerNames, []);
+        else
+        {
+            ReplaceRows(IndirectExpenseLedgerNames, []);
+            ReplaceRows(PurchaseAccountLedgerOptions, []);
+            ReplaceRows(PurchaseTaxLedgerOptions, []);
+        }
 
         if (loadRows)
         {
@@ -2291,6 +2307,7 @@ public sealed class PurchaseImportViewModel :
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         ReplaceRows(IndirectExpenseLedgerNames, ledgers);
+        RefreshPurchaseLedgerOptions(snapshot.Masters, snapshot.Purchases);
     }
 
     public void ReleaseForNavigation()
@@ -2667,13 +2684,15 @@ public sealed class PurchaseImportViewModel :
 
         try
         {
+            var ledgerProfile = _gstLedgerMappingRepository.GetProfile(
+                client.Id, client.FinancialYear, GstAccountLedgerModules.Purchase);
             foreach (var item in promoted)
             {
                 item.Destination = ResolveTwoBOnlyAccountingDestination(item);
                 item.GstApplicability = item.Destination.Equals("RCM", StringComparison.OrdinalIgnoreCase)
                     ? PurchaseTreatmentPolicy.RcmSameMonth
                     : PurchaseTreatmentPolicy.IncludedInPurchase;
-                PurchaseTreatmentPolicy.ApplyAccountingShape(item);
+                PurchaseTreatmentPolicy.ApplyAccountingShape(item, ledgerProfile);
             }
 
             var updated = _purchaseRecordRepository.UpdateRecords(client.Id, promoted);
@@ -2976,8 +2995,10 @@ public sealed class PurchaseImportViewModel :
         _liveEditSaveRunning = true;
         try
         {
+            var ledgerProfile = _gstLedgerMappingRepository.GetProfile(
+                client.Id, client.FinancialYear, GstAccountLedgerModules.Purchase);
             foreach (var row in rows)
-                PurchaseTreatmentPolicy.ApplyAccountingShape(row);
+                PurchaseTreatmentPolicy.ApplyAccountingShape(row, ledgerProfile);
 
             EnsureSelectedPurchaseLedgerMasters(client, rows);
             NormalizeRowsForSave(client.Id, client.FinancialYear, rows);
@@ -3015,6 +3036,7 @@ public sealed class PurchaseImportViewModel :
         ItemNameMappingCommand.RaiseCanExecuteChanged();
         UnitMappingCommand.RaiseCanExecuteChanged();
         QuantityConversionCommand.RaiseCanExecuteChanged();
+        LedgerMappingCommand.RaiseCanExecuteChanged();
 
             if (_pendingLiveEditIds.Count > 0)
                 RestartAutomaticSaveTimer();
@@ -3109,11 +3131,139 @@ public sealed class PurchaseImportViewModel :
         }
     }
 
+    private async void OpenLedgerMapping()
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null || !CanEditPurchase || IsBusy || _masterRepository is null)
+            return;
+
+        if (_liveEditSaveRunning)
+        {
+            EditStatusText = "A live Purchase save is still completing. Try Ledger Mapping again in a moment.";
+            return;
+        }
+
+        var clientId = client.Id;
+        var fy = FinancialYear;
+        var masters = _masterRepository.Get(clientId, fy, includeArchived: false).ToArray();
+        var savedProfile = _gstLedgerMappingRepository.GetProfile(clientId, fy, GstAccountLedgerModules.Purchase);
+        var savedRows = _purchaseRecordRepository.GetRecords(clientId, fy).ToArray();
+
+        var window = new GstAccountLedgerMappingWindow(
+            GstAccountLedgerModules.Purchase,
+            CompanyName,
+            fy,
+            masters,
+            savedProfile,
+            purchaseRows: savedRows)
+        {
+            Owner = System.Windows.Application.Current?.MainWindow
+        };
+
+        if (window.ShowDialog() != true)
+            return;
+
+        await ApplyPurchaseLedgerMappingAsync(client, fy, savedRows, window);
+    }
+
+    private async Task ApplyPurchaseLedgerMappingAsync(
+        AccountingAutomationHub.Domain.Clients.ClientProfile client,
+        string fy,
+        IReadOnlyCollection<PurchaseImportRecord> savedRows,
+        GstAccountLedgerMappingWindow window)
+    {
+        IsBusy = true;
+        try
+        {
+            if (window.SaveRulesForFutureImports)
+            {
+                var resultProfile = window.ResultProfile;
+                if (resultProfile.HasRules ||
+                    resultProfile.Settings.SplitLocalInterstate ||
+                    resultProfile.Settings.UseCommonBusinessLedger ||
+                    resultProfile.Settings.UseCommonTaxLedgers)
+                {
+                    _gstLedgerMappingRepository.SaveProfile(client.Id, fy, resultProfile);
+                }
+                else
+                {
+                    _gstLedgerMappingRepository.ClearProfile(client.Id, fy, GstAccountLedgerModules.Purchase);
+                }
+            }
+
+            if (window.ApplyToExistingRows)
+            {
+                var targets = savedRows
+                    .Where(r => r.PersistentId > 0 &&
+                                PurchaseTreatmentPolicy.IsTallyPurchaseVoucherSource(r) &&
+                                !r.IsGstIncludedInCost)
+                    .ToArray();
+
+                if (targets.Length > 0)
+                {
+                    foreach (var row in targets)
+                    {
+                        _pendingLiveEditIds.Remove(row.PersistentId);
+                        PurchaseTreatmentPolicy.ApplyAccountingShape(
+                            row,
+                            window.EffectiveApplyProfile,
+                            forceReplaceMappedLedgers: true);
+                    }
+
+                    // Do NOT call EnsureSelectedPurchaseLedgerMasters here because targets
+                    // exclude GST-included-in-cost rows; MasterSynchronizationService creates
+                    // any custom ledgers under Purchase Accounts / Duties & Taxes on refresh.
+                    NormalizeRowsForSave(client.Id, fy, targets);
+
+                    var updated = _purchaseRecordRepository.UpdateRecords(client.Id, targets);
+                    _ledgerTotalService?.Invalidate(client.Id, fy);
+                    if (_refreshCoordinator is not null)
+                        await _refreshCoordinator.RefreshAsync(client);
+
+                    if (_clientContext.CurrentClient?.Id == client.Id && FinancialYear == fy)
+                    {
+                        LoadSavedAutomaticRows(client.Id, fy, Issues.ToArray());
+                        RefreshIndirectExpenseLedgerOptions();
+                    }
+
+                    _liveChangeHub?.Publish(client.Id, fy, AccountingLiveArea.Masters, "Purchase GST ledger mapping updated");
+                    _liveChangeHub?.Publish(client.Id, fy, AccountingLiveArea.Purchase, "Purchase GST ledger mapping applied");
+
+                    EditStatusText = window.SaveRulesForFutureImports
+                        ? $"Applied ledger mapping to {updated:N0} Purchase/RCM/Debit Note row(s) and saved rule(s) for future imports."
+                        : $"Applied ledger mapping to {updated:N0} Purchase/RCM/Debit Note row(s); Journal, Masters and GST refreshed.";
+                }
+                else
+                {
+                    RefreshIndirectExpenseLedgerOptions();
+                    EditStatusText = window.SaveRulesForFutureImports
+                        ? "Saved Purchase & GST ledger mapping rule(s) for future imports (no eligible saved Purchase rows to update)."
+                        : "No eligible saved Purchase/RCM/Debit Note rows were available to update.";
+                }
+            }
+            else if (window.SaveRulesForFutureImports)
+            {
+                RefreshIndirectExpenseLedgerOptions();
+                EditStatusText = "Saved Purchase & GST ledger mapping rule(s) for future imports.";
+            }
+        }
+        catch (Exception exception)
+        {
+            EditStatusText = "Applying Purchase ledger mapping needs attention: " + exception.Message;
+            MessageBox.Show(exception.Message, "Purchase Ledger Mapping", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
     private void RefreshIndirectExpenseLedgerOptions()
     {
         if (_masterRepository is null || _clientContext.CurrentClient is not { } client)
         {
             ReplaceRows(IndirectExpenseLedgerNames, []);
+            RefreshPurchaseLedgerOptions();
             return;
         }
 
@@ -3132,6 +3282,88 @@ public sealed class PurchaseImportViewModel :
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         ReplaceRows(IndirectExpenseLedgerNames, ledgers);
+        RefreshPurchaseLedgerOptions(masters);
+    }
+
+    private void RefreshPurchaseLedgerOptions(
+        IReadOnlyList<MasterRecord>? preloadedMasters = null,
+        IReadOnlyCollection<PurchaseImportRecord>? preloadedRows = null)
+    {
+        if (_clientContext.CurrentClient is not { } client ||
+            (preloadedMasters is null && _masterRepository is null))
+        {
+            ReplaceRows(PurchaseAccountLedgerOptions, []);
+            ReplaceRows(PurchaseTaxLedgerOptions, []);
+            return;
+        }
+
+        var masters = preloadedMasters ?? _masterRepository!
+            .Get(client.Id, client.FinancialYear, includeArchived: false)
+            .ToArray();
+        var rows = preloadedRows ?? AllRows;
+
+        var observedPurchase = new[]
+            {
+                "Exempted Purchase",
+                "Purchase @ 5%",
+                "Purchase @ 12%",
+                "Purchase @ 18%",
+                "Purchase @ 28%",
+                "Purchase",
+                "Local Purchase",
+                "Interstate Purchase"
+            }
+            .Concat(rows
+                .Where(r => !r.IsGstIncludedInCost)
+                .Select(r => r.PurchaseLedger))
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var purchaseOptions = GstAccountLedgerCatalog.GetOptionsForGrid(
+                GstAccountLedgerModules.Purchase,
+                GstAccountLedgerRoles.Purchase,
+                masters,
+                observedPurchase)
+            .Select(GstLedgerOptionItem.FromCandidate)
+            .ToArray();
+        ReplaceRows(PurchaseAccountLedgerOptions, purchaseOptions);
+
+        var observedTax = new[]
+            {
+                "Input IGST @ 5%",
+                "Input IGST @ 12%",
+                "Input IGST @ 18%",
+                "Input IGST @ 28%",
+                "Input IGST",
+                "Input CGST @ 2.5%",
+                "Input CGST @ 6%",
+                "Input CGST @ 9%",
+                "Input CGST @ 14%",
+                "Input CGST",
+                "Input SGST @ 2.5%",
+                "Input SGST @ 6%",
+                "Input SGST @ 9%",
+                "Input SGST @ 14%",
+                "Input SGST"
+            }
+            .Concat(rows
+                .Where(r => !r.IsGstIncludedInCost)
+                .SelectMany(r => new[] { r.IgstLedger, r.CgstLedger, r.SgstLedger }))
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var taxOptions = GstAccountLedgerCatalog.GetOptionsForGrid(
+                GstAccountLedgerModules.Purchase,
+                GstAccountLedgerRoles.Igst,
+                masters,
+                observedTax)
+            .Select(GstLedgerOptionItem.FromCandidate)
+            .ToArray();
+        ReplaceRows(PurchaseTaxLedgerOptions, taxOptions);
     }
 
     private static HashSet<string> BuildIndirectExpenseGroupKeys(
@@ -3378,8 +3610,16 @@ public sealed class PurchaseImportViewModel :
         // WarmFromPreparedSnapshot sets it again only after its own successful repaint.
         _lastWarmPurchaseFingerprint = string.Empty;
         var materialized = records.ToArray();
+        GstAccountLedgerMappingProfile? ledgerProfile = null;
+        if (materialized.Length > 0 &&
+            _clientContext.CurrentClient is { Id: > 0 } current &&
+            !string.IsNullOrWhiteSpace(FinancialYear))
+        {
+            ledgerProfile = _gstLedgerMappingRepository.GetProfile(
+                current.Id, FinancialYear, GstAccountLedgerModules.Purchase);
+        }
         foreach (var row in materialized)
-            PurchaseTreatmentPolicy.ApplyAccountingShape(row);
+            PurchaseTreatmentPolicy.ApplyAccountingShape(row, ledgerProfile);
 
         ReplaceRows(
             AllRows,
@@ -3419,6 +3659,7 @@ public sealed class PurchaseImportViewModel :
         ItemNameMappingCommand.RaiseCanExecuteChanged();
         UnitMappingCommand.RaiseCanExecuteChanged();
         QuantityConversionCommand.RaiseCanExecuteChanged();
+        LedgerMappingCommand.RaiseCanExecuteChanged();
     }
 
     private static void ReplaceRows<T>(
@@ -3456,6 +3697,7 @@ public sealed class PurchaseImportViewModel :
         ItemNameMappingCommand.RaiseCanExecuteChanged();
         UnitMappingCommand.RaiseCanExecuteChanged();
         QuantityConversionCommand.RaiseCanExecuteChanged();
+        LedgerMappingCommand.RaiseCanExecuteChanged();
         RefreshCommand.RaiseCanExecuteChanged();
         ReimportCommand.RaiseCanExecuteChanged();
     }
