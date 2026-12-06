@@ -1307,8 +1307,9 @@ internal static class Program
             }
 
             RunMotionBehaviorsAdornerStaTest();
+            VerifyButtonTextScrambleStaTest();
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, and v4.0.0.696 PulseBeaconAdorner STA startup stability.");
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, and v4.0.0.704 Button Text Scramble STA verification.");
             return 0;
         }
         finally
@@ -1408,6 +1409,161 @@ internal static class Program
         thread.Join();
         if (threadError is not null)
             throw new InvalidOperationException("WPF MotionBehaviors STA verification failed: " + threadError, threadError);
+    }
+
+    private static void VerifyButtonTextScrambleStaTest()
+    {
+        Exception? threadError = null;
+        var thread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            try
+            {
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.ButtonActionEffect = "Text Scramble";
+
+                var cmdRefresh = new AccountingAutomationHub.Desktop.Commands.RelayCommand(() => Thread.Sleep(320));
+                var btnText = new System.Windows.Controls.Button
+                {
+                    Content = "Refresh",
+                    Command = cmdRefresh,
+                    Padding = new System.Windows.Thickness(10, 4, 10, 4)
+                };
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.SetSpinOnClick(btnText, true);
+
+                var panelTb = new System.Windows.Controls.TextBlock { Text = "Refresh QR" };
+                var panelStack = new System.Windows.Controls.StackPanel
+                {
+                    Orientation = System.Windows.Controls.Orientation.Horizontal
+                };
+                panelStack.Children.Add(new System.Windows.Controls.Border { Width = 12, Height = 12 });
+                panelStack.Children.Add(panelTb);
+                var btnPanel = new System.Windows.Controls.Button
+                {
+                    Content = panelStack,
+                    Command = cmdRefresh,
+                    Padding = new System.Windows.Thickness(10, 4, 10, 4)
+                };
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.SetSpinOnClick(btnPanel, true);
+
+                var root = new System.Windows.Controls.StackPanel();
+                root.Children.Add(btnText);
+                root.Children.Add(btnPanel);
+
+                var parameters = new System.Windows.Interop.HwndSourceParameters("MotionButtonScrambleStaTest")
+                {
+                    Width = 240,
+                    Height = 100,
+                    WindowStyle = 0
+                };
+                using var source = new System.Windows.Interop.HwndSource(parameters)
+                {
+                    RootVisual = root
+                };
+
+                root.Measure(new System.Windows.Size(240, 100));
+                root.Arrange(new System.Windows.Rect(0, 0, 240, 100));
+                root.UpdateLayout();
+
+                void PumpMs(int totalMs, Action? onSample = null)
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    var poll = new System.Windows.Threading.DispatcherTimer(
+                        System.Windows.Threading.DispatcherPriority.Background, dispatcher)
+                    {
+                        Interval = TimeSpan.FromMilliseconds(16)
+                    };
+                    poll.Tick += (_, _) =>
+                    {
+                        onSample?.Invoke();
+                        if (sw.ElapsedMilliseconds >= totalMs)
+                        {
+                            poll.Stop();
+                            frame.Continue = false;
+                        }
+                    };
+                    poll.Start();
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+
+                // Wait until Loaded events fire in HwndSource
+                PumpMs(40);
+                Check(btnText.IsLoaded && btnText.IsVisible, "Expected test button to be loaded and visible in HwndSource.");
+
+                // 1. Single-click string-content Button with 320ms synchronous Command.Execute() blocking
+                var observedScrambled = new HashSet<string>(StringComparer.Ordinal);
+                btnText.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                cmdRefresh.Execute(null);
+                PumpMs(1100, () =>
+                {
+                    var cur = btnText.Content?.ToString() ?? "";
+                    if (!string.IsNullOrEmpty(cur) && !string.Equals(cur, "Refresh", StringComparison.Ordinal))
+                        observedScrambled.Add(cur);
+                });
+                Check(observedScrambled.Count >= 3,
+                    $"Expected >= 3 distinct scrambled frames on Refresh after 320ms sync command, got {observedScrambled.Count}: [{string.Join(", ", observedScrambled)}]");
+                Check(string.Equals(btnText.Content?.ToString(), "Refresh", StringComparison.Ordinal),
+                    $"Expected final button content restored to 'Refresh', got '{btnText.Content}'.");
+                Check(btnText.ReadLocalValue(System.Windows.FrameworkElement.MinWidthProperty) == System.Windows.DependencyProperty.UnsetValue,
+                    "Expected temporary MinWidth lock cleared after scramble completion.");
+
+                // 2. Rapid double-click mid-scramble preserves original 'Refresh' label cleanly
+                string? midScrambled = null;
+                btnText.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                PumpMs(120, () =>
+                {
+                    var cur = btnText.Content?.ToString() ?? "";
+                    if (!string.Equals(cur, "Refresh", StringComparison.Ordinal))
+                        midScrambled = cur;
+                });
+                Check(!string.IsNullOrEmpty(midScrambled), "Expected mid-scramble text != 'Refresh' before second click.");
+                btnText.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                PumpMs(900);
+                Check(string.Equals(btnText.Content?.ToString(), "Refresh", StringComparison.Ordinal),
+                    $"Expected rapid double-click to still restore 'Refresh', got '{btnText.Content}'.");
+
+                // 3. Icon+Text StackPanel button with 320ms synchronous command blocking
+                var panelScrambled = new HashSet<string>(StringComparer.Ordinal);
+                btnPanel.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                cmdRefresh.Execute(null);
+                PumpMs(1100, () =>
+                {
+                    var cur = panelTb.Text ?? "";
+                    if (!string.IsNullOrEmpty(cur) && !string.Equals(cur, "Refresh QR", StringComparison.Ordinal))
+                        panelScrambled.Add(cur);
+                });
+                Check(panelScrambled.Count >= 3,
+                    $"Expected >= 3 distinct scrambled frames on panel TextBlock after 320ms sync command, got {panelScrambled.Count}.");
+                Check(string.Equals(panelTb.Text, "Refresh QR", StringComparison.Ordinal),
+                    $"Expected final panel TextBlock restored to 'Refresh QR', got '{panelTb.Text}'.");
+
+                // 4. Switchable modes ('Icon Spin', 'Pulse Ripple', 'None') run cleanly without breaking content
+                foreach (var mode in new[] { "Icon Spin", "Pulse Ripple", "None" })
+                {
+                    AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.ButtonActionEffect = mode;
+                    btnText.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    PumpMs(500);
+                    Check(string.Equals(btnText.Content?.ToString(), "Refresh", StringComparison.Ordinal),
+                        $"Mode '{mode}' unexpectedly changed button content to '{btnText.Content}'.");
+                }
+
+                source.RootVisual = null;
+            }
+            catch (Exception ex)
+            {
+                threadError = ex;
+            }
+            finally
+            {
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.ButtonActionEffect = "Text Scramble";
+                dispatcher.InvokeShutdown();
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (threadError is not null)
+            throw new InvalidOperationException("WPF Button Text Scramble STA verification failed: " + threadError, threadError);
     }
 
     private static void RunPhase2Tests(

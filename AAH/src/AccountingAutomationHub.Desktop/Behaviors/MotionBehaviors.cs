@@ -157,6 +157,12 @@ public static class MotionBehaviors
     private static readonly DependencyProperty OriginalButtonLabelProperty =
         DependencyProperty.RegisterAttached("OriginalButtonLabel", typeof(string), typeof(MotionBehaviors), new PropertyMetadata(string.Empty));
 
+    private static readonly DependencyProperty OriginalButtonMinWidthProperty =
+        DependencyProperty.RegisterAttached("OriginalButtonMinWidth", typeof(object), typeof(MotionBehaviors), new PropertyMetadata(null));
+
+    private static readonly DependencyProperty ButtonMinWidthLockedProperty =
+        DependencyProperty.RegisterAttached("ButtonMinWidthLocked", typeof(bool), typeof(MotionBehaviors), new PropertyMetadata(false));
+
     private static readonly DependencyProperty ActiveButtonTextTimerProperty =
         DependencyProperty.RegisterAttached("ActiveButtonTextTimer", typeof(DispatcherTimer), typeof(MotionBehaviors), new PropertyMetadata(null));
 
@@ -451,7 +457,7 @@ public static class MotionBehaviors
         // Default: "Text Scramble" — scrambles letters cleanly and reassembles back to the real label
         if (button.Content is string labelText && !string.IsNullOrWhiteSpace(labelText) && labelText.Length <= 64)
         {
-            StartButtonContentScramble(button, labelText, 260);
+            StartButtonContentScramble(button, labelText, 480);
             return;
         }
 
@@ -466,7 +472,7 @@ public static class MotionBehaviors
                 if (!string.IsNullOrWhiteSpace(realText) && realText.Length <= 64)
                 {
                     tb.SetValue(OriginalRealTextProperty, realText);
-                    StartScrambleTimer(tb, realText, 260);
+                    StartScrambleTimer(tb, realText, 480);
                     return;
                 }
             }
@@ -482,7 +488,8 @@ public static class MotionBehaviors
 
     private static void StartButtonContentScramble(ButtonBase button, string currentContent, int durationMs)
     {
-        var realText = (bool)button.GetValue(IsButtonLabelScramblingProperty)
+        var isAlreadyActive = button.GetValue(ActiveButtonTextTimerProperty) is DispatcherTimer active && active.IsEnabled;
+        var realText = isAlreadyActive
             ? (string)button.GetValue(OriginalButtonLabelProperty)
             : currentContent;
         if (string.IsNullOrWhiteSpace(realText))
@@ -491,11 +498,23 @@ public static class MotionBehaviors
         StopAndRestoreButtonLabel(button);
         button.SetValue(OriginalButtonLabelProperty, realText);
 
-        var startTicks = Stopwatch.GetTimestamp();
+        var localMinWidth = button.ReadLocalValue(FrameworkElement.MinWidthProperty);
+        button.SetValue(OriginalButtonMinWidthProperty, localMinWidth == DependencyProperty.UnsetValue ? null : localMinWidth);
+        button.SetValue(ButtonMinWidthLockedProperty, true);
+        if (button.ActualWidth > 0)
+        {
+            var currentMin = double.IsNaN(button.MinWidth) ? 0.0 : button.MinWidth;
+            button.SetCurrentValue(FrameworkElement.MinWidthProperty, Math.Max(currentMin, button.ActualWidth));
+        }
+
+        // Start clock on the first rendered tick so synchronous Command.Execute() work does not starve the scramble.
+        long startTicks = 0;
+        var renderedFrames = 0;
+        var minFrames = Math.Max(8, durationMs / 45);
         var durationTicks = durationMs * Stopwatch.Frequency / 1000.0;
         var timer = new DispatcherTimer(DispatcherPriority.Render, button.Dispatcher)
         {
-            Interval = TimeSpan.FromMilliseconds(22)
+            Interval = TimeSpan.FromMilliseconds(26)
         };
         var frameSeed = 0;
         var buffer = new StringBuilder(realText.Length);
@@ -508,8 +527,14 @@ public static class MotionBehaviors
                 return;
             }
 
+            if (startTicks == 0)
+                startTicks = Stopwatch.GetTimestamp();
+            renderedFrames++;
+
             var elapsed = Stopwatch.GetTimestamp() - startTicks;
-            var progress = Math.Clamp(elapsed / durationTicks, 0.0, 1.0);
+            var timeProgress = Math.Clamp(elapsed / durationTicks, 0.0, 1.0);
+            var frameProgress = Math.Clamp((renderedFrames - 1) / (double)minFrames, 0.0, 1.0);
+            var progress = Math.Min(timeProgress, frameProgress);
             if (progress >= 1.0)
             {
                 StopAndRestoreButtonLabel(button);
@@ -530,6 +555,8 @@ public static class MotionBehaviors
                 {
                     var palette = char.IsLower(c) ? ScrambleLowerGlyphs : ScrambleUpperGlyphs;
                     var glyphIdx = Math.Abs((i * 17 + frameSeed * 13 + c) % palette.Length);
+                    if (palette[glyphIdx] == c)
+                        glyphIdx = (glyphIdx + 1) % palette.Length;
                     buffer.Append(palette[glyphIdx]);
                 }
             }
@@ -537,7 +564,7 @@ public static class MotionBehaviors
             button.SetValue(IsButtonLabelScramblingProperty, true);
             try
             {
-                button.Content = buffer.ToString();
+                button.SetCurrentValue(ContentControl.ContentProperty, buffer.ToString());
             }
             finally
             {
@@ -562,12 +589,23 @@ public static class MotionBehaviors
             button.SetValue(IsButtonLabelScramblingProperty, true);
             try
             {
-                button.Content = realText;
+                button.SetCurrentValue(ContentControl.ContentProperty, realText);
             }
             finally
             {
                 button.SetValue(IsButtonLabelScramblingProperty, false);
             }
+        }
+        button.ClearValue(OriginalButtonLabelProperty);
+        if ((bool)button.GetValue(ButtonMinWidthLockedProperty))
+        {
+            var origMinWidth = button.GetValue(OriginalButtonMinWidthProperty);
+            if (origMinWidth is double d)
+                button.SetValue(FrameworkElement.MinWidthProperty, d);
+            else
+                button.ClearValue(FrameworkElement.MinWidthProperty);
+            button.ClearValue(OriginalButtonMinWidthProperty);
+            button.ClearValue(ButtonMinWidthLockedProperty);
         }
     }
 
@@ -707,11 +745,14 @@ public static class MotionBehaviors
     {
         StopActiveTextTimer(tb);
 
-        var startTicks = Stopwatch.GetTimestamp();
+        // Start clock on the first rendered tick so synchronous button commands cannot starve all scramble frames.
+        long startTicks = 0;
+        var renderedFrames = 0;
+        var minFrames = Math.Max(6, durationMs / 45);
         var durationTicks = durationMs * Stopwatch.Frequency / 1000.0;
         var timer = new DispatcherTimer(DispatcherPriority.Render, tb.Dispatcher)
         {
-            Interval = TimeSpan.FromMilliseconds(22)
+            Interval = TimeSpan.FromMilliseconds(24)
         };
 
         var frameSeed = 0;
@@ -724,8 +765,14 @@ public static class MotionBehaviors
                 return;
             }
 
+            if (startTicks == 0)
+                startTicks = Stopwatch.GetTimestamp();
+            renderedFrames++;
+
             var elapsed = Stopwatch.GetTimestamp() - startTicks;
-            var progress = Math.Clamp(elapsed / durationTicks, 0.0, 1.0);
+            var timeProgress = Math.Clamp(elapsed / durationTicks, 0.0, 1.0);
+            var frameProgress = Math.Clamp((renderedFrames - 1) / (double)minFrames, 0.0, 1.0);
+            var progress = Math.Min(timeProgress, frameProgress);
             if (progress >= 1.0)
             {
                 StopAndRestoreRealText(tb, timer, realText);
@@ -746,6 +793,8 @@ public static class MotionBehaviors
                 {
                     var palette = char.IsLower(c) ? ScrambleLowerGlyphs : ScrambleUpperGlyphs;
                     var glyphIdx = Math.Abs((i * 17 + frameSeed * 13 + c) % palette.Length);
+                    if (palette[glyphIdx] == c)
+                        glyphIdx = (glyphIdx + 1) % palette.Length;
                     buffer.Append(palette[glyphIdx]);
                 }
             }
