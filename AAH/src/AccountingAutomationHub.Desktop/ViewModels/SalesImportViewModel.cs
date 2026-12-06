@@ -444,6 +444,9 @@ public sealed class SalesImportViewModel :
     public ObservableCollection<string> B2CDebtorLedgerOptions { get; } = new BulkObservableCollection<string>();
     public ObservableCollection<GstLedgerOptionItem> SalesAccountLedgerOptions { get; } = new BulkObservableCollection<GstLedgerOptionItem>();
     public ObservableCollection<GstLedgerOptionItem> SalesTaxLedgerOptions { get; } = new BulkObservableCollection<GstLedgerOptionItem>();
+    public ObservableCollection<GstLedgerOptionItem> SalesIgstLedgerOptions { get; } = new BulkObservableCollection<GstLedgerOptionItem>();
+    public ObservableCollection<GstLedgerOptionItem> SalesCgstLedgerOptions { get; } = new BulkObservableCollection<GstLedgerOptionItem>();
+    public ObservableCollection<GstLedgerOptionItem> SalesSgstLedgerOptions { get; } = new BulkObservableCollection<GstLedgerOptionItem>();
 
     public RelayCommand BrowseEReturnsRootCommand { get; }
     public RelayCommand CancelCommand { get; }
@@ -2148,6 +2151,9 @@ public sealed class SalesImportViewModel :
             ReplaceResultRows([], []);
             ReplaceRows(SalesAccountLedgerOptions, []);
             ReplaceRows(SalesTaxLedgerOptions, []);
+            ReplaceRows(SalesIgstLedgerOptions, []);
+            ReplaceRows(SalesCgstLedgerOptions, []);
+            ReplaceRows(SalesSgstLedgerOptions, []);
             RefreshCommands();
             return;
         }
@@ -2183,6 +2189,9 @@ public sealed class SalesImportViewModel :
             ReplaceResultRows([], []);
             ReplaceRows(SalesAccountLedgerOptions, []);
             ReplaceRows(SalesTaxLedgerOptions, []);
+            ReplaceRows(SalesIgstLedgerOptions, []);
+            ReplaceRows(SalesCgstLedgerOptions, []);
+            ReplaceRows(SalesSgstLedgerOptions, []);
             Summary = new SalesImportSummary();
             _preparedClientId = 0;
             _preparedFinancialYear = string.Empty;
@@ -2873,6 +2882,9 @@ public sealed class SalesImportViewModel :
         {
             ReplaceRows(SalesAccountLedgerOptions, []);
             ReplaceRows(SalesTaxLedgerOptions, []);
+            ReplaceRows(SalesIgstLedgerOptions, []);
+            ReplaceRows(SalesCgstLedgerOptions, []);
+            ReplaceRows(SalesSgstLedgerOptions, []);
             return;
         }
 
@@ -2882,39 +2894,31 @@ public sealed class SalesImportViewModel :
         var rows = preloadedRows ?? AllRows;
         var linkedTallyCompany = _linkedTallyCompanyProvider?.Invoke(client.Id);
 
-        var observedSales = rows
-            .Select(r => r.SalesLedger)
+        string[] DistinctNames(Func<SalesImportRecord, string?> selector) => rows
+            .Select(selector)
             .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Select(name => name.Trim())
+            .Select(name => name!.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        var salesOptions = GstAccountLedgerCatalog.GetOptionsForGrid(
-                GstAccountLedgerModules.Sales,
-                GstAccountLedgerRoles.Sales,
-                masters,
-                observedSales,
-                linkedTallyCompany)
+        GstLedgerOptionItem[] BuildOptions(string role, string[] observed) => GstAccountLedgerCatalog
+            .GetOptionsForGrid(GstAccountLedgerModules.Sales, role, masters, observed, linkedTallyCompany)
             .Select(GstLedgerOptionItem.FromCandidate)
             .ToArray();
-        ReplaceRows(SalesAccountLedgerOptions, salesOptions);
 
-        var observedTax = rows
-            .SelectMany(r => new[] { r.IgstLedger, r.CgstLedger, r.SgstLedger })
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Select(name => name.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-
-        var taxOptions = GstAccountLedgerCatalog.GetOptionsForGrid(
-                GstAccountLedgerModules.Sales,
-                GstAccountLedgerRoles.Igst,
-                masters,
-                observedTax,
-                linkedTallyCompany)
-            .Select(GstLedgerOptionItem.FromCandidate)
-            .ToArray();
-        ReplaceRows(SalesTaxLedgerOptions, taxOptions);
+        ReplaceRows(SalesAccountLedgerOptions, BuildOptions(GstAccountLedgerRoles.Sales, DistinctNames(r => r.SalesLedger)));
+        var igstOptions = BuildOptions(GstAccountLedgerRoles.Igst, DistinctNames(r => r.IgstLedger));
+        var cgstOptions = BuildOptions(GstAccountLedgerRoles.Cgst, DistinctNames(r => r.CgstLedger));
+        var sgstOptions = BuildOptions(GstAccountLedgerRoles.Sgst, DistinctNames(r => r.SgstLedger));
+        ReplaceRows(SalesIgstLedgerOptions, igstOptions);
+        ReplaceRows(SalesCgstLedgerOptions, cgstOptions);
+        ReplaceRows(SalesSgstLedgerOptions, sgstOptions);
+        ReplaceRows(
+            SalesTaxLedgerOptions,
+            igstOptions.Concat(cgstOptions).Concat(sgstOptions)
+                .GroupBy(o => o.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .ToArray());
     }
 
     private static bool IsUnderSundryDebtors(string parent, IReadOnlyDictionary<string, MasterRecord> groups)

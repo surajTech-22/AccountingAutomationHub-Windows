@@ -1552,7 +1552,8 @@ internal static class TallyAndFilterRegressionTests
                 "SuggestLiveTallyMatch must match carried-forward and book Tally ledgers for Purchase/IGST/CGST/SGST slots.");
 
             // 1c. Balaji Trading Co 26-27: Live Tally bound ledgers supersede stale Previous FY carry-forward,
-            // exclude Indirect Expenses, distinguish exact spacing ("Purchase @5%" vs "Purchase @ 5%"), and strictly separate vice-versa dropdowns.
+            // exclude Indirect Expenses, distinguish exact spacing ("Purchase @5%" vs "Purchase @ 5%"), strictly separate vice-versa dropdowns,
+            // and strictly isolate IGST / CGST / SGST dropdowns (no Output, Refundable, VAT, CST, or cross-tax clutter).
             const string balajiCompany = "Balaji Trading Co 26-27";
             IReadOnlyList<MasterRecord> balajiMixedMasters =
             [
@@ -1561,6 +1562,7 @@ internal static class TallyAndFilterRegressionTests
                 new() { Name = "Indirect Expenses", Parent = "Primary", Type = "Group", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "13" },
                 new() { Name = "Purchase @0%", Parent = "Purchase Accounts", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "611" },
                 new() { Name = "Purchase @5%", Parent = "Purchase Accounts", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "613" },
+                new() { Name = "Credit Note", Parent = "Purchase Accounts", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "648" },
                 new() { Name = "Igst Purchase@5%", Parent = "Purchase Accounts", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "670" },
                 new() { Name = "Purchase @18%", Parent = "Purchase Accounts", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "620" },
                 new() { Name = "Igst Input@5%", Parent = "Duties & Taxes", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "671" },
@@ -1568,6 +1570,11 @@ internal static class TallyAndFilterRegressionTests
                 new() { Name = "Cgst Input @9%", Parent = "Duties & Taxes", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "621" },
                 new() { Name = "Sgst Input@2.5%", Parent = "Duties & Taxes", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "615" },
                 new() { Name = "Sgst Input @9%", Parent = "Duties & Taxes", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "622" },
+                new() { Name = "Output CGST @ 9%", Parent = "Duties & Taxes", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "690" },
+                new() { Name = "CGST Refundable", Parent = "Duties & Taxes", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "691" },
+                new() { Name = "GST Paid", Parent = "Duties & Taxes", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "692" },
+                new() { Name = "Input VAT 14.5%", Parent = "Duties & Taxes", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "693" },
+                new() { Name = "C S T PaidTax@2%", Parent = "Duties & Taxes", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "694" },
                 new() { Name = "Round Off", Parent = "Indirect Expenses", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "617" },
                 // Stale Previous FY carry-forward ledgers (must be ignored once Live Tally ledgers are bound)
                 new() { Name = "Purchase @ 12%", Parent = "Purchase Accounts", Type = "Ledger", Company = "Balaji Trading Co", Source = "Previous FY carry-forward", TallyMasterId = "" },
@@ -1577,7 +1584,10 @@ internal static class TallyAndFilterRegressionTests
                 // Genuine AAH local ledgers
                 new() { Name = "Purchase @ 5%", Parent = "Purchase Accounts", Type = "Ledger", Company = "Balaji Trading Co", Source = "Purchase sync", TallyMasterId = "" },
                 new() { Name = "Exempted Purchase", Parent = "Purchase Accounts", Type = "Ledger", Company = "Balaji Trading Co", Source = "Purchase sync", TallyMasterId = "" },
-                new() { Name = "Input CGST @ 2.5%", Parent = "Duties & Taxes", Type = "Ledger", Company = "Balaji Trading Co", Source = "Purchase sync", TallyMasterId = "" }
+                new() { Name = "Input CGST @ 2.5%", Parent = "Duties & Taxes", Type = "Ledger", Company = "Balaji Trading Co", Source = "Purchase sync", TallyMasterId = "" },
+                new() { Name = "Input CGST @ 9%", Parent = "Duties & Taxes", Type = "Ledger", Company = "Balaji Trading Co", Source = "Purchase sync", TallyMasterId = "" },
+                new() { Name = "Input SGST @ 2.5%", Parent = "Duties & Taxes", Type = "Ledger", Company = "Balaji Trading Co", Source = "Purchase sync", TallyMasterId = "" },
+                new() { Name = "Input IGST @ 5%", Parent = "Duties & Taxes", Type = "Ledger", Company = "Balaji Trading Co", Source = "Purchase sync", TallyMasterId = "" }
             ];
 
             Check(!GstAccountLedgerCatalog.IsLiveTallyLedger("Purchase @ 5%", balajiMixedMasters, balajiCompany) &&
@@ -1587,7 +1597,7 @@ internal static class TallyAndFilterRegressionTests
             var balajiWhenAah = GstAccountLedgerCatalog.GetViceVersaCandidates(
                 GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "5",
                 GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "Purchase @ 5%", balajiMixedMasters, balajiCompany);
-            Check(balajiWhenAah.Count == 4 &&
+            Check(balajiWhenAah.Count == 5 &&
                   balajiWhenAah.All(c => c.IsLiveTally) &&
                   balajiWhenAah[0].Name == "Purchase @5%" &&
                   !balajiWhenAah.Any(c => c.Name is "Purchase @ 5%" or "Exempted Purchase" or "Purchase @ 12%" or "Round Off" or "Professional Tax" or "Salary Expenses"),
@@ -1603,6 +1613,51 @@ internal static class TallyAndFilterRegressionTests
                   !balajiWhenTally.Any(c => c.Name is "Purchase @5%" or "Purchase @ 12%" or "Round Off" or "Salary Expenses"),
                 $"When current is Live Tally 'Purchase @5%', dropdown must show ONLY AAH ledgers (got: [{string.Join(", ", balajiWhenTally.Select(x => x.Name))}]).");
 
+            // Strict per-tax-head isolation in vice-versa & grid dropdowns (CGST/SGST/IGST)
+            var cgst25Tally = GstAccountLedgerCatalog.GetViceVersaCandidates(
+                GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, "2.5",
+                GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "Input CGST @ 2.5%", balajiMixedMasters, balajiCompany);
+            Check(cgst25Tally.Select(c => c.Name).SequenceEqual(["Cgst Input@2.5%", "Cgst Input @9%"]),
+                $"CGST 2.5% Tally dropdown must contain ONLY Input CGST ledgers with 2.5% first (got: [{string.Join(", ", cgst25Tally.Select(x => x.Name))}]).");
+
+            var cgst9Tally = GstAccountLedgerCatalog.GetViceVersaCandidates(
+                GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, "9",
+                GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "Input CGST @ 9%", balajiMixedMasters, balajiCompany);
+            Check(cgst9Tally.Select(c => c.Name).SequenceEqual(["Cgst Input @9%", "Cgst Input@2.5%"]),
+                $"CGST 9% Tally dropdown must contain ONLY Input CGST ledgers with 9% first (got: [{string.Join(", ", cgst9Tally.Select(x => x.Name))}]).");
+
+            var sgst25Tally = GstAccountLedgerCatalog.GetViceVersaCandidates(
+                GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Sgst, "2.5",
+                GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "Input SGST @ 2.5%", balajiMixedMasters, balajiCompany);
+            Check(sgst25Tally.Select(c => c.Name).SequenceEqual(["Sgst Input@2.5%", "Sgst Input @9%"]),
+                $"SGST 2.5% Tally dropdown must contain ONLY Input SGST ledgers with 2.5% first (got: [{string.Join(", ", sgst25Tally.Select(x => x.Name))}]).");
+
+            var igst5Tally = GstAccountLedgerCatalog.GetViceVersaCandidates(
+                GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Igst, "5",
+                GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "Input IGST @ 5%", balajiMixedMasters, balajiCompany);
+            Check(igst5Tally.Select(c => c.Name).SequenceEqual(["Igst Input@5%"]),
+                $"IGST 5% Tally dropdown must contain ONLY Input IGST ledgers (got: [{string.Join(", ", igst5Tally.Select(x => x.Name))}]).");
+
+            var cgstWhenTally = GstAccountLedgerCatalog.GetViceVersaCandidates(
+                GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, "2.5",
+                GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "Cgst Input@2.5%", balajiMixedMasters, balajiCompany);
+            Check(cgstWhenTally.Select(c => c.Name).SequenceEqual(["Input CGST @ 2.5%", "Input CGST @ 9%"]),
+                $"When current is Live Tally CGST, dropdown must show ONLY AAH CGST ledgers (got: [{string.Join(", ", cgstWhenTally.Select(x => x.Name))}]).");
+
+            var gridCgst = GstAccountLedgerCatalog.GetOptionsForGrid(
+                GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, balajiMixedMasters, null, balajiCompany);
+            var gridSgst = GstAccountLedgerCatalog.GetOptionsForGrid(
+                GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Sgst, balajiMixedMasters, null, balajiCompany);
+            var gridIgst = GstAccountLedgerCatalog.GetOptionsForGrid(
+                GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Igst, balajiMixedMasters, null, balajiCompany);
+            Check(gridCgst.Count == 4 && gridCgst.All(c => c.Name.Contains("CGST", StringComparison.OrdinalIgnoreCase) && !c.Name.Contains("Output", StringComparison.OrdinalIgnoreCase) && !c.Name.Contains("Refund", StringComparison.OrdinalIgnoreCase)) &&
+                  gridSgst.Count == 3 && gridSgst.All(c => c.Name.Contains("SGST", StringComparison.OrdinalIgnoreCase)) &&
+                  gridIgst.Count == 2 && gridIgst.All(c => c.Name.Contains("IGST", StringComparison.OrdinalIgnoreCase)),
+                $"Inline Purchase grid tax dropdowns must isolate CGST/SGST/IGST strictly (CGST={gridCgst.Count}, SGST={gridSgst.Count}, IGST={gridIgst.Count}).");
+
+            Check(GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name != "Credit Note",
+                "SuggestLiveTallyMatch must never auto-suggest 'Credit Note' as the common Purchase ledger.");
+
             Check(GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "0", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name == "Purchase @0%" &&
                   GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "5", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name == "Purchase @5%" &&
                   GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "5", GstAccountLedgerScopes.Interstate, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name == "Igst Purchase@5%" &&
@@ -1613,6 +1668,31 @@ internal static class TallyAndFilterRegressionTests
                   GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Sgst, "2.5", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name == "Sgst Input@2.5%" &&
                   GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Sgst, "9", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name == "Sgst Input @9%",
                 "SuggestLiveTallyMatch failed to match Balaji Trading Co 26-27 Live Tally ledgers cleanly.");
+
+            // 1d. Extended Tally naming patterns: C-GST / S-GST / I-GST, 20%/40% slab, Cgst Reverse (RCM only), full-slab half-tax naming, Refundable exclusion
+            IReadOnlyList<MasterRecord> extendedTaxMasters =
+            [
+                new() { Name = "Duties & Taxes", Parent = "Current Liabilities", Type = "Group", Source = "Live Tally", TallyMasterId = "12" },
+                new() { Name = "C-GST", Parent = "Duties & Taxes", Type = "Ledger", Source = "Live Tally", TallyMasterId = "701" },
+                new() { Name = "S-GST", Parent = "Duties & Taxes", Type = "Ledger", Source = "Live Tally", TallyMasterId = "702" },
+                new() { Name = "I-GST", Parent = "Duties & Taxes", Type = "Ledger", Source = "Live Tally", TallyMasterId = "703" },
+                new() { Name = "CGST Input @ 20%", Parent = "Duties & Taxes", Type = "Ledger", Source = "Live Tally", TallyMasterId = "704" },
+                new() { Name = "Cgst Reverse", Parent = "Duties & Taxes", Type = "Ledger", Source = "Live Tally", TallyMasterId = "705" },
+                new() { Name = "Input CGST @ 18%", Parent = "Duties & Taxes", Type = "Ledger", Source = "Live Tally", TallyMasterId = "706" },
+                new() { Name = "CGST Refundable", Parent = "Duties & Taxes", Type = "Ledger", Source = "Live Tally", TallyMasterId = "707" }
+            ];
+            Check(GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, extendedTaxMasters)?.Name == "C-GST" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Sgst, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, extendedTaxMasters)?.Name == "S-GST" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Igst, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, extendedTaxMasters)?.Name == "I-GST" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, "20", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, extendedTaxMasters)?.Name == "CGST Input @ 20%" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Rcm, extendedTaxMasters)?.Name == "Cgst Reverse" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, "9", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, extendedTaxMasters)?.Name == "Input CGST @ 18%",
+                "Extended Tally tax matching (C-GST/S-GST/I-GST, 20% half-rate, Cgst Reverse RCM, 18% slab-labeled 9% CGST) failed.");
+            var normalExtendedCgst = GstAccountLedgerCatalog.GetViceVersaCandidates(
+                GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, "9",
+                GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "Input CGST @ 9%", extendedTaxMasters);
+            Check(!normalExtendedCgst.Any(c => c.Name is "CGST Refundable" or "Cgst Reverse"),
+                "CGST Refundable and Cgst Reverse must not appear in Normal CGST Tally dropdown.");
 
             // 2. Repository round-trip & split/common resolution tests
             var purchaseProfile = new GstAccountLedgerMappingProfile(
@@ -1976,17 +2056,21 @@ internal static class TallyAndFilterRegressionTests
                 "PurchaseImportView and SalesImportView must expose Ledger Mapping toolbar buttons bound to LedgerMappingCommand.");
 
             Check(purchaseGridXaml.Contains("PurchaseAccountLedgerOptions", StringComparison.Ordinal) &&
-                  purchaseGridXaml.Contains("PurchaseTaxLedgerOptions", StringComparison.Ordinal) &&
+                  purchaseGridXaml.Contains("PurchaseIgstLedgerOptions", StringComparison.Ordinal) &&
+                  purchaseGridXaml.Contains("PurchaseCgstLedgerOptions", StringComparison.Ordinal) &&
+                  purchaseGridXaml.Contains("PurchaseSgstLedgerOptions", StringComparison.Ordinal) &&
                   purchaseGridXaml.Contains("TaxLedger_DropDownClosed", StringComparison.Ordinal) &&
                   purchaseGridXaml.Contains("<DataTrigger Binding=\"{Binding IsGstIncludedInCost}\" Value=\"True\">", StringComparison.Ordinal) &&
                   purchaseGridXaml.Contains("IndirectExpenseLedgerNames", StringComparison.Ordinal),
-                "PurchaseRecordsGrid must use PurchaseAccountLedgerOptions/PurchaseTaxLedgerOptions and preserve IndirectExpenseLedgerNames for GST included in cost.");
+                "PurchaseRecordsGrid must use per-tax-head PurchaseIgstLedgerOptions/PurchaseCgstLedgerOptions/PurchaseSgstLedgerOptions and preserve IndirectExpenseLedgerNames.");
 
             Check(salesGridXaml.Contains("SalesAccountLedgerOptions", StringComparison.Ordinal) &&
-                  salesGridXaml.Contains("SalesTaxLedgerOptions", StringComparison.Ordinal) &&
+                  salesGridXaml.Contains("SalesIgstLedgerOptions", StringComparison.Ordinal) &&
+                  salesGridXaml.Contains("SalesCgstLedgerOptions", StringComparison.Ordinal) &&
+                  salesGridXaml.Contains("SalesSgstLedgerOptions", StringComparison.Ordinal) &&
                   salesGridXaml.Contains("LedgerSelector_DropDownClosed", StringComparison.Ordinal) &&
                   salesGridCode.Contains("ColumnKind.LedgerSelector", StringComparison.Ordinal),
-                "SalesRecordsGrid must expose searchable Sales & Output GST ledger selectors.");
+                "SalesRecordsGrid must expose per-tax-head searchable Sales & Output GST ledger selectors.");
 
             Check(mappingWinXaml.Contains("SplitLocalInterstate", StringComparison.Ordinal) &&
                   mappingWinXaml.Contains("UseCommonBusinessLedger", StringComparison.Ordinal) &&

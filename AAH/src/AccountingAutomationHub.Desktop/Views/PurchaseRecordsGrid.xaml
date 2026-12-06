@@ -354,7 +354,7 @@
                     <DataTemplate>
                         <controls:SearchableComboBox Tag="IGST"
                                                      IsEnabled="{Binding DataContext.CanEditPurchase, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                     SourceItems="{Binding DataContext.PurchaseTaxLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                                     SourceItems="{Binding DataContext.PurchaseIgstLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
                                                      ItemTemplate="{StaticResource GstLedgerOptionItemTemplate}"
                                                      Text="{Binding IgstLedger, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                      AllowCustomText="True"
@@ -379,7 +379,7 @@
                     <DataTemplate>
                         <controls:SearchableComboBox Tag="CGST"
                                                      IsEnabled="{Binding DataContext.CanEditPurchase, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                     SourceItems="{Binding DataContext.PurchaseTaxLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                                     SourceItems="{Binding DataContext.PurchaseCgstLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
                                                      ItemTemplate="{StaticResource GstLedgerOptionItemTemplate}"
                                                      Text="{Binding CgstLedger, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                      AllowCustomText="True"
@@ -404,7 +404,7 @@
                     <DataTemplate>
                         <controls:SearchableComboBox Tag="SGST"
                                                      IsEnabled="{Binding DataContext.CanEditPurchase, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                     SourceItems="{Binding DataContext.PurchaseTaxLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                                     SourceItems="{Binding DataContext.PurchaseSgstLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
                                                      ItemTemplate="{StaticResource GstLedgerOptionItemTemplate}"
                                                      Text="{Binding SgstLedger, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                      AllowCustomText="True"

@@ -66,7 +66,7 @@
         <DataTemplate x:Key="SalesIgstLedgerCellTemplate">
             <controls:SearchableComboBox Tag="IGST"
                                          IsEnabled="{Binding DataContext.CanEditSales, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                         SourceItems="{Binding DataContext.SalesTaxLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                         SourceItems="{Binding DataContext.SalesIgstLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
                                          ItemTemplate="{StaticResource GstLedgerOptionItemTemplate}"
                                          Text="{Binding IgstLedger, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                          AllowCustomText="True"
@@ -85,7 +85,7 @@
         <DataTemplate x:Key="SalesCgstLedgerCellTemplate">
             <controls:SearchableComboBox Tag="CGST"
                                          IsEnabled="{Binding DataContext.CanEditSales, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                         SourceItems="{Binding DataContext.SalesTaxLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                         SourceItems="{Binding DataContext.SalesCgstLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
                                          ItemTemplate="{StaticResource GstLedgerOptionItemTemplate}"
                                          Text="{Binding CgstLedger, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                          AllowCustomText="True"
@@ -104,7 +104,7 @@
         <DataTemplate x:Key="SalesSgstLedgerCellTemplate">
             <controls:SearchableComboBox Tag="SGST"
                                          IsEnabled="{Binding DataContext.CanEditSales, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                         SourceItems="{Binding DataContext.SalesTaxLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
+                                         SourceItems="{Binding DataContext.SalesSgstLedgerOptions, RelativeSource={RelativeSource AncestorType={x:Type UserControl}}}"
                                          ItemTemplate="{StaticResource GstLedgerOptionItemTemplate}"
                                          Text="{Binding SgstLedger, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                          AllowCustomText="True"

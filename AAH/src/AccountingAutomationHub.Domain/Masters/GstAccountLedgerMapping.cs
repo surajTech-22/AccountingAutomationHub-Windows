@@ -300,7 +300,7 @@ public sealed class GstAccountLedgerMappingProfile
 public static class GstAccountLedgerCatalog
 {
     private static readonly Regex RateTokenRegex = new(
-        @"(?<![0-9.])(28|18|14|12|9|6|5|3|2\.5|1\.5|0\.25|0\.1|0\.05|1|0)(?![0-9])",
+        @"(?<![0-9.])(40|28|20|18|14|12|9|6|5|3|2\.5|1\.5|0\.25|0\.1|0\.05|1|0)(?![0-9])",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     public static bool IsTallyMaster(MasterRecord master)
@@ -417,10 +417,21 @@ public static class GstAccountLedgerCatalog
             module, role, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal,
             masters, aahObservedNames, linkedTallyCompany);
 
+        var observedSet = aahObservedNames is null
+            ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            : aahObservedNames.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        bool MatchesGridRole(GstLedgerCandidate candidate) =>
+            IsTaxRole(role)
+                ? MatchesTaxRole(module, role, GstLedgerVariants.Normal, candidate.Name, strictVariant: false, allowAllVariants: true) ||
+                  observedSet.Contains(candidate.Name)
+                : MatchesBusinessRoleDirection(module, role, candidate.Name) ||
+                  observedSet.Contains(candidate.Name);
+
         var combined = new Dictionary<string, GstLedgerCandidate>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in tallyLedgers)
+        foreach (var item in tallyLedgers.Where(MatchesGridRole))
             combined[item.Name] = item;
-        foreach (var item in aahLedgers)
+        foreach (var item in aahLedgers.Where(MatchesGridRole))
         {
             if (!combined.ContainsKey(item.Name))
                 combined[item.Name] = item;
@@ -435,8 +446,8 @@ public static class GstAccountLedgerCatalog
 
     /// <summary>
     /// Strict vice-versa dropdown candidates:
-    /// - If the current ledger is a Tally ledger -> return ONLY AAH options (default AAH at top).
-    /// - If the current ledger is an AAH ledger (or empty) -> return ONLY Tally options (best match at top).
+    /// - If the current ledger is a Tally ledger -> return ONLY AAH options for this role/head (default AAH at top).
+    /// - If the current ledger is an AAH ledger (or empty) -> return ONLY Tally options for this role/head (best match at top).
     /// </summary>
     public static IReadOnlyList<GstLedgerCandidate> GetViceVersaCandidates(
         string module,
@@ -455,13 +466,38 @@ public static class GstAccountLedgerCatalog
             string.IsNullOrWhiteSpace(defaultAahName) ? null : [defaultAahName],
             linkedTallyCompany);
 
-        var tallyLedgers = rawTally
+        IReadOnlyList<GstLedgerCandidate> filteredRawTally;
+        IReadOnlyList<GstLedgerCandidate> filteredRawAah;
+        if (IsTaxRole(role))
+        {
+            var strictTally = rawTally
+                .Where(c => MatchesTaxRole(module, role, variant, c.Name, strictVariant: true))
+                .ToArray();
+            filteredRawTally = strictTally.Length > 0 || variant == GstLedgerVariants.Normal
+                ? strictTally
+                : rawTally.Where(c => MatchesTaxRole(module, role, variant, c.Name, strictVariant: false)).ToArray();
+
+            filteredRawAah = rawAah
+                .Where(c => c.IsAahDefault || MatchesTaxRole(module, role, variant, c.Name, strictVariant: true))
+                .ToArray();
+        }
+        else
+        {
+            filteredRawTally = rawTally
+                .Where(c => MatchesBusinessRoleDirection(module, role, c.Name))
+                .ToArray();
+            filteredRawAah = rawAah
+                .Where(c => c.IsAahDefault || MatchesBusinessRoleDirection(module, role, c.Name))
+                .ToArray();
+        }
+
+        var tallyLedgers = filteredRawTally
             .OrderByDescending(c => ScorePrimaryGroupRank(module, role, c.ParentGroup, masters))
             .ThenByDescending(c => ScoreTallyCandidate(module, role, rateKey, supplyScope, variant, c.Name, c.ParentGroup, masters))
             .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        var aahLedgers = rawAah
+        var aahLedgers = filteredRawAah
             .OrderByDescending(c => c.IsAahDefault)
             .ThenByDescending(c => ScoreAahCandidate(module, role, rateKey, supplyScope, variant, c.Name))
             .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
@@ -486,9 +522,12 @@ public static class GstAccountLedgerCatalog
         // unless Tally explicitly has a Not-shown-in-2B ledger. Users can still pick any ledger manually.
         var (allTally, _) = CollectAllowedLedgersSplit(
             module, role, rateKey, supplyScope, variant, masters, null, linkedTallyCompany);
-        if (allTally.Count == 0) return null;
+        var scopedTally = IsTaxRole(role)
+            ? allTally.Where(c => MatchesTaxRole(module, role, variant, c.Name, strictVariant: true)).ToArray()
+            : allTally.Where(c => MatchesBusinessRoleDirection(module, role, c.Name)).ToArray();
+        if (scopedTally.Length == 0) return null;
 
-        var scored = allTally
+        var scored = scopedTally
             .Select(c => (Candidate: c, Score: ScoreTallyCandidate(module, role, rateKey, supplyScope, variant, c.Name, c.ParentGroup, masters)))
             .Where(x => x.Score > 0)
             .OrderByDescending(x => x.Score)
@@ -689,6 +728,90 @@ public static class GstAccountLedgerCatalog
         return keys;
     }
 
+    private static bool IsTaxRole(string role) =>
+        role is GstAccountLedgerRoles.Igst or GstAccountLedgerRoles.Cgst or GstAccountLedgerRoles.Sgst;
+
+    private static bool HasIgstHead(string upper) =>
+        ContainsToken(upper, "IGST") || upper.Contains("I-GST") ||
+        upper.Contains("INTEGRATED TAX") || upper.Contains("INTEGRATED GST");
+
+    private static bool HasCgstHead(string upper) =>
+        ContainsToken(upper, "CGST") || upper.Contains("C-GST") ||
+        upper.Contains("CENTRAL TAX") || upper.Contains("CENTRAL GST");
+
+    private static bool HasSgstHead(string upper) =>
+        ContainsToken(upper, "SGST") || upper.Contains("S-GST") ||
+        ContainsToken(upper, "UTGST") || upper.Contains("UT-GST") ||
+        upper.Contains("STATE TAX") || upper.Contains("STATE GST");
+
+    private static bool IsExcludedNonGstTaxName(string upper) =>
+        upper.Contains("PAYABLE") || upper.Contains("RECEIVABLE") || upper.Contains("CLEARING") ||
+        upper.Contains("ELECTRONIC") || upper.Contains("REFUND") || upper.Contains("CARRIED") ||
+        ContainsToken(upper, "CESS") || ContainsToken(upper, "TDS") || ContainsToken(upper, "TCS") ||
+        ContainsToken(upper, "VAT") || ContainsToken(upper, "CST") ||
+        upper.Contains("C.S.T") || upper.Contains("C S T");
+
+    private static bool IsRcmTaxName(string upper) =>
+        ContainsToken(upper, "RCM") || upper.Contains("REVERSE CHARGE") || ContainsToken(upper, "REVERSE");
+
+    private static bool IsNotShownIn2BTaxName(string upper) =>
+        upper.Contains("NOT SHOWN IN 2B") || upper.Contains("NOT IN 2B");
+
+    private static bool HasInputDirection(string upper) =>
+        ContainsToken(upper, "INPUT") || upper.Contains("INWARD") || upper.Contains("IN PUT");
+
+    private static bool HasOutputDirection(string upper) =>
+        ContainsToken(upper, "OUTPUT") || upper.Contains("OUTWARD") || upper.Contains("OUT PUT");
+
+    private static bool MatchesBusinessRoleDirection(string module, string role, string name)
+    {
+        if (IsTaxRole(role)) return true;
+        var upper = (name ?? string.Empty).ToUpperInvariant();
+        if (module == GstAccountLedgerModules.Purchase && ContainsToken(upper, "SALES")) return false;
+        if (module == GstAccountLedgerModules.Sales && ContainsToken(upper, "PURCHASE")) return false;
+        return true;
+    }
+
+    private static bool MatchesTaxRole(
+        string module,
+        string role,
+        string variant,
+        string name,
+        bool strictVariant,
+        bool allowAllVariants = false)
+    {
+        if (!IsTaxRole(role)) return true;
+        var upper = (name ?? string.Empty).ToUpperInvariant();
+        if (IsExcludedNonGstTaxName(upper)) return false;
+
+        var hasIgst = HasIgstHead(upper);
+        var hasCgst = HasCgstHead(upper);
+        var hasSgst = HasSgstHead(upper);
+
+        var matchesHead = role switch
+        {
+            GstAccountLedgerRoles.Igst => hasIgst && !hasCgst && !hasSgst,
+            GstAccountLedgerRoles.Cgst => hasCgst && !hasIgst && !hasSgst,
+            GstAccountLedgerRoles.Sgst => hasSgst && !hasIgst && !hasCgst,
+            _ => false
+        };
+        if (!matchesHead) return false;
+
+        if (module == GstAccountLedgerModules.Purchase && HasOutputDirection(upper)) return false;
+        if (module == GstAccountLedgerModules.Sales && HasInputDirection(upper)) return false;
+
+        if (allowAllVariants) return true;
+
+        var isRcmName = IsRcmTaxName(upper);
+        var isNot2bName = IsNotShownIn2BTaxName(upper);
+        if (variant == GstLedgerVariants.Rcm)
+            return strictVariant ? isRcmName : !isNot2bName;
+        if (variant == GstLedgerVariants.NotShownIn2B)
+            return strictVariant ? isNot2bName : !isRcmName;
+
+        return !isRcmName && !isNot2bName;
+    }
+
     private static int ScoreTallyCandidate(
         string module,
         string role,
@@ -700,15 +823,14 @@ public static class GstAccountLedgerCatalog
         IReadOnlyList<MasterRecord> masters)
     {
         var upper = (name ?? string.Empty).ToUpperInvariant();
-        if (role is GstAccountLedgerRoles.Igst or GstAccountLedgerRoles.Cgst or GstAccountLedgerRoles.Sgst)
+        if (IsTaxRole(role))
         {
-            if (upper.Contains("PAYABLE") || upper.Contains("RECEIVABLE") || upper.Contains("CLEARING") ||
-                upper.Contains("ELECTRONIC") || upper.Contains("CESS") || upper.Contains("TDS") || upper.Contains("TCS"))
+            if (IsExcludedNonGstTaxName(upper))
                 return -1000;
 
-            var hasIgst = ContainsToken(upper, "IGST") || upper.Contains("INTEGRATED TAX") || upper.Contains("INTEGRATED GST");
-            var hasCgst = ContainsToken(upper, "CGST") || upper.Contains("CENTRAL TAX") || upper.Contains("CENTRAL GST");
-            var hasSgst = ContainsToken(upper, "SGST") || ContainsToken(upper, "UTGST") || upper.Contains("STATE TAX") || upper.Contains("STATE GST");
+            var hasIgst = HasIgstHead(upper);
+            var hasCgst = HasCgstHead(upper);
+            var hasSgst = HasSgstHead(upper);
 
             var wantIgst = role == GstAccountLedgerRoles.Igst;
             var wantCgst = role == GstAccountLedgerRoles.Cgst;
@@ -719,8 +841,8 @@ public static class GstAccountLedgerCatalog
                 (wantSgst && (!hasSgst || hasIgst || hasCgst)))
                 return -1000;
 
-            var isRcmName = ContainsToken(upper, "RCM") || upper.Contains("REVERSE CHARGE");
-            var isNot2bName = upper.Contains("NOT SHOWN IN 2B") || upper.Contains("NOT IN 2B");
+            var isRcmName = IsRcmTaxName(upper);
+            var isNot2bName = IsNotShownIn2BTaxName(upper);
 
             if (variant == GstLedgerVariants.Rcm)
             {
@@ -740,8 +862,8 @@ public static class GstAccountLedgerCatalog
                 return -1000;
             }
 
-            var hasInput = ContainsToken(upper, "INPUT") || upper.Contains("INWARD");
-            var hasOutput = ContainsToken(upper, "OUTPUT") || upper.Contains("OUTWARD");
+            var hasInput = HasInputDirection(upper);
+            var hasOutput = HasOutputDirection(upper);
             if (module == GstAccountLedgerModules.Purchase && hasOutput) return -1000;
             if (module == GstAccountLedgerModules.Sales && hasInput) return -1000;
 
@@ -754,11 +876,25 @@ public static class GstAccountLedgerCatalog
             if (!rateKey.Equals(GstAccountLedgerRateKeys.All, StringComparison.OrdinalIgnoreCase))
             {
                 if (rateTokens.Contains(rateKey))
+                {
                     score += 120;
+                }
+                else if (role is GstAccountLedgerRoles.Cgst or GstAccountLedgerRoles.Sgst &&
+                         decimal.TryParse(rateKey, NumberStyles.Float, CultureInfo.InvariantCulture, out var halfRate) &&
+                         halfRate > 0m &&
+                         rateTokens.Contains(GstAccountLedgerRateKeys.Format(halfRate * 2m)))
+                {
+                    // Some Tally books label half-tax ledgers by the invoice GST slab (e.g. "Input CGST @ 18%" for 9%).
+                    score += 90;
+                }
                 else if (rateTokens.Count > 0)
+                {
                     return -500; // Wrong percentage slab (e.g., 6% when looking for 9%)
+                }
                 else
-                    score += 20; // Rate-less common CGST / Input CGST fallback
+                {
+                    score += 20; // Rate-less common CGST / Central Tax / C-GST fallback
+                }
             }
             else
             {
@@ -779,6 +915,7 @@ public static class GstAccountLedgerCatalog
 
         if (isPurchase && ContainsToken(upper, "SALES")) return -1000;
         if (!isPurchase && ContainsToken(upper, "PURCHASE")) return -1000;
+        if (upper.Contains("CREDIT NOTE") || upper.Contains("DEBIT NOTE")) return -500;
         if (upper.Contains("RETURN") && !upper.Contains("GST")) return -100;
 
         var bScore = 100;

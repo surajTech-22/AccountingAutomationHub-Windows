@@ -430,6 +430,9 @@ public sealed class PurchaseImportViewModel :
     public ObservableCollection<string> IndirectExpenseLedgerNames { get; } = new BulkObservableCollection<string>();
     public ObservableCollection<GstLedgerOptionItem> PurchaseAccountLedgerOptions { get; } = new BulkObservableCollection<GstLedgerOptionItem>();
     public ObservableCollection<GstLedgerOptionItem> PurchaseTaxLedgerOptions { get; } = new BulkObservableCollection<GstLedgerOptionItem>();
+    public ObservableCollection<GstLedgerOptionItem> PurchaseIgstLedgerOptions { get; } = new BulkObservableCollection<GstLedgerOptionItem>();
+    public ObservableCollection<GstLedgerOptionItem> PurchaseCgstLedgerOptions { get; } = new BulkObservableCollection<GstLedgerOptionItem>();
+    public ObservableCollection<GstLedgerOptionItem> PurchaseSgstLedgerOptions { get; } = new BulkObservableCollection<GstLedgerOptionItem>();
 
     public bool CanImportPurchase => DesktopPermissionService.HasPermission(_governanceRepository, GovernancePermissions.Import) &&
         (!NetworkClientRuntime.IsNetworkClient || !NetworkClientRuntime.AccountingAccessSuspended);
@@ -2223,6 +2226,9 @@ public sealed class PurchaseImportViewModel :
             ReplaceRows(IndirectExpenseLedgerNames, []);
             ReplaceRows(PurchaseAccountLedgerOptions, []);
             ReplaceRows(PurchaseTaxLedgerOptions, []);
+            ReplaceRows(PurchaseIgstLedgerOptions, []);
+            ReplaceRows(PurchaseCgstLedgerOptions, []);
+            ReplaceRows(PurchaseSgstLedgerOptions, []);
         }
 
         if (loadRows)
@@ -3300,6 +3306,9 @@ public sealed class PurchaseImportViewModel :
         {
             ReplaceRows(PurchaseAccountLedgerOptions, []);
             ReplaceRows(PurchaseTaxLedgerOptions, []);
+            ReplaceRows(PurchaseIgstLedgerOptions, []);
+            ReplaceRows(PurchaseCgstLedgerOptions, []);
+            ReplaceRows(PurchaseSgstLedgerOptions, []);
             return;
         }
 
@@ -3309,41 +3318,32 @@ public sealed class PurchaseImportViewModel :
         var rows = preloadedRows ?? AllRows;
         var linkedTallyCompany = _linkedTallyCompanyProvider?.Invoke(client.Id);
 
-        var observedPurchase = rows
+        string[] DistinctNames(Func<PurchaseImportRecord, string?> selector) => rows
             .Where(r => !r.IsGstIncludedInCost)
-            .Select(r => r.PurchaseLedger)
+            .Select(selector)
             .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Select(name => name.Trim())
+            .Select(name => name!.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        var purchaseOptions = GstAccountLedgerCatalog.GetOptionsForGrid(
-                GstAccountLedgerModules.Purchase,
-                GstAccountLedgerRoles.Purchase,
-                masters,
-                observedPurchase,
-                linkedTallyCompany)
+        GstLedgerOptionItem[] BuildOptions(string role, string[] observed) => GstAccountLedgerCatalog
+            .GetOptionsForGrid(GstAccountLedgerModules.Purchase, role, masters, observed, linkedTallyCompany)
             .Select(GstLedgerOptionItem.FromCandidate)
             .ToArray();
-        ReplaceRows(PurchaseAccountLedgerOptions, purchaseOptions);
 
-        var observedTax = rows
-            .Where(r => !r.IsGstIncludedInCost)
-            .SelectMany(r => new[] { r.IgstLedger, r.CgstLedger, r.SgstLedger })
-            .Where(name => !string.IsNullOrWhiteSpace(name))
-            .Select(name => name.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
-
-        var taxOptions = GstAccountLedgerCatalog.GetOptionsForGrid(
-                GstAccountLedgerModules.Purchase,
-                GstAccountLedgerRoles.Igst,
-                masters,
-                observedTax,
-                linkedTallyCompany)
-            .Select(GstLedgerOptionItem.FromCandidate)
-            .ToArray();
-        ReplaceRows(PurchaseTaxLedgerOptions, taxOptions);
+        ReplaceRows(PurchaseAccountLedgerOptions, BuildOptions(GstAccountLedgerRoles.Purchase, DistinctNames(r => r.PurchaseLedger)));
+        var igstOptions = BuildOptions(GstAccountLedgerRoles.Igst, DistinctNames(r => r.IgstLedger));
+        var cgstOptions = BuildOptions(GstAccountLedgerRoles.Cgst, DistinctNames(r => r.CgstLedger));
+        var sgstOptions = BuildOptions(GstAccountLedgerRoles.Sgst, DistinctNames(r => r.SgstLedger));
+        ReplaceRows(PurchaseIgstLedgerOptions, igstOptions);
+        ReplaceRows(PurchaseCgstLedgerOptions, cgstOptions);
+        ReplaceRows(PurchaseSgstLedgerOptions, sgstOptions);
+        ReplaceRows(
+            PurchaseTaxLedgerOptions,
+            igstOptions.Concat(cgstOptions).Concat(sgstOptions)
+                .GroupBy(o => o.Name, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .ToArray());
     }
 
     private static HashSet<string> BuildIndirectExpenseGroupKeys(
