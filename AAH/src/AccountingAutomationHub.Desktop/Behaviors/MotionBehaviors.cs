@@ -457,7 +457,7 @@ public static class MotionBehaviors
         // Default: "Text Scramble" — scrambles letters cleanly and reassembles back to the real label
         if (button.Content is string labelText && !string.IsNullOrWhiteSpace(labelText) && labelText.Length <= 64)
         {
-            StartButtonContentScramble(button, labelText, 480);
+            StartButtonContentScramble(button, labelText, 280);
             return;
         }
 
@@ -472,7 +472,7 @@ public static class MotionBehaviors
                 if (!string.IsNullOrWhiteSpace(realText) && realText.Length <= 64)
                 {
                     tb.SetValue(OriginalRealTextProperty, realText);
-                    StartScrambleTimer(tb, realText, 480);
+                    StartScrambleTimer(tb, realText, 280);
                     return;
                 }
             }
@@ -507,42 +507,22 @@ public static class MotionBehaviors
             button.SetCurrentValue(FrameworkElement.MinWidthProperty, Math.Max(currentMin, button.ActualWidth));
         }
 
-        // Start clock on the first rendered tick so synchronous Command.Execute() work does not starve the scramble.
+        // Render Frame 0 synchronously at 0ms so the user sees immediate scramble feedback on click,
+        // while keeping the progress clock anchored to the first rendered timer tick.
         long startTicks = 0;
-        var renderedFrames = 0;
-        var minFrames = Math.Max(8, durationMs / 45);
+        var renderedFrames = 1;
+        var minFrames = Math.Max(6, durationMs / 40);
         var durationTicks = durationMs * Stopwatch.Frequency / 1000.0;
         var timer = new DispatcherTimer(DispatcherPriority.Render, button.Dispatcher)
         {
-            Interval = TimeSpan.FromMilliseconds(26)
+            Interval = TimeSpan.FromMilliseconds(18)
         };
         var frameSeed = 0;
         var buffer = new StringBuilder(realText.Length);
 
-        timer.Tick += (_, _) =>
+        void RenderScrambleFrame(int revealCount)
         {
-            if (!button.IsLoaded || !button.IsVisible)
-            {
-                StopAndRestoreButtonLabel(button);
-                return;
-            }
-
-            if (startTicks == 0)
-                startTicks = Stopwatch.GetTimestamp();
-            renderedFrames++;
-
-            var elapsed = Stopwatch.GetTimestamp() - startTicks;
-            var timeProgress = Math.Clamp(elapsed / durationTicks, 0.0, 1.0);
-            var frameProgress = Math.Clamp((renderedFrames - 1) / (double)minFrames, 0.0, 1.0);
-            var progress = Math.Min(timeProgress, frameProgress);
-            if (progress >= 1.0)
-            {
-                StopAndRestoreButtonLabel(button);
-                return;
-            }
-
             frameSeed++;
-            var revealCount = (int)Math.Floor(progress * realText.Length);
             buffer.Clear();
             for (var i = 0; i < realText.Length; i++)
             {
@@ -570,9 +550,35 @@ public static class MotionBehaviors
             {
                 button.SetValue(IsButtonLabelScramblingProperty, false);
             }
+        }
+
+        timer.Tick += (_, _) =>
+        {
+            if (!button.IsLoaded || !button.IsVisible)
+            {
+                StopAndRestoreButtonLabel(button);
+                return;
+            }
+
+            if (startTicks == 0)
+                startTicks = Stopwatch.GetTimestamp();
+
+            var elapsed = Stopwatch.GetTimestamp() - startTicks;
+            var timeProgress = Math.Clamp(elapsed / durationTicks, 0.0, 1.0);
+            var frameProgress = Math.Clamp(renderedFrames / (double)minFrames, 0.0, 1.0);
+            var progress = Math.Min(timeProgress, frameProgress);
+            if (progress >= 1.0)
+            {
+                StopAndRestoreButtonLabel(button);
+                return;
+            }
+
+            renderedFrames++;
+            RenderScrambleFrame((int)Math.Floor(progress * realText.Length));
         };
 
         button.SetValue(ActiveButtonTextTimerProperty, timer);
+        RenderScrambleFrame(0);
         timer.Start();
     }
 
@@ -745,42 +751,22 @@ public static class MotionBehaviors
     {
         StopActiveTextTimer(tb);
 
-        // Start clock on the first rendered tick so synchronous button commands cannot starve all scramble frames.
+        // Render Frame 0 synchronously at 0ms while anchoring elapsed progress on the first rendered tick.
         long startTicks = 0;
-        var renderedFrames = 0;
-        var minFrames = Math.Max(6, durationMs / 45);
+        var renderedFrames = 1;
+        var minFrames = Math.Max(5, durationMs / 40);
         var durationTicks = durationMs * Stopwatch.Frequency / 1000.0;
         var timer = new DispatcherTimer(DispatcherPriority.Render, tb.Dispatcher)
         {
-            Interval = TimeSpan.FromMilliseconds(24)
+            Interval = TimeSpan.FromMilliseconds(18)
         };
 
         var frameSeed = 0;
         var buffer = new StringBuilder(realText.Length);
-        timer.Tick += (_, _) =>
+
+        void RenderFrame(int revealCount)
         {
-            if (!tb.IsLoaded || !tb.IsVisible)
-            {
-                StopAndRestoreRealText(tb, timer, realText);
-                return;
-            }
-
-            if (startTicks == 0)
-                startTicks = Stopwatch.GetTimestamp();
-            renderedFrames++;
-
-            var elapsed = Stopwatch.GetTimestamp() - startTicks;
-            var timeProgress = Math.Clamp(elapsed / durationTicks, 0.0, 1.0);
-            var frameProgress = Math.Clamp((renderedFrames - 1) / (double)minFrames, 0.0, 1.0);
-            var progress = Math.Min(timeProgress, frameProgress);
-            if (progress >= 1.0)
-            {
-                StopAndRestoreRealText(tb, timer, realText);
-                return;
-            }
-
             frameSeed++;
-            var revealCount = (int)Math.Floor(progress * realText.Length);
             buffer.Clear();
             for (var i = 0; i < realText.Length; i++)
             {
@@ -808,9 +794,35 @@ public static class MotionBehaviors
             {
                 tb.SetValue(IsTextAnimatingProperty, false);
             }
+        }
+
+        timer.Tick += (_, _) =>
+        {
+            if (!tb.IsLoaded || !tb.IsVisible)
+            {
+                StopAndRestoreRealText(tb, timer, realText);
+                return;
+            }
+
+            if (startTicks == 0)
+                startTicks = Stopwatch.GetTimestamp();
+
+            var elapsed = Stopwatch.GetTimestamp() - startTicks;
+            var timeProgress = Math.Clamp(elapsed / durationTicks, 0.0, 1.0);
+            var frameProgress = Math.Clamp(renderedFrames / (double)minFrames, 0.0, 1.0);
+            var progress = Math.Min(timeProgress, frameProgress);
+            if (progress >= 1.0)
+            {
+                StopAndRestoreRealText(tb, timer, realText);
+                return;
+            }
+
+            renderedFrames++;
+            RenderFrame((int)Math.Floor(progress * realText.Length));
         };
 
         tb.SetValue(ActiveTextTimerProperty, timer);
+        RenderFrame(0);
         timer.Start();
     }
 

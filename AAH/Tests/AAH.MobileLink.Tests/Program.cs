@@ -1309,7 +1309,7 @@ internal static class Program
             RunMotionBehaviorsAdornerStaTest();
             VerifyButtonTextScrambleStaTest();
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, and v4.0.0.704 Button Text Scramble STA verification.");
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, and v4.0.0.705 instant Frame-0 Button Text Scramble STA verification.");
             return 0;
         }
         finally
@@ -1490,11 +1490,15 @@ internal static class Program
                 PumpMs(40);
                 Check(btnText.IsLoaded && btnText.IsVisible, "Expected test button to be loaded and visible in HwndSource.");
 
-                // 1. Single-click string-content Button with 320ms synchronous Command.Execute() blocking
+                // 1. Instant Frame-0 check + string-content Button with 320ms synchronous Command.Execute() blocking
                 var observedScrambled = new HashSet<string>(StringComparer.Ordinal);
                 btnText.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                var frame0 = btnText.Content?.ToString() ?? "";
+                Check(!string.IsNullOrEmpty(frame0) && !string.Equals(frame0, "Refresh", StringComparison.Ordinal),
+                    $"Expected immediate Frame-0 scramble at 0ms on Click, got '{frame0}'.");
+                observedScrambled.Add(frame0);
                 cmdRefresh.Execute(null);
-                PumpMs(1100, () =>
+                PumpMs(800, () =>
                 {
                     var cur = btnText.Content?.ToString() ?? "";
                     if (!string.IsNullOrEmpty(cur) && !string.Equals(cur, "Refresh", StringComparison.Ordinal))
@@ -1507,10 +1511,22 @@ internal static class Program
                 Check(btnText.ReadLocalValue(System.Windows.FrameworkElement.MinWidthProperty) == System.Windows.DependencyProperty.UnsetValue,
                     "Expected temporary MinWidth lock cleared after scramble completion.");
 
+                // 1b. Non-blocking click completes crisply within <= 650ms (280ms cadence)
+                var swFast = System.Diagnostics.Stopwatch.StartNew();
+                long restoredAtMs = -1;
+                btnText.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                PumpMs(700, () =>
+                {
+                    if (restoredAtMs < 0 && string.Equals(btnText.Content?.ToString(), "Refresh", StringComparison.Ordinal))
+                        restoredAtMs = swFast.ElapsedMilliseconds;
+                });
+                Check(restoredAtMs is >= 140 and <= 650,
+                    $"Expected non-blocking Text Scramble to finish within 140..650ms, finished at {restoredAtMs}ms.");
+
                 // 2. Rapid double-click mid-scramble preserves original 'Refresh' label cleanly
                 string? midScrambled = null;
                 btnText.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-                PumpMs(120, () =>
+                PumpMs(80, () =>
                 {
                     var cur = btnText.Content?.ToString() ?? "";
                     if (!string.Equals(cur, "Refresh", StringComparison.Ordinal))
@@ -1518,15 +1534,19 @@ internal static class Program
                 });
                 Check(!string.IsNullOrEmpty(midScrambled), "Expected mid-scramble text != 'Refresh' before second click.");
                 btnText.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
-                PumpMs(900);
+                PumpMs(700);
                 Check(string.Equals(btnText.Content?.ToString(), "Refresh", StringComparison.Ordinal),
                     $"Expected rapid double-click to still restore 'Refresh', got '{btnText.Content}'.");
 
-                // 3. Icon+Text StackPanel button with 320ms synchronous command blocking
+                // 3. Icon+Text StackPanel button: instant Frame 0 + 320ms synchronous command blocking
                 var panelScrambled = new HashSet<string>(StringComparer.Ordinal);
                 btnPanel.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                var panelFrame0 = panelTb.Text ?? "";
+                Check(!string.IsNullOrEmpty(panelFrame0) && !string.Equals(panelFrame0, "Refresh QR", StringComparison.Ordinal),
+                    $"Expected immediate Frame-0 scramble on StackPanel TextBlock at 0ms, got '{panelFrame0}'.");
+                panelScrambled.Add(panelFrame0);
                 cmdRefresh.Execute(null);
-                PumpMs(1100, () =>
+                PumpMs(800, () =>
                 {
                     var cur = panelTb.Text ?? "";
                     if (!string.IsNullOrEmpty(cur) && !string.Equals(cur, "Refresh QR", StringComparison.Ordinal))

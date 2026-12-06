@@ -139,7 +139,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         LedgerOptions = new ObservableCollection<string>();
         StockItemOptions = new ObservableCollection<string>();
         UnitOptions = new ObservableCollection<string>();
-        RefreshCommand = new RelayCommand(Refresh);
+        RefreshCommand = new RelayCommand(RefreshFromUi);
         OpenInInvoiceOcrCommand = new RelayCommand(OpenSelectedInInvoiceOcr,
             () => SelectedScan is { ImagePaths.Count: > 0 });
         ReloadFromInvoiceVisionCommand = new RelayCommand(ReloadFromInvoiceVision,
@@ -601,6 +601,38 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             StatusText = result;
     }
 
+    private void RefreshFromUi() => _ = RefreshFromUiAsync();
+
+    private async Task RefreshFromUiAsync()
+    {
+        if (_disposed || _loading) return;
+        var client = _clientContext.CurrentClient;
+        if (client is null) return;
+        if (_server is null)
+        {
+            StatusText = "Mobile Link is available on the Main Server Windows app only.";
+            return;
+        }
+        _loading = true;
+        try
+        {
+            var server = _server;
+            var clientId = client.Id;
+            var financialYear = client.FinancialYear;
+            var snapshot = await Task.Run(() => FetchRefreshSnapshot(server, clientId, financialYear));
+            if (_disposed ||
+                _clientContext.CurrentClient is not { } activeClient ||
+                activeClient.Id != clientId ||
+                !string.Equals(activeClient.FinancialYear, financialYear, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            ApplyRefreshSnapshot(snapshot.State, snapshot.Rows, snapshot.StockItems, snapshot.Units);
+        }
+        catch (Exception exception) { StatusText = "Mobile Link refresh failed: " + exception.Message; }
+        finally { _loading = false; }
+    }
+
     public void Refresh()
     {
         if (_disposed || _loading) return;
@@ -614,56 +646,118 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         _loading = true;
         try
         {
-            _server.EnsureInitializedForUi();
-            var state = _server.GetMobileLinkClientState(client.Id, client.FinancialYear);
-            AutomaticMobileIdentityText = state.LinkedUserId.Length == 0 ? "Waiting for an authenticated Android heartbeat" : $"{state.LinkedUserId} · authenticated";
-            ShowMappingHere = state.ShowMappingHere;
-            SameClientOnline = state.SameClientOnline;
-            MobileOnline = state.MobileOnline;
-            PresenceText = state.PresenceText + (string.IsNullOrWhiteSpace(state.CurrentMobileModule) ? string.Empty : $" · {state.CurrentMobileModule}");
-            var rows = _server.GetMobileInvoiceQueue(client.Id, client.FinancialYear).Where(x => x.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase)).ToArray();
-            // R93: a presence/queue refresh must not erase edits or re-acknowledge
-            // a different photograph. Retain only while exact source/payload identity is unchanged.
-            var previousScan = SelectedScan;
-            var selectedId = previousScan?.ScanId;
-            var previousHeaders = HeaderFields.ToDictionary(x => x.Key, x => x.SelectedValue, StringComparer.OrdinalIgnoreCase);
-            var previousLines = Lines.Select(x => new[] { x.Description, x.HsnSac, x.Quantity, x.Unit,
-                x.Rate, x.Discount, x.Taxable, x.GstRate, x.Cgst, x.Sgst, x.Igst, x.Cess,
-                x.LineTotal, x.StockItem, x.Ledger }).ToArray();
-            var previousDirection = VerifiedDirection;
-            var previousReviewed = ReviewedOcrDiscrepancies;
-            var checkedIds = Queue.Where(x => x.IsCheckedForLink).Select(x => x.ScanId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            foreach (var old in Queue) old.PropertyChanged -= OnQueueItemPropertyChanged;
-            Queue.Clear();
-            foreach (var row in rows)
-            {
-                row.IsCheckedForLink = checkedIds.Contains(row.ScanId);
-                row.PropertyChanged += OnQueueItemPropertyChanged;
-                Queue.Add(row);
-            }
-            PendingCount = rows.Length;
-            CompletedCount = state.CompletedCount;
+            var snapshot = FetchRefreshSnapshot(_server, client.Id, client.FinancialYear);
+            ApplyRefreshSnapshot(snapshot.State, snapshot.Rows, snapshot.StockItems, snapshot.Units);
+        }
+        catch (Exception exception) { StatusText = "Mobile Link refresh failed: " + exception.Message; }
+        finally { _loading = false; }
+    }
+
+    private static (MobileLinkClientState State, MobileInvoiceQueueItem[] Rows, IReadOnlyList<string> StockItems, IReadOnlyList<string> Units)
+        FetchRefreshSnapshot(SecureLanServerService server, long clientId, string financialYear)
+    {
+        server.EnsureInitializedForUi();
+        var state = server.GetMobileLinkPresenceState(clientId, financialYear);
+        var rows = server.GetMobileInvoiceQueue(clientId, financialYear)
+            .Where(x => x.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        state.PendingCount = rows.Length;
+        state.CompletedCount = server.GetMobileConfirmedCount(clientId, financialYear);
+        var stockItems = server.GetInvoiceStockItemNames(clientId, financialYear);
+        var units = server.GetInvoiceUnitNames(clientId, financialYear);
+        return (state, rows, stockItems, units);
+    }
+
+    private void ApplyRefreshSnapshot(
+        MobileLinkClientState state,
+        MobileInvoiceQueueItem[] rows,
+        IReadOnlyList<string> stockItems,
+        IReadOnlyList<string> units)
+    {
+        AutomaticMobileIdentityText = state.LinkedUserId.Length == 0 ? "Waiting for an authenticated Android heartbeat" : $"{state.LinkedUserId} · authenticated";
+        ShowMappingHere = state.ShowMappingHere;
+        SameClientOnline = state.SameClientOnline;
+        MobileOnline = state.MobileOnline;
+        PresenceText = state.PresenceText + (string.IsNullOrWhiteSpace(state.CurrentMobileModule) ? string.Empty : $" · {state.CurrentMobileModule}");
+        // R93: a presence/queue refresh must not erase edits or re-acknowledge
+        // a different photograph. Retain only while exact source/payload identity is unchanged.
+        var previousScan = SelectedScan;
+        var selectedId = previousScan?.ScanId;
+        var previousHeaders = HeaderFields.ToDictionary(x => x.Key, x => x.SelectedValue, StringComparer.OrdinalIgnoreCase);
+        var previousLines = Lines.Select(x => new[] { x.Description, x.HsnSac, x.Quantity, x.Unit,
+            x.Rate, x.Discount, x.Taxable, x.GstRate, x.Cgst, x.Sgst, x.Igst, x.Cess,
+            x.LineTotal, x.StockItem, x.Ledger }).ToArray();
+        var previousDirection = VerifiedDirection;
+        var previousReviewed = ReviewedOcrDiscrepancies;
+        var checkedIds = Queue.Where(x => x.IsCheckedForLink).Select(x => x.ScanId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var old in Queue) old.PropertyChanged -= OnQueueItemPropertyChanged;
+        Queue.Clear();
+        foreach (var row in rows)
+        {
+            row.IsCheckedForLink = checkedIds.Contains(row.ScanId);
+            row.PropertyChanged += OnQueueItemPropertyChanged;
+            Queue.Add(row);
+        }
+        PendingCount = rows.Length;
+        CompletedCount = state.CompletedCount;
+        UpdateQueueStateMetadata();
+        OnPropertyChanged(nameof(QueueSummary));
+        RaiseQueueActionCanExecuteChanged();
+        QueueView.Refresh();
+        OnPropertyChanged(nameof(QueueSearchMatchSummaryText));
+        ClearQueueSearchCommand.RaiseCanExecuteChanged();
+        BackupRemainingQueueCommand.RaiseCanExecuteChanged();
+        // Fix137 R46 R3: Mobile Link verifies OCR/header evidence and Inventory Stock/Unit
+        // choices only. Posting Ledger allocation belongs to Sales/Purchase and is not loaded here.
+        StockItemOptions.ReplaceWith(stockItems);
+        UnitOptions.ReplaceWith(units);
+        MobileInvoiceQueueItem? nextSelected = null;
+        if (!string.IsNullOrWhiteSpace(selectedId))
+            nextSelected = rows.FirstOrDefault(x => x.ScanId.Equals(selectedId, StringComparison.OrdinalIgnoreCase));
+        if (nextSelected is null && _preferredQueueIndex >= 0 && rows.Length > 0)
+        {
+            var clamped = Math.Clamp(_preferredQueueIndex, 0, rows.Length - 1);
+            nextSelected = rows[clamped];
+        }
+        _preferredQueueIndex = -1;
+        nextSelected ??= rows.FirstOrDefault();
+
+        var unchangedReadyScan = previousScan is not null &&
+                                 nextSelected is not null &&
+                                 ScanImageSource is not null &&
+                                 previousScan.ScanId.Equals(nextSelected.ScanId, StringComparison.OrdinalIgnoreCase) &&
+                                 previousScan.ClientId == nextSelected.ClientId &&
+                                 previousScan.FinancialYear.Equals(nextSelected.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+                                 previousScan.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) &&
+                                 nextSelected.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) &&
+                                 string.Equals(previousScan.PayloadJson, nextSelected.PayloadJson, StringComparison.Ordinal) &&
+                                 string.Equals(previousScan.RawOcr, nextSelected.RawOcr, StringComparison.Ordinal) &&
+                                 previousScan.ImagePaths.SequenceEqual(nextSelected.ImagePaths, StringComparer.OrdinalIgnoreCase);
+
+        if (unchangedReadyScan)
+        {
+            _selectedScan = nextSelected;
+            OnPropertyChanged(nameof(SelectedScan));
+            OnPropertyChanged(nameof(DuplicateBannerVisibility));
+            OnPropertyChanged(nameof(DuplicateBannerText));
+            OnPropertyChanged(nameof(MultiPageHintVisibility));
+            OnPropertyChanged(nameof(MultiPageHintText));
+            BindHandoffWatcher(nextSelected);
+            ConfirmAndNextCommand.RaiseCanExecuteChanged();
+            RejectAndNextCommand.RaiseCanExecuteChanged();
+            PrevInvoiceCommand.RaiseCanExecuteChanged();
+            NextInvoiceCommand.RaiseCanExecuteChanged();
+            OpenInInvoiceOcrCommand.RaiseCanExecuteChanged();
+            ReloadFromInvoiceVisionCommand.RaiseCanExecuteChanged();
+            AddLineRowCommand.RaiseCanExecuteChanged();
+            DeleteSelectedLineRowCommand.RaiseCanExecuteChanged();
+            RetryChildStage1Command.RaiseCanExecuteChanged();
+            AnalyzeWithAiCommand.RaiseCanExecuteChanged();
+            TeachAiMemoryCommand.RaiseCanExecuteChanged();
             UpdateQueueStateMetadata();
-            OnPropertyChanged(nameof(QueueSummary));
-            RaiseQueueActionCanExecuteChanged();
-            QueueView.Refresh();
-            OnPropertyChanged(nameof(QueueSearchMatchSummaryText));
-            ClearQueueSearchCommand.RaiseCanExecuteChanged();
-            BackupRemainingQueueCommand.RaiseCanExecuteChanged();
-            // Fix137 R46 R3: Mobile Link verifies OCR/header evidence and Inventory Stock/Unit
-            // choices only. Posting Ledger allocation belongs to Sales/Purchase and is not loaded here.
-            StockItemOptions.ReplaceWith(_server.GetInvoiceStockItemNames(client.Id, client.FinancialYear));
-            UnitOptions.ReplaceWith(_server.GetInvoiceUnitNames(client.Id, client.FinancialYear));
-            MobileInvoiceQueueItem? nextSelected = null;
-            if (!string.IsNullOrWhiteSpace(selectedId))
-                nextSelected = rows.FirstOrDefault(x => x.ScanId.Equals(selectedId, StringComparison.OrdinalIgnoreCase));
-            if (nextSelected is null && _preferredQueueIndex >= 0 && rows.Length > 0)
-            {
-                var clamped = Math.Clamp(_preferredQueueIndex, 0, rows.Length - 1);
-                nextSelected = rows[clamped];
-            }
-            _preferredQueueIndex = -1;
-            nextSelected ??= rows.FirstOrDefault();
+        }
+        else
+        {
             if (ReferenceEquals(SelectedScan, nextSelected)) LoadSelectedScan();
             else SelectedScan = nextSelected;
             if (previousScan is not null && nextSelected is not null &&
@@ -693,17 +787,15 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 RebuildTaxSlabs();
                 UpdateValidationState();
             }
-            RetryOcrCommand.RaiseCanExecuteChanged();
-            UpdateQueueTimingEstimates();
-            _ = RefreshComputeSystemStatusAsync();
-            StatusText = state.SameClientOnline
-                ? $"Mobile Link online automatically for this Client/FY · {QueueSummary}."
-                : state.MobileOnline
-                    ? $"An authorised Android session is online on another Client/FY · {QueueSummary}."
-                    : $"Waiting for an authenticated Android heartbeat for this Client/FY · {QueueSummary}.";
         }
-        catch (Exception exception) { StatusText = "Mobile Link refresh failed: " + exception.Message; }
-        finally { _loading = false; }
+        RetryOcrCommand.RaiseCanExecuteChanged();
+        UpdateQueueTimingEstimates();
+        _ = RefreshComputeSystemStatusAsync();
+        StatusText = state.SameClientOnline
+            ? $"Mobile Link online automatically for this Client/FY · {QueueSummary}."
+            : state.MobileOnline
+                ? $"An authorised Android session is online on another Client/FY · {QueueSummary}."
+                : $"Waiting for an authenticated Android heartbeat for this Client/FY · {QueueSummary}.";
     }
 
     private void RefreshPresence()
