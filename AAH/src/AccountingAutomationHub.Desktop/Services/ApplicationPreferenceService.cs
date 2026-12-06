@@ -10,6 +10,11 @@ public sealed class ApplicationPreferenceService
     private readonly ConcurrentDictionary<string, string> _cache =
         new(StringComparer.OrdinalIgnoreCase);
 
+    [ThreadStatic]
+    private static bool _notifiedInRepoSet;
+
+    public event Action<string, string>? SettingChanged;
+
     public ApplicationPreferenceService(IApplicationPreferenceRepository repository)
     {
         using var startupMeasurement = ApplicationPerformanceTrace.Measure("Startup.ApplicationPreferences");
@@ -25,8 +30,12 @@ public sealed class ApplicationPreferenceService
             _cache[pair.Key] = pair.Value;
     }
 
-    private void OnRepositorySettingChanged(string key, string value) =>
+    private void OnRepositorySettingChanged(string key, string value)
+    {
+        _notifiedInRepoSet = true;
         _cache[key] = value;
+        SettingChanged?.Invoke(key, value);
+    }
 
     public string Get(string key)
     {
@@ -49,8 +58,12 @@ public sealed class ApplicationPreferenceService
     public void Set(string key, string value)
     {
         var normalized = value ?? string.Empty;
+        _notifiedInRepoSet = false;
         _repository.Set(key, normalized);
-        _cache[key] = normalized.Trim();
+        var trimmed = normalized.Trim();
+        _cache[key] = trimmed;
+        if (!_notifiedInRepoSet)
+            SettingChanged?.Invoke(key, trimmed);
     }
 
     public void Set(string key, bool value) =>

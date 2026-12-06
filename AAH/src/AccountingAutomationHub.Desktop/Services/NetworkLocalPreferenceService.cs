@@ -42,6 +42,7 @@ public static class NetworkLocalPreferenceService
             case nameof(NetworkLocalPreferences.Theme): p.Theme=(value??string.Empty).Trim(); break;
             case nameof(NetworkLocalPreferences.AccentColor): p.AccentColor=(value??string.Empty).Trim(); break;
             case nameof(NetworkLocalPreferences.GridDensity): p.GridDensity=(value??string.Empty).Trim(); break;
+            case nameof(NetworkLocalPreferences.ScannerAnimationStyle): p.ScannerAnimationStyle=(value??string.Empty).Trim(); break;
             default: throw new InvalidOperationException("That local preference is not allow-listed for Remote Assist.");
         }
         Save(p);
@@ -60,6 +61,7 @@ public static class NetworkLocalPreferenceService
         settings.Set(ApplicationSettingKeys.AccentColor,p.AccentColor);
         settings.Set(ApplicationSettingKeys.GridDensity,p.GridDensity);
         settings.Set(ApplicationSettingKeys.RememberWindowPlacement,p.RememberWindowPlacement);
+        settings.Set(ApplicationSettingKeys.ScannerAnimationStyle,string.IsNullOrWhiteSpace(p.ScannerAnimationStyle)?"Optic Laser":p.ScannerAnimationStyle);
         settings.Set(ApplicationSettingKeys.ShortcutHelp,p.ShortcutHelp);
         settings.Set(ApplicationSettingKeys.ShortcutRefresh,p.ShortcutRefresh);
         settings.Set(ApplicationSettingKeys.ShortcutSave,p.ShortcutSave);
@@ -78,6 +80,7 @@ public sealed class NetworkLocalPreferences
     public string Theme{get;set;}="Light";
     public string AccentColor{get;set;}="#2563EB";
     public string GridDensity{get;set;}="Comfortable";
+    public string ScannerAnimationStyle{get;set;}="Optic Laser";
     public bool RememberWindowPlacement{get;set;}=true;
     public string ShortcutHelp{get;set;}="Ctrl+H";
     public string ShortcutRefresh{get;set;}="Ctrl+R";

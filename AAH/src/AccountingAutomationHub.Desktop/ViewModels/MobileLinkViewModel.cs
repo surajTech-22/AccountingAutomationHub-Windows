@@ -27,6 +27,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 {
     private readonly ActiveClientContext _clientContext;
     private readonly SecureLanServerService? _server;
+    private readonly ApplicationPreferenceService? _preferences;
+    private string _scannerAnimationStyle = "Optic Laser";
     private string _automaticMobileIdentityText = "Waiting for an authenticated Android heartbeat";
     private bool _showMappingHere;
     private string _presenceText = "Offline / Waiting";
@@ -105,11 +107,21 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         return brush;
     }
 
-    public MobileLinkViewModel(ActiveClientContext clientContext, SecureLanServerService? server)
+    public MobileLinkViewModel(
+        ActiveClientContext clientContext,
+        SecureLanServerService? server,
+        ApplicationPreferenceService? preferences = null)
         : base("Mobile Link", "Client/FY-specific phone link, live presence and invoice verification queue")
     {
         _clientContext = clientContext;
         _server = server;
+        _preferences = preferences;
+        if (_preferences is not null)
+        {
+            _scannerAnimationStyle = NormalizeScannerAnimationStyle(
+                _preferences.Get(ApplicationSettingKeys.ScannerAnimationStyle));
+            _preferences.SettingChanged += OnPreferenceSettingChanged;
+        }
         Queue = new ObservableCollection<MobileInvoiceQueueItem>();
         QueueView = System.Windows.Data.CollectionViewSource.GetDefaultView(Queue);
         QueueView.Filter = FilterQueueItem;
@@ -354,6 +366,59 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public string DocumentOcrStatusText { get => _documentOcrStatusText; private set => SetProperty(ref _documentOcrStatusText, value); }
     private string _childStage1StatusText = "Invoice OCR Child: select a Phone Link invoice.";
     public string ChildStage1StatusText { get => _childStage1StatusText; private set => SetProperty(ref _childStage1StatusText, value); }
+    public IReadOnlyList<string> ScannerAnimationStyleOptions { get; } =
+        ["Optic Laser", "Neural Grid", "Minimal Glass", "Batch Rhythm"];
+    public string ScannerAnimationStyle
+    {
+        get => _scannerAnimationStyle;
+        set
+        {
+            var normalized = NormalizeScannerAnimationStyle(value);
+            if (!SetProperty(ref _scannerAnimationStyle, normalized)) return;
+            _preferences?.Set(ApplicationSettingKeys.ScannerAnimationStyle, normalized);
+        }
+    }
+    public bool IsScannerProcessing
+    {
+        get
+        {
+            if (IsAiAnalyzing) return true;
+            var scan = SelectedScan;
+            if (scan is null) return false;
+            var stage = scan.ChildStage1Status ?? string.Empty;
+            var doc = scan.DocumentOcrState ?? string.Empty;
+            return doc.Equals("Processing", StringComparison.OrdinalIgnoreCase) ||
+                   stage.Contains("Queued", StringComparison.OrdinalIgnoreCase) ||
+                   stage.Contains("Running", StringComparison.OrdinalIgnoreCase) ||
+                   stage.Contains("Processing", StringComparison.OrdinalIgnoreCase) ||
+                   stage.Contains("Extracting", StringComparison.OrdinalIgnoreCase);
+        }
+    }
+    private static string NormalizeScannerAnimationStyle(string? style) =>
+        style?.Trim() switch
+        {
+            var s when string.Equals(s, "Neural Grid", StringComparison.OrdinalIgnoreCase) => "Neural Grid",
+            var s when string.Equals(s, "Minimal Glass", StringComparison.OrdinalIgnoreCase) => "Minimal Glass",
+            var s when string.Equals(s, "Batch Rhythm", StringComparison.OrdinalIgnoreCase) => "Batch Rhythm",
+            _ => "Optic Laser"
+        };
+    private void OnPreferenceSettingChanged(string key, string value)
+    {
+        if (!string.Equals(key, ApplicationSettingKeys.ScannerAnimationStyle, StringComparison.OrdinalIgnoreCase) || _disposed)
+            return;
+        var normalized = NormalizeScannerAnimationStyle(value);
+        void Apply()
+        {
+            if (_disposed || string.Equals(_scannerAnimationStyle, normalized, StringComparison.Ordinal)) return;
+            _scannerAnimationStyle = normalized;
+            OnPropertyChanged(nameof(ScannerAnimationStyle));
+        }
+        var ui = System.Windows.Application.Current?.Dispatcher;
+        if (ui is not null && !ui.CheckAccess())
+            _ = ui.BeginInvoke(DispatcherPriority.Normal, new Action(Apply));
+        else
+            Apply();
+    }
     public string RawOcr { get => _rawOcr; private set => SetProperty(ref _rawOcr, value); }
     public string PayloadPreview { get => _payloadPreview; private set => SetProperty(ref _payloadPreview, value); }
     public string ScanImagePath { get => _scanImagePath; private set => SetProperty(ref _scanImagePath, value); }
@@ -428,6 +493,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         {
             if (!SetProperty(ref _isAiAnalyzing, value)) return;
             AnalyzeWithAiCommand.RaiseCanExecuteChanged();
+            OnPropertyChanged(nameof(IsScannerProcessing));
         }
     }
     private static string NormalizeRecognitionMode(string? mode) =>
@@ -510,6 +576,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         // A manual refresh reports the most recent recognition state. A retry must
         // not create a duplicate scan or bypass confirmation when OCR is unavailable.
         Refresh();
+        OnPropertyChanged(nameof(IsScannerProcessing));
         if (result.StartsWith("Cannot retry", StringComparison.OrdinalIgnoreCase) ||
             result.Contains("missing", StringComparison.OrdinalIgnoreCase))
             StatusText = result;
@@ -640,6 +707,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             return;
         var status = _server.RetryMobileInvoiceChildStage1(client.Id, client.FinancialYear, scan.ScanId);
         Refresh();
+        OnPropertyChanged(nameof(IsScannerProcessing));
         StatusText = status;
     }
 
@@ -1210,10 +1278,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         OnPropertyChanged(nameof(MultiPageViewerToolbarVisibility));
         RaiseQueueActionCanExecuteChanged();
         VerifiedDirection = string.Empty; _verifiedRecognitionMode = NormalizeRecognitionMode(SelectedScan?.RecognitionMode); OnPropertyChanged(nameof(VerifiedRecognitionMode)); OnPropertyChanged(nameof(IsAccountingInvoice)); OnPropertyChanged(nameof(IsInventoryInvoice)); OnPropertyChanged(nameof(AccountingRowsVisibility)); OnPropertyChanged(nameof(InventoryRowsVisibility)); OnPropertyChanged(nameof(PostingModePreviewText)); InvoiceSourceParties = string.Empty; AccountingReviewFocus = "Waiting for a Phone Link invoice."; AiAnalysisVisibility = Visibility.Collapsed;
-        var scan = SelectedScan; if (scan is null) { DocumentOcrStatusText = "No invoice selected."; ChildStage1StatusText = "Invoice OCR Child: no scan selected."; AiMemoryBadgeText = "AI Memory: select an invoice to inspect."; return; }
+        var scan = SelectedScan; if (scan is null) { DocumentOcrStatusText = "No invoice selected."; ChildStage1StatusText = "Invoice OCR Child: no scan selected."; AiMemoryBadgeText = "AI Memory: select an invoice to inspect."; OnPropertyChanged(nameof(IsScannerProcessing)); return; }
         ChildStage1StatusText = "Invoice OCR Child · " + scan.ChildStage1Status +
             (File.Exists(scan.ChildStage1Archive) ? "  |  Open in Invoice OCR Child to inspect Stage 1" : "");
         DocumentOcrStatusText = $"Document OCR: {scan.DocumentOcrState} · {scan.DocumentOcrMessage}";
+        OnPropertyChanged(nameof(IsScannerProcessing));
         try
         {
             RawOcr = scan.RawOcr;
@@ -2784,6 +2853,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             }
         }
         foreach (var item in Queue) item.PropertyChanged -= OnQueueItemPropertyChanged;
+        if (_preferences is not null)
+            _preferences.SettingChanged -= OnPreferenceSettingChanged;
         if (_server is not null)
         {
             _server.MobileLinkChanged -= OnMobileLinkChanged;

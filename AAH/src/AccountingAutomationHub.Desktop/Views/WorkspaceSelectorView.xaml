@@ -2,90 +2,461 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        xmlns:iconPacks="http://metro.mahapps.com/winfx/xaml/iconpacks"
+        xmlns:behaviors="clr-namespace:AccountingAutomationHub.Desktop.Behaviors"
         Background="{DynamicResource AppBackgroundBrush}"
         Focusable="True">
-<Grid>
-    <Grid.RowDefinitions><RowDefinition Height="42"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-    <Border Grid.Row="0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
-        <Grid>
-            <Grid.ColumnDefinitions><ColumnDefinition Width="300"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-                <Border Width="25" Height="25" Background="{DynamicResource AccentBrush}" CornerRadius="7"><TextBlock Text="A" Foreground="White" FontWeight="Bold" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
-                <TextBlock Text="Accounting Automation Hub" Margin="9,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="13"/>
-            </StackPanel>
-            <TextBlock Grid.Column="1" Text="WORKSPACE" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Center" FontSize="11" FontWeight="SemiBold"/>
-            <StackPanel Grid.Column="2" Orientation="Horizontal" shell:WindowChrome.IsHitTestVisibleInChrome="True">
-                <Button Style="{StaticResource WindowCommandButtonStyle}" ToolTip="Minimize" Click="Minimize_Click"><Path Width="12" Height="2" Data="M 0,1 L 12,1" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5"/></Button>
-                <Button Style="{StaticResource WindowCommandButtonStyle}" ToolTip="Maximize or restore" Click="MaximizeRestore_Click"><Rectangle Width="11" Height="11" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3" Fill="Transparent"/></Button>
-                <Button Style="{StaticResource CloseWindowButtonStyle}" ToolTip="Close" Click="Close_Click"><Path Width="12" Height="12" Data="M 0,0 L 12,12 M 12,0 L 0,12" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5"/></Button>
-            </StackPanel>
-        </Grid>
-    </Border>
+    <UserControl.Resources>
+        <Style x:Key="WorkspaceHeroCardButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="behaviors:MotionBehaviors.ClickRipple" Value="True" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Grid RenderTransformOrigin="0.5,0.5">
+                            <Grid.RenderTransform>
+                                <ScaleTransform x:Name="CardPressScale" ScaleX="1" ScaleY="1" />
+                            </Grid.RenderTransform>
+                            <Border x:Name="CardRoot"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="14"
+                                    SnapsToDevicePixels="True">
+                                <Grid>
+                                    <Border x:Name="HoverWash"
+                                            Background="{DynamicResource HoverSurfaceBrush}"
+                                            CornerRadius="13"
+                                            Opacity="0"
+                                            IsHitTestVisible="False" />
+                                    <ContentPresenter Margin="{TemplateBinding Padding}"
+                                                      HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                      VerticalAlignment="{TemplateBinding VerticalContentAlignment}" />
+                                </Grid>
+                            </Border>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="CardRoot" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="HoverWash" Storyboard.TargetProperty="Opacity" To="0.55" Duration="0:0:0.14" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="HoverWash" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.14" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="CardPressScale" Storyboard.TargetProperty="ScaleX" To="0.985" Duration="0:0:0.06" />
+                                            <DoubleAnimation Storyboard.TargetName="CardPressScale" Storyboard.TargetProperty="ScaleY" To="0.985" Duration="0:0:0.06" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="CardPressScale" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.12" />
+                                            <DoubleAnimation Storyboard.TargetName="CardPressScale" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.12" />
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
 
-    <Grid Grid.Row="1">
-        <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-            <StackPanel HorizontalAlignment="Center" Width="1180" Margin="20,24,20,24">
-                <Border Width="58" Height="58" Background="{DynamicResource AccentBrush}" CornerRadius="16" HorizontalAlignment="Center"><TextBlock Text="A" Foreground="White" FontWeight="Bold" FontSize="29" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
-                <TextBlock Text="Choose your workspace" FontSize="28" FontWeight="SemiBold" HorizontalAlignment="Center" Margin="0,16,0,0"/>
-                <TextBlock Text="Accounting, Audit and Income Tax use one AAH shell. Financial Statements is temporarily disabled in this release; its saved data is retained for future reactivation." Foreground="{DynamicResource TextSecondaryBrush}" FontSize="13" HorizontalAlignment="Center" TextAlignment="Center" Margin="0,7,0,22"/>
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="46" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
 
-                <Grid>
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/><ColumnDefinition Width="16"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                    <Button Grid.Column="0" Click="Accounting_Click" Padding="0" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-                        <Border Padding="22" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12">
-                            <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Border Width="46" Height="46" Background="{DynamicResource AccentSoftBrush}" CornerRadius="12"><TextBlock Text="A" Foreground="{DynamicResource AccentBrush}" FontWeight="Bold" FontSize="21" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><StackPanel Grid.Column="1" Margin="11,0,0,0" VerticalAlignment="Center"><TextBlock Text="ACCOUNTING" FontWeight="Bold" FontSize="18"/><TextBlock Text="Books &amp; compliance" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11"/></StackPanel></Grid>
-                                <TextBlock Grid.Row="1" Margin="0,18,0,8" Text="Open Accounting Clients and work inside the full accounting module set." FontWeight="SemiBold" FontSize="12" TextWrapping="Wrap"/>
-                                <StackPanel Grid.Row="2"><TextBlock Text="• Banking, Sales, Purchase, Journal and Cash" Margin="0,4,0,0"/><TextBlock Text="• GST, 26AS, Masters, Tally and Finance" Margin="0,4,0,0"/><TextBlock Text="• Financial Statements temporarily disabled" Margin="0,4,0,0"/></StackPanel>
-                                <Grid Grid.Row="3" Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="Enter Accounting" FontWeight="SemiBold"/><TextBlock Grid.Column="1" Text="→" FontSize="19"/></Grid>
-                            </Grid>
-                        </Border>
-                    </Button>
-                    <Button Grid.Column="2" Click="Audit_Click" Padding="0" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-                        <Border Padding="22" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12">
-                            <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Border Width="46" Height="46" Background="{DynamicResource HoverSurfaceBrush}" CornerRadius="12"><TextBlock Text="AU" Foreground="{DynamicResource AccentBrush}" FontWeight="Bold" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><StackPanel Grid.Column="1" Margin="11,0,0,0" VerticalAlignment="Center"><TextBlock Text="AUDIT" FontWeight="Bold" FontSize="18"/><TextBlock Text="Independent Audit workspace" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11"/></StackPanel></Grid>
-                                <TextBlock Grid.Row="1" Margin="0,18,0,8" Text="Open Audit Clients and use Audit-owned evidence with explicit links to Accounting." FontWeight="SemiBold" FontSize="12" TextWrapping="Wrap"/>
-                                <StackPanel Grid.Row="2"><TextBlock Text="• Audit dashboards and drill-downs" Margin="0,4,0,0"/><TextBlock Text="• Tally, GST, 26AS and reconciliation" Margin="0,4,0,0"/><TextBlock Text="• Financial Statements temporarily disabled" Margin="0,4,0,0"/></StackPanel>
-                                <Grid Grid.Row="3" Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="Enter Audit" FontWeight="SemiBold"/><TextBlock Grid.Column="1" Text="→" FontSize="19"/></Grid>
-                            </Grid>
-                        </Border>
-                    </Button>
-                    <Button Grid.Column="4" Click="FinancialTax_Click" Padding="0" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
-                        <Border Padding="22" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12">
-                            <Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                                <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><Border Width="46" Height="46" Background="{DynamicResource SuccessSoftBrush}" CornerRadius="12"><TextBlock Text="IT" Foreground="{DynamicResource SuccessTextBrush}" FontWeight="Bold" FontSize="15" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><StackPanel Grid.Column="1" Margin="11,0,0,0" VerticalAlignment="Center"><TextBlock Text="INCOME TAX" FontWeight="Bold" FontSize="14" TextWrapping="Wrap"/><TextBlock Text="Reporting &amp; tax" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11"/></StackPanel></Grid>
-                                <TextBlock Grid.Row="1" Margin="0,18,0,8" Text="Use the same Accounting Client/FY in the dedicated Income Tax reporting domain." FontWeight="SemiBold" FontSize="12" TextWrapping="Wrap"/>
-                                <StackPanel Grid.Row="2"><TextBlock Text="• Income Tax · Form 3CB first" Margin="0,4,0,0"/><TextBlock Text="• Financial Statements temporarily disabled" Margin="0,4,0,0"/><TextBlock Text="• Expandable for future Income Tax reports" Margin="0,4,0,0"/></StackPanel>
-                                <Grid Grid.Row="3" Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions><TextBlock Text="Enter Income Tax" FontWeight="SemiBold"/><TextBlock Grid.Column="1" Text="→" FontSize="19"/></Grid>
-                            </Grid>
-                        </Border>
-                    </Button>
-                </Grid>
+        <Border Grid.Row="0"
+                Background="{DynamicResource SurfaceBrush}"
+                BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="0,0,0,1"
+                MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
 
-                <Border Margin="0,18,0,0" Padding="14" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12">
-                    <Grid>
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="208"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                        <Border Width="194" Height="194" Background="White" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="6">
-                            <!-- Exact 180x180 pixels including the QR quiet zone. Never clip or rescale the QR. -->
-                            <Image Source="{Binding WorkspaceMobileQrImage}" Width="180" Height="180" Stretch="None" RenderOptions.BitmapScalingMode="NearestNeighbor" SnapsToDevicePixels="True"/>
-                        </Border>
-                        <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
-                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <TextBlock Text="MOBILE ACCESS" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
-                                <Button Content="Refresh QR" Command="{Binding RefreshWorkspaceMobileQrCommand}" Margin="14,0,0,0" Padding="10,5" ToolTip="Invalidate the current one-time QR and issue a fresh code"/>
-                            </StackPanel>
-                            <TextBlock Text="{Binding WorkspaceMobileUserCaption}" FontWeight="SemiBold" FontSize="15" Margin="0,3,0,0"/>
-                            <TextBlock Text="{Binding WorkspaceMobileCode}" FontSize="22" FontWeight="Bold" Margin="0,3,0,0"/>
-                            <TextBlock Text="{Binding WorkspaceMobileQrText}" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
-                            <TextBlock Text="Mobile QR is owned by Workspace Selection, not by the Accounting Client Directory." FontSize="10" FontWeight="SemiBold" Margin="0,7,0,0"/>
-                        </StackPanel>
-                    </Grid>
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
+                    <ContentControl Content="AAH" ContentTemplate="{StaticResource AahBrandMarkTemplate}" Width="28" Height="28" />
+                    <StackPanel Margin="9,0,0,0" VerticalAlignment="Center">
+                        <TextBlock Text="Accounting Automation Hub"
+                                   behaviors:MotionBehaviors.ScrambleOnHover="True"
+                                   FontWeight="SemiBold"
+                                   FontSize="12.5" />
+                        <TextBlock Text="Accounts • Audit • Automation"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   FontSize="10" />
+                    </StackPanel>
+                </StackPanel>
+
+                <Border Grid.Column="1"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Background="{DynamicResource SurfaceAltBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        Padding="11,4">
+                    <TextBlock Text="WORKSPACE SELECTOR"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               FontSize="10.5"
+                               FontWeight="SemiBold" />
                 </Border>
-            </StackPanel>
-        </ScrollViewer>
-        <Border Grid.Row="1" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="18,10"><TextBlock Text="WORKSPACE returns here without changing Accounting/Audit client data. Saved Financial Statements state remains retained while the module is disabled." Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center" FontSize="11"/></Border>
+
+                <StackPanel Grid.Column="2" Orientation="Horizontal" shell:WindowChrome.IsHitTestVisibleInChrome="True">
+                    <Button Style="{StaticResource WindowCommandButtonStyle}"
+                            Content="Exit"
+                            behaviors:MotionBehaviors.ShakeOnClick="True"
+                            ToolTip="Exit Completely — close AAH and the tray app after current work finishes"
+                            Click="ExitCompletely_Click" />
+                    <Button Style="{StaticResource WindowCommandButtonStyle}" ToolTip="Minimize" Click="Minimize_Click">
+                        <Path Width="12" Height="2" Data="M 0,1 L 12,1" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5" />
+                    </Button>
+                    <Button Style="{StaticResource WindowCommandButtonStyle}" ToolTip="Maximize or restore" Click="MaximizeRestore_Click">
+                        <Rectangle Width="11" Height="11" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3" Fill="Transparent" />
+                    </Button>
+                    <Button Style="{StaticResource CloseWindowButtonStyle}" ToolTip="Close to tray" Click="Close_Click">
+                        <Path Width="12" Height="12" Data="M 0,0 L 12,12 M 12,0 L 0,12" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.5" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="1">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel MaxWidth="1140" HorizontalAlignment="Stretch" Margin="28,22,28,22">
+                    <StackPanel HorizontalAlignment="Center" Margin="0,2,0,22">
+                        <ContentControl Content="AAH"
+                                        ContentTemplate="{StaticResource AahBrandMarkTemplate}"
+                                        Width="56"
+                                        Height="56"
+                                        HorizontalAlignment="Center" />
+                        <TextBlock Text="Choose your workspace"
+                                   FontSize="26"
+                                   FontWeight="SemiBold"
+                                   HorizontalAlignment="Center"
+                                   Margin="0,12,0,0" />
+                        <TextBlock Text="Select Accounting, Audit, or Income Tax — all running inside one unified AAH shell."
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   FontSize="13"
+                                   HorizontalAlignment="Center"
+                                   TextAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   Margin="0,6,0,0" />
+                    </StackPanel>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="16" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="16" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- ACCOUNTING -->
+                        <Button Grid.Column="0"
+                                Style="{StaticResource WorkspaceHeroCardButtonStyle}"
+                                behaviors:MotionBehaviors.HoverLift="True"
+                                behaviors:MotionBehaviors.EntranceStaggerIndex="0"
+                                Click="Accounting_Click">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="4" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0" Background="{DynamicResource AccentBrush}" CornerRadius="14,14,0,0" />
+                                <Grid Grid.Row="1" Margin="22,18,22,20">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="*" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Width="44" Height="44" Background="{DynamicResource AccentSoftBrush}" CornerRadius="12" behaviors:MotionBehaviors.HoverShimmer="True">
+                                            <iconPacks:PackIconMaterial Kind="CalculatorVariantOutline" Width="22" Height="22" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock Text="ACCOUNTING" FontWeight="Bold" FontSize="17" />
+                                            <TextBlock Text="Books &amp; compliance" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11.5" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock Grid.Row="1"
+                                               Margin="0,16,0,10"
+                                               Text="Open Accounting Clients and work inside the complete accounting and Tally pipeline."
+                                               FontWeight="SemiBold"
+                                               FontSize="12.5"
+                                               TextWrapping="Wrap" />
+                                    <StackPanel Grid.Row="2">
+                                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                            <iconPacks:PackIconMaterial Kind="CheckCircleOutline" Width="13" Height="13" Foreground="{DynamicResource AccentBrush}" Margin="0,2,7,0" VerticalAlignment="Top" />
+                                            <TextBlock Text="Banking, Sales, Purchase, Journal &amp; Cash" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                                            <iconPacks:PackIconMaterial Kind="CheckCircleOutline" Width="13" Height="13" Foreground="{DynamicResource AccentBrush}" Margin="0,2,7,0" VerticalAlignment="Top" />
+                                            <TextBlock Text="GST, 26AS, Masters, Tally Sync &amp; Finance" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                                            <iconPacks:PackIconMaterial Kind="CheckCircleOutline" Width="13" Height="13" Foreground="{DynamicResource AccentBrush}" Margin="0,2,7,0" VerticalAlignment="Top" />
+                                            <TextBlock Text="Mobile Link &amp; InvoiceVision OCR queue" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <Grid Grid.Row="3" Margin="0,18,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Enter Accounting" FontWeight="SemiBold" FontSize="13" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
+                                        <iconPacks:PackIconMaterial Grid.Column="1" Kind="ArrowRight" Width="16" Height="16" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" />
+                                    </Grid>
+                                </Grid>
+                            </Grid>
+                        </Button>
+
+                        <!-- AUDIT -->
+                        <Button Grid.Column="2"
+                                Style="{StaticResource WorkspaceHeroCardButtonStyle}"
+                                behaviors:MotionBehaviors.HoverLift="True"
+                                behaviors:MotionBehaviors.EntranceStaggerIndex="1"
+                                Click="Audit_Click">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="4" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0" Background="{DynamicResource InfoBrush}" CornerRadius="14,14,0,0" />
+                                <Grid Grid.Row="1" Margin="22,18,22,20">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="*" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Width="44" Height="44" Background="{DynamicResource InfoSoftBrush}" CornerRadius="12" behaviors:MotionBehaviors.HoverShimmer="True">
+                                            <iconPacks:PackIconMaterial Kind="ShieldCheckOutline" Width="22" Height="22" Foreground="{DynamicResource InfoBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock Text="AUDIT" FontWeight="Bold" FontSize="17" />
+                                            <TextBlock Text="Independent Audit workspace" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11.5" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock Grid.Row="1"
+                                               Margin="0,16,0,10"
+                                               Text="Open Audit Clients and work with isolated Audit-owned evidence linked explicitly to Tally."
+                                               FontWeight="SemiBold"
+                                               FontSize="12.5"
+                                               TextWrapping="Wrap" />
+                                    <StackPanel Grid.Row="2">
+                                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                            <iconPacks:PackIconMaterial Kind="CheckCircleOutline" Width="13" Height="13" Foreground="{DynamicResource InfoBrush}" Margin="0,2,7,0" VerticalAlignment="Top" />
+                                            <TextBlock Text="Audit dashboards and voucher drill-downs" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                                            <iconPacks:PackIconMaterial Kind="CheckCircleOutline" Width="13" Height="13" Foreground="{DynamicResource InfoBrush}" Margin="0,2,7,0" VerticalAlignment="Top" />
+                                            <TextBlock Text="Live Tally, GST, 26AS &amp; reconciliation" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                                            <iconPacks:PackIconMaterial Kind="CheckCircleOutline" Width="13" Height="13" Foreground="{DynamicResource InfoBrush}" Margin="0,2,7,0" VerticalAlignment="Top" />
+                                            <TextBlock Text="Separate client evidence &amp; approval workflow" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <Grid Grid.Row="3" Margin="0,18,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Enter Audit" FontWeight="SemiBold" FontSize="13" Foreground="{DynamicResource InfoBrush}" VerticalAlignment="Center" />
+                                        <iconPacks:PackIconMaterial Grid.Column="1" Kind="ArrowRight" Width="16" Height="16" Foreground="{DynamicResource InfoBrush}" VerticalAlignment="Center" />
+                                    </Grid>
+                                </Grid>
+                            </Grid>
+                        </Button>
+
+                        <!-- INCOME TAX -->
+                        <Button Grid.Column="4"
+                                Style="{StaticResource WorkspaceHeroCardButtonStyle}"
+                                behaviors:MotionBehaviors.HoverLift="True"
+                                behaviors:MotionBehaviors.EntranceStaggerIndex="2"
+                                Click="FinancialTax_Click">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="4" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0" Background="{DynamicResource SuccessBrush}" CornerRadius="14,14,0,0" />
+                                <Grid Grid.Row="1" Margin="22,18,22,20">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="*" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+                                        <Border Width="44" Height="44" Background="{DynamicResource SuccessSoftBrush}" CornerRadius="12" behaviors:MotionBehaviors.HoverShimmer="True">
+                                            <iconPacks:PackIconMaterial Kind="FileDocumentCheckOutline" Width="22" Height="22" Foreground="{DynamicResource SuccessTextBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock Text="INCOME TAX" FontWeight="Bold" FontSize="17" />
+                                            <TextBlock Text="Reporting &amp; tax" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11.5" />
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock Grid.Row="1"
+                                               Margin="0,16,0,10"
+                                               Text="Work with the active Client/FY in the dedicated Income Tax reporting domain."
+                                               FontWeight="SemiBold"
+                                               FontSize="12.5"
+                                               TextWrapping="Wrap" />
+                                    <StackPanel Grid.Row="2">
+                                        <StackPanel Orientation="Horizontal" Margin="0,4,0,0">
+                                            <iconPacks:PackIconMaterial Kind="CheckCircleOutline" Width="13" Height="13" Foreground="{DynamicResource SuccessBrush}" Margin="0,2,7,0" VerticalAlignment="Top" />
+                                            <TextBlock Text="Income Tax &amp; Form 3CB reporting workflow" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                                            <iconPacks:PackIconMaterial Kind="CheckCircleOutline" Width="13" Height="13" Foreground="{DynamicResource SuccessBrush}" Margin="0,2,7,0" VerticalAlignment="Top" />
+                                            <TextBlock Text="Direct CA &amp; Firm profile population" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </StackPanel>
+                                        <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                                            <iconPacks:PackIconMaterial Kind="CheckCircleOutline" Width="13" Height="13" Foreground="{DynamicResource SuccessBrush}" Margin="0,2,7,0" VerticalAlignment="Top" />
+                                            <TextBlock Text="Saved Financial Statements data preserved" TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                    <Grid Grid.Row="3" Margin="0,18,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Enter Income Tax" FontWeight="SemiBold" FontSize="13" Foreground="{DynamicResource SuccessTextBrush}" VerticalAlignment="Center" />
+                                        <iconPacks:PackIconMaterial Grid.Column="1" Kind="ArrowRight" Width="16" Height="16" Foreground="{DynamicResource SuccessTextBrush}" VerticalAlignment="Center" />
+                                    </Grid>
+                                </Grid>
+                            </Grid>
+                        </Button>
+                    </Grid>
+
+                    <!-- MOBILE ACCESS LIVE QR -->
+                    <Border Margin="0,18,0,0"
+                            Padding="18"
+                            Background="{DynamicResource SurfaceBrush}"
+                            BorderBrush="{DynamicResource BorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="14"
+                            behaviors:MotionBehaviors.EntranceStaggerIndex="3">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border Width="194"
+                                    Height="194"
+                                    Background="White"
+                                    BorderBrush="{DynamicResource BorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="10"
+                                    Padding="6">
+                                <!-- Exact 180x180 pixels including the QR quiet zone. Never clip or rescale the QR. -->
+                                <Image Source="{Binding WorkspaceMobileQrImage}"
+                                       Width="180"
+                                       Height="180"
+                                       Stretch="None"
+                                       RenderOptions.BitmapScalingMode="NearestNeighbor"
+                                       SnapsToDevicePixels="True" />
+                            </Border>
+                            <StackPanel Grid.Column="1" Margin="20,0,0,0" VerticalAlignment="Center">
+                                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Border Background="{DynamicResource SuccessSoftBrush}" CornerRadius="10" Padding="9,3" Margin="0,0,10,4" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Ellipse Width="7" Height="7" Fill="{DynamicResource SuccessBrush}" behaviors:MotionBehaviors.PulseBeacon="True" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="MOBILE ACCESS · LIVE QR" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Border>
+                                    <Button Command="{Binding RefreshWorkspaceMobileQrCommand}"
+                                            behaviors:MotionBehaviors.SpinOnClick="True"
+                                            Padding="10,4"
+                                            Margin="0,0,0,4"
+                                            ToolTip="Invalidate the current one-time QR and issue a fresh code">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <iconPacks:PackIconMaterial Kind="Refresh" Width="12" Height="12" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                            <TextBlock Text="Refresh QR" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
+                                </WrapPanel>
+                                <TextBlock Text="{Binding WorkspaceMobileUserCaption}" FontWeight="SemiBold" FontSize="15" Margin="0,6,0,0" />
+                                <Border HorizontalAlignment="Left"
+                                        Background="{DynamicResource SurfaceAltBrush}"
+                                        BorderBrush="{DynamicResource BorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8"
+                                        Padding="10,4"
+                                        Margin="0,6,0,0">
+                                    <TextBlock Text="{Binding WorkspaceMobileCode}" FontSize="20" FontWeight="Bold" FontFamily="Consolas, Segoe UI" />
+                                </Border>
+                                <TextBlock Text="{Binding WorkspaceMobileQrText}"
+                                           TextWrapping="Wrap"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                           FontSize="12"
+                                           Margin="0,8,0,0" />
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <Border Grid.Row="1"
+                    Background="{DynamicResource SurfaceBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}"
+                    BorderThickness="0,1,0,0"
+                    Padding="18,10">
+                <TextBlock Text="Switch workspaces anytime via WORKSPACE without losing client data. Financial Statements is paused in this release with saved data preserved."
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           HorizontalAlignment="Center"
+                           FontSize="11" />
+            </Border>
+        </Grid>
     </Grid>
-</Grid>
 </UserControl>

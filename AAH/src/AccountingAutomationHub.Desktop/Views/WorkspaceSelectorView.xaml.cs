@@ -57,4 +57,9 @@ public partial class WorkspaceSelectorView : UserControl
         if (System.Windows.Application.Current is App app) app.CancelWorkspaceSelectorFromHost();
         else HostWindow?.Close();
     }
+
+    private void ExitCompletely_Click(object sender, RoutedEventArgs e)
+    {
+        if (System.Windows.Application.Current is App app) app.RequestExitCompletely();
+    }
 }

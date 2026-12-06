@@ -834,7 +834,7 @@ public sealed class MainWindowViewModel :
                 "Client-specific Tally connection, authority and deleted-voucher re-import",
                 () => { _tallyClientViewModel.RefreshLocal(); return _tallyClientViewModel; });
 
-        _mobileLinkViewModel = new MobileLinkViewModel(_clientContext, _secureLanServerService);
+        _mobileLinkViewModel = new MobileLinkViewModel(_clientContext, _secureLanServerService, _applicationPreferences);
         _mobileLinkNavigationItem =
             new NavigationItem(
                 "Mobile Link",

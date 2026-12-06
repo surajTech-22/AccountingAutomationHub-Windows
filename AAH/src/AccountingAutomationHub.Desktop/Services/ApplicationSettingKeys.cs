@@ -69,6 +69,7 @@ public static class ApplicationSettingKeys
     public const string TallySelectedPeriodColor = "Appearance.TallySelectedPeriodColor";
     public const string GridDensity = "Appearance.GridDensity";
     public const string RememberWindowPlacement = "Appearance.RememberWindowPlacement";
+    public const string ScannerAnimationStyle = "Scanner.AnimationStyle";
     public const string WindowLeft = "Window.Left";
     public const string WindowTop = "Window.Top";
     public const string WindowWidth = "Window.Width";
@@ -144,6 +145,7 @@ public static class ApplicationSettingKeys
             [TallySelectedPeriodColor] = "#16A34A",
             [GridDensity] = "Comfortable",
             [RememberWindowPlacement] = "True",
+            [ScannerAnimationStyle] = "Optic Laser",
             [WindowLeft] = string.Empty,
             [WindowTop] = string.Empty,
             [WindowWidth] = string.Empty,

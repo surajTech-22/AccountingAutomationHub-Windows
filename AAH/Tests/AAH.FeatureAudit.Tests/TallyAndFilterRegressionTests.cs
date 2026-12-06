@@ -31,6 +31,7 @@ internal static class TallyAndFilterRegressionTests
         TestBankExactNameDisambiguationHelper();
         TestClearStaleSyncErrorWhenCurrent();
         TestConsolidatedWrapperParityAndTopBarUnclippedContracts();
+        TestWorkspaceSelectorSettingsAndScannerAnimations();
         Console.WriteLine("PASS all Tally sync/alter/cleanup/merge, Bank mapping swap, and comma multi-filter regression tests.");
     }
 
@@ -1238,6 +1239,104 @@ internal static class TallyAndFilterRegressionTests
         Check(!auditViewXaml.Contains("Width=\"560\"", StringComparison.Ordinal) &&
               auditViewXaml.Contains("TextTrimming=\"CharacterEllipsis\"", StringComparison.Ordinal),
             "AuditWorkspaceView.xaml must use responsive top Tally column sizing and CharacterEllipsis trimming.");
+    }
+
+    private static void TestWorkspaceSelectorSettingsAndScannerAnimations()
+    {
+        var root = FindRepoRootForTallyTests();
+        var desktopDir = Path.Combine(root, "AAH", "src", "AccountingAutomationHub.Desktop");
+        var selectorXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "WorkspaceSelectorView.xaml"));
+        var selectorCode = File.ReadAllText(Path.Combine(desktopDir, "Views", "WorkspaceSelectorView.xaml.cs"));
+        var settingsXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "SettingsView.xaml"));
+        var settingsVmCode = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "SettingsViewModel.cs"));
+        var settingKeysCode = File.ReadAllText(Path.Combine(desktopDir, "Services", "ApplicationSettingKeys.cs"));
+        var prefServiceCode = File.ReadAllText(Path.Combine(desktopDir, "Services", "ApplicationPreferenceService.cs"));
+        var netPrefCode = File.ReadAllText(Path.Combine(desktopDir, "Services", "NetworkLocalPreferenceService.cs"));
+        var mobileViewXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "MobileLinkView.xaml"));
+        var mobileViewCode = File.ReadAllText(Path.Combine(desktopDir, "Views", "MobileLinkView.xaml.cs"));
+        var mobileVmCode = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "MobileLinkViewModel.cs"));
+
+        Check(!selectorXaml.Contains("Width=\"1180\"", StringComparison.Ordinal) &&
+              selectorXaml.Contains("MaxWidth=\"1140\"", StringComparison.Ordinal) &&
+              selectorXaml.Contains("Height=\"46\"", StringComparison.Ordinal) &&
+              selectorXaml.Contains("AahBrandMarkTemplate", StringComparison.Ordinal) &&
+              selectorXaml.Contains("MotionBehaviors.HoverLift", StringComparison.Ordinal) &&
+              selectorXaml.Contains("MotionBehaviors.EntranceStaggerIndex", StringComparison.Ordinal) &&
+              selectorXaml.Contains("ExitCompletely_Click", StringComparison.Ordinal) &&
+              selectorCode.Contains("ExitCompletely_Click", StringComparison.Ordinal) &&
+              selectorCode.Contains("app.CancelWorkspaceSelectorFromHost();", StringComparison.Ordinal),
+            "WorkspaceSelectorView must use responsive Fluent hero layout, animations, Exit button, and close-to-tray contract.");
+
+        var serverDistCount = (settingsXaml.Length - settingsXaml.Replace("ServerDistributionText", string.Empty, StringComparison.Ordinal).Length)
+            / "ServerDistributionText".Length;
+        Check(settingsXaml.Contains("x:Name=\"SettingsCategoryList\"", StringComparison.Ordinal) &&
+              settingsXaml.Contains("ScannerAnimationStyleOptions", StringComparison.Ordinal) &&
+              settingsXaml.Contains("CurrentAppVersion", StringComparison.Ordinal) &&
+              settingsXaml.Contains("x:Name=\"MappingHeaderFieldsGrid\"", StringComparison.Ordinal) &&
+              !settingsXaml.Contains("v4.0.0.485 Fix 94", StringComparison.Ordinal) &&
+              serverDistCount == 1,
+            "SettingsView.xaml must use left rail navigation, scanner animation switcher, live CurrentAppVersion, and no stale/duplicate blocks.");
+
+        Check(settingKeysCode.Contains("ScannerAnimationStyle", StringComparison.Ordinal) &&
+              prefServiceCode.Contains("event Action<string, string>? SettingChanged;", StringComparison.Ordinal) &&
+              netPrefCode.Contains("ScannerAnimationStyle", StringComparison.Ordinal) &&
+              settingsVmCode.Contains("\"Optic Laser\"", StringComparison.Ordinal) &&
+              settingsVmCode.Contains("\"Neural Grid\"", StringComparison.Ordinal) &&
+              settingsVmCode.Contains("\"Minimal Glass\"", StringComparison.Ordinal) &&
+              settingsVmCode.Contains("\"Batch Rhythm\"", StringComparison.Ordinal),
+            "Settings & preferences must expose all 4 switchable ScannerAnimationStyle modes with live SettingChanged notifications.");
+
+        Check(mobileViewXaml.Contains("x:Name=\"ScannerOverlayCanvas\"", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("x:Name=\"AgentPhotoOverlayCanvas\"", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("x:Name=\"OcrScanProgressBar\"", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("ScannerAnimationStyle", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("MotionBehaviors.PulseBeacon", StringComparison.Ordinal) &&
+              mobileViewCode.Contains("DrawScannerStyle", StringComparison.Ordinal) &&
+              mobileVmCode.Contains("IsScannerProcessing", StringComparison.Ordinal),
+            "Desktop MobileLinkView must provide live 4-style scanner animations, scan beam overlay, and OCR progress indicator.");
+
+        var bundleDir = Path.Combine(root, "source-bundle", "components");
+        using var manifest = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(bundleDir, "MANIFEST.json")));
+        var expectedSha = manifest.RootElement.GetProperty("sha256").GetString() ?? string.Empty;
+        var expectedLen = manifest.RootElement.GetProperty("byte_length").GetInt32();
+        var expectedFiles = manifest.RootElement.GetProperty("file_count").GetInt32();
+        var parts = Directory.GetFiles(bundleDir, "part*.b64").OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToArray();
+        var b64 = string.Concat(parts.Select(p => File.ReadAllText(p).Trim()));
+        var zipBytes = Convert.FromBase64String(b64);
+        Check(zipBytes.Length == expectedLen, $"Component bundle length mismatch: {zipBytes.Length} != {expectedLen}.");
+        var actualSha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(zipBytes)).ToLowerInvariant();
+        Check(string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase),
+            $"Component bundle SHA256 mismatch: {actualSha} != {expectedSha}.");
+
+        using var ms = new MemoryStream(zipBytes);
+        using var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Read);
+        var entries = zip.Entries.Where(e => !e.FullName.EndsWith("/", StringComparison.Ordinal)).ToArray();
+        Check(entries.Length == expectedFiles, $"Expected {expectedFiles} archived component files, found {entries.Length}.");
+
+        string ReadZipText(string entryName)
+        {
+            var entry = entries.FirstOrDefault(e => e.FullName.Replace('\\', '/').Equals(entryName, StringComparison.Ordinal))
+                ?? throw new InvalidOperationException($"Missing entry in component bundle: {entryName}");
+            using var s = entry.Open();
+            using var r = new StreamReader(s, System.Text.Encoding.UTF8);
+            return r.ReadToEnd();
+        }
+
+        var prefsKt = ReadZipText("AAH/AndroidSource/AccountingAutomationHubAndroid/app/src/main/java/com/accountingautomationhub/android/AppPrefs.kt");
+        var overlayKt = ReadZipText("AAH/AndroidSource/AccountingAutomationHubAndroid/app/src/main/java/com/accountingautomationhub/android/SmartDocumentOverlayView.kt");
+        var scannerKt = ReadZipText("AAH/AndroidSource/AccountingAutomationHubAndroid/app/src/main/java/com/accountingautomationhub/android/SmartAutoScannerActivity.kt");
+        var rendererKt = ReadZipText("AAH/AndroidSource/AccountingAutomationHubAndroid/app/src/main/java/com/accountingautomationhub/android/AahSectionRenderer.kt");
+        var gradleKts = ReadZipText("AAH/AndroidSource/AccountingAutomationHubAndroid/app/build.gradle.kts");
+
+        Check(prefsKt.Contains("smartScannerAnimationStyle", StringComparison.Ordinal) &&
+              overlayKt.Contains("OPTIC_LASER", StringComparison.Ordinal) &&
+              overlayKt.Contains("NEURAL_GRID", StringComparison.Ordinal) &&
+              overlayKt.Contains("MINIMAL_GLASS", StringComparison.Ordinal) &&
+              overlayKt.Contains("BATCH_RHYTHM", StringComparison.Ordinal) &&
+              scannerKt.Contains("ShutterProgressRingView", StringComparison.Ordinal) &&
+              rendererKt.Contains("Scanner Animation", StringComparison.Ordinal) &&
+              gradleKts.Contains("4.0.0.702-mobile47", StringComparison.Ordinal),
+            "Android source bundle must include all 4 animated scanner styles, ShutterProgressRingView, Settings switcher, and version 4.0.0.702-mobile47.");
     }
 
     private static string FindRepoRootForTallyTests()

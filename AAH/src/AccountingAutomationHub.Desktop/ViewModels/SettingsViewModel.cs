@@ -96,6 +96,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     private string _actionRequiredColor = "#EF4444";
     private string _tallySelectedPeriodColor = "#16A34A";
     private string _gridDensity = "Comfortable";
+    private string _scannerAnimationStyle = "Optic Laser";
     private bool _rememberWindowPlacement;
     private string _shortcutHelp = "Ctrl+H";
     private string _shortcutRefresh = "Ctrl+R";
@@ -145,6 +146,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         RootModeOptions = ["Anywhere", "Selected Root"];
         ThemeOptions = ["Light", "Dark", "High Contrast", "System"];
         GridDensityOptions = ["Compact", "Comfortable", "Spacious"];
+        ScannerAnimationStyleOptions = ["Optic Laser", "Neural Grid", "Minimal Glass", "Batch Rhythm"];
         OpeningBalanceModeOptions = ["Review", "Prompt", "Skip"];
         LanBindAddressOptions = new ObservableCollection<string>(SecurityNetworkPolicy.GetPrivateBindAddresses());
         MappingModuleOptions = new ObservableCollection<string>(ImportHeaderMappingCatalog.Modules);
@@ -290,6 +292,8 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     public IReadOnlyList<string> RootModeOptions { get; }
     public IReadOnlyList<string> ThemeOptions { get; }
     public IReadOnlyList<string> GridDensityOptions { get; }
+    public IReadOnlyList<string> ScannerAnimationStyleOptions { get; }
+    public string CurrentAppVersion => "v" + (typeof(SettingsViewModel).Assembly.GetName().Version?.ToString(4) ?? "4.0.0.702");
     public IReadOnlyList<string> OpeningBalanceModeOptions { get; }
     public ObservableCollection<string> LanBindAddressOptions { get; }
     public ObservableCollection<string> MappingModuleOptions { get; }
@@ -530,6 +534,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     public string ActionRequiredColor { get => _actionRequiredColor; set => SetProperty(ref _actionRequiredColor, value); }
     public string TallySelectedPeriodColor { get => _tallySelectedPeriodColor; set => SetProperty(ref _tallySelectedPeriodColor, value); }
     public string GridDensity { get => _gridDensity; set => SetProperty(ref _gridDensity, value); }
+    public string ScannerAnimationStyle { get => _scannerAnimationStyle; set => SetProperty(ref _scannerAnimationStyle, value); }
     public bool RememberWindowPlacement { get => _rememberWindowPlacement; set => SetProperty(ref _rememberWindowPlacement, value); }
     public string ShortcutHelp { get => _shortcutHelp; set => SetProperty(ref _shortcutHelp, value); }
     public string ShortcutRefresh { get => _shortcutRefresh; set => SetProperty(ref _shortcutRefresh, value); }
@@ -702,6 +707,10 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         ActionRequiredColor = _settings.Get(ApplicationSettingKeys.ActionRequiredColor);
         TallySelectedPeriodColor = _settings.Get(ApplicationSettingKeys.TallySelectedPeriodColor);
         GridDensity = _settings.Get(ApplicationSettingKeys.GridDensity);
+        var loadedAnim = _settings.Get(ApplicationSettingKeys.ScannerAnimationStyle);
+        ScannerAnimationStyle = ScannerAnimationStyleOptions.Contains(loadedAnim, StringComparer.OrdinalIgnoreCase)
+            ? ScannerAnimationStyleOptions.First(x => x.Equals(loadedAnim, StringComparison.OrdinalIgnoreCase))
+            : "Optic Laser";
         RememberWindowPlacement = _settings.GetBool(ApplicationSettingKeys.RememberWindowPlacement);
         ShortcutHelp = _settings.Get(ApplicationSettingKeys.ShortcutHelp);
         ShortcutRefresh = _settings.Get(ApplicationSettingKeys.ShortcutRefresh);
@@ -887,6 +896,8 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         _settings.Set(ApplicationSettingKeys.ActionRequiredColor, ActionRequiredColor.Trim());
         _settings.Set(ApplicationSettingKeys.TallySelectedPeriodColor, TallySelectedPeriodColor.Trim());
         _settings.Set(ApplicationSettingKeys.GridDensity, GridDensity);
+        _settings.Set(ApplicationSettingKeys.ScannerAnimationStyle,
+            string.IsNullOrWhiteSpace(ScannerAnimationStyle) ? "Optic Laser" : ScannerAnimationStyle.Trim());
         _settings.Set(ApplicationSettingKeys.RememberWindowPlacement, RememberWindowPlacement);
         _settings.Set(ApplicationSettingKeys.ShortcutHelp, ShortcutHelp.Trim());
         _settings.Set(ApplicationSettingKeys.ShortcutRefresh, ShortcutRefresh.Trim());
@@ -910,7 +921,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
             {
                 StartWithWindows=StartWithWindows,CloseToTray=CloseToTray,NotificationsEnabled=NotificationsEnabled,
                 MessageNotificationsEnabled=NetworkMessageNotificationsEnabled,WorkNotificationsEnabled=NetworkWorkNotificationsEnabled,
-                Theme=Theme,AccentColor=AccentColor.Trim(),GridDensity=GridDensity,RememberWindowPlacement=RememberWindowPlacement,
+                Theme=Theme,AccentColor=AccentColor.Trim(),GridDensity=GridDensity,ScannerAnimationStyle=string.IsNullOrWhiteSpace(ScannerAnimationStyle)?"Optic Laser":ScannerAnimationStyle.Trim(),RememberWindowPlacement=RememberWindowPlacement,
                 ShortcutHelp=ShortcutHelp.Trim(),ShortcutRefresh=ShortcutRefresh.Trim(),ShortcutSave=ShortcutSave.Trim(),
                 ShortcutClientSearch=ShortcutClientSearch.Trim(),ShortcutNewClient=ShortcutNewClient.Trim()
             };
