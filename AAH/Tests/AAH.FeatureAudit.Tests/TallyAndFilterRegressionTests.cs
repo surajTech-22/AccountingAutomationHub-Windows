@@ -1255,6 +1255,9 @@ internal static class TallyAndFilterRegressionTests
         var mobileViewXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "MobileLinkView.xaml"));
         var mobileViewCode = File.ReadAllText(Path.Combine(desktopDir, "Views", "MobileLinkView.xaml.cs"));
         var mobileVmCode = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "MobileLinkViewModel.cs"));
+        var motionCode = File.ReadAllText(Path.Combine(desktopDir, "Behaviors", "MotionBehaviors.cs"));
+        var appearanceCode = File.ReadAllText(Path.Combine(desktopDir, "Services", "AppearanceService.cs"));
+        var serverStorageCode = File.ReadAllText(Path.Combine(desktopDir, "Services", "ServerStorageService.cs"));
 
         Check(!selectorXaml.Contains("Width=\"1180\"", StringComparison.Ordinal) &&
               selectorXaml.Contains("MaxWidth=\"1140\"", StringComparison.Ordinal) &&
@@ -1291,9 +1294,40 @@ internal static class TallyAndFilterRegressionTests
               mobileViewXaml.Contains("x:Name=\"OcrScanProgressBar\"", StringComparison.Ordinal) &&
               mobileViewXaml.Contains("ScannerAnimationStyle", StringComparison.Ordinal) &&
               mobileViewXaml.Contains("MotionBehaviors.PulseBeacon", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("InQueueCount", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("ScanningCount", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("ReadyCount", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("ErrorCount", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("CompletedCount", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("IsNextInLine", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("Tag=\"QueueScannerCanvas\"", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("x:Name=\"InvoiceConfirmedOverlay\"", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("MappingTabScrollViewer_PreviewMouseWheel", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("VirtualizingPanel.ScrollUnit=\"Pixel\"", StringComparison.Ordinal) &&
+              mobileViewXaml.Contains("ScrollViewer.HorizontalScrollBarVisibility=\"Auto\"", StringComparison.Ordinal) &&
               mobileViewCode.Contains("DrawScannerStyle", StringComparison.Ordinal) &&
-              mobileVmCode.Contains("IsScannerProcessing", StringComparison.Ordinal),
-            "Desktop MobileLinkView must provide live 4-style scanner animations, scan beam overlay, and OCR progress indicator.");
+              mobileViewCode.Contains("RenderQueueScannerCanvases", StringComparison.Ordinal) &&
+              mobileViewCode.Contains("OnVmInvoiceConfirmed", StringComparison.Ordinal) &&
+              mobileViewCode.Contains("MappingTabScrollViewer_PreviewMouseWheel", StringComparison.Ordinal) &&
+              mobileVmCode.Contains("IsScannerProcessing", StringComparison.Ordinal) &&
+              mobileVmCode.Contains("InvoiceConfirmed", StringComparison.Ordinal),
+            "Desktop MobileLinkView must provide live 4-style scanner animations on both image & queue cards, KPI counts, Next-in-Line, green-tick confirmation transition, and smooth DataGrid scrolling.");
+
+        Check(settingKeysCode.Contains("ButtonActionEffect", StringComparison.Ordinal) &&
+              settingKeysCode.Contains("\"Text Scramble\"", StringComparison.Ordinal) &&
+              settingsXaml.Contains("ButtonActionEffectOptions", StringComparison.Ordinal) &&
+              netPrefCode.Contains("ButtonActionEffect", StringComparison.Ordinal) &&
+              appearanceCode.Contains("ButtonActionEffect", StringComparison.Ordinal) &&
+              motionCode.Contains("RunButtonActionEffect", StringComparison.Ordinal) &&
+              motionCode.Contains("\"Text Scramble\"", StringComparison.Ordinal) &&
+              motionCode.Contains("\"Icon Spin\"", StringComparison.Ordinal) &&
+              motionCode.Contains("\"Pulse Ripple\"", StringComparison.Ordinal),
+            "MotionBehaviors & Settings must expose switchable ButtonActionEffect modes with Text Scramble default and Icon Spin / Pulse Ripple / None options.");
+
+        Check(serverStorageCode.Contains("CompareAndroidPackageVersions", StringComparison.Ordinal) &&
+              serverStorageCode.Contains("sourceSidecarVersion", StringComparison.Ordinal) &&
+              serverStorageCode.Contains("4.0.0.702-mobile47", StringComparison.Ordinal),
+            "ServerStorageService must prefer matching/newer bundled signed AAHMobile.apk + .version sidecar.");
 
         var bundleDir = Path.Combine(root, "source-bundle", "components");
         using var manifest = System.Text.Json.JsonDocument.Parse(File.ReadAllText(Path.Combine(bundleDir, "MANIFEST.json")));

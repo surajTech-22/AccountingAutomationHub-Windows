@@ -57,6 +57,76 @@
                             Tag="AAH sends the authenticated Phone Link photo to InvoiceVision Child v2 (LightOnOCR-2-1B + Qwen3-VL-4B hybrid) and uses Offline AI Memory + AI Analyst for 1-shot supplier learning."
                             Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
                 </WrapPanel>
+                <!-- Live Queue Telemetry Strip: In Queue / Scanning / Ready / Errors / Completed -->
+                <WrapPanel Orientation="Horizontal" Margin="0,6,0,0">
+                    <Border Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="9,3" Margin="0,0,6,2">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="In Queue" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="{Binding InQueueCount}" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Background="{DynamicResource InfoSoftBrush}" BorderBrush="{DynamicResource InfoBrush}" BorderThickness="1" CornerRadius="12" Padding="9,3" Margin="0,0,6,2">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse Width="7" Height="7" Fill="{DynamicResource InfoBrush}" Margin="0,0,5,0" VerticalAlignment="Center"
+                                     behaviors:MotionBehaviors.PulseBeacon="True"
+                                     Visibility="{Binding HasAnyQueueScanning, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                            <TextBlock Text="Scanning" FontSize="11" Foreground="{DynamicResource InfoBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="{Binding ScanningCount}" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource InfoBrush}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Background="{DynamicResource SuccessSoftBrush}" BorderBrush="{DynamicResource SuccessBrush}" BorderThickness="1" CornerRadius="12" Padding="9,3" Margin="0,0,6,2">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Ready" FontSize="11" Foreground="{DynamicResource SuccessTextBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="{Binding ReadyCount}" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <Border CornerRadius="12" BorderThickness="1" Padding="9,3" Margin="0,0,6,2">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}"/>
+                                <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding HasErrors}" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="Errors" FontSize="11" Margin="0,0,5,0" VerticalAlignment="Center">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding HasErrors}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource ActionRequiredTextBrush}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <TextBlock Text="{Binding ErrorCount}" FontSize="12" FontWeight="Bold" VerticalAlignment="Center">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding HasErrors}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource ActionRequiredTextBrush}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </StackPanel>
+                    </Border>
+                    <Border Background="{DynamicResource SuccessSoftBrush}" BorderBrush="{DynamicResource SuccessBrush}" BorderThickness="1" CornerRadius="12" Padding="9,3" Margin="0,0,6,2">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="✓ Completed" FontSize="11" Foreground="{DynamicResource SuccessTextBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="{Binding CompletedCount}" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                </WrapPanel>
                 <Border Margin="0,5,0,0" Padding="8,4" CornerRadius="4"
                         Background="{Binding ComputeBannerBackground}"
                         BorderBrush="{Binding ComputeBannerBorder}" BorderThickness="1">
@@ -143,85 +213,193 @@
                                 </Style>
                             </TextBlock.Style>
                         </TextBlock>
+                        <Border Background="{DynamicResource WarningSoftBrush}" BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1" CornerRadius="5" Padding="7,4" Margin="0,5,0,0"
+                                Visibility="{Binding HasNextInLine, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <TextBlock Text="{Binding NextInLineText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource WarningTextBrush}" TextTrimming="CharacterEllipsis" ToolTip="{Binding NextInLineText}"/>
+                        </Border>
                     </StackPanel>
                     <ListBox x:Name="QueueListBox" Grid.Row="1" ItemsSource="{Binding QueueView}" SelectedItem="{Binding SelectedScan}"
-                             SelectionChanged="QueueListBox_SelectionChanged" BorderThickness="0">
+                             SelectionChanged="QueueListBox_SelectionChanged" BorderThickness="0"
+                             Background="Transparent" HorizontalContentAlignment="Stretch"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                        <ListBox.ItemContainerStyle>
+                            <Style TargetType="ListBoxItem">
+                                <Setter Property="Padding" Value="0"/>
+                                <Setter Property="Margin" Value="0,2"/>
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                                <Setter Property="Background" Value="Transparent"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ListBoxItem">
+                                            <ContentPresenter />
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </ListBox.ItemContainerStyle>
                         <ListBox.ItemTemplate>
                             <DataTemplate>
-                                <Grid Margin="2,4">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="Auto"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <CheckBox Grid.Column="0" IsChecked="{Binding IsCheckedForLink, Mode=TwoWay}" VerticalAlignment="Top" Margin="0,2,6,0"
-                                              ToolTip="Check 2 or more scans to link into one multi-page invoice"/>
-                                    <StackPanel Grid.Column="1">
-                                        <TextBlock Text="{Binding DisplayName}" TextWrapping="Wrap" FontWeight="SemiBold"/>
-                                        <WrapPanel Margin="0,2,0,0">
-                                            <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Visibility" Value="Visible"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding PageBadgeText}" Value="">
-                                                                <Setter Property="Visibility" Value="Collapsed"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Border.Style>
-                                                <TextBlock Text="{Binding PageBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/>
-                                            </Border>
-                                            <Border Background="{DynamicResource SuccessSoftBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2" ToolTip="{Binding MultiPageHint}">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Visibility" Value="Visible"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding MultiPageHintBadgeText}" Value="">
-                                                                <Setter Property="Visibility" Value="Collapsed"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Border.Style>
-                                                <TextBlock Text="{Binding MultiPageHintBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}"/>
-                                            </Border>
-                                            <Border Background="{DynamicResource ActionRequiredSoftBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2" ToolTip="{Binding DuplicateDetail}">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Visibility" Value="Visible"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding DuplicateBadgeText}" Value="">
-                                                                <Setter Property="Visibility" Value="Collapsed"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Border.Style>
-                                                <TextBlock Text="{Binding DuplicateBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource ActionRequiredTextBrush}"/>
-                                            </Border>
-                                        </WrapPanel>
-                                        <TextBlock Text="{Binding RecognitionMode}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                        <TextBlock Text="{Binding TimingBadgeText}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Margin="0,1,0,0">
-                                            <TextBlock.Style>
-                                                <Style TargetType="TextBlock">
-                                                    <Setter Property="Visibility" Value="Visible"/>
-                                                    <Style.Triggers>
-                                                        <Trigger Property="Text" Value="">
-                                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                                        </Trigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </TextBlock.Style>
-                                        </TextBlock>
-                                        <TextBlock Text="{Binding ReceivedUtc, StringFormat={}{0:dd.MM.yyyy HH:mm:ss}}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                    </StackPanel>
-                                </Grid>
+                                <Border CornerRadius="6" Padding="7,6" ClipToBounds="True">
+                                    <Border.Style>
+                                        <Style TargetType="Border">
+                                            <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}"/>
+                                            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                                            <Setter Property="BorderThickness" Value="1"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsScanning}" Value="True">
+                                                    <Setter Property="Background" Value="{DynamicResource InfoSoftBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsReadyForReview}" Value="True">
+                                                    <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsOcrError}" Value="True">
+                                                    <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsDuplicate}" Value="True">
+                                                    <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsCurrentSelection}" Value="True">
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                                    <Setter Property="BorderThickness" Value="2"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Border.Style>
+                                    <Grid>
+                                        <Canvas Tag="QueueScannerCanvas" IsHitTestVisible="False" ClipToBounds="True" Margin="-7,-6"/>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <CheckBox Grid.Column="0" IsChecked="{Binding IsCheckedForLink, Mode=TwoWay}" VerticalAlignment="Top" Margin="0,2,6,0"
+                                                      ToolTip="Check 2 or more scans to link into one multi-page invoice"/>
+                                            <StackPanel Grid.Column="1">
+                                                <WrapPanel Margin="0,0,0,3">
+                                                    <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="3" Padding="4,1" Margin="0,0,4,2">
+                                                        <TextBlock Text="{Binding QueuePositionBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                    </Border>
+                                                    <Border CornerRadius="3" Padding="5,1" Margin="0,0,4,2">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsScanning}" Value="True">
+                                                                        <Setter Property="Background" Value="{DynamicResource InfoBrush}"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding IsReadyForReview}" Value="True">
+                                                                        <Setter Property="Background" Value="{DynamicResource SuccessBrush}"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding IsOcrError}" Value="True">
+                                                                        <Setter Property="Background" Value="{DynamicResource ActionRequiredBrush}"/>
+                                                                    </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding IsDuplicate}" Value="True">
+                                                                        <Setter Property="Background" Value="{DynamicResource ActionRequiredBrush}"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                        <TextBlock Text="{Binding QueueStateBadgeText}" FontSize="9.5" FontWeight="Bold">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsScanning}" Value="True">
+                                                                            <Setter Property="Foreground" Value="White"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding IsReadyForReview}" Value="True">
+                                                                            <Setter Property="Foreground" Value="White"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding IsOcrError}" Value="True">
+                                                                            <Setter Property="Foreground" Value="White"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding IsDuplicate}" Value="True">
+                                                                            <Setter Property="Foreground" Value="White"/>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </Border>
+                                                    <Border Background="{DynamicResource WarningBrush}" CornerRadius="3" Padding="5,1" Margin="0,0,4,2"
+                                                            Visibility="{Binding IsNextInLine, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                        <TextBlock Text="NEXT IN LINE" FontSize="9.5" FontWeight="Bold" Foreground="White"/>
+                                                    </Border>
+                                                    <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding PageBadgeText}" Value="">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                        <TextBlock Text="{Binding PageBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/>
+                                                    </Border>
+                                                    <Border Background="{DynamicResource SuccessSoftBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2" ToolTip="{Binding MultiPageHint}">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding MultiPageHintBadgeText}" Value="">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                        <TextBlock Text="{Binding MultiPageHintBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}"/>
+                                                    </Border>
+                                                    <Border Background="{DynamicResource ActionRequiredSoftBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2" ToolTip="{Binding DuplicateDetail}">
+                                                        <Border.Style>
+                                                            <Style TargetType="Border">
+                                                                <Setter Property="Visibility" Value="Visible"/>
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding DuplicateBadgeText}" Value="">
+                                                                        <Setter Property="Visibility" Value="Collapsed"/>
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </Border.Style>
+                                                        <TextBlock Text="{Binding DuplicateBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource ActionRequiredTextBrush}"/>
+                                                    </Border>
+                                                </WrapPanel>
+                                                <TextBlock Text="{Binding DisplayName}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                                                <TextBlock Text="{Binding RecognitionMode}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                <TextBlock Text="{Binding TimingBadgeText}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Margin="0,1,0,0">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Visibility" Value="Visible"/>
+                                                            <Style.Triggers>
+                                                                <Trigger Property="Text" Value="">
+                                                                    <Setter Property="Visibility" Value="Collapsed"/>
+                                                                </Trigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                                <TextBlock Text="{Binding ReceivedUtc, StringFormat={}{0:dd.MM.yyyy HH:mm:ss}}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </Grid>
+                                </Border>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
                 </Grid>
             </Border>
 
-            <Border Grid.Column="2" Style="{StaticResource CardBorderStyle}">
-                <DockPanel LastChildFill="True">
+            <Border Grid.Column="2" Style="{StaticResource CardBorderStyle}" ClipToBounds="True">
+                <Grid ClipToBounds="True">
+                <DockPanel x:Name="InvoiceReviewContentHost" LastChildFill="True">
+                    <DockPanel.RenderTransform>
+                        <TranslateTransform x:Name="InvoiceReviewSlideTransform" X="0"/>
+                    </DockPanel.RenderTransform>
                     <Border DockPanel.Dock="Top" Background="{DynamicResource AccentSoftBrush}" CornerRadius="5" Padding="8,5" Margin="0,0,0,5" Visibility="Visible">
                         <StackPanel>
                             <TextBlock Text="{Binding ChildStage1StatusText}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"
@@ -271,7 +449,10 @@
                     </Border>
                 <TabControl x:Name="ReviewTabControl">
                     <TabItem Header="Mapping">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
+                        <ScrollViewer x:Name="MappingTabScrollViewer"
+                                      VerticalScrollBarVisibility="Auto"
+                                      CanContentScroll="False"
+                                      PreviewMouseWheel="MappingTabScrollViewer_PreviewMouseWheel">
                             <StackPanel Margin="3">
                                 <!-- R94 compact mapping: actual editable fields first, guides behind info. -->
                                 <StackPanel Margin="0,0,0,5">
@@ -360,14 +541,24 @@
                                         <TextBlock Text="GST slab verification - compulsory" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,4"/>
                                         <Button Content="ⓘ" Width="28" Height="24" Padding="0" HorizontalAlignment="Left" Margin="0,0,0,6"
                                                 Tag="Recognized GST slabs remain separately verified. Taxable × GST % must reconcile with CGST/SGST/IGST; item and Ledger allocation remains deferred to Sales/Purchase." Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
-                                        <DataGrid ItemsSource="{Binding TaxSlabs}" AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True" MinHeight="66" MaxHeight="115">
+                                        <DataGrid x:Name="TaxSlabsGrid"
+                                                  ItemsSource="{Binding TaxSlabs}"
+                                                  AutoGenerateColumns="False"
+                                                  CanUserAddRows="False"
+                                                  IsReadOnly="True"
+                                                  MinHeight="96"
+                                                  MaxHeight="190"
+                                                  ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                                  ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                                  ScrollViewer.CanContentScroll="True"
+                                                  VirtualizingPanel.ScrollUnit="Pixel">
                                             <DataGrid.Columns>
                                                 <DataGridTextColumn Header="GST %" Binding="{Binding GstRateDisplay}" Width="80"/>
                                                 <DataGridTextColumn Header="Taxable" Binding="{Binding Taxable, StringFormat=N2}" Width="105"/>
                                                 <DataGridTextColumn Header="CGST" Binding="{Binding Cgst, StringFormat=N2}" Width="90"/>
                                                 <DataGridTextColumn Header="SGST / UTGST" Binding="{Binding Sgst, StringFormat=N2}" Width="110"/>
                                                 <DataGridTextColumn Header="IGST" Binding="{Binding Igst, StringFormat=N2}" Width="90"/>
-                                                <DataGridTextColumn Header="Validation" Binding="{Binding Status}" Width="*"/>
+                                                <DataGridTextColumn Header="Validation" Binding="{Binding Status}" Width="*" MinWidth="120"/>
                                             </DataGrid.Columns>
                                         </DataGrid>
                                     </StackPanel>
@@ -377,9 +568,20 @@
                                     <Button Content="+ Add Row" Command="{Binding AddLineRowCommand}" Padding="8,3" Margin="10,0,4,0" FontSize="11"/>
                                     <Button Content="- Delete Row" Command="{Binding DeleteSelectedLineRowCommand}" Padding="8,3" FontSize="11"/>
                                 </StackPanel>
-                                <DataGrid ItemsSource="{Binding Lines}" SelectedItem="{Binding SelectedLineRow, Mode=TwoWay}" AutoGenerateColumns="False" CanUserAddRows="False" Visibility="{Binding AccountingRowsVisibility}" MinHeight="150" MaxHeight="260">
+                                <DataGrid x:Name="AccountingLinesGrid"
+                                          ItemsSource="{Binding Lines}"
+                                          SelectedItem="{Binding SelectedLineRow, Mode=TwoWay}"
+                                          AutoGenerateColumns="False"
+                                          CanUserAddRows="False"
+                                          Visibility="{Binding AccountingRowsVisibility}"
+                                          MinHeight="170"
+                                          MaxHeight="300"
+                                          ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                          ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                          ScrollViewer.CanContentScroll="True"
+                                          VirtualizingPanel.ScrollUnit="Pixel">
                                     <DataGrid.Columns>
-                                        <DataGridTextColumn Header="Item / Description" Binding="{Binding Description, UpdateSourceTrigger=PropertyChanged}" Width="2*"/>
+                                        <DataGridTextColumn Header="Item / Description" Binding="{Binding Description, UpdateSourceTrigger=PropertyChanged}" Width="2*" MinWidth="165"/>
                                         <DataGridTextColumn Header="HSN/SAC" Binding="{Binding HsnSac, UpdateSourceTrigger=LostFocus}" Width="90"/>
                                         <DataGridTextColumn Header="Taxable" Binding="{Binding Taxable, UpdateSourceTrigger=LostFocus}" Width="100"/>
                                         <DataGridTextColumn Header="GST % *" Binding="{Binding GstRate, UpdateSourceTrigger=LostFocus}" Width="85"/>
@@ -396,9 +598,20 @@
                                     <Button Content="+ Add Row" Command="{Binding AddLineRowCommand}" Padding="8,3" Margin="10,0,4,0" FontSize="11"/>
                                     <Button Content="- Delete Row" Command="{Binding DeleteSelectedLineRowCommand}" Padding="8,3" FontSize="11"/>
                                 </StackPanel>
-                                <DataGrid ItemsSource="{Binding Lines}" SelectedItem="{Binding SelectedLineRow, Mode=TwoWay}" AutoGenerateColumns="False" CanUserAddRows="False" Visibility="{Binding InventoryRowsVisibility}" MinHeight="180">
+                                <DataGrid x:Name="InventoryLinesGrid"
+                                          ItemsSource="{Binding Lines}"
+                                          SelectedItem="{Binding SelectedLineRow, Mode=TwoWay}"
+                                          AutoGenerateColumns="False"
+                                          CanUserAddRows="False"
+                                          Visibility="{Binding InventoryRowsVisibility}"
+                                          MinHeight="180"
+                                          MaxHeight="320"
+                                          ScrollViewer.VerticalScrollBarVisibility="Auto"
+                                          ScrollViewer.HorizontalScrollBarVisibility="Auto"
+                                          ScrollViewer.CanContentScroll="True"
+                                          VirtualizingPanel.ScrollUnit="Pixel">
                                     <DataGrid.Columns>
-                                        <DataGridTextColumn Header="Item / Description" Binding="{Binding Description, UpdateSourceTrigger=PropertyChanged}" Width="2*"/>
+                                        <DataGridTextColumn Header="Item / Description" Binding="{Binding Description, UpdateSourceTrigger=PropertyChanged}" Width="2*" MinWidth="165"/>
                                         <DataGridTextColumn Header="HSN/SAC" Binding="{Binding HsnSac, UpdateSourceTrigger=LostFocus}" Width="85"/>
                                         <DataGridTextColumn Header="Qty" Binding="{Binding Quantity, UpdateSourceTrigger=LostFocus}" Width="70"/>
                                         <DataGridTemplateColumn Header="Unit" Width="90"><DataGridTemplateColumn.CellTemplate><DataTemplate><ComboBox IsEditable="True" Text="{Binding Unit, UpdateSourceTrigger=LostFocus}" ItemsSource="{Binding DataContext.UnitOptions, RelativeSource={RelativeSource AncestorType=UserControl}}"/></DataTemplate></DataGridTemplateColumn.CellTemplate></DataGridTemplateColumn>
@@ -522,6 +735,39 @@
                     </TabItem>
                 </TabControl>
                 </DockPanel>
+                <!-- Confirmed Green Tick & Next-in-Line Transition Overlay -->
+                <Border x:Name="InvoiceConfirmedOverlay"
+                        Visibility="Collapsed"
+                        IsHitTestVisible="False"
+                        Background="#EBECFDF5"
+                        CornerRadius="8"
+                        RenderTransformOrigin="0.5,0.5">
+                    <Border.RenderTransform>
+                        <TransformGroup>
+                            <ScaleTransform x:Name="ConfirmedOverlayScale" ScaleX="1" ScaleY="1"/>
+                            <TranslateTransform x:Name="ConfirmedOverlaySlide" X="0"/>
+                        </TransformGroup>
+                    </Border.RenderTransform>
+                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24">
+                        <Border Width="88" Height="88" CornerRadius="44" Background="#16A34A" HorizontalAlignment="Center" Margin="0,0,0,14">
+                            <Viewbox Width="52" Height="52">
+                                <Path Data="M 14,34 L 28,48 L 54,20"
+                                      Stroke="White"
+                                      StrokeThickness="7"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round"
+                                      Width="68" Height="68"/>
+                            </Viewbox>
+                        </Border>
+                        <TextBlock Text="Invoice Confirmed!" FontSize="22" FontWeight="Bold" Foreground="#065F46" HorizontalAlignment="Center"/>
+                        <TextBlock x:Name="ConfirmedInvoiceDetailText" Text="" FontSize="13.5" FontWeight="SemiBold" Foreground="#047857" HorizontalAlignment="Center" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                        <Border Background="White" BorderBrush="#A7F3D0" BorderThickness="1" CornerRadius="14" Padding="14,6" Margin="0,12,0,0" HorizontalAlignment="Center">
+                            <TextBlock x:Name="ConfirmedNextLineText" Text="" FontSize="12.5" FontWeight="SemiBold" Foreground="#065F46"/>
+                        </Border>
+                    </StackPanel>
+                </Border>
+                </Grid>
             </Border>
         </Grid>
 

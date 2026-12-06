@@ -524,8 +524,12 @@ public sealed class SecureLanServerService : IDisposable
     {
         var state = GetMobileLinkPresenceState(clientId, financialYear);
         state.PendingCount = GetMobileInvoiceQueue(clientId, financialYear).Count(x => x.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase));
+        state.CompletedCount = GetMobileConfirmedCount(clientId, financialYear);
         return state;
     }
+
+    public int GetMobileConfirmedCount(long clientId, string financialYear) =>
+        LoadMobileConfirmedHistory(clientId, financialYear).Count;
 
     public MobileLinkClientState GetMobileLinkPresenceState(long clientId, string financialYear)
     {
@@ -6705,6 +6709,7 @@ public sealed class MobileLinkClientState
     public string CurrentMobileModule { get; set; } = string.Empty;
     public DateTime? LastSeenUtc { get; set; }
     public int PendingCount { get; set; }
+    public int CompletedCount { get; set; }
 }
 
 public sealed class MobileInvoiceMappedResult
@@ -6784,6 +6789,9 @@ public sealed class MobileQueueBackupEntry
 public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
 {
     private bool _isCheckedForLink;
+    private int _queuePosition;
+    private bool _isNextInLine;
+    private bool _isCurrentSelection;
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public string ScanId { get; set; } = string.Empty;
@@ -6869,6 +6877,56 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
     }
 
     [JsonIgnore]
+    public int QueuePosition
+    {
+        get => _queuePosition;
+        set
+        {
+            if (_queuePosition == value) return;
+            _queuePosition = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(QueuePosition)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(QueuePositionBadgeText)));
+        }
+    }
+
+    [JsonIgnore] public string QueuePositionBadgeText => QueuePosition > 0 ? $"#{QueuePosition}" : string.Empty;
+
+    [JsonIgnore]
+    public bool IsNextInLine
+    {
+        get => _isNextInLine;
+        set
+        {
+            if (_isNextInLine == value) return;
+            _isNextInLine = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsNextInLine)));
+        }
+    }
+
+    [JsonIgnore]
+    public bool IsCurrentSelection
+    {
+        get => _isCurrentSelection;
+        set
+        {
+            if (_isCurrentSelection == value) return;
+            _isCurrentSelection = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsCurrentSelection)));
+        }
+    }
+
+    [JsonIgnore] public bool IsScanning => DocumentOcrState.Equals("Processing", StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public bool IsOcrError =>
+        DocumentOcrState.Equals("NeedsAction", StringComparison.OrdinalIgnoreCase) ||
+        DocumentOcrState.Equals("Failed", StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore] public bool IsReadyForReview => DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) && !IsDuplicate;
+
+    [JsonIgnore] public string QueueStateBadgeText => IsScanning ? "SCANNING" : IsOcrError ? "ERROR" : IsReadyForReview ? "READY" : IsDuplicate ? "DUPLICATE" : "IN QUEUE";
+
+    [JsonIgnore]
     public string TimingBadgeText
     {
         get
@@ -6900,6 +6958,10 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(EstimatedRemainingSeconds)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(EstimatedTotalSeconds)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DocumentOcrElapsedSeconds)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsScanning)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsOcrError)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsReadyForReview)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(QueueStateBadgeText)));
     }
 
     internal void RaiseUiPropertiesChanged()
@@ -6915,6 +6977,11 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasMultiPageHint)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(MultiPageHint)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(MultiPageHintBadgeText)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsScanning)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsOcrError)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsReadyForReview)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(QueueStateBadgeText)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(QueuePositionBadgeText)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(TimingBadgeText)));
     }
 }

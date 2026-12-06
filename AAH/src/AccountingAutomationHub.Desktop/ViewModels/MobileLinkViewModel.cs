@@ -35,6 +35,12 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private bool _sameClientOnline;
     private bool _mobileOnline;
     private int _pendingCount;
+    private int _completedCount;
+    private int _scanningCount;
+    private int _readyCount;
+    private int _errorCount;
+    private string _nextInLineText = string.Empty;
+    private bool _hasNextInLine;
     private MobileInvoiceQueueItem? _selectedScan;
     private string _statusText = "Open this Client/FY on an authorised signed-in Android phone; Mobile Link matches it automatically.";
     private string _rawOcr = string.Empty;
@@ -332,16 +338,28 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public Brush PresenceBrush => SameClientOnline ? Brushes.LimeGreen : MobileOnline ? Brushes.Orange : Brushes.Gray;
     public string PresenceDotText => SameClientOnline ? "ONLINE" : MobileOnline ? "OTHER CLIENT/FY" : "OFFLINE";
     public int PendingCount { get => _pendingCount; private set => SetProperty(ref _pendingCount, value); }
+    public int InQueueCount => Queue.Count;
+    public int CompletedCount { get => _completedCount; private set => SetProperty(ref _completedCount, value); }
+    public int ScanningCount { get => _scanningCount; private set => SetProperty(ref _scanningCount, value); }
+    public int ReadyCount { get => _readyCount; private set => SetProperty(ref _readyCount, value); }
+    public int ErrorCount { get => _errorCount; private set => SetProperty(ref _errorCount, value); }
+    public bool HasErrors => ErrorCount > 0;
+    public bool HasAnyQueueScanning => ScanningCount > 0;
+    public string NextInLineText { get => _nextInLineText; private set => SetProperty(ref _nextInLineText, value); }
+    public bool HasNextInLine { get => _hasNextInLine; private set => SetProperty(ref _hasNextInLine, value); }
+    public event Action<string, string>? InvoiceConfirmed;
     public string QueueSummary
     {
         get
         {
-            var baseText = PendingCount == 1 ? "1 invoice waiting" : $"{PendingCount:N0} invoices waiting";
-            var dups = Queue.Count(x => x.IsDuplicate);
-            var linkable = Queue.Count(x => x.HasMultiPageHint);
+            var baseText = PendingCount == 1 ? "1 in queue" : $"{PendingCount:N0} in queue";
             var extra = new List<string>();
+            if (ReadyCount > 0) extra.Add($"{ReadyCount} ready");
+            if (ScanningCount > 0) extra.Add($"{ScanningCount} scanning");
+            if (ErrorCount > 0) extra.Add($"{ErrorCount} error{(ErrorCount == 1 ? string.Empty : "s")}");
+            if (CompletedCount > 0) extra.Add($"{CompletedCount:N0} completed");
+            var linkable = Queue.Count(x => x.HasMultiPageHint);
             if (linkable > 0) extra.Add($"{linkable} linkable");
-            if (dups > 0) extra.Add($"{dups} dup");
             return extra.Count > 0 ? baseText + " · " + string.Join(" · ", extra) : baseText;
         }
     }
@@ -562,6 +580,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             OnPropertyChanged(nameof(AccountingRowsVisibility));
             OnPropertyChanged(nameof(InventoryRowsVisibility));
             OnPropertyChanged(nameof(PostingModePreviewText));
+            UpdateQueueStateMetadata();
         }
     }
 
@@ -623,6 +642,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 Queue.Add(row);
             }
             PendingCount = rows.Length;
+            CompletedCount = state.CompletedCount;
+            UpdateQueueStateMetadata();
             OnPropertyChanged(nameof(QueueSummary));
             RaiseQueueActionCanExecuteChanged();
             QueueView.Refresh();
@@ -1590,11 +1611,23 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 }
             }
             _preferredQueueIndex = Queue.IndexOf(scan);
+            var confirmedLabel = !string.IsNullOrWhiteSpace(scan.Counterparty) || !string.IsNullOrWhiteSpace(scan.InvoiceNumber)
+                ? string.Join(" · ", new[] { scan.InvoiceNumber, scan.Counterparty, scan.InvoiceTotal }.Where(s => !string.IsNullOrWhiteSpace(s)))
+                : scan.ScanId;
             var mapped = confirmed ? BuildMappedResult(scan) : null;
             _server.CompleteMobileInvoiceReview(client.Id, client.FinancialYear, scan.ScanId, confirmed, mapped);
             if (confirmed) _server.SaveMobileInvoiceLearning(client.Id, client.FinancialYear, BuildLearningJson());
             StatusText = confirmed ? "Invoice verified and handed directly to Sales/Purchase · opening next queued scan." : "Invoice rejected · opening next queued scan.";
             Refresh();
+            if (confirmed)
+            {
+                var nextLabel = SelectedScan is { } next
+                    ? (!string.IsNullOrWhiteSpace(next.Counterparty) || !string.IsNullOrWhiteSpace(next.InvoiceNumber)
+                        ? string.Join(" · ", new[] { next.InvoiceNumber, next.Counterparty, next.InvoiceTotal }.Where(s => !string.IsNullOrWhiteSpace(s)))
+                        : next.ScanId)
+                    : string.Empty;
+                InvoiceConfirmed?.Invoke(confirmedLabel, nextLabel);
+            }
         }
         catch (Exception exception) { StatusText = "Could not complete mobile invoice review: " + exception.Message; }
     }
@@ -2827,6 +2860,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         }
 
         var anyActive = processing.Length > 0 || pending.Length > 0;
+        UpdateQueueStateMetadata();
         if (anyActive)
         {
             if (!_timingTimer.IsEnabled) _timingTimer.Start();
@@ -2835,6 +2869,61 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         {
             _timingTimer.Stop();
         }
+    }
+
+    private void UpdateQueueStateMetadata()
+    {
+        var current = SelectedScan;
+        var currentIndex = current is not null ? Queue.IndexOf(current) : -1;
+        MobileInvoiceQueueItem? nextItem = null;
+        if (Queue.Count > 0)
+        {
+            if (currentIndex >= 0 && currentIndex + 1 < Queue.Count)
+                nextItem = Queue[currentIndex + 1];
+            else if (currentIndex > 0)
+                nextItem = Queue[0];
+        }
+
+        for (var i = 0; i < Queue.Count; i++)
+        {
+            var item = Queue[i];
+            item.QueuePosition = i + 1;
+            item.IsCurrentSelection = ReferenceEquals(item, current);
+            item.IsNextInLine = ReferenceEquals(item, nextItem);
+        }
+
+        PendingCount = Queue.Count;
+        var nextScanning = Queue.Count(x => x.IsScanning);
+        var nextReady = Queue.Count(x => x.IsReadyForReview);
+        var nextErrors = Queue.Count(x => x.IsOcrError || x.IsDuplicate);
+        var prevScanning = ScanningCount;
+
+        ScanningCount = nextScanning;
+        ReadyCount = nextReady;
+        ErrorCount = nextErrors;
+        OnPropertyChanged(nameof(InQueueCount));
+        OnPropertyChanged(nameof(HasErrors));
+        if (prevScanning != nextScanning)
+            OnPropertyChanged(nameof(HasAnyQueueScanning));
+
+        if (nextItem is not null)
+        {
+            var desc = string.Join(" · ", new[]
+            {
+                string.IsNullOrWhiteSpace(nextItem.InvoiceNumber) ? nextItem.ScanId : nextItem.InvoiceNumber,
+                nextItem.Counterparty,
+                nextItem.InvoiceTotal
+            }.Where(s => !string.IsNullOrWhiteSpace(s)));
+            NextInLineText = $"Next in line (#{nextItem.QueuePosition}): {desc}";
+            HasNextInLine = true;
+        }
+        else
+        {
+            NextInLineText = Queue.Count <= 1 ? string.Empty : "End of queue";
+            HasNextInLine = false;
+        }
+
+        OnPropertyChanged(nameof(QueueSummary));
     }
 
     public void Dispose()

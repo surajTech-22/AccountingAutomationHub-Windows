@@ -1,10 +1,12 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
 using System.Windows.Threading;
 using AccountingAutomationHub.Desktop.ViewModels;
@@ -18,6 +20,7 @@ public partial class MobileLinkView : UserControl
     private readonly DateTime _animEpochUtc = DateTime.UtcNow;
     private DateTime _previewBurstUntilUtc = DateTime.MinValue;
     private MobileLinkViewModel? _observedVm;
+    private int _confirmAnimVersion;
 
     private static readonly Brush LaserEdgeBrush = FreezeBrush("#10B981");
     private static readonly Brush GridStrokeBrush = FreezeBrush("#6638BDF8");
@@ -43,7 +46,11 @@ public partial class MobileLinkView : UserControl
         };
         _scannerAnimTimer.Tick += OnScannerAnimationTick;
         Loaded += (_, _) => UpdateScannerAnimationTimer(triggerBurst: true);
-        Unloaded += (_, _) => StopScannerAnimation();
+        Unloaded += (_, _) =>
+        {
+            StopScannerAnimation();
+            ResetConfirmedOverlay();
+        };
         IsVisibleChanged += (_, _) =>
         {
             if (IsVisible) UpdateScannerAnimationTimer(triggerBurst: true);
@@ -55,10 +62,16 @@ public partial class MobileLinkView : UserControl
     private void OnViewModelDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (_observedVm is not null)
+        {
             _observedVm.PropertyChanged -= OnObservedViewModelPropertyChanged;
+            _observedVm.InvoiceConfirmed -= OnVmInvoiceConfirmed;
+        }
         _observedVm = DataContext as MobileLinkViewModel;
         if (_observedVm is not null)
+        {
             _observedVm.PropertyChanged += OnObservedViewModelPropertyChanged;
+            _observedVm.InvoiceConfirmed += OnVmInvoiceConfirmed;
+        }
         UpdateScannerAnimationTimer(triggerBurst: true);
     }
 
@@ -70,7 +83,8 @@ public partial class MobileLinkView : UserControl
         {
             UpdateScannerAnimationTimer(triggerBurst: true);
         }
-        else if (e.PropertyName == nameof(MobileLinkViewModel.IsScannerProcessing))
+        else if (e.PropertyName is nameof(MobileLinkViewModel.IsScannerProcessing) or
+                 nameof(MobileLinkViewModel.HasAnyQueueScanning))
         {
             UpdateScannerAnimationTimer(triggerBurst: false);
         }
@@ -85,7 +99,7 @@ public partial class MobileLinkView : UserControl
             StopScannerAnimation();
             return;
         }
-        if (_observedVm.IsScannerProcessing || DateTime.UtcNow < _previewBurstUntilUtc)
+        if (_observedVm.IsScannerProcessing || _observedVm.HasAnyQueueScanning || DateTime.UtcNow < _previewBurstUntilUtc)
         {
             if (!_scannerAnimTimer.IsEnabled)
                 _scannerAnimTimer.Start();
@@ -102,12 +116,13 @@ public partial class MobileLinkView : UserControl
         _scannerAnimTimer.Stop();
         ScannerOverlayCanvas?.Children.Clear();
         AgentPhotoOverlayCanvas?.Children.Clear();
+        ClearQueueScannerCanvases();
     }
 
     private void OnScannerAnimationTick(object? sender, EventArgs e)
     {
         if (!IsLoaded || !IsVisible || _observedVm is null ||
-            (!_observedVm.IsScannerProcessing && DateTime.UtcNow >= _previewBurstUntilUtc))
+            (!_observedVm.IsScannerProcessing && !_observedVm.HasAnyQueueScanning && DateTime.UtcNow >= _previewBurstUntilUtc))
         {
             StopScannerAnimation();
             return;
@@ -129,64 +144,115 @@ public partial class MobileLinkView : UserControl
             DrawScannerStyle(AgentPhotoOverlayCanvas, style, t, _observedVm.IsScannerProcessing);
         else
             AgentPhotoOverlayCanvas?.Children.Clear();
+
+        RenderQueueScannerCanvases(style, t);
     }
 
-    private static void DrawScannerStyle(Canvas canvas, string style, double t, bool activeOcr)
+    private void RenderQueueScannerCanvases(string style, double t)
+    {
+        if (QueueListBox is null) return;
+        for (var i = 0; i < QueueListBox.Items.Count; i++)
+        {
+            if (QueueListBox.ItemContainerGenerator.ContainerFromIndex(i) is not DependencyObject container)
+                continue;
+            var canvas = FindTaggedCanvas(container, "QueueScannerCanvas");
+            if (canvas is null) continue;
+
+            var item = QueueListBox.Items[i] as AccountingAutomationHub.Desktop.Services.MobileInvoiceQueueItem;
+            if (item is { IsScanning: true })
+                DrawScannerStyle(canvas, style, t, activeOcr: true, compactCard: true);
+            else
+                canvas.Children.Clear();
+        }
+    }
+
+    private void ClearQueueScannerCanvases()
+    {
+        if (QueueListBox is null) return;
+        for (var i = 0; i < QueueListBox.Items.Count; i++)
+        {
+            if (QueueListBox.ItemContainerGenerator.ContainerFromIndex(i) is DependencyObject container)
+                FindTaggedCanvas(container, "QueueScannerCanvas")?.Children.Clear();
+        }
+    }
+
+    private static Canvas? FindTaggedCanvas(DependencyObject root, string tag)
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is Canvas c && string.Equals(c.Tag?.ToString(), tag, StringComparison.Ordinal))
+                return c;
+            var nested = FindTaggedCanvas(child, tag);
+            if (nested is not null) return nested;
+        }
+        return null;
+    }
+
+    private static void DrawScannerStyle(Canvas canvas, string style, double t, bool activeOcr, bool compactCard = false)
     {
         canvas.Children.Clear();
         var w = canvas.ActualWidth;
         var h = canvas.ActualHeight;
         if (w < 40 || h < 40) return;
 
-        var padX = Math.Clamp(w * 0.06, 12, 34);
-        var padY = Math.Clamp(h * 0.06, 12, 34);
+        var padX = compactCard ? 4.0 : Math.Clamp(w * 0.06, 12, 34);
+        var padY = compactCard ? 4.0 : Math.Clamp(h * 0.06, 12, 34);
         var left = padX;
         var top = padY;
         var width = Math.Max(20, w - padX * 2);
         var height = Math.Max(20, h - padY * 2);
-        var arm = Math.Clamp(Math.Min(width, height) * 0.08, 14, 34);
-        var sweep = 0.5 - 0.5 * Math.Cos(t * 2.4);
+        var arm = compactCard ? 10.0 : Math.Clamp(Math.Min(width, height) * 0.08, 14, 34);
+        var strokeThick = compactCard ? 1.8 : 2.4;
+        var sweep = 0.5 - 0.5 * Math.Cos(t * (compactCard ? 3.0 : 2.4));
 
         if (style == "Minimal Glass")
         {
             var outer = new RectangleGeometry(new Rect(0, 0, w, h));
-            var inner = new RectangleGeometry(new Rect(left, top, width, height), 10, 10);
+            var inner = new RectangleGeometry(new Rect(left, top, width, height), compactCard ? 6 : 10, compactCard ? 6 : 10);
             var group = new GeometryGroup { FillRule = FillRule.EvenOdd };
             group.Children.Add(outer);
             group.Children.Add(inner);
-            canvas.Children.Add(new System.Windows.Shapes.Path { Data = group, Fill = GlassShadeBrush });
-            AddCornerBrackets(canvas, left, top, width, height, arm, GlassArcBrush, 2.2 + 0.6 * Math.Sin(t * 3.0));
+            canvas.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = group,
+                Fill = GlassShadeBrush,
+                Opacity = compactCard ? 0.38 : 1.0
+            });
+            AddCornerBrackets(canvas, left, top, width, height, arm, GlassArcBrush, strokeThick + 0.4 * Math.Sin(t * 3.0));
             return;
         }
 
         if (style == "Neural Grid")
         {
-            for (var i = 1; i < 4; i++)
+            var gridLines = compactCard ? 3 : 4;
+            for (var i = 1; i < gridLines; i++)
             {
-                var x = left + (width * i / 4.0);
-                var y = top + (height * i / 4.0);
+                var x = left + (width * i / gridLines);
+                var y = top + (height * i / gridLines);
                 canvas.Children.Add(new Line { X1 = x, Y1 = top, X2 = x, Y2 = top + height, Stroke = GridStrokeBrush, StrokeThickness = 1 });
                 canvas.Children.Add(new Line { X1 = left, Y1 = y, X2 = left + width, Y2 = y, Stroke = GridStrokeBrush, StrokeThickness = 1 });
             }
-            var pulseFrac = (t * 0.65) % 1.0;
+            var pulseFrac = (t * 0.75) % 1.0;
             var r = Math.Min(width, height) * (0.08 + 0.34 * pulseFrac);
             var radar = new Ellipse
             {
                 Width = r * 2,
                 Height = r * 2,
                 Stroke = GridNodeBrush,
-                StrokeThickness = 1.6,
+                StrokeThickness = 1.5,
                 Opacity = 1.0 - pulseFrac
             };
             Canvas.SetLeft(radar, left + width * 0.5 - r);
             Canvas.SetTop(radar, top + height * 0.5 - r);
             canvas.Children.Add(radar);
-            AddCornerBrackets(canvas, left, top, width, height, arm, GridNodeBrush, 2.4);
+            AddCornerBrackets(canvas, left, top, width, height, arm, GridNodeBrush, strokeThick);
             return;
         }
 
         // Optic Laser & Batch Rhythm share the laser beam + corner brackets
-        var beamHeight = Math.Clamp(height * 0.14, 24, 56);
+        var beamHeight = compactCard ? Math.Clamp(height * 0.24, 12, 22) : Math.Clamp(height * 0.14, 24, 56);
         var beamY = top + (height - beamHeight) * sweep;
         var beamBrush = new LinearGradientBrush
         {
@@ -194,8 +260,8 @@ public partial class MobileLinkView : UserControl
             EndPoint = new Point(0, 1)
         };
         beamBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0, 16, 185, 129), 0.0));
-        beamBrush.GradientStops.Add(new GradientStop(Color.FromArgb(95, 16, 185, 129), 0.5));
-        beamBrush.GradientStops.Add(new GradientStop(Color.FromArgb(220, 52, 211, 153), 0.92));
+        beamBrush.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(compactCard ? 60 : 95), 16, 185, 129), 0.5));
+        beamBrush.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(compactCard ? 165 : 220), 52, 211, 153), 0.92));
         beamBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0, 16, 185, 129), 1.0));
         beamBrush.Freeze();
 
@@ -211,9 +277,9 @@ public partial class MobileLinkView : UserControl
         Canvas.SetTop(beam, beamY);
         canvas.Children.Add(beam);
 
-        AddCornerBrackets(canvas, left, top, width, height, arm, LaserEdgeBrush, 2.4);
+        AddCornerBrackets(canvas, left, top, width, height, arm, LaserEdgeBrush, strokeThick);
 
-        if (style == "Batch Rhythm")
+        if (style == "Batch Rhythm" && !compactCard)
         {
             var badge = new Border
             {
@@ -235,6 +301,143 @@ public partial class MobileLinkView : UserControl
             Canvas.SetTop(badge, padY + 8);
             canvas.Children.Add(badge);
         }
+    }
+
+    private void OnVmInvoiceConfirmed(string confirmedSummary, string nextSummary)
+    {
+        if (!IsLoaded || !IsVisible) return;
+        _confirmAnimVersion++;
+        var version = _confirmAnimVersion;
+
+        ConfirmedInvoiceDetailText.Text = string.IsNullOrWhiteSpace(confirmedSummary)
+            ? "Handed to Purchase / Sales"
+            : confirmedSummary;
+        ConfirmedNextLineText.Text = string.IsNullOrWhiteSpace(nextSummary)
+            ? "Queue complete — all invoices verified"
+            : $"Next in line: {nextSummary}";
+
+        InvoiceConfirmedOverlay.BeginAnimation(OpacityProperty, null);
+        ConfirmedOverlayScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        ConfirmedOverlayScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        ConfirmedOverlaySlide.BeginAnimation(TranslateTransform.XProperty, null);
+        InvoiceReviewContentHost.BeginAnimation(OpacityProperty, null);
+        InvoiceReviewSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
+
+        InvoiceConfirmedOverlay.Opacity = 0;
+        ConfirmedOverlayScale.ScaleX = 0.86;
+        ConfirmedOverlayScale.ScaleY = 0.86;
+        ConfirmedOverlaySlide.X = 0;
+        InvoiceConfirmedOverlay.Visibility = Visibility.Visible;
+
+        var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var popEase = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.45 };
+        InvoiceConfirmedOverlay.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = easeOut });
+        ConfirmedOverlayScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.86, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = popEase });
+        ConfirmedOverlayScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.86, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = popEase });
+
+        var holdTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(480) };
+        holdTimer.Tick += (_, _) =>
+        {
+            holdTimer.Stop();
+            if (version != _confirmAnimVersion || !IsLoaded) return;
+
+            var fadeOut = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = easeOut };
+            fadeOut.Completed += (_, _) =>
+            {
+                if (version == _confirmAnimVersion)
+                    ResetConfirmedOverlay();
+            };
+            InvoiceConfirmedOverlay.BeginAnimation(OpacityProperty, fadeOut);
+            ConfirmedOverlaySlide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, -48, TimeSpan.FromMilliseconds(220)) { EasingFunction = easeOut });
+
+            InvoiceReviewSlideTransform.X = 36;
+            InvoiceReviewContentHost.Opacity = 0.25;
+            InvoiceReviewSlideTransform.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(36, 0, TimeSpan.FromMilliseconds(240)) { EasingFunction = easeOut });
+            InvoiceReviewContentHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1.0, TimeSpan.FromMilliseconds(240)) { EasingFunction = easeOut });
+        };
+        holdTimer.Start();
+    }
+
+    private void ResetConfirmedOverlay()
+    {
+        if (InvoiceConfirmedOverlay is null) return;
+        InvoiceConfirmedOverlay.BeginAnimation(OpacityProperty, null);
+        ConfirmedOverlayScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        ConfirmedOverlayScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        ConfirmedOverlaySlide.BeginAnimation(TranslateTransform.XProperty, null);
+        InvoiceReviewContentHost.BeginAnimation(OpacityProperty, null);
+        InvoiceReviewSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
+        InvoiceConfirmedOverlay.Opacity = 1;
+        ConfirmedOverlayScale.ScaleX = 1;
+        ConfirmedOverlayScale.ScaleY = 1;
+        ConfirmedOverlaySlide.X = 0;
+        InvoiceReviewSlideTransform.X = 0;
+        InvoiceReviewContentHost.Opacity = 1;
+        InvoiceConfirmedOverlay.Visibility = Visibility.Collapsed;
+    }
+
+    private void MappingTabScrollViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (e.Handled || Keyboard.Modifiers.HasFlag(ModifierKeys.Control) || MappingTabScrollViewer is null)
+            return;
+
+        var src = e.OriginalSource as DependencyObject;
+        if (src is null || FindVisualAncestor<ComboBoxItem>(src) is not null)
+            return;
+
+        // If scrolling inside an inner DataGrid, let that grid scroll smoothly while it has range;
+        // at its top/bottom edge (or when it doesn't overflow), scroll the outer Mapping ScrollViewer.
+        var grid = FindVisualAncestor<DataGrid>(src);
+        if (grid is not null)
+        {
+            var gridScroll = FindVisualDescendant<ScrollViewer>(grid);
+            if (gridScroll is not null)
+            {
+                if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) && gridScroll.ScrollableWidth > 0.5)
+                {
+                    var nextH = Math.Clamp(gridScroll.HorizontalOffset - e.Delta * 0.65, 0d, gridScroll.ScrollableWidth);
+                    gridScroll.ScrollToHorizontalOffset(nextH);
+                    e.Handled = true;
+                    return;
+                }
+
+                var canScrollGridV = gridScroll.ScrollableHeight > 0.5 &&
+                                     ((e.Delta > 0 && gridScroll.VerticalOffset > 0.5) ||
+                                      (e.Delta < 0 && gridScroll.VerticalOffset < gridScroll.ScrollableHeight - 0.5));
+                if (canScrollGridV)
+                {
+                    var nextGridV = Math.Clamp(gridScroll.VerticalOffset - e.Delta * 0.65, 0d, gridScroll.ScrollableHeight);
+                    gridScroll.ScrollToVerticalOffset(nextGridV);
+                    e.Handled = true;
+                    return;
+                }
+            }
+        }
+
+        if (MappingTabScrollViewer.ScrollableHeight > 0.5)
+        {
+            var next = Math.Clamp(MappingTabScrollViewer.VerticalOffset - e.Delta * 0.65, 0d, MappingTabScrollViewer.ScrollableHeight);
+            if (Math.Abs(next - MappingTabScrollViewer.VerticalOffset) >= 0.5)
+            {
+                MappingTabScrollViewer.ScrollToVerticalOffset(next);
+                e.Handled = true;
+            }
+        }
+    }
+
+    private static T? FindVisualDescendant<T>(DependencyObject root) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match)
+                return match;
+            var nested = FindVisualDescendant<T>(child);
+            if (nested is not null)
+                return nested;
+        }
+        return null;
     }
 
     private static void AddCornerBrackets(

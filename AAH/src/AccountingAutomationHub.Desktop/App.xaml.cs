@@ -237,6 +237,15 @@ public partial class App : System.Windows.Application
             var repository = new SqliteApplicationPreferenceRepository();
             _preferenceRepository = repository;
             Preferences = new ApplicationPreferenceService(repository);
+            Preferences.SettingChanged += (key, value) =>
+            {
+                if (key.Equals(ApplicationSettingKeys.ButtonActionEffect, StringComparison.OrdinalIgnoreCase))
+                {
+                    Behaviors.MotionBehaviors.ButtonActionEffect = string.IsNullOrWhiteSpace(value)
+                        ? "Text Scramble"
+                        : value.Trim();
+                }
+            };
             if (!networkClientMode) MainServerAutoConfiguration.Apply(Preferences);
             else NetworkLocalPreferenceService.ApplyTo(Preferences);
             AppearanceService.Apply(Preferences);

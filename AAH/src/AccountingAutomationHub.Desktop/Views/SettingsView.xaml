@@ -311,25 +311,42 @@
 
                                 <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
                                     <StackPanel>
-                                        <TextBlock Text="Mobile Scanner Animations" Style="{StaticResource SectionTitleStyle}" />
+                                        <TextBlock Text="Mobile Scanner &amp; Button Animations" Style="{StaticResource SectionTitleStyle}" />
                                         <Grid Margin="0,4,0,0">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="190" />
                                                 <ColumnDefinition Width="220" />
                                                 <ColumnDefinition Width="*" />
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock Text="Animation style" VerticalAlignment="Center" />
+                                            <Grid.RowDefinitions>
+                                                <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
+                                            </Grid.RowDefinitions>
+                                            <TextBlock Text="Scanner animation style" VerticalAlignment="Center" Margin="0,4" />
                                             <ComboBox Grid.Column="1"
+                                                      Margin="0,3"
                                                       ItemsSource="{Binding ScannerAnimationStyleOptions}"
                                                       SelectedItem="{Binding ScannerAnimationStyle, Mode=TwoWay}" />
                                             <TextBlock Grid.Column="2"
-                                                       Text="Applies live to Mobile Link preview and matches AAHMobile camera scanner styles."
+                                                       Text="Applies live to Mobile Link queue &amp; image preview and matches AAHMobile camera scanner styles."
+                                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="12,0,0,0"
+                                                       VerticalAlignment="Center" />
+
+                                            <TextBlock Grid.Row="1" Text="Button click effect" VerticalAlignment="Center" Margin="0,4" />
+                                            <ComboBox Grid.Row="1" Grid.Column="1"
+                                                      Margin="0,3"
+                                                      ItemsSource="{Binding ButtonActionEffectOptions}"
+                                                      SelectedItem="{Binding ButtonActionEffect, Mode=TwoWay}" />
+                                            <TextBlock Grid.Row="1" Grid.Column="2"
+                                                       Text="Text Scramble (letters scramble &amp; reassemble) · Icon Spin · Pulse Ripple · None"
                                                        Foreground="{DynamicResource TextSecondaryBrush}"
                                                        TextWrapping="Wrap"
                                                        Margin="12,0,0,0"
                                                        VerticalAlignment="Center" />
                                         </Grid>
-                                        <TextBlock Text="Styles: Optic Laser (cyan sweep + glowing brackets) · Neural Grid (4×4 perspective mesh + radar pulse) · Minimal Glass (clean outer vignette) · Batch Rhythm (laser + rapid swap pacing cue)."
+                                        <TextBlock Text="Scanner styles: Optic Laser (cyan sweep + glowing brackets) · Neural Grid (4×4 perspective mesh + radar pulse) · Minimal Glass (clean outer vignette) · Batch Rhythm (laser + rapid swap pacing cue)."
                                                    Foreground="{DynamicResource TextSecondaryBrush}"
                                                    FontSize="11.5"
                                                    TextWrapping="Wrap"
@@ -1251,6 +1268,7 @@
                                                 <RowDefinition Height="Auto" />
                                                 <RowDefinition Height="Auto" />
                                                 <RowDefinition Height="Auto" />
+                                                <RowDefinition Height="Auto" />
                                             </Grid.RowDefinitions>
                                             <TextBlock Text="Theme" VerticalAlignment="Center" Margin="0,4" />
                                             <ComboBox Grid.Column="1" ItemsSource="{Binding ThemeOptions}" SelectedItem="{Binding Theme}" Margin="0,3" />
@@ -1260,6 +1278,8 @@
                                             <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{Binding GridDensityOptions}" SelectedItem="{Binding GridDensity}" Margin="0,3" />
                                             <TextBlock Grid.Row="3" Text="Scanner animation style" VerticalAlignment="Center" Margin="0,4" />
                                             <ComboBox Grid.Row="3" Grid.Column="1" ItemsSource="{Binding ScannerAnimationStyleOptions}" SelectedItem="{Binding ScannerAnimationStyle, Mode=TwoWay}" Margin="0,3" />
+                                            <TextBlock Grid.Row="4" Text="Button click effect" VerticalAlignment="Center" Margin="0,4" />
+                                            <ComboBox Grid.Row="4" Grid.Column="1" ItemsSource="{Binding ButtonActionEffectOptions}" SelectedItem="{Binding ButtonActionEffect, Mode=TwoWay}" Margin="0,3" />
                                         </Grid>
                                     </StackPanel>
                                 </Border>

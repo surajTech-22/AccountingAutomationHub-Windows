@@ -15,7 +15,7 @@ namespace AccountingAutomationHub.Desktop.Services;
 /// </summary>
 public sealed class ServerStorageService
 {
-    public const string CurrentAndroidReleaseVersion = "4.0.0.668-mobile46";
+    public const string CurrentAndroidReleaseVersion = "4.0.0.702-mobile47";
     private readonly ApplicationPreferenceService _settings;
     private readonly ServerSecurityRepository _security;
     private readonly string _connectionString;
@@ -222,11 +222,16 @@ public sealed class ServerStorageService
         var managedAndroid = GetManagedAndroidPackagePath();
         var bundledAndroid = Path.Combine(AppContext.BaseDirectory, "Mobile", "AAHMobile.apk");
         var bundledVersion = ReadAndroidPackageVersionSidecar(bundledAndroid);
+        var configuredVersion = ReadAndroidPackageVersionSidecar(android);
+        var managedVersion = ReadAndroidPackageVersionSidecar(managedAndroid);
 
-        // A signed APK carried by the current Desktop release is the first authority. This lets a
-        // normal Main Server update publish the matching mobile build without an Administrator
-        // having to re-select an older download-path APK after every Desktop release.
-        if (File.Exists(bundledAndroid) && bundledVersion.Equals(CurrentAndroidReleaseVersion, StringComparison.OrdinalIgnoreCase))
+        // A signed APK carried by the current Desktop release is the first authority whenever
+        // it matches CurrentAndroidReleaseVersion or is at least as new as any older local copy.
+        if (File.Exists(bundledAndroid) &&
+            (bundledVersion.Equals(CurrentAndroidReleaseVersion, StringComparison.OrdinalIgnoreCase) ||
+             (!string.IsNullOrWhiteSpace(bundledVersion) &&
+              CompareAndroidPackageVersions(bundledVersion, configuredVersion) >= 0 &&
+              CompareAndroidPackageVersions(bundledVersion, managedVersion) >= 0)))
         {
             android = PrepareAndroidPackageForServer(bundledAndroid);
         }
@@ -260,6 +265,38 @@ public sealed class ServerStorageService
         catch { return string.Empty; }
     }
 
+    internal static int CompareAndroidPackageVersions(string? left, string? right)
+    {
+        var l = (left ?? string.Empty).Trim();
+        var r = (right ?? string.Empty).Trim();
+        if (l.Length == 0 && r.Length == 0) return 0;
+        if (l.Length == 0) return -1;
+        if (r.Length == 0) return 1;
+
+        static (Version BaseVer, int MobileBuild) ParseAndroidVersion(string raw)
+        {
+            var dash = raw.IndexOf("-mobile", StringComparison.OrdinalIgnoreCase);
+            var basePart = dash >= 0 ? raw[..dash] : raw;
+            var mobileBuild = 0;
+            if (dash >= 0)
+            {
+                var suffix = raw[(dash + "-mobile".Length)..].Trim();
+                int.TryParse(suffix, out mobileBuild);
+            }
+            var parsed = Version.TryParse(basePart.TrimStart('v', 'V'), out var v)
+                ? new Version(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision))
+                : new Version(0, 0, 0, 0);
+            return (parsed, mobileBuild);
+        }
+
+        var (lb, lm) = ParseAndroidVersion(l);
+        var (rb, rm) = ParseAndroidVersion(r);
+        var baseCmp = lb.CompareTo(rb);
+        if (baseCmp != 0) return baseCmp;
+        var mobileCmp = lm.CompareTo(rm);
+        return mobileCmp != 0 ? mobileCmp : string.Compare(l, r, StringComparison.OrdinalIgnoreCase);
+    }
+
     private string PrepareAndroidPackageForServer(string sourcePath)
     {
         if (!File.Exists(sourcePath) || !Path.GetExtension(sourcePath).Equals(".apk", StringComparison.OrdinalIgnoreCase))
@@ -271,12 +308,15 @@ public sealed class ServerStorageService
         var managedFull = Path.GetFullPath(managed);
         var sourceHash = HashFile(sourceFull);
         var existingAndroid = _security.GetPackage("Android");
+        var sourceSidecarVersion = ReadAndroidPackageVersionSidecar(sourceFull);
         var publicationVersion =
-            existingAndroid is not null &&
-            existingAndroid.Sha256.Equals(sourceHash, StringComparison.OrdinalIgnoreCase) &&
-            existingAndroid.Version.Trim().Length > 0
-                ? existingAndroid.Version.Trim()
-                : CurrentAndroidReleaseVersion;
+            !string.IsNullOrWhiteSpace(sourceSidecarVersion)
+                ? sourceSidecarVersion
+                : existingAndroid is not null &&
+                  existingAndroid.Sha256.Equals(sourceHash, StringComparison.OrdinalIgnoreCase) &&
+                  existingAndroid.Version.Trim().Length > 0
+                    ? existingAndroid.Version.Trim()
+                    : CurrentAndroidReleaseVersion;
 
         if (!sourceFull.Equals(managedFull, StringComparison.OrdinalIgnoreCase) ||
             !File.Exists(managedFull) ||

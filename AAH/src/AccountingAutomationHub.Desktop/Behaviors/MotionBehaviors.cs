@@ -45,9 +45,18 @@ public static class MotionBehaviors
             typeof(MotionBehaviors),
             new PropertyMetadata(-1, OnEntranceStaggerIndexChanged));
 
+    public static string ButtonActionEffect { get; set; } = "Text Scramble";
+
     public static readonly DependencyProperty SpinOnClickProperty =
         DependencyProperty.RegisterAttached(
             "SpinOnClick",
+            typeof(bool),
+            typeof(MotionBehaviors),
+            new PropertyMetadata(false, OnSpinOnClickChanged));
+
+    public static readonly DependencyProperty ClickEffectProperty =
+        DependencyProperty.RegisterAttached(
+            "ClickEffect",
             typeof(bool),
             typeof(MotionBehaviors),
             new PropertyMetadata(false, OnSpinOnClickChanged));
@@ -145,6 +154,15 @@ public static class MotionBehaviors
     private static readonly DependencyProperty OriginalRealTextProperty =
         DependencyProperty.RegisterAttached("OriginalRealText", typeof(string), typeof(MotionBehaviors), new PropertyMetadata(string.Empty));
 
+    private static readonly DependencyProperty OriginalButtonLabelProperty =
+        DependencyProperty.RegisterAttached("OriginalButtonLabel", typeof(string), typeof(MotionBehaviors), new PropertyMetadata(string.Empty));
+
+    private static readonly DependencyProperty ActiveButtonTextTimerProperty =
+        DependencyProperty.RegisterAttached("ActiveButtonTextTimer", typeof(DispatcherTimer), typeof(MotionBehaviors), new PropertyMetadata(null));
+
+    private static readonly DependencyProperty IsButtonLabelScramblingProperty =
+        DependencyProperty.RegisterAttached("IsButtonLabelScrambling", typeof(bool), typeof(MotionBehaviors), new PropertyMetadata(false));
+
     private static readonly DependencyProperty ActiveTextTimerProperty =
         DependencyProperty.RegisterAttached("ActiveTextTimer", typeof(DispatcherTimer), typeof(MotionBehaviors), new PropertyMetadata(null));
 
@@ -189,6 +207,9 @@ public static class MotionBehaviors
 
     public static bool GetSpinOnClick(DependencyObject obj) => (bool)obj.GetValue(SpinOnClickProperty);
     public static void SetSpinOnClick(DependencyObject obj, bool value) => obj.SetValue(SpinOnClickProperty, value);
+
+    public static bool GetClickEffect(DependencyObject obj) => (bool)obj.GetValue(ClickEffectProperty);
+    public static void SetClickEffect(DependencyObject obj, bool value) => obj.SetValue(ClickEffectProperty, value);
 
     public static bool GetOverlayFadeIn(DependencyObject obj) => (bool)obj.GetValue(OverlayFadeInProperty);
     public static void SetOverlayFadeIn(DependencyObject obj, bool value) => obj.SetValue(OverlayFadeInProperty, value);
@@ -376,18 +397,191 @@ public static class MotionBehaviors
     {
         if (d is not ButtonBase button) return;
         button.Click -= OnSpinButtonClick;
-        if (e.NewValue is true)
+        button.Unloaded -= OnActionButtonUnloaded;
+        if (GetSpinOnClick(button) || GetClickEffect(button))
+        {
             button.Click += OnSpinButtonClick;
+            button.Unloaded += OnActionButtonUnloaded;
+        }
+    }
+
+    private static void OnActionButtonUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is ButtonBase button)
+            StopAndRestoreButtonLabel(button);
     }
 
     private static void OnSpinButtonClick(object sender, RoutedEventArgs e)
     {
         if (sender is not ButtonBase button) return;
-        var target = FindSpinTarget(button);
-        var (_, _, rotate) = EnsureTransformGroup(target);
-        rotate.BeginAnimation(RotateTransform.AngleProperty, null);
-        var spin = new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(420)) { EasingFunction = EaseOut };
-        rotate.BeginAnimation(RotateTransform.AngleProperty, spin);
+        RunButtonActionEffect(button);
+    }
+
+    public static void RunButtonActionEffect(ButtonBase button)
+    {
+        var effect = (ButtonActionEffect ?? "Text Scramble").Trim();
+        if (effect.Equals("None", StringComparison.OrdinalIgnoreCase))
+            return;
+
+        if (effect.Equals("Icon Spin", StringComparison.OrdinalIgnoreCase))
+        {
+            var target = FindSpinTarget(button);
+            var (_, _, rotate) = EnsureTransformGroup(target);
+            rotate.BeginAnimation(RotateTransform.AngleProperty, null);
+            var spin = new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(420)) { EasingFunction = EaseOut };
+            rotate.BeginAnimation(RotateTransform.AngleProperty, spin);
+            return;
+        }
+
+        if (effect.Equals("Pulse Ripple", StringComparison.OrdinalIgnoreCase))
+        {
+            var (scale, _, _) = EnsureTransformGroup(button);
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            var px = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(240) };
+            px.KeyFrames.Add(new LinearDoubleKeyFrame(1.0, KeyTime.FromPercent(0.0)));
+            px.KeyFrames.Add(new LinearDoubleKeyFrame(0.94, KeyTime.FromPercent(0.28)));
+            px.KeyFrames.Add(new LinearDoubleKeyFrame(1.04, KeyTime.FromPercent(0.68)));
+            px.KeyFrames.Add(new LinearDoubleKeyFrame(1.0, KeyTime.FromPercent(1.0)));
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, px);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, px.Clone());
+            return;
+        }
+
+        // Default: "Text Scramble" — scrambles letters cleanly and reassembles back to the real label
+        if (button.Content is string labelText && !string.IsNullOrWhiteSpace(labelText) && labelText.Length <= 64)
+        {
+            StartButtonContentScramble(button, labelText, 260);
+            return;
+        }
+
+        if (button.Content is DependencyObject root)
+        {
+            var tb = FindFirstTextBlock(root);
+            if (tb is not null)
+            {
+                var realText = (tb.GetValue(ActiveTextTimerProperty) is DispatcherTimer t && t.IsEnabled)
+                    ? (string)tb.GetValue(OriginalRealTextProperty)
+                    : (tb.Text ?? string.Empty);
+                if (!string.IsNullOrWhiteSpace(realText) && realText.Length <= 64)
+                {
+                    tb.SetValue(OriginalRealTextProperty, realText);
+                    StartScrambleTimer(tb, realText, 260);
+                    return;
+                }
+            }
+        }
+
+        var (fallbackScale, _, _) = EnsureTransformGroup(button);
+        var pop = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(200) };
+        pop.KeyFrames.Add(new LinearDoubleKeyFrame(0.95, KeyTime.FromPercent(0.35)));
+        pop.KeyFrames.Add(new LinearDoubleKeyFrame(1.0, KeyTime.FromPercent(1.0)));
+        fallbackScale.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
+        fallbackScale.BeginAnimation(ScaleTransform.ScaleYProperty, pop.Clone());
+    }
+
+    private static void StartButtonContentScramble(ButtonBase button, string currentContent, int durationMs)
+    {
+        var realText = (bool)button.GetValue(IsButtonLabelScramblingProperty)
+            ? (string)button.GetValue(OriginalButtonLabelProperty)
+            : currentContent;
+        if (string.IsNullOrWhiteSpace(realText))
+            realText = currentContent;
+
+        StopAndRestoreButtonLabel(button);
+        button.SetValue(OriginalButtonLabelProperty, realText);
+
+        var startTicks = Stopwatch.GetTimestamp();
+        var durationTicks = durationMs * Stopwatch.Frequency / 1000.0;
+        var timer = new DispatcherTimer(DispatcherPriority.Render, button.Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(22)
+        };
+        var frameSeed = 0;
+        var buffer = new StringBuilder(realText.Length);
+
+        timer.Tick += (_, _) =>
+        {
+            if (!button.IsLoaded || !button.IsVisible)
+            {
+                StopAndRestoreButtonLabel(button);
+                return;
+            }
+
+            var elapsed = Stopwatch.GetTimestamp() - startTicks;
+            var progress = Math.Clamp(elapsed / durationTicks, 0.0, 1.0);
+            if (progress >= 1.0)
+            {
+                StopAndRestoreButtonLabel(button);
+                return;
+            }
+
+            frameSeed++;
+            var revealCount = (int)Math.Floor(progress * realText.Length);
+            buffer.Clear();
+            for (var i = 0; i < realText.Length; i++)
+            {
+                var c = realText[i];
+                if (i < revealCount || !char.IsLetterOrDigit(c))
+                {
+                    buffer.Append(c);
+                }
+                else
+                {
+                    var palette = char.IsLower(c) ? ScrambleLowerGlyphs : ScrambleUpperGlyphs;
+                    var glyphIdx = Math.Abs((i * 17 + frameSeed * 13 + c) % palette.Length);
+                    buffer.Append(palette[glyphIdx]);
+                }
+            }
+
+            button.SetValue(IsButtonLabelScramblingProperty, true);
+            try
+            {
+                button.Content = buffer.ToString();
+            }
+            finally
+            {
+                button.SetValue(IsButtonLabelScramblingProperty, false);
+            }
+        };
+
+        button.SetValue(ActiveButtonTextTimerProperty, timer);
+        timer.Start();
+    }
+
+    private static void StopAndRestoreButtonLabel(ButtonBase button)
+    {
+        if (button.GetValue(ActiveButtonTextTimerProperty) is DispatcherTimer timer)
+        {
+            timer.Stop();
+            button.ClearValue(ActiveButtonTextTimerProperty);
+        }
+        var realText = (string)button.GetValue(OriginalButtonLabelProperty);
+        if (!string.IsNullOrEmpty(realText))
+        {
+            button.SetValue(IsButtonLabelScramblingProperty, true);
+            try
+            {
+                button.Content = realText;
+            }
+            finally
+            {
+                button.SetValue(IsButtonLabelScramblingProperty, false);
+            }
+        }
+    }
+
+    private static TextBlock? FindFirstTextBlock(DependencyObject parent)
+    {
+        if (parent is TextBlock tb) return tb;
+        var count = VisualTreeHelper.GetChildrenCount(parent);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            var hit = FindFirstTextBlock(child);
+            if (hit is not null) return hit;
+        }
+        return null;
     }
 
     private static UIElement FindSpinTarget(ButtonBase button)

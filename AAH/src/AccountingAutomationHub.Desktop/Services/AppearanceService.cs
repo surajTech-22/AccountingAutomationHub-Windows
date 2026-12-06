@@ -14,6 +14,10 @@ public static class AppearanceService
 
     public static void ApplyToResources(ResourceDictionary resources, ApplicationPreferenceService settings)
     {
+        var clickEffect = settings.Get(ApplicationSettingKeys.ButtonActionEffect);
+        Behaviors.MotionBehaviors.ButtonActionEffect = string.IsNullOrWhiteSpace(clickEffect)
+            ? "Text Scramble"
+            : clickEffect.Trim();
         var theme = (settings.Get(ApplicationSettingKeys.Theme) ?? "Light").Trim();
         var highContrast = theme.Equals("High Contrast", StringComparison.OrdinalIgnoreCase)
                            || theme.Equals("HighContrast", StringComparison.OrdinalIgnoreCase)
