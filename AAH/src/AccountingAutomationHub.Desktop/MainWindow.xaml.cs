@@ -11,6 +11,7 @@ using System.Windows.Interop;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
+using System.Windows.Shell;
 using AccountingAutomationHub.Desktop.Controls;
 using AccountingAutomationHub.Desktop.Models;
 using AccountingAutomationHub.Desktop.Services;
@@ -112,8 +113,30 @@ public partial class MainWindow : Window
         {
             RestoreWindowPlacement();
             if (NetworkClientRuntime.IsNetworkClient) FitWindowToWorkingArea();
+            UpdateWindowChromeForState();
         };
     }
+
+    protected override void OnStateChanged(EventArgs e)
+    {
+        base.OnStateChanged(e);
+        ApplyWindowChromeForState(this);
+    }
+
+    private void UpdateWindowChromeForState() => ApplyWindowChromeForState(this);
+
+    internal static void ApplyWindowChromeForState(Window window)
+    {
+        if (WindowChrome.GetWindowChrome(window) is { IsFrozen: false } chrome)
+        {
+            chrome.ResizeBorderThickness = window.WindowState == WindowState.Maximized
+                ? new Thickness(0)
+                : new Thickness(6);
+        }
+    }
+
+    internal static bool IsClickInsideButton(object? originalSource) =>
+        originalSource is DependencyObject source && FindVisualParent<ButtonBase>(source) is not null;
 
     private MainWindowViewModel? ViewModel =>
         DataContext as MainWindowViewModel;
@@ -903,7 +926,9 @@ public partial class MainWindow : Window
         while (source is not null)
         {
             if (source is T match) return match;
-            source = VisualTreeHelper.GetParent(source);
+            source = source is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(source)
+                : LogicalTreeHelper.GetParent(source);
         }
         return null;
     }
@@ -912,6 +937,9 @@ public partial class MainWindow : Window
         object sender,
         MouseButtonEventArgs e)
     {
+        if (IsClickInsideButton(e.OriginalSource))
+            return;
+
         if (e.ClickCount == 2)
         {
             ToggleMaximizeRestore();

@@ -21,6 +21,13 @@ public partial class AuditWindow : Window
         _viewModel = viewModel ?? throw new ArgumentNullException(nameof(viewModel));
         InitializeComponent();
         DataContext = viewModel;
+        Loaded += (_, _) => MainWindow.ApplyWindowChromeForState(this);
+    }
+
+    protected override void OnStateChanged(EventArgs e)
+    {
+        base.OnStateChanged(e);
+        MainWindow.ApplyWindowChromeForState(this);
     }
 
     internal void CloseForApplicationExit()
@@ -33,6 +40,7 @@ public partial class AuditWindow : Window
 
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        if (MainWindow.IsClickInsideButton(e.OriginalSource)) return;
         if (e.ClickCount == 2)
         {
             WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;

@@ -32,6 +32,7 @@ public partial class AuditWorkspaceView : UserControl
 
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        if (MainWindow.IsClickInsideButton(e.OriginalSource)) return;
         var host = HostWindow;
         if (host is null) return;
         if (e.ClickCount == 2)

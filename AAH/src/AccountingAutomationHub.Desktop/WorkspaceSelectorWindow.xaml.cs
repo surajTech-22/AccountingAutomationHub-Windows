@@ -27,6 +27,13 @@ public partial class WorkspaceSelectorWindow : Window
             if (placementSource.WindowState == WindowState.Maximized)
                 WindowState = WindowState.Maximized;
         }
+        Loaded += (_, _) => MainWindow.ApplyWindowChromeForState(this);
+    }
+
+    protected override void OnStateChanged(EventArgs e)
+    {
+        base.OnStateChanged(e);
+        MainWindow.ApplyWindowChromeForState(this);
     }
 
     public AahWorkspaceKind? SelectedWorkspace { get; private set; }
@@ -45,6 +52,7 @@ public partial class WorkspaceSelectorWindow : Window
 
     private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        if (MainWindow.IsClickInsideButton(e.OriginalSource)) return;
         if (e.ClickCount == 2)
         {
             WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;

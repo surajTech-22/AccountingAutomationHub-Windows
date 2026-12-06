@@ -1306,10 +1306,132 @@ internal static class Program
                     $"Expected TaxSlabs to backfill 0% (9042.98) on already-queued legacy scan and pass ConfirmAndNext (validation='{slabVm.MappingValidationText}'), got [{string.Join(", ", slabVm.TaxSlabs.Select(s => $"{s.GstRate}%={s.Taxable}"))}].");
             }
 
+            // v4.0.0.706: Mobile Link Completed KPI defaults to current batch (starting at 0), toggles Batch <-> Total, keeps batch count when queue finishes, and resets when a new batch arrives.
+            {
+                const string batchBuyerGstin = "29AABCB7060D1ZW";
+                const string batchSellerGstin = "29AAACH1004N1ZQ";
+                var batchClient = clientRepo.Save(new ClientProfile
+                {
+                    ClientCode = "BATCH706",
+                    ClientName = "BATCH TOGGLE ENTERPRISES",
+                    Gstin = batchBuyerGstin,
+                    FinancialYear = "2026-27"
+                });
+
+                string MakeBatchReadyPayload(string invNo, string imgPath)
+                {
+                    File.WriteAllBytes(imgPath, Encoding.UTF8.GetBytes("SYNTHETIC-JPEG-" + invNo));
+                    var sha = Sha256Hex(imgPath);
+                    var rawJson = JsonSerializer.Serialize(new
+                    {
+                        status = "Verified",
+                        direction = "Purchase",
+                        documentType = "Tax Invoice",
+                        invoiceNumber = invNo,
+                        invoiceDate = "2026-11-28",
+                        placeOfSupply = "Karnataka",
+                        taxBasis = "Exclusive",
+                        taxableTotal = 1000m,
+                        cgstTotal = 25m,
+                        sgstTotal = 25m,
+                        igstTotal = 0m,
+                        cessTotal = 0m,
+                        roundOff = 0m,
+                        invoiceTotal = 1050m,
+                        seller = new { name = "BATCH SUPPLIER LLP", gstin = batchSellerGstin },
+                        buyer = new { name = "BATCH TOGGLE ENTERPRISES", gstin = batchBuyerGstin },
+                        verification = new { isBalanced = true, errors = Array.Empty<string>(), warnings = Array.Empty<string>() },
+                        gstSlabs = new[] { new { gstRate = 5m, taxable = 1000m, cgst = 25m, sgst = 25m, igst = 0m } },
+                        rows = new[] { new { description = "Coffee Beans", hsnSac = "090111", quantity = 10m, unit = "Kgs", rate = 100m, taxable = 1000m, gstRate = 5m, cgst = 25m, sgst = 25m, igst = 0m, lineTotal = 1050m } }
+                    });
+                    var converted = InvoiceOcrChildBridge.ConvertResultJsonToMobileOcrResult(rawJson, batchClient, "{}", [sha], "result.json");
+                    Check(converted.WasSuccessful, $"Expected batch payload conversion to succeed for {invNo}.");
+                    var node = JsonNode.Parse(converted.PayloadJson)!.AsObject();
+                    node["ocrSourceSha256"] = sha;
+                    return node.ToJsonString();
+                }
+
+                for (var h = 1; h <= 2; h++)
+                {
+                    var histImg = Path.Combine(sampleDir, $"batch_hist_{h}.jpg");
+                    var histPayload = MakeBatchReadyPayload($"BH-HIST-{h}", histImg);
+                    var histScan = server.RegisterQueuedMobileScanForTest(
+                        batchClient.Id, batchClient.FinancialYear, $"BH-HIST-{h}", [histImg],
+                        histPayload, $"BATCH SUPPLIER LLP\nBH-HIST-{h}", "Ready", DateTime.UtcNow.AddSeconds(h));
+                    server.CompleteMobileInvoiceReview(batchClient.Id, batchClient.FinancialYear, histScan.ScanId, true, new MobileInvoiceMappedResult
+                    {
+                        Direction = "Purchase",
+                        RecognitionMode = "Accounting Invoice",
+                        DocumentType = "Tax Invoice",
+                        InvoiceNumber = $"BH-HIST-{h}",
+                        InvoiceDate = new DateTime(2026, 11, 20 + h),
+                        CounterpartyName = "BATCH SUPPLIER LLP",
+                        CounterpartyGstin = batchSellerGstin,
+                        TaxableTotal = 1000m,
+                        CgstTotal = 25m,
+                        SgstTotal = 25m,
+                        InvoiceTotal = 1050m,
+                        SourceDiscrepanciesReviewed = true,
+                        SourceImageSha256 = Sha256Hex(histImg)
+                    });
+                }
+
+                var batchCtx = new ActiveClientContext();
+                batchCtx.SetCurrent(batchClient);
+                using var batchVm = new MobileLinkViewModel(batchCtx, server);
+                batchVm.Refresh();
+                Check(batchVm.IsBatchCompletedMode && batchVm.CompletedScopeLabel == "Batch" &&
+                      batchVm.BatchCompletedCount == 0 && batchVm.TotalCompletedCount == 2 && batchVm.CompletedCount == 0,
+                    $"Expected default Batch CompletedCount=0 with TotalCompletedCount=2, got mode={batchVm.CompletedScopeLabel}, batch={batchVm.BatchCompletedCount}, total={batchVm.TotalCompletedCount}, displayed={batchVm.CompletedCount}.");
+
+                batchVm.ToggleCompletedScopeCommand.Execute(null);
+                Check(!batchVm.IsBatchCompletedMode && batchVm.CompletedScopeLabel == "Total" && batchVm.CompletedCount == 2,
+                    $"Expected ToggleCompletedScopeCommand to switch to Total=2, got mode={batchVm.CompletedScopeLabel}, displayed={batchVm.CompletedCount}.");
+
+                batchVm.ToggleCompletedScopeCommand.Execute(null);
+                Check(batchVm.IsBatchCompletedMode && batchVm.CompletedScopeLabel == "Batch" && batchVm.CompletedCount == 0,
+                    $"Expected ToggleCompletedScopeCommand to toggle back to Batch=0, got mode={batchVm.CompletedScopeLabel}, displayed={batchVm.CompletedCount}.");
+
+                var b1Img = Path.Combine(sampleDir, "batch_live_1.jpg");
+                var b2Img = Path.Combine(sampleDir, "batch_live_2.jpg");
+                server.RegisterQueuedMobileScanForTest(
+                    batchClient.Id, batchClient.FinancialYear, "BATCH-LIVE-1", [b1Img],
+                    MakeBatchReadyPayload("B-LIVE-1", b1Img), "BATCH SUPPLIER LLP\nB-LIVE-1", "Ready", DateTime.UtcNow.AddSeconds(10));
+                server.RegisterQueuedMobileScanForTest(
+                    batchClient.Id, batchClient.FinancialYear, "BATCH-LIVE-2", [b2Img],
+                    MakeBatchReadyPayload("B-LIVE-2", b2Img), "BATCH SUPPLIER LLP\nB-LIVE-2", "Ready", DateTime.UtcNow.AddSeconds(11));
+
+                batchVm.Refresh();
+                Check(batchVm.PendingCount == 2 && batchVm.BatchCompletedCount == 0 && batchVm.CompletedCount == 0,
+                    $"Expected 2 queued scans with BatchCompletedCount=0, got pending={batchVm.PendingCount}, batch={batchVm.BatchCompletedCount}.");
+                batchVm.SelectedScan ??= batchVm.Queue.FirstOrDefault();
+                Check(batchVm.ConfirmAndNextCommand.CanExecute(null),
+                    $"Expected batch scan 1 to pass ConfirmAndNext validation (validation='{batchVm.MappingValidationText}').");
+                batchVm.ConfirmAndNextCommand.Execute(null);
+                Check(batchVm.PendingCount == 1 && batchVm.BatchCompletedCount == 1 && batchVm.CompletedCount == 1 && batchVm.TotalCompletedCount == 3,
+                    $"Expected batch=1/total=3 after 1st confirm, got pending={batchVm.PendingCount}, batch={batchVm.BatchCompletedCount}, total={batchVm.TotalCompletedCount}.");
+
+                batchVm.SelectedScan ??= batchVm.Queue.FirstOrDefault();
+                Check(batchVm.ConfirmAndNextCommand.CanExecute(null),
+                    $"Expected batch scan 2 to pass ConfirmAndNext validation (validation='{batchVm.MappingValidationText}').");
+                batchVm.ConfirmAndNextCommand.Execute(null);
+                Check(batchVm.PendingCount == 0 && batchVm.BatchCompletedCount == 2 && batchVm.CompletedCount == 2 && batchVm.TotalCompletedCount == 4,
+                    $"Expected BatchCompletedCount=2 to stay visible when queue finishes (pending=0), got pending={batchVm.PendingCount}, batch={batchVm.BatchCompletedCount}, total={batchVm.TotalCompletedCount}.");
+
+                var b3Img = Path.Combine(sampleDir, "batch_live_3.jpg");
+                server.RegisterQueuedMobileScanForTest(
+                    batchClient.Id, batchClient.FinancialYear, "BATCH-LIVE-3", [b3Img],
+                    MakeBatchReadyPayload("B-LIVE-3", b3Img), "BATCH SUPPLIER LLP\nB-LIVE-3", "Ready", DateTime.UtcNow.AddSeconds(20));
+                batchVm.Refresh();
+                Check(batchVm.PendingCount == 1 && batchVm.BatchCompletedCount == 0 && batchVm.CompletedCount == 0 && batchVm.TotalCompletedCount == 4,
+                    $"Expected new batch after drained queue to reset BatchCompletedCount=0 while TotalCompletedCount=4, got pending={batchVm.PendingCount}, batch={batchVm.BatchCompletedCount}, total={batchVm.TotalCompletedCount}.");
+            }
+
             RunMotionBehaviorsAdornerStaTest();
             VerifyButtonTextScrambleStaTest();
+            VerifyWindowCaptionButtonsHitTestStaTest();
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, and v4.0.0.705 instant Frame-0 Button Text Scramble STA verification.");
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, and v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification.");
             return 0;
         }
         finally
@@ -1584,6 +1706,132 @@ internal static class Program
         thread.Join();
         if (threadError is not null)
             throw new InvalidOperationException("WPF Button Text Scramble STA verification failed: " + threadError, threadError);
+    }
+
+    private static void VerifyWindowCaptionButtonsHitTestStaTest()
+    {
+        Exception? threadError = null;
+        var thread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            try
+            {
+                if (!UriParser.IsKnownScheme("pack"))
+                    _ = System.IO.Packaging.PackUriHelper.UriSchemePack;
+
+                var controlsDict = new System.Windows.ResourceDictionary
+                {
+                    Source = new Uri("pack://application:,,,/AccountingAutomationHub;component/Themes/Controls.xaml", UriKind.Absolute)
+                };
+
+                var minBtn = new System.Windows.Controls.Button
+                {
+                    Style = (System.Windows.Style)controlsDict["WindowCommandButtonStyle"],
+                    Width = 46,
+                    Height = 46,
+                    Content = new System.Windows.Shapes.Path
+                    {
+                        Width = 12,
+                        Height = 2,
+                        Data = System.Windows.Media.Geometry.Parse("M 0,1 L 12,1"),
+                        Stroke = System.Windows.Media.Brushes.Black,
+                        StrokeThickness = 1.5
+                    }
+                };
+                var closeBtn = new System.Windows.Controls.Button
+                {
+                    Style = (System.Windows.Style)controlsDict["CloseWindowButtonStyle"],
+                    Width = 46,
+                    Height = 46,
+                    Content = new System.Windows.Shapes.Path
+                    {
+                        Width = 12,
+                        Height = 12,
+                        Data = System.Windows.Media.Geometry.Parse("M 0,0 L 12,12 M 12,0 L 0,12"),
+                        Stroke = System.Windows.Media.Brushes.Black,
+                        StrokeThickness = 1.5
+                    }
+                };
+
+                var root = new System.Windows.Controls.StackPanel
+                {
+                    Orientation = System.Windows.Controls.Orientation.Horizontal
+                };
+                root.Resources["TextPrimaryBrush"] = System.Windows.Media.Brushes.Black;
+                root.Resources["HoverSurfaceBrush"] = System.Windows.Media.Brushes.LightGray;
+                root.Children.Add(minBtn);
+                root.Children.Add(closeBtn);
+
+                var parameters = new System.Windows.Interop.HwndSourceParameters("WindowCaptionButtonsHitTestStaTest")
+                {
+                    Width = 120,
+                    Height = 60,
+                    WindowStyle = 0
+                };
+                using var source = new System.Windows.Interop.HwndSource(parameters)
+                {
+                    RootVisual = root
+                };
+
+                root.Measure(new System.Windows.Size(120, 60));
+                root.Arrange(new System.Windows.Rect(0, 0, 120, 60));
+                root.UpdateLayout();
+
+                Check(System.Windows.Shell.WindowChrome.GetIsHitTestVisibleInChrome(closeBtn),
+                    "Expected CloseWindowButtonStyle to set WindowChrome.IsHitTestVisibleInChrome=True.");
+                Check(System.Windows.Shell.WindowChrome.GetIsHitTestVisibleInChrome(minBtn),
+                    "Expected WindowCommandButtonStyle to set WindowChrome.IsHitTestVisibleInChrome=True.");
+
+                var testPoints = new[]
+                {
+                    new System.Windows.Point(2, 2),
+                    new System.Windows.Point(44, 2),
+                    new System.Windows.Point(44, 44),
+                    new System.Windows.Point(2, 44),
+                    new System.Windows.Point(6, 23),
+                    new System.Windows.Point(40, 23)
+                };
+                foreach (var pt in testPoints)
+                {
+                    Check(System.Windows.Media.VisualTreeHelper.HitTest(closeBtn, pt)?.VisualHit is not null,
+                        $"Expected CloseWindowButtonStyle to hit-test full 46x46 area at ({pt.X},{pt.Y}), not just the X stroke.");
+                    Check(System.Windows.Media.VisualTreeHelper.HitTest(minBtn, pt)?.VisualHit is not null,
+                        $"Expected WindowCommandButtonStyle to hit-test full 46x46 area at ({pt.X},{pt.Y}), not just the glyph stroke.");
+                }
+
+                // Verify ApplyWindowChromeForState switches ResizeBorderThickness between 6 (Normal) and 0 (Maximized), and IsClickInsideButton catches button chrome clicks
+                var realWin = new System.Windows.Window();
+                var chrome = new System.Windows.Shell.WindowChrome { ResizeBorderThickness = new System.Windows.Thickness(6) };
+                System.Windows.Shell.WindowChrome.SetWindowChrome(realWin, chrome);
+                realWin.WindowState = System.Windows.WindowState.Maximized;
+                AccountingAutomationHub.Desktop.MainWindow.ApplyWindowChromeForState(realWin);
+                Check(chrome.ResizeBorderThickness == new System.Windows.Thickness(0),
+                    $"Expected ResizeBorderThickness == 0 when Maximized, got {chrome.ResizeBorderThickness}.");
+                realWin.WindowState = System.Windows.WindowState.Normal;
+                AccountingAutomationHub.Desktop.MainWindow.ApplyWindowChromeForState(realWin);
+                Check(chrome.ResizeBorderThickness == new System.Windows.Thickness(6),
+                    $"Expected ResizeBorderThickness == 6 when Normal, got {chrome.ResizeBorderThickness}.");
+
+                var hitAtCorner = System.Windows.Media.VisualTreeHelper.HitTest(closeBtn, new System.Windows.Point(2, 2))?.VisualHit;
+                Check(hitAtCorner is not null && AccountingAutomationHub.Desktop.MainWindow.IsClickInsideButton(hitAtCorner),
+                    "Expected IsClickInsideButton to return true for a hit inside the Close button visual tree.");
+                Check(!AccountingAutomationHub.Desktop.MainWindow.IsClickInsideButton(new System.Windows.Controls.TextBlock()),
+                    "Expected IsClickInsideButton to return false outside any ButtonBase.");
+            }
+            catch (Exception ex)
+            {
+                threadError = ex;
+            }
+            finally
+            {
+                dispatcher.InvokeShutdown();
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (threadError is not null)
+            throw new InvalidOperationException("WPF Window Caption Buttons Hit-Test STA verification failed: " + threadError, threadError);
     }
 
     private static void RunPhase2Tests(

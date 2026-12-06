@@ -35,7 +35,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private bool _sameClientOnline;
     private bool _mobileOnline;
     private int _pendingCount;
-    private int _completedCount;
+    private int _batchCompletedCount;
+    private int _totalCompletedCount;
+    private bool _isBatchCompletedMode = true;
+    private string? _batchScopeKey;
+    private bool _queueBecameEmptyAfterBatch;
     private int _scanningCount;
     private int _readyCount;
     private int _errorCount;
@@ -171,6 +175,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         ClearQueueSearchCommand = new RelayCommand(() => QueueSearchText = string.Empty, () => !string.IsNullOrEmpty(_queueSearchText));
         BackupRemainingQueueCommand = new RelayCommand(BackupRemainingQueue, () => Queue.Any(q => q.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase)));
         ImportBackupQueueCommand = new RelayCommand(ImportBackupQueue);
+        ToggleCompletedScopeCommand = new RelayCommand(ToggleCompletedScope);
         if (_server is not null)
         {
             _server.MobileLinkChanged += OnMobileLinkChanged;
@@ -288,6 +293,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public RelayCommand ClearQueueSearchCommand { get; }
     public RelayCommand BackupRemainingQueueCommand { get; }
     public RelayCommand ImportBackupQueueCommand { get; }
+    public RelayCommand ToggleCompletedScopeCommand { get; }
 
     public string AutomaticMobileIdentityText { get => _automaticMobileIdentityText; private set => SetProperty(ref _automaticMobileIdentityText, value); }
     public bool ShowMappingHere
@@ -339,7 +345,46 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public string PresenceDotText => SameClientOnline ? "ONLINE" : MobileOnline ? "OTHER CLIENT/FY" : "OFFLINE";
     public int PendingCount { get => _pendingCount; private set => SetProperty(ref _pendingCount, value); }
     public int InQueueCount => Queue.Count;
-    public int CompletedCount { get => _completedCount; private set => SetProperty(ref _completedCount, value); }
+    public int BatchCompletedCount
+    {
+        get => _batchCompletedCount;
+        private set
+        {
+            if (!SetProperty(ref _batchCompletedCount, value)) return;
+            OnPropertyChanged(nameof(CompletedCount));
+            OnPropertyChanged(nameof(CompletedScopeToolTip));
+            OnPropertyChanged(nameof(QueueSummary));
+        }
+    }
+    public int TotalCompletedCount
+    {
+        get => _totalCompletedCount;
+        private set
+        {
+            if (!SetProperty(ref _totalCompletedCount, value)) return;
+            OnPropertyChanged(nameof(CompletedCount));
+            OnPropertyChanged(nameof(CompletedScopeToolTip));
+            OnPropertyChanged(nameof(QueueSummary));
+        }
+    }
+    public bool IsBatchCompletedMode
+    {
+        get => _isBatchCompletedMode;
+        private set
+        {
+            if (!SetProperty(ref _isBatchCompletedMode, value)) return;
+            OnPropertyChanged(nameof(CompletedCount));
+            OnPropertyChanged(nameof(CompletedScopeLabel));
+            OnPropertyChanged(nameof(CompletedScopeToolTip));
+            OnPropertyChanged(nameof(QueueSummary));
+        }
+    }
+    public int CompletedCount => IsBatchCompletedMode ? BatchCompletedCount : TotalCompletedCount;
+    public string CompletedScopeLabel => IsBatchCompletedMode ? "Batch" : "Total";
+    public string CompletedScopeToolTip => IsBatchCompletedMode
+        ? $"Showing current batch completed ({BatchCompletedCount:N0}). Click to switch to Total ({TotalCompletedCount:N0})."
+        : $"Showing Client/FY total completed ({TotalCompletedCount:N0}). Click to switch to Batch ({BatchCompletedCount:N0}).";
+    private void ToggleCompletedScope() => IsBatchCompletedMode = !IsBatchCompletedMode;
     public int ScanningCount { get => _scanningCount; private set => SetProperty(ref _scanningCount, value); }
     public int ReadyCount { get => _readyCount; private set => SetProperty(ref _readyCount, value); }
     public int ErrorCount { get => _errorCount; private set => SetProperty(ref _errorCount, value); }
@@ -357,7 +402,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             if (ReadyCount > 0) extra.Add($"{ReadyCount} ready");
             if (ScanningCount > 0) extra.Add($"{ScanningCount} scanning");
             if (ErrorCount > 0) extra.Add($"{ErrorCount} error{(ErrorCount == 1 ? string.Empty : "s")}");
-            if (CompletedCount > 0) extra.Add($"{CompletedCount:N0} completed");
+            if (CompletedCount > 0) extra.Add($"{CompletedCount:N0} completed ({CompletedScopeLabel.ToLowerInvariant()})");
             var linkable = Queue.Count(x => x.HasMultiPageHint);
             if (linkable > 0) extra.Add($"{linkable} linkable");
             return extra.Count > 0 ? baseText + " · " + string.Join(" · ", extra) : baseText;
@@ -698,8 +743,25 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             row.PropertyChanged += OnQueueItemPropertyChanged;
             Queue.Add(row);
         }
+        var activeScopeClient = _clientContext.CurrentClient;
+        var scopeKey = activeScopeClient is null ? string.Empty : $"{activeScopeClient.Id}|{activeScopeClient.FinancialYear}";
+        if (!string.Equals(_batchScopeKey, scopeKey, StringComparison.OrdinalIgnoreCase))
+        {
+            _batchScopeKey = scopeKey;
+            _queueBecameEmptyAfterBatch = false;
+            BatchCompletedCount = 0;
+        }
+        else if (rows.Length == 0)
+        {
+            if (BatchCompletedCount > 0) _queueBecameEmptyAfterBatch = true;
+        }
+        else if (_queueBecameEmptyAfterBatch)
+        {
+            _queueBecameEmptyAfterBatch = false;
+            BatchCompletedCount = 0;
+        }
         PendingCount = rows.Length;
-        CompletedCount = state.CompletedCount;
+        TotalCompletedCount = state.CompletedCount;
         UpdateQueueStateMetadata();
         OnPropertyChanged(nameof(QueueSummary));
         RaiseQueueActionCanExecuteChanged();
@@ -1707,8 +1769,27 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 ? string.Join(" · ", new[] { scan.InvoiceNumber, scan.Counterparty, scan.InvoiceTotal }.Where(s => !string.IsNullOrWhiteSpace(s)))
                 : scan.ScanId;
             var mapped = confirmed ? BuildMappedResult(scan) : null;
+            if (confirmed)
+            {
+                var scopeKey = $"{client.Id}|{client.FinancialYear}";
+                if (!string.Equals(_batchScopeKey, scopeKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    _batchScopeKey = scopeKey;
+                    _queueBecameEmptyAfterBatch = false;
+                    BatchCompletedCount = 0;
+                }
+                else if (_queueBecameEmptyAfterBatch)
+                {
+                    _queueBecameEmptyAfterBatch = false;
+                    BatchCompletedCount = 0;
+                }
+            }
             _server.CompleteMobileInvoiceReview(client.Id, client.FinancialYear, scan.ScanId, confirmed, mapped);
-            if (confirmed) _server.SaveMobileInvoiceLearning(client.Id, client.FinancialYear, BuildLearningJson());
+            if (confirmed)
+            {
+                _server.SaveMobileInvoiceLearning(client.Id, client.FinancialYear, BuildLearningJson());
+                BatchCompletedCount++;
+            }
             StatusText = confirmed ? "Invoice verified and handed directly to Sales/Purchase · opening next queued scan." : "Invoice rejected · opening next queued scan.";
             Refresh();
             if (confirmed)
