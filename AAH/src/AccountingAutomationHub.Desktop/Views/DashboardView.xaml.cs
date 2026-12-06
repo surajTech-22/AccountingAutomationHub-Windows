@@ -31,6 +31,7 @@ public partial class DashboardView : UserControl
     private long _tallyLogoClientId = -1;
     private string _tallyLogoFinancialYear = string.Empty;
     private string _tallyLogoVerifiedIdentity = string.Empty;
+    private bool _isDumpDragActive;
 
     // The consolidated workspace projects the exact original Tally Link and
     // Export/Auto Sync card without copying commands, state or XML writers.
@@ -478,35 +479,261 @@ public partial class DashboardView : UserControl
         e.Handled = true;
     }
 
+    private void UniversalDumpBin_MouseEnter(object sender, MouseEventArgs e)
+    {
+        if (!_isDumpDragActive)
+            AnimateDumpBinLid(angle: -16, liftY: -2, glyphOpacity: 0.85, glyphY: 1, glowOpacity: 0.9);
+    }
+
+    private void UniversalDumpBin_MouseLeave(object sender, MouseEventArgs e)
+    {
+        if (!_isDumpDragActive)
+            AnimateDumpBinLid(angle: 0, liftY: 0, glyphOpacity: 0, glyphY: -6, glowOpacity: 0.65);
+    }
+
+    private void UniversalDumpBin_DragEnter(object sender, DragEventArgs e)
+    {
+        var canDrop = e.Data.GetDataPresent(DataFormats.FileDrop) && ViewModel?.CanUseUniversalDump == true;
+        if (!canDrop)
+        {
+            e.Effects = DragDropEffects.None;
+            e.Handled = true;
+            return;
+        }
+
+        var count = (e.Data.GetData(DataFormats.FileDrop) as string[])?.Length ?? 0;
+        SetDumpDragVisualState(true, count);
+        e.Effects = DragDropEffects.Copy;
+        e.Handled = true;
+    }
+
     private void UniversalDumpTile_DragOver(object sender, DragEventArgs e)
     {
-        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) && ViewModel?.CanUseUniversalDump == true
-            ? DragDropEffects.Copy
-            : DragDropEffects.None;
+        var canDrop = e.Data.GetDataPresent(DataFormats.FileDrop) && ViewModel?.CanUseUniversalDump == true;
+        e.Effects = canDrop ? DragDropEffects.Copy : DragDropEffects.None;
+        if (canDrop && !_isDumpDragActive)
+            SetDumpDragVisualState(true);
         e.Handled = true;
+    }
+
+    private void UniversalDumpBin_DragLeave(object sender, DragEventArgs e)
+    {
+        var pos = e.GetPosition(UniversalDumpCard);
+        if (pos.X > 1 && pos.Y > 1 && pos.X < UniversalDumpCard.ActualWidth - 1 && pos.Y < UniversalDumpCard.ActualHeight - 1)
+            return;
+        SetDumpDragVisualState(false);
     }
 
     private void UniversalDumpTile_Drop(object sender, DragEventArgs e)
     {
+        SetDumpDragVisualState(false);
         if (ViewModel?.CanUseUniversalDump != true || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
         var sources = e.Data.GetData(DataFormats.FileDrop) as string[] ?? [];
         if (sources.Length == 0) return;
-        try
+        StageUniversalDumpAndShowFeedback(sources);
+        e.Handled = true;
+    }
+
+    private void UniversalDumpBin_Click(object sender, MouseButtonEventArgs e)
+    {
+        if (IsClickInsideButton(e.OriginalSource as DependencyObject)) return;
+        BrowseAndStageUniversalDumpFiles();
+        e.Handled = true;
+    }
+
+    private void UniversalDumpBrowseFiles_Click(object sender, RoutedEventArgs e)
+    {
+        BrowseAndStageUniversalDumpFiles();
+        e.Handled = true;
+    }
+
+    private void UniversalDumpBrowseFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var viewModel = ViewModel;
+        if (viewModel is null || !viewModel.CanUseUniversalDump)
         {
-            var result = ViewModel.StageUniversalDump(sources);
-            MessageBox.Show(result.Message, "Universal Dump", MessageBoxButton.OK, result.WasSuccessful ? MessageBoxImage.Information : MessageBoxImage.Warning);
+            ShowUniversalDumpBanner(false, "Open a client before dumping a folder.");
+            MessageBox.Show("Open a client before using Universal Dump.", "Universal Import", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
         }
-        catch (Exception exception)
+
+        using var dialog = new System.Windows.Forms.FolderBrowserDialog
         {
-            MessageBox.Show(exception.Message, "Universal Dump", MessageBoxButton.OK, MessageBoxImage.Warning);
-        }
+            Description = "Select a folder to dump directly into Accounting Automation Hub",
+            UseDescriptionForTitle = true,
+            ShowNewFolderButton = false
+        };
+        var owner = Window.GetWindow(this);
+        var handle = owner is null ? nint.Zero : new WindowInteropHelper(owner).Handle;
+        var dialogResult = handle == nint.Zero ? dialog.ShowDialog() : dialog.ShowDialog(new Win32Window(handle));
+        if (dialogResult != System.Windows.Forms.DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
+            return;
+
+        StageUniversalDumpAndShowFeedback([dialog.SelectedPath]);
+        e.Handled = true;
+    }
+
+    private void UniversalDumpOpenJobs_Click(object sender, RoutedEventArgs e)
+    {
+        Navigate("Finance Center");
+        e.Handled = true;
+    }
+
+    private void UniversalDumpDismissStatus_Click(object sender, RoutedEventArgs e)
+    {
+        UniversalDumpStatusBanner.Visibility = Visibility.Collapsed;
+        SetDumpBadgeState("AccentSoftBrush", "AccentBrush", "DROP BIN READY");
         e.Handled = true;
     }
 
     private void UniversalDumpTile_Click(object sender, MouseButtonEventArgs e)
     {
-        if (e.OriginalSource is Button) return;
-        UniversalDump_Click(sender, e);
+        if (IsClickInsideButton(e.OriginalSource as DependencyObject)) return;
+        BrowseAndStageUniversalDumpFiles();
+    }
+
+    private void BrowseAndStageUniversalDumpFiles()
+    {
+        var viewModel = ViewModel;
+        if (viewModel is null || !viewModel.CanUseUniversalDump)
+        {
+            ShowUniversalDumpBanner(false, "Open a client before using Universal Dump.");
+            MessageBox.Show("Open a client before using Universal Dump.", "Universal Import", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var dialog = new OpenFileDialog
+        {
+            Title = "Select files to dump into Accounting Automation Hub",
+            Multiselect = true,
+            Filter = "Supported accounting sources|*.pdf;*.png;*.jpg;*.jpeg;*.tif;*.tiff;*.bmp;*.webp;*.xlsx;*.xlsm;*.xls;*.csv;*.txt;*.tsv;*.xml;*.json;*.zip;*.mt940;*.940;*.sta;*.ofx;*.qbo;*.qif|All files (*.*)|*.*"
+        };
+        var owner = Window.GetWindow(this);
+        var accepted = owner is null ? dialog.ShowDialog() : dialog.ShowDialog(owner);
+        if (accepted != true || dialog.FileNames.Length == 0) return;
+
+        StageUniversalDumpAndShowFeedback(dialog.FileNames);
+    }
+
+    private void StageUniversalDumpAndShowFeedback(IEnumerable<string> sources)
+    {
+        var viewModel = ViewModel;
+        if (viewModel is null || !viewModel.CanUseUniversalDump)
+        {
+            ShowUniversalDumpBanner(false, "Open a client before using Universal Dump.");
+            return;
+        }
+
+        try
+        {
+            var result = viewModel.StageUniversalDump(sources);
+            if (result.WasSuccessful)
+            {
+                PlayDumpBinAcceptPop();
+                SetDumpBadgeState("SuccessSoftBrush", "SuccessTextBrush", "STAGED ✓");
+            }
+            else
+            {
+                SetDumpBadgeState("ActionRequiredSoftBrush", "ActionRequiredTextBrush", "CHECK RESULT");
+            }
+            ShowUniversalDumpBanner(result.WasSuccessful, result.Message);
+            MessageBox.Show(result.Message, "Universal Dump", MessageBoxButton.OK,
+                result.WasSuccessful ? MessageBoxImage.Information : MessageBoxImage.Warning);
+        }
+        catch (Exception exception)
+        {
+            SetDumpBadgeState("ActionRequiredSoftBrush", "ActionRequiredTextBrush", "CHECK RESULT");
+            ShowUniversalDumpBanner(false, exception.Message);
+            MessageBox.Show(exception.Message, "Universal Dump", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void ShowUniversalDumpBanner(bool success, string message)
+    {
+        UniversalDumpStatusBanner.SetResourceReference(Border.BackgroundProperty, success ? "SuccessSoftBrush" : "ActionRequiredSoftBrush");
+        UniversalDumpStatusBanner.SetResourceReference(Border.BorderBrushProperty, success ? "SuccessBrush" : "ActionRequiredBrush");
+        UniversalDumpStatusText.SetResourceReference(TextBlock.ForegroundProperty, success ? "SuccessTextBrush" : "ActionRequiredTextBrush");
+        UniversalDumpStatusText.Text = message;
+        UniversalDumpStatusBanner.Visibility = Visibility.Visible;
+    }
+
+    private void SetDumpDragVisualState(bool active, int itemCount = 0)
+    {
+        _isDumpDragActive = active;
+        UniversalDumpDropSurface.SetResourceReference(Border.BackgroundProperty, active ? "AccentSoftBrush" : "SurfaceAltBrush");
+        UniversalDumpDashedFrame.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, active ? "AccentBrush" : "BorderStrongBrush");
+
+        if (active)
+        {
+            UniversalDumpStateBadge.SetResourceReference(Border.BackgroundProperty, "AccentBrush");
+            UniversalDumpStateBadgeText.Foreground = Brushes.White;
+            UniversalDumpStateBadgeText.Text = "DROP TO DUMP";
+            UniversalDumpPromptText.Text = itemCount > 0
+                ? $"Release to dump {itemCount:N0} item(s) directly into Universal Dump"
+                : "Release to dump files directly into Universal Dump";
+        }
+        else
+        {
+            SetDumpBadgeState("AccentSoftBrush", "AccentBrush", "DROP BIN READY");
+            UniversalDumpPromptText.Text = "Drop files or folders directly into the bin — or click anywhere on the bin to browse";
+        }
+
+        AnimateDumpBinLid(
+            angle: active ? -34 : 0,
+            liftY: active ? -5 : 0,
+            glyphOpacity: active ? 1 : 0,
+            glyphY: active ? 5 : -6,
+            glowOpacity: active ? 1.0 : 0.65);
+    }
+
+    private void SetDumpBadgeState(string backgroundResourceKey, string foregroundResourceKey, string text)
+    {
+        UniversalDumpStateBadge.SetResourceReference(Border.BackgroundProperty, backgroundResourceKey);
+        UniversalDumpStateBadgeText.SetResourceReference(TextBlock.ForegroundProperty, foregroundResourceKey);
+        UniversalDumpStateBadgeText.Text = text;
+    }
+
+    private void AnimateDumpBinLid(double angle, double liftY, double glyphOpacity, double glyphY, double glowOpacity, int durationMs = 170)
+    {
+        var duration = TimeSpan.FromMilliseconds(durationMs);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        DumpBinLidRotate.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(angle, duration) { EasingFunction = ease });
+        DumpBinLidLift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(liftY, duration) { EasingFunction = ease });
+        DumpBinDropGlyph.BeginAnimation(OpacityProperty, new DoubleAnimation(glyphOpacity, duration) { EasingFunction = ease });
+        DumpBinDropGlyphTranslate.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(glyphY, duration) { EasingFunction = ease });
+        DumpBinGlow.BeginAnimation(OpacityProperty, new DoubleAnimation(glowOpacity, duration) { EasingFunction = ease });
+    }
+
+    private void PlayDumpBinAcceptPop()
+    {
+        AnimateDumpBinLid(angle: 0, liftY: 0, glyphOpacity: 0, glyphY: -6, glowOpacity: 0.75, durationMs: 140);
+        var pop = new DoubleAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(240) };
+        pop.KeyFrames.Add(new LinearDoubleKeyFrame(1.0, KeyTime.FromPercent(0.0)));
+        pop.KeyFrames.Add(new LinearDoubleKeyFrame(1.07, KeyTime.FromPercent(0.42)));
+        pop.KeyFrames.Add(new LinearDoubleKeyFrame(1.0, KeyTime.FromPercent(1.0)));
+        DumpBinBodyScale.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
+        DumpBinBodyScale.BeginAnimation(ScaleTransform.ScaleYProperty, pop.Clone());
+    }
+
+    private static bool IsClickInsideButton(DependencyObject? source)
+    {
+        while (source is not null)
+        {
+            if (source is ButtonBase) return true;
+            source = source switch
+            {
+                Visual visual => VisualTreeHelper.GetParent(visual),
+                System.Windows.Media.Media3D.Visual3D visual3D => VisualTreeHelper.GetParent(visual3D),
+                FrameworkContentElement content => content.Parent,
+                _ => LogicalTreeHelper.GetParent(source)
+            };
+        }
+        return false;
+    }
+
+    private sealed class Win32Window(nint handle) : System.Windows.Forms.IWin32Window
+    {
+        public nint Handle { get; } = handle;
     }
 
     private void UniversalDump_Click(object sender, RoutedEventArgs e)
@@ -514,6 +741,7 @@ public partial class DashboardView : UserControl
         var viewModel = ViewModel;
         if (viewModel is null || !viewModel.CanUseUniversalDump)
         {
+            ShowUniversalDumpBanner(false, "Open a client before using Universal Dump.");
             MessageBox.Show("Open a client before using Universal Dump.", "Universal Import", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
@@ -528,6 +756,7 @@ public partial class DashboardView : UserControl
             Owner = Window.GetWindow(this)
         };
         window.ShowDialog();
+        e.Handled = true;
     }
 
     private void AccountingMetric_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)

@@ -58,6 +58,22 @@ public partial class UniversalDumpWindow : Window
         RefreshList();
     }
 
+    private void Window_DragOver(object sender, DragEventArgs e)
+    {
+        e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void Window_Drop(object sender, DragEventArgs e)
+    {
+        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        var dropped = e.Data.GetData(DataFormats.FileDrop) as string[] ?? [];
+        if (dropped.Length == 0) return;
+        AddSources(dropped);
+        StatusText.Text = $"Added {dropped.Length:N0} dropped item(s) to Universal Dump queue.";
+        e.Handled = true;
+    }
+
     // Invoice image/PDF review is independent of Universal Dump's existing classification
     // and import action. No child result is automatically posted to AAH or Tally.
     private void OpenInvoiceVision_Click(object sender, RoutedEventArgs e)

@@ -1429,6 +1429,8 @@ internal static class Program
 
             RunMotionBehaviorsAdornerStaTest();
             VerifyButtonTextScrambleStaTest();
+            VerifySidebarAndClientIdentityScrambleStaTest();
+            VerifyConsolidatedWorkbookExportTest();
             VerifyWindowCaptionButtonsHitTestStaTest();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, and v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification.");
@@ -2565,6 +2567,250 @@ internal static class Program
             ApplicationDataPaths.ConfigureRootOverride(null);
             SqliteConnection.ClearAllPools();
             try { Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private sealed class DummyClientIdentityModel : System.ComponentModel.INotifyPropertyChanged
+    {
+        private string _clientName = "BALAJI TRADING CO";
+        public string ClientName
+        {
+            get => _clientName;
+            set
+            {
+                if (_clientName == value) return;
+                _clientName = value;
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(ClientName)));
+            }
+        }
+        public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+    }
+
+    private static void VerifySidebarAndClientIdentityScrambleStaTest()
+    {
+        Exception? threadError = null;
+        var thread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            try
+            {
+                // 1. Sidebar ListBoxItem container hover scramble: scrambles label, keeps compact icon badge & ToggleButton untouched
+                var iconBadge = new System.Windows.Controls.Border
+                {
+                    Width = 25,
+                    Height = 25,
+                    Child = new System.Windows.Controls.TextBlock { Text = "BK", Width = 18 }
+                };
+                var navTitle = new System.Windows.Controls.TextBlock { Text = "Dashboard" };
+                var navToggle = new System.Windows.Controls.Primitives.ToggleButton { Content = "OFF" };
+                var navRow = new System.Windows.Controls.StackPanel { Orientation = System.Windows.Controls.Orientation.Horizontal };
+                navRow.Children.Add(iconBadge);
+                navRow.Children.Add(navTitle);
+                navRow.Children.Add(navToggle);
+                var navItem = new System.Windows.Controls.ListBoxItem { Content = navRow };
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.SetScrambleOnHover(navItem, true);
+
+                // 2. Client Identity read-only TextBox with OneWay binding: ScrambleOnChange + ScrambleOnHover + instant click restore
+                var vm = new DummyClientIdentityModel();
+                var clientBox = new System.Windows.Controls.TextBox
+                {
+                    IsReadOnly = true,
+                    DataContext = vm
+                };
+                clientBox.SetBinding(
+                    System.Windows.Controls.TextBox.TextProperty,
+                    new System.Windows.Data.Binding(nameof(DummyClientIdentityModel.ClientName))
+                    {
+                        Mode = System.Windows.Data.BindingMode.OneWay
+                    });
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.SetScrambleOnChange(clientBox, true);
+                AccountingAutomationHub.Desktop.Behaviors.MotionBehaviors.SetScrambleOnHover(clientBox, true);
+
+                var hostPanel = new System.Windows.Controls.StackPanel();
+                hostPanel.Children.Add(navItem);
+                hostPanel.Children.Add(clientBox);
+
+                var parameters = new System.Windows.Interop.HwndSourceParameters("SidebarClientIdentityScrambleStaTest")
+                {
+                    Width = 320,
+                    Height = 140,
+                    WindowStyle = 0
+                };
+                using var source = new System.Windows.Interop.HwndSource(parameters)
+                {
+                    RootVisual = hostPanel
+                };
+
+                hostPanel.Measure(new System.Windows.Size(320, 140));
+                hostPanel.Arrange(new System.Windows.Rect(0, 0, 320, 140));
+                hostPanel.UpdateLayout();
+
+                void PumpMs(int totalMs, Action? onSample = null)
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    var poll = new System.Windows.Threading.DispatcherTimer(
+                        System.Windows.Threading.DispatcherPriority.Background, dispatcher)
+                    {
+                        Interval = TimeSpan.FromMilliseconds(16)
+                    };
+                    poll.Tick += (_, _) =>
+                    {
+                        onSample?.Invoke();
+                        if (sw.ElapsedMilliseconds >= totalMs)
+                        {
+                            poll.Stop();
+                            frame.Continue = false;
+                        }
+                    };
+                    poll.Start();
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+
+                PumpMs(45);
+                Check(clientBox.Text == "BALAJI TRADING CO", $"Expected initial bound ClientName, got '{clientBox.Text}'.");
+
+                // Hover sidebar ListBoxItem container
+                var navFrames = new HashSet<string>(StringComparer.Ordinal);
+                navItem.RaiseEvent(new System.Windows.Input.MouseEventArgs(System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount)
+                {
+                    RoutedEvent = System.Windows.UIElement.MouseEnterEvent
+                });
+                var navFrame0 = navTitle.Text;
+                Check(!string.IsNullOrEmpty(navFrame0) && navFrame0 != "Dashboard",
+                    $"Expected immediate Frame-0 scramble on sidebar title, got '{navFrame0}'.");
+                Check(navToggle.Content?.ToString() == "OFF",
+                    $"Expected nested ToggleButton content untouched, got '{navToggle.Content}'.");
+                navFrames.Add(navFrame0);
+                PumpMs(550, () =>
+                {
+                    if (!string.IsNullOrEmpty(navTitle.Text) && navTitle.Text != "Dashboard")
+                        navFrames.Add(navTitle.Text);
+                });
+                Check(navFrames.Count >= 3, $"Expected >= 3 scrambled frames on sidebar title, got {navFrames.Count}.");
+                Check(navTitle.Text == "Dashboard", $"Expected sidebar title restored to 'Dashboard', got '{navTitle.Text}'.");
+
+                // Change bound ClientName -> Client Identity read-only TextBox scrambles and preserves OneWay binding
+                var boxFrames = new HashSet<string>(StringComparer.Ordinal);
+                vm.ClientName = "SHARMA ENTERPRISES LLP";
+                var boxFrame0 = clientBox.Text;
+                Check(!string.IsNullOrEmpty(boxFrame0) && boxFrame0 != "SHARMA ENTERPRISES LLP",
+                    $"Expected immediate Frame-0 scramble on Client Identity TextBox change, got '{boxFrame0}'.");
+                boxFrames.Add(boxFrame0);
+                PumpMs(550, () =>
+                {
+                    if (!string.IsNullOrEmpty(clientBox.Text) && clientBox.Text != "SHARMA ENTERPRISES LLP")
+                        boxFrames.Add(clientBox.Text);
+                });
+                Check(boxFrames.Count >= 3, $"Expected >= 3 scrambled frames on Client Identity TextBox, got {boxFrames.Count}.");
+                Check(clientBox.Text == "SHARMA ENTERPRISES LLP",
+                    $"Expected Client Identity TextBox restored to 'SHARMA ENTERPRISES LLP', got '{clientBox.Text}'.");
+
+                // Hover Client Identity TextBox, then click mid-scramble -> immediately restores real text for selection/copy
+                clientBox.RaiseEvent(new System.Windows.Input.MouseEventArgs(System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount)
+                {
+                    RoutedEvent = System.Windows.UIElement.MouseEnterEvent
+                });
+                Check(clientBox.Text != "SHARMA ENTERPRISES LLP", "Expected hover scramble on Client Identity TextBox.");
+                clientBox.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(
+                    System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, System.Windows.Input.MouseButton.Left)
+                {
+                    RoutedEvent = System.Windows.UIElement.PreviewMouseLeftButtonDownEvent
+                });
+                Check(clientBox.Text == "SHARMA ENTERPRISES LLP",
+                    $"Expected click mid-scramble to immediately restore real text, got '{clientBox.Text}'.");
+
+                // Verify OneWay binding still updates cleanly afterward
+                vm.ClientName = "APEX GLOBAL TRADERS";
+                PumpMs(550);
+                Check(clientBox.Text == "APEX GLOBAL TRADERS",
+                    $"Expected OneWay binding to remain live after scramble, got '{clientBox.Text}'.");
+
+                source.RootVisual = null;
+            }
+            catch (Exception ex)
+            {
+                threadError = ex;
+            }
+            finally
+            {
+                dispatcher.InvokeShutdown();
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (threadError is not null)
+            throw new InvalidOperationException("Sidebar & Client Identity Scramble STA test failed: " + threadError, threadError);
+        Console.WriteLine("PASS: Sidebar container & Client Identity TextBox scramble STA verification.");
+    }
+
+    private static void VerifyConsolidatedWorkbookExportTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "aah_cons_export_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var data = new AccountingAutomationHub.Desktop.Services.ConsolidatedExportWorkbookData(
+                "Balaji Holdings", "2026-27", "29ABCDE1234F1Z5", "ABCDE1234F", "All Verified Branches", DateTime.Now,
+                [("Sales (Taxable)", "₹90,000", "2 branches"), ("Margin", "₹40,000", "44.4%")],
+                [new AccountingAutomationHub.Infrastructure.Clients.ConsolidatedBranchDetailRow(
+                    2, "KA", "Karnataka Branch", "29ABCDE1234F1Z5", "Karnataka",
+                    2, 1, 90000m, 106200m, 0m, 8100m, 8100m, 0m, 16200m,
+                    1, 0, 50000m, 59000m, 9000m, 0m, 0m, 0m, 9000m,
+                    0, 0m, 0, 40000m, 7200m, 1, 5, 100000m, 40000m, 60000m, 0,
+                    2, 10000m, 2000m, 8000m, 0, 1, 15000m, 0m, 0m, 1, 100000m, 18000m, 9000m, 1, 0, 0, 100, "Green", "Ready")],
+                [new AccountingAutomationHub.Infrastructure.Clients.ConsolidatedMonthlyReportRow(
+                    "2026-06", "Jun 2026", "Jun", 1, 100000m, 18000m, 118000m, 1, 50000m, 9000m, 59000m, 50000m, 9000m, 100000m, 40000m, 60000m, 0m, 0m, 1)],
+                [new AccountingAutomationHub.Infrastructure.Clients.ConsolidatedGstBranchReportRow(
+                    2, "KA", "Karnataka Branch", "29ABCDE1234F1Z5", "Karnataka",
+                    90000m, 0m, 8100m, 8100m, 16200m, 50000m, 9000m, 0m, 0m, 9000m,
+                    7200m, 1, 100000m, 18000m, 9000m, -1800m, 0m, "Matched (1)")],
+                [new AccountingAutomationHub.Infrastructure.Clients.ConsolidatedGstSlabReportRow(
+                    "", 18m, "18%", 2, 90000m, 16200m, 1, 50000m, 9000m, 40000m, 7200m)],
+                [new AccountingAutomationHub.Infrastructure.Clients.ConsolidatedTreasuryReportRow(
+                    2, "KA", "Karnataka Branch", "29ABCDE1234F1Z5", 1, 5, 100000m, 40000m, 60000m, 100, 0, 2, 10000m, 2000m, 8000m, 0)],
+                [new AccountingAutomationHub.Infrastructure.Clients.ConsolidatedPartyReportRow(
+                    "Customer", "Beta Retail", "29ZZZZZ1111A1Z1", "Karnataka Branch", 1, 2, 90000m, 16200m, 106200m)],
+                [new AccountingAutomationHub.Infrastructure.Clients.ConsolidatedExceptionReportRow(
+                    2, "KA", "Karnataka Branch", "29ABCDE1234F1Z5", "Purchase", "High", "2A/2B Mismatch", "1 invoice difference", "Mismatch")],
+                "No unassigned historical parent transactions were found.");
+
+            var xlsxPath = Path.Combine(tempDir, "consolidated.xlsx");
+            AccountingAutomationHub.Desktop.Services.ConsolidatedReportExportService.ExportCompleteWorkbookXlsx(xlsxPath, data);
+            Check(File.Exists(xlsxPath), "Expected consolidated .xlsx file to be created.");
+
+            using (var zip = System.IO.Compression.ZipFile.OpenRead(xlsxPath))
+            {
+                for (var i = 1; i <= 8; i++)
+                    Check(zip.GetEntry($"xl/worksheets/sheet{i}.xml") is not null, $"Expected worksheet sheet{i}.xml in consolidated workbook.");
+                var wbEntry = zip.GetEntry("xl/workbook.xml");
+                Check(wbEntry is not null, "Expected xl/workbook.xml.");
+                using var sr = new StreamReader(wbEntry!.Open());
+                var wbXml = sr.ReadToEnd();
+                foreach (var sheetName in new[] { "Executive Summary", "Branch Comparison", "Monthly Trends", "GST &amp; GSTR-3B", "GST Rate Slabs", "Banking &amp; Cash", "Top Parties", "Exceptions &amp; Actions" })
+                    Check(wbXml.Contains(sheetName, StringComparison.Ordinal), $"Expected workbook sheet '{sheetName}'.");
+            }
+
+            var csvPath = Path.Combine(tempDir, "consolidated.csv");
+            AccountingAutomationHub.Desktop.Services.ConsolidatedReportExportService.ExportActiveTabCsv(
+                csvPath, data.BranchDetails.Cast<object>(),
+                [new("Branch", "Name"), new("Sales Taxable", "SalesTaxable")]);
+            Check(File.Exists(csvPath) && File.ReadAllText(csvPath).Contains("Karnataka Branch", StringComparison.Ordinal),
+                "Expected consolidated CSV export to include branch row.");
+
+            var pdfPath = Path.Combine(tempDir, "consolidated.pdf");
+            AccountingAutomationHub.Desktop.Services.ConsolidatedReportExportService.ExportActiveTabPdf(
+                pdfPath, "Consolidated Matrix", data.BranchDetails.Cast<object>(),
+                [new("Branch", "Name"), new("Sales Taxable", "SalesTaxable")]);
+            Check(File.Exists(pdfPath) && File.ReadAllBytes(pdfPath).Length > 100,
+                "Expected consolidated PDF export to be generated cleanly.");
+
+            Console.WriteLine("PASS: Consolidated 8-sheet Excel workbook + CSV + PDF exports verified.");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
         }
     }
 }

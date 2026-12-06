@@ -190,10 +190,14 @@ public static class MotionBehaviors
     private static readonly CubicEase EaseOut = new() { EasingMode = EasingMode.EaseOut };
     private static readonly DependencyPropertyDescriptor? TextPropertyDescriptor =
         DependencyPropertyDescriptor.FromProperty(TextBlock.TextProperty, typeof(TextBlock));
+    private static readonly DependencyPropertyDescriptor? TextBoxTextPropertyDescriptor =
+        DependencyPropertyDescriptor.FromProperty(TextBox.TextProperty, typeof(TextBox));
 
     private static readonly EventHandler ScrambleTextChangedHandler = OnScrambleTextPropertyChanged;
+    private static readonly EventHandler ScrambleTextBoxChangedHandler = OnScrambleTextBoxPropertyChanged;
     private static readonly EventHandler RollTextChangedHandler = OnRollTextPropertyChanged;
 
+    private const int MaxScrambleLength = 160;
     private const string ScrambleUpperGlyphs = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
     private const string ScrambleLowerGlyphs = "abcdefghjkmnpqrstuvwxyz23456789";
 
@@ -523,23 +527,7 @@ public static class MotionBehaviors
         void RenderScrambleFrame(int revealCount)
         {
             frameSeed++;
-            buffer.Clear();
-            for (var i = 0; i < realText.Length; i++)
-            {
-                var c = realText[i];
-                if (i < revealCount || !char.IsLetterOrDigit(c))
-                {
-                    buffer.Append(c);
-                }
-                else
-                {
-                    var palette = char.IsLower(c) ? ScrambleLowerGlyphs : ScrambleUpperGlyphs;
-                    var glyphIdx = Math.Abs((i * 17 + frameSeed * 13 + c) % palette.Length);
-                    if (palette[glyphIdx] == c)
-                        glyphIdx = (glyphIdx + 1) % palette.Length;
-                    buffer.Append(palette[glyphIdx]);
-                }
-            }
+            BuildScrambleFrame(realText, revealCount, frameSeed, buffer);
 
             button.SetValue(IsButtonLabelScramblingProperty, true);
             try
@@ -667,17 +655,40 @@ public static class MotionBehaviors
 
     private static void OnScrambleOnChangeChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        if (d is not TextBlock tb) return;
-        tb.Loaded -= OnScrambleLoaded;
-        tb.Unloaded -= OnTextBehaviorUnloaded;
-        DetachScrambleDescriptor(tb);
-
-        if (e.NewValue is true)
+        if (d is TextBlock tb)
         {
-            tb.Loaded += OnScrambleLoaded;
-            tb.Unloaded += OnTextBehaviorUnloaded;
-            if (tb.IsLoaded)
-                AttachScrambleDescriptor(tb);
+            tb.Loaded -= OnScrambleLoaded;
+            tb.Unloaded -= OnTextBehaviorUnloaded;
+            DetachScrambleDescriptor(tb);
+
+            if (e.NewValue is true)
+            {
+                tb.Loaded += OnScrambleLoaded;
+                tb.Unloaded += OnTextBehaviorUnloaded;
+                if (tb.IsLoaded)
+                {
+                    AttachScrambleDescriptor(tb);
+                    tb.SetValue(OriginalRealTextProperty, tb.Text ?? string.Empty);
+                }
+            }
+            return;
+        }
+
+        if (d is TextBox box)
+        {
+            box.Loaded -= OnScrambleTextBoxLoaded;
+            DetachScrambleTextBoxDescriptor(box);
+            SyncTextBoxInteractionHooks(box);
+
+            if (e.NewValue is true)
+            {
+                box.Loaded += OnScrambleTextBoxLoaded;
+                if (box.IsLoaded)
+                {
+                    AttachScrambleTextBoxDescriptor(box);
+                    box.SetValue(OriginalRealTextProperty, box.Text ?? string.Empty);
+                }
+            }
         }
     }
 
@@ -687,6 +698,14 @@ public static class MotionBehaviors
         AttachScrambleDescriptor(tb);
         var current = tb.Text ?? string.Empty;
         tb.SetValue(OriginalRealTextProperty, current);
+    }
+
+    private static void OnScrambleTextBoxLoaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not TextBox box) return;
+        AttachScrambleTextBoxDescriptor(box);
+        var current = box.Text ?? string.Empty;
+        box.SetValue(OriginalRealTextProperty, current);
     }
 
     private static void AttachScrambleDescriptor(TextBlock tb)
@@ -703,6 +722,63 @@ public static class MotionBehaviors
         tb.SetValue(ScrambleDescriptorAttachedProperty, false);
     }
 
+    private static void AttachScrambleTextBoxDescriptor(TextBox box)
+    {
+        if (TextBoxTextPropertyDescriptor is null || (bool)box.GetValue(ScrambleDescriptorAttachedProperty)) return;
+        box.SetValue(ScrambleDescriptorAttachedProperty, true);
+        TextBoxTextPropertyDescriptor.AddValueChanged(box, ScrambleTextBoxChangedHandler);
+    }
+
+    private static void DetachScrambleTextBoxDescriptor(TextBox box)
+    {
+        if (TextBoxTextPropertyDescriptor is null || !(bool)box.GetValue(ScrambleDescriptorAttachedProperty)) return;
+        TextBoxTextPropertyDescriptor.RemoveValueChanged(box, ScrambleTextBoxChangedHandler);
+        box.SetValue(ScrambleDescriptorAttachedProperty, false);
+    }
+
+    private static void SyncTextBoxInteractionHooks(TextBox box)
+    {
+        box.Unloaded -= OnTextBoxBehaviorUnloaded;
+        box.GotKeyboardFocus -= OnScrambleTextBoxInteractionStart;
+        box.PreviewMouseLeftButtonDown -= OnScrambleTextBoxInteractionStart;
+        if (GetScrambleOnChange(box) || GetScrambleOnHover(box))
+        {
+            box.Unloaded += OnTextBoxBehaviorUnloaded;
+            box.GotKeyboardFocus += OnScrambleTextBoxInteractionStart;
+            box.PreviewMouseLeftButtonDown += OnScrambleTextBoxInteractionStart;
+        }
+    }
+
+    private static bool HasScrambleGlyph(string text)
+    {
+        foreach (var c in text)
+        {
+            if (char.IsLetterOrDigit(c)) return true;
+        }
+        return false;
+    }
+
+    private static void BuildScrambleFrame(string realText, int revealCount, int frameSeed, StringBuilder buffer)
+    {
+        buffer.Clear();
+        for (var i = 0; i < realText.Length; i++)
+        {
+            var c = realText[i];
+            if (i < revealCount || !char.IsLetterOrDigit(c))
+            {
+                buffer.Append(c);
+            }
+            else
+            {
+                var palette = char.IsLower(c) ? ScrambleLowerGlyphs : ScrambleUpperGlyphs;
+                var glyphIdx = Math.Abs((i * 17 + frameSeed * 13 + c) % palette.Length);
+                if (palette[glyphIdx] == c)
+                    glyphIdx = (glyphIdx + 1) % palette.Length;
+                buffer.Append(palette[glyphIdx]);
+            }
+        }
+    }
+
     private static void OnScrambleTextPropertyChanged(object? sender, EventArgs e)
     {
         if (sender is not TextBlock tb) return;
@@ -713,7 +789,7 @@ public static class MotionBehaviors
         if (string.Equals(nextText, prevReal, StringComparison.Ordinal)) return;
 
         tb.SetValue(OriginalRealTextProperty, nextText);
-        if (!tb.IsVisible || string.IsNullOrWhiteSpace(nextText) || nextText.Length > 64)
+        if (!tb.IsVisible || string.IsNullOrWhiteSpace(nextText) || nextText.Length > MaxScrambleLength || !HasScrambleGlyph(nextText))
         {
             StopActiveTextTimer(tb);
             return;
@@ -722,29 +798,153 @@ public static class MotionBehaviors
         StartScrambleTimer(tb, nextText, 240);
     }
 
+    private static void OnScrambleTextBoxPropertyChanged(object? sender, EventArgs e)
+    {
+        if (sender is not TextBox box) return;
+        if ((bool)box.GetValue(IsTextAnimatingProperty)) return;
+
+        var nextText = box.Text ?? string.Empty;
+        var prevReal = (string)box.GetValue(OriginalRealTextProperty);
+        if (string.Equals(nextText, prevReal, StringComparison.Ordinal)) return;
+
+        box.SetValue(OriginalRealTextProperty, nextText);
+        if (!box.IsReadOnly || !box.IsVisible || box.IsKeyboardFocused || box.SelectionLength > 0 ||
+            string.IsNullOrWhiteSpace(nextText) || nextText.Length > MaxScrambleLength || !HasScrambleGlyph(nextText))
+        {
+            StopActiveTextBoxTimer(box);
+            return;
+        }
+
+        StartTextBoxScrambleTimer(box, nextText, 240);
+    }
+
     private static void OnScrambleOnHoverChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        if (d is not TextBlock tb) return;
-        tb.MouseEnter -= OnScrambleHoverEnter;
-        tb.Unloaded -= OnTextBehaviorUnloaded;
-
-        if (e.NewValue is true)
+        if (d is TextBlock tb)
         {
-            tb.MouseEnter += OnScrambleHoverEnter;
-            tb.Unloaded += OnTextBehaviorUnloaded;
+            tb.MouseEnter -= OnScrambleHoverEnter;
+            tb.Unloaded -= OnTextBehaviorUnloaded;
+
+            if (e.NewValue is true)
+            {
+                tb.MouseEnter += OnScrambleHoverEnter;
+                tb.Unloaded += OnTextBehaviorUnloaded;
+            }
+            return;
+        }
+
+        if (d is TextBox box)
+        {
+            box.MouseEnter -= OnScrambleTextBoxHoverEnter;
+            SyncTextBoxInteractionHooks(box);
+
+            if (e.NewValue is true)
+                box.MouseEnter += OnScrambleTextBoxHoverEnter;
+            return;
+        }
+
+        if (d is FrameworkElement container)
+        {
+            container.MouseEnter -= OnContainerScrambleHoverEnter;
+            if (container is ListBoxItem)
+                container.PreviewMouseLeftButtonDown -= OnContainerScrambleClick;
+
+            if (e.NewValue is true)
+            {
+                container.MouseEnter += OnContainerScrambleHoverEnter;
+                if (container is ListBoxItem)
+                    container.PreviewMouseLeftButtonDown += OnContainerScrambleClick;
+            }
         }
     }
 
     private static void OnScrambleHoverEnter(object sender, MouseEventArgs e)
     {
         if (sender is not TextBlock tb) return;
+        TryStartTextBlockHoverScramble(tb, 210);
+    }
+
+    private static void OnScrambleTextBoxHoverEnter(object sender, MouseEventArgs e)
+    {
+        if (sender is not TextBox box) return;
+        TryStartTextBoxHoverScramble(box, 210);
+    }
+
+    private static void OnContainerScrambleHoverEnter(object sender, MouseEventArgs e)
+    {
+        if (sender is FrameworkElement container && container.IsEnabled)
+            TriggerDescendantScramble(container, 210);
+    }
+
+    private static void OnContainerScrambleClick(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not FrameworkElement container || !container.IsEnabled) return;
+
+        // Do not scramble nav item labels when the user is clicking a nested toggle button.
+        var cur = e.OriginalSource as DependencyObject;
+        while (cur is not null && !ReferenceEquals(cur, container))
+        {
+            if (cur is ButtonBase) return;
+            cur = VisualTreeHelper.GetParent(cur);
+        }
+
+        TriggerDescendantScramble(container, 210);
+    }
+
+    private static void TryStartTextBlockHoverScramble(TextBlock tb, int durationMs, bool skipCompactIconBadge = false)
+    {
         if (tb.GetValue(ActiveTextTimerProperty) is DispatcherTimer running && running.IsEnabled)
             return;
 
         var realText = tb.Text ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(realText) || realText.Length > 64) return;
+        if (string.IsNullOrWhiteSpace(realText) || realText.Length > MaxScrambleLength || !HasScrambleGlyph(realText))
+            return;
+        if (skipCompactIconBadge && realText.Trim().Length <= 2 && tb.ActualWidth > 0 && tb.ActualWidth <= 28)
+            return;
+
         tb.SetValue(OriginalRealTextProperty, realText);
-        StartScrambleTimer(tb, realText, 210);
+        StartScrambleTimer(tb, realText, durationMs);
+    }
+
+    private static void TryStartTextBoxHoverScramble(TextBox box, int durationMs)
+    {
+        if (!box.IsReadOnly || box.IsKeyboardFocused || box.SelectionLength > 0) return;
+        if (box.GetValue(ActiveTextTimerProperty) is DispatcherTimer running && running.IsEnabled)
+            return;
+
+        var realText = box.Text ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(realText) || realText.Length > MaxScrambleLength || !HasScrambleGlyph(realText))
+            return;
+
+        box.SetValue(OriginalRealTextProperty, realText);
+        StartTextBoxScrambleTimer(box, realText, durationMs);
+    }
+
+    private static void TriggerDescendantScramble(DependencyObject root, int durationMs)
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is UIElement ui && ui.Visibility != Visibility.Visible)
+                continue;
+            if (child is ToggleButton || child is ButtonBase)
+                continue;
+
+            if (child is TextBlock tb)
+            {
+                TryStartTextBlockHoverScramble(tb, durationMs, skipCompactIconBadge: true);
+                continue;
+            }
+
+            if (child is TextBox box)
+            {
+                TryStartTextBoxHoverScramble(box, durationMs);
+                continue;
+            }
+
+            TriggerDescendantScramble(child, durationMs);
+        }
     }
 
     private static void StartScrambleTimer(TextBlock tb, string realText, int durationMs)
@@ -767,23 +967,7 @@ public static class MotionBehaviors
         void RenderFrame(int revealCount)
         {
             frameSeed++;
-            buffer.Clear();
-            for (var i = 0; i < realText.Length; i++)
-            {
-                var c = realText[i];
-                if (i < revealCount || !char.IsLetterOrDigit(c))
-                {
-                    buffer.Append(c);
-                }
-                else
-                {
-                    var palette = char.IsLower(c) ? ScrambleLowerGlyphs : ScrambleUpperGlyphs;
-                    var glyphIdx = Math.Abs((i * 17 + frameSeed * 13 + c) % palette.Length);
-                    if (palette[glyphIdx] == c)
-                        glyphIdx = (glyphIdx + 1) % palette.Length;
-                    buffer.Append(palette[glyphIdx]);
-                }
-            }
+            BuildScrambleFrame(realText, revealCount, frameSeed, buffer);
 
             tb.SetValue(IsTextAnimatingProperty, true);
             try
@@ -822,6 +1006,69 @@ public static class MotionBehaviors
         };
 
         tb.SetValue(ActiveTextTimerProperty, timer);
+        RenderFrame(0);
+        timer.Start();
+    }
+
+    private static void StartTextBoxScrambleTimer(TextBox box, string realText, int durationMs)
+    {
+        StopActiveTextBoxTimer(box);
+
+        // Render Frame 0 synchronously at 0ms while keeping SetCurrentValue non-destructive to OneWay bindings.
+        long startTicks = 0;
+        var renderedFrames = 1;
+        var minFrames = Math.Max(5, durationMs / 40);
+        var durationTicks = durationMs * Stopwatch.Frequency / 1000.0;
+        var timer = new DispatcherTimer(DispatcherPriority.Render, box.Dispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(18)
+        };
+
+        var frameSeed = 0;
+        var buffer = new StringBuilder(realText.Length);
+
+        void RenderFrame(int revealCount)
+        {
+            frameSeed++;
+            BuildScrambleFrame(realText, revealCount, frameSeed, buffer);
+
+            box.SetValue(IsTextAnimatingProperty, true);
+            try
+            {
+                box.SetCurrentValue(TextBox.TextProperty, buffer.ToString());
+            }
+            finally
+            {
+                box.SetValue(IsTextAnimatingProperty, false);
+            }
+        }
+
+        timer.Tick += (_, _) =>
+        {
+            if (!box.IsLoaded || !box.IsVisible || !box.IsReadOnly || box.IsKeyboardFocused || box.SelectionLength > 0)
+            {
+                StopAndRestoreRealTextBox(box, timer, realText);
+                return;
+            }
+
+            if (startTicks == 0)
+                startTicks = Stopwatch.GetTimestamp();
+
+            var elapsed = Stopwatch.GetTimestamp() - startTicks;
+            var timeProgress = Math.Clamp(elapsed / durationTicks, 0.0, 1.0);
+            var frameProgress = Math.Clamp(renderedFrames / (double)minFrames, 0.0, 1.0);
+            var progress = Math.Min(timeProgress, frameProgress);
+            if (progress >= 1.0)
+            {
+                StopAndRestoreRealTextBox(box, timer, realText);
+                return;
+            }
+
+            renderedFrames++;
+            RenderFrame((int)Math.Floor(progress * realText.Length));
+        };
+
+        box.SetValue(ActiveTextTimerProperty, timer);
         RenderFrame(0);
         timer.Start();
     }
@@ -967,6 +1214,19 @@ public static class MotionBehaviors
         DetachRollDescriptor(tb);
     }
 
+    private static void OnTextBoxBehaviorUnloaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not TextBox box) return;
+        StopActiveTextBoxTimerAndRestore(box);
+        DetachScrambleTextBoxDescriptor(box);
+    }
+
+    private static void OnScrambleTextBoxInteractionStart(object sender, RoutedEventArgs e)
+    {
+        if (sender is TextBox box)
+            StopActiveTextBoxTimerAndRestore(box);
+    }
+
     private static void StopActiveTextTimer(TextBlock tb)
     {
         if (tb.GetValue(ActiveTextTimerProperty) is DispatcherTimer timer)
@@ -976,12 +1236,30 @@ public static class MotionBehaviors
         }
     }
 
+    private static void StopActiveTextBoxTimer(TextBox box)
+    {
+        if (box.GetValue(ActiveTextTimerProperty) is DispatcherTimer timer)
+        {
+            timer.Stop();
+            box.ClearValue(ActiveTextTimerProperty);
+        }
+    }
+
     private static void StopActiveTextTimerAndRestore(TextBlock tb)
     {
         if (tb.GetValue(ActiveTextTimerProperty) is DispatcherTimer timer)
         {
             var realText = (string)tb.GetValue(OriginalRealTextProperty);
             StopAndRestoreRealText(tb, timer, realText);
+        }
+    }
+
+    private static void StopActiveTextBoxTimerAndRestore(TextBox box)
+    {
+        if (box.GetValue(ActiveTextTimerProperty) is DispatcherTimer timer)
+        {
+            var realText = (string)box.GetValue(OriginalRealTextProperty);
+            StopAndRestoreRealTextBox(box, timer, realText);
         }
     }
 
@@ -999,6 +1277,23 @@ public static class MotionBehaviors
         finally
         {
             tb.SetValue(IsTextAnimatingProperty, false);
+        }
+    }
+
+    private static void StopAndRestoreRealTextBox(TextBox box, DispatcherTimer timer, string realText)
+    {
+        timer.Stop();
+        box.ClearValue(ActiveTextTimerProperty);
+        if (string.IsNullOrEmpty(realText)) return;
+
+        box.SetValue(IsTextAnimatingProperty, true);
+        try
+        {
+            box.SetCurrentValue(TextBox.TextProperty, realText);
+        }
+        finally
+        {
+            box.SetValue(IsTextAnimatingProperty, false);
         }
     }
 

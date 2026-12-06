@@ -220,14 +220,14 @@
                             Background="{DynamicResource AppBackgroundBrush}"
                             Visibility="{Binding HasBranches, Converter={StaticResource BooleanToVisibilityConverter}}">
                         <StackPanel>
-                            <TextBlock Text="Branches / GSTINs" FontWeight="SemiBold" FontSize="14"/>
+                            <TextBlock Text="Branches / GSTINs" behaviors:MotionBehaviors.ScrambleOnHover="True" FontWeight="SemiBold" FontSize="14"/>
                             <TextBlock Text="{Binding BranchCount, StringFormat='{}Branches: {0}'}"
                                        Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" Margin="0,4,0,8"/>
                             <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="0,7,0,7"
                                     Visibility="{Binding ShowUnassignedPrimaryGstin, Converter={StaticResource BooleanToVisibilityConverter}}">
                                 <StackPanel>
-                                    <TextBlock Text="Primary GSTIN" FontWeight="SemiBold"/>
-                                    <TextBlock Text="{Binding Gstin}" FontSize="10" TextWrapping="Wrap"
+                                    <TextBlock Text="Primary GSTIN" behaviors:MotionBehaviors.ScrambleOnHover="True" FontWeight="SemiBold"/>
+                                    <TextBlock Text="{Binding Gstin}" behaviors:MotionBehaviors.ScrambleOnHover="True" FontSize="10" TextWrapping="Wrap"
                                                Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0"/>
                                 </StackPanel>
                             </Border>
@@ -235,6 +235,7 @@
                                 <ItemsControl.ItemTemplate>
                                     <DataTemplate>
                                         <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1"
+                                                behaviors:MotionBehaviors.ScrambleOnHover="True"
                                                 Padding="0,7,0,7">
                                             <StackPanel>
                                                 <TextBlock Text="{Binding Name}" FontWeight="SemiBold" TextWrapping="Wrap"/>
@@ -253,10 +254,10 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="Client Identity" Style="{StaticResource SectionTitleStyle}" Margin="0"/>
+                        <TextBlock Text="Client Identity" behaviors:MotionBehaviors.ScrambleOnHover="True" Style="{StaticResource SectionTitleStyle}" Margin="0"/>
                         <WrapPanel Grid.Column="1" HorizontalAlignment="Right">
-                            <Button Content="Open / Link Folder" Command="{Binding OpenLinkedFolderCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Margin="0,0,8,0" ToolTip="Open the linked folder. If it moved, locate and recover it; if no folder is linked, link one to this Client/FY."/><Button Content="Generate Excel" Command="{Binding ExportDiagnosticExcelCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Margin="0,0,8,0"/>
-                            <Button Content="Generate CSV" Command="{Binding ExportDiagnosticCsvCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Margin="0,0,8,0"/>
+                            <Button Content="Open / Link Folder" Command="{Binding OpenLinkedFolderCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True" Margin="0,0,8,0" ToolTip="Open the linked folder. If it moved, locate and recover it; if no folder is linked, link one to this Client/FY."/><Button Content="Generate Excel" Command="{Binding ExportDiagnosticExcelCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True" Margin="0,0,8,0"/>
+                            <Button Content="Generate CSV" Command="{Binding ExportDiagnosticCsvCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True" Margin="0,0,8,0"/>
                             <Button Content="Clear All Data" Command="{Binding ClearAllDataCommand}" behaviors:MotionBehaviors.ShakeOnClick="True" behaviors:MotionBehaviors.HoverWiggle="True" Padding="13,8" FontWeight="SemiBold" Cursor="Hand" Background="{DynamicResource ActionRequiredSoftBrush}" Foreground="{DynamicResource ActionRequiredTextBrush}" BorderBrush="{DynamicResource ActionRequiredBrush}" BorderThickness="1" ToolTip="Clear all accounting/module data for the selected Client/FY while preserving the Client, Settings, Automation Folder and Tally link"/>
                         </WrapPanel>
                     </Grid>
@@ -274,9 +275,9 @@
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <TextBlock Grid.Row="0" Text="Client Name" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,9"/>
-                        <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding ClientName, Mode=OneWay}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,9" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"/>
-                        <TextBlock Grid.Row="0" Grid.Column="3" Text="GSTIN" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,9"/>
+                        <TextBlock Grid.Row="0" Text="Client Name" behaviors:MotionBehaviors.ScrambleOnHover="True" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,9"/>
+                        <TextBox Grid.Row="0" Grid.Column="1" Text="{Binding ClientName, Mode=OneWay}" behaviors:MotionBehaviors.ScrambleOnHover="True" behaviors:MotionBehaviors.ScrambleOnChange="True" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,9" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"/>
+                        <TextBlock Grid.Row="0" Grid.Column="3" Text="GSTIN" behaviors:MotionBehaviors.ScrambleOnHover="True" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,9"/>
                         <!-- Dashboard GSTINs are links to the existing Client Management
                              editor. Multiple registrations remain visible together. -->
                         <ItemsControl Grid.Row="0" Grid.Column="4" Margin="0,0,0,9"
@@ -286,10 +287,12 @@
                                     <Button Click="DashboardGstin_Click" Tag="{Binding Gstin}"
                                             HorizontalAlignment="Left" Padding="0,1,4,2"
                                             BorderThickness="0" Background="Transparent"
+                                            behaviors:MotionBehaviors.ScrambleOnHover="True"
                                             Foreground="{DynamicResource AccentBrush}" Cursor="Hand"
                                             ToolTip="Open this client's existing GSTIN management editor">
                                         <StackPanel Orientation="Horizontal">
                                             <TextBlock Text="{Binding Gstin}" FontWeight="SemiBold"
+                                                       behaviors:MotionBehaviors.ScrambleOnChange="True"
                                                        TextDecorations="Underline"/>
                                             <TextBlock Text="{Binding Role}" FontSize="10"
                                                        Foreground="{DynamicResource TextSecondaryBrush}"
@@ -300,42 +303,177 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
 
-                        <TextBlock Grid.Row="1" Text="Trade Name" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,9"/>
-                        <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding TradeName, Mode=OneWay}" TextWrapping="Wrap" Margin="0,0,0,9" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"/>
-                        <TextBlock Grid.Row="1" Grid.Column="3" Text="PAN" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,9"/>
-                        <TextBox Grid.Row="1" Grid.Column="4" Text="{Binding Pan, Mode=OneWay}" Margin="0,0,0,9" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"/>
+                        <TextBlock Grid.Row="1" Text="Trade Name" behaviors:MotionBehaviors.ScrambleOnHover="True" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,9"/>
+                        <TextBox Grid.Row="1" Grid.Column="1" Text="{Binding TradeName, Mode=OneWay}" behaviors:MotionBehaviors.ScrambleOnHover="True" behaviors:MotionBehaviors.ScrambleOnChange="True" TextWrapping="Wrap" Margin="0,0,0,9" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"/>
+                        <TextBlock Grid.Row="1" Grid.Column="3" Text="PAN" behaviors:MotionBehaviors.ScrambleOnHover="True" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,9"/>
+                        <TextBox Grid.Row="1" Grid.Column="4" Text="{Binding Pan, Mode=OneWay}" behaviors:MotionBehaviors.ScrambleOnHover="True" behaviors:MotionBehaviors.ScrambleOnChange="True" Margin="0,0,0,9" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"/>
 
-                        <TextBlock Grid.Row="2" Text="Legal Name" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,9"/>
-                        <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding LegalName, Mode=OneWay}" TextWrapping="Wrap" Margin="0,0,0,9" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"/>
-                        <TextBlock Grid.Row="2" Grid.Column="3" Text="State" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,9"/>
-                        <TextBox Grid.Row="2" Grid.Column="4" Text="{Binding State, Mode=OneWay}" Margin="0,0,0,9" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"/>
+                        <TextBlock Grid.Row="2" Text="Legal Name" behaviors:MotionBehaviors.ScrambleOnHover="True" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,9"/>
+                        <TextBox Grid.Row="2" Grid.Column="1" Text="{Binding LegalName, Mode=OneWay}" behaviors:MotionBehaviors.ScrambleOnHover="True" behaviors:MotionBehaviors.ScrambleOnChange="True" TextWrapping="Wrap" Margin="0,0,0,9" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"/>
+                        <TextBlock Grid.Row="2" Grid.Column="3" Text="State" behaviors:MotionBehaviors.ScrambleOnHover="True" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,9"/>
+                        <TextBox Grid.Row="2" Grid.Column="4" Text="{Binding State, Mode=OneWay}" behaviors:MotionBehaviors.ScrambleOnHover="True" behaviors:MotionBehaviors.ScrambleOnChange="True" Margin="0,0,0,9" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"/>
 
-                        <TextBlock Grid.Row="3" Text="Contact" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                        <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding ContactText, Mode=OneWay}" TextWrapping="Wrap" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"/>
-                        <TextBlock Grid.Row="3" Grid.Column="3" Text="Address" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                        <TextBox Grid.Row="3" Grid.Column="4" Text="{Binding AddressText, Mode=OneWay}" TextWrapping="Wrap" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"/>
+                        <TextBlock Grid.Row="3" Text="Contact" behaviors:MotionBehaviors.ScrambleOnHover="True" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                        <TextBox Grid.Row="3" Grid.Column="1" Text="{Binding ContactText, Mode=OneWay}" behaviors:MotionBehaviors.ScrambleOnHover="True" behaviors:MotionBehaviors.ScrambleOnChange="True" TextWrapping="Wrap" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"/>
+                        <TextBlock Grid.Row="3" Grid.Column="3" Text="Address" behaviors:MotionBehaviors.ScrambleOnHover="True" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                        <TextBox Grid.Row="3" Grid.Column="4" Text="{Binding AddressText, Mode=OneWay}" behaviors:MotionBehaviors.ScrambleOnHover="True" behaviors:MotionBehaviors.ScrambleOnChange="True" TextWrapping="Wrap" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0"/>
                     </Grid>
                     <TextBlock Text="{Binding DiagnosticExportStatus}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="9" TextWrapping="Wrap" Margin="0,10,0,0"/>
                     </StackPanel>
                 </Grid>
             </Border>
 
-            <Border Margin="0,14,0,0" Style="{StaticResource CardBorderStyle}" behaviors:MotionBehaviors.RevealGlow="True" AllowDrop="True" DragOver="UniversalDumpTile_DragOver" Drop="UniversalDumpTile_Drop" MouseLeftButtonUp="UniversalDumpTile_Click" Cursor="Hand" ToolTip="Drop supported files or folders here. AAH will classify and route them through Universal Dump.">
-                <Grid MinHeight="104">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <Border Width="64" Height="64" CornerRadius="14" Background="{DynamicResource AccentSoftBrush}" behaviors:MotionBehaviors.HoverWiggle="True" behaviors:MotionBehaviors.HoverShimmer="True" VerticalAlignment="Center" Margin="0,0,14,0">
-                        <TextBlock Text="⇩" FontSize="32" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            <Border x:Name="UniversalDumpCard" Margin="0,14,0,0" Style="{StaticResource CardBorderStyle}" Padding="16"
+                    behaviors:MotionBehaviors.RevealGlow="True"
+                    AllowDrop="True" DragEnter="UniversalDumpBin_DragEnter" DragOver="UniversalDumpTile_DragOver"
+                    DragLeave="UniversalDumpBin_DragLeave" Drop="UniversalDumpTile_Drop"
+                    ToolTip="Drop supported accounting files or folders directly into the bin — or browse files/folders on the right.">
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="236"/>
+                        </Grid.ColumnDefinitions>
+
+                        <Grid x:Name="UniversalDumpDropBay" Grid.Column="0" Cursor="Hand"
+                              MouseEnter="UniversalDumpBin_MouseEnter" MouseLeave="UniversalDumpBin_MouseLeave"
+                              MouseLeftButtonUp="UniversalDumpBin_Click"
+                              ToolTip="Drop files or folders directly into the dustbin, or click to browse files.">
+                            <Border x:Name="UniversalDumpDropSurface" CornerRadius="12"
+                                    Background="{DynamicResource SurfaceAltBrush}" Padding="16,12"/>
+                            <Rectangle x:Name="UniversalDumpDashedFrame"
+                                       Stroke="{DynamicResource BorderStrongBrush}" StrokeDashArray="5,3"
+                                       StrokeThickness="1.6" RadiusX="12" RadiusY="12" IsHitTestVisible="False"/>
+
+                            <Grid Margin="14,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <Grid x:Name="UniversalDumpBinVisual" Width="96" Height="102" IsHitTestVisible="False" Margin="2,0,18,0">
+                                    <Ellipse x:Name="DumpBinGlow" Width="84" Height="84" Fill="{DynamicResource AccentSoftBrush}"
+                                             Opacity="0.65" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,8,0,0"/>
+                                    <Canvas Width="96" Height="102">
+                                        <Grid x:Name="DumpBinLidGroup" Width="96" Height="40" Canvas.Left="0" Canvas.Top="0" RenderTransformOrigin="0.20,0.85">
+                                            <Grid.RenderTransform>
+                                                <TransformGroup>
+                                                    <RotateTransform x:Name="DumpBinLidRotate" Angle="0"/>
+                                                    <TranslateTransform x:Name="DumpBinLidLift" Y="0"/>
+                                                </TransformGroup>
+                                            </Grid.RenderTransform>
+                                            <Path Data="M 38,24 C 38,15 58,15 58,24"
+                                                  Stroke="{DynamicResource AccentBrush}" StrokeThickness="3"
+                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                            <Path Data="M 18,28 Q 18,24 23,24 L 73,24 Q 78,24 78,28 L 78,32 Q 78,33.5 76,33.5 L 20,33.5 Q 18,33.5 18,32 Z"
+                                                  Fill="{DynamicResource AccentBrush}"/>
+                                        </Grid>
+
+                                        <Canvas x:Name="DumpBinDropGlyph" Width="28" Height="28" Canvas.Left="34" Canvas.Top="14" Opacity="0">
+                                            <Canvas.RenderTransform>
+                                                <TranslateTransform x:Name="DumpBinDropGlyphTranslate" Y="-6"/>
+                                            </Canvas.RenderTransform>
+                                            <Path Data="M 6,2 L 17,2 L 22,7 L 22,19 Q 22,21 20,21 L 6,21 Q 4,21 4,19 L 4,4 Q 4,2 6,2 Z"
+                                                  Fill="{DynamicResource SurfaceBrush}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.8" StrokeLineJoin="Round"/>
+                                            <Path Data="M 13,8 L 13,17 M 9.5,13.5 L 13,17 L 16.5,13.5"
+                                                  Stroke="{DynamicResource AccentBrush}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                        </Canvas>
+
+                                        <Canvas x:Name="DumpBinBody" Width="96" Height="102" RenderTransformOrigin="0.5,0.65">
+                                            <Canvas.RenderTransform>
+                                                <ScaleTransform x:Name="DumpBinBodyScale" ScaleX="1" ScaleY="1"/>
+                                            </Canvas.RenderTransform>
+                                            <Path Data="M 24,38 L 72,38 L 66,87 Q 65,93 59,93 L 37,93 Q 31,93 30,87 Z"
+                                                  Fill="{DynamicResource SurfaceBrush}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.6" StrokeLineJoin="Round"/>
+                                            <Path Data="M 28,41 L 68,41 L 63,85 Q 62,89 57,89 L 39,89 Q 34,89 33,85 Z"
+                                                  Fill="{DynamicResource AccentSoftBrush}" Opacity="0.45"/>
+                                            <Rectangle Canvas.Left="21" Canvas.Top="35" Width="54" Height="5" RadiusX="2.5" RadiusY="2.5"
+                                                       Fill="{DynamicResource AccentBrush}"/>
+                                            <Rectangle x:Name="DumpBinRibs" Canvas.Left="37" Canvas.Top="48" Width="3" Height="34" RadiusX="1.5" RadiusY="1.5"
+                                                       Fill="{DynamicResource AccentBrush}" Opacity="0.55"/>
+                                            <Rectangle Canvas.Left="46.5" Canvas.Top="48" Width="3" Height="34" RadiusX="1.5" RadiusY="1.5"
+                                                       Fill="{DynamicResource AccentBrush}" Opacity="0.55"/>
+                                            <Rectangle Canvas.Left="56" Canvas.Top="48" Width="3" Height="34" RadiusX="1.5" RadiusY="1.5"
+                                                       Fill="{DynamicResource AccentBrush}" Opacity="0.55"/>
+                                        </Canvas>
+                                    </Canvas>
+                                </Grid>
+
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="UNIVERSAL DUMP" behaviors:MotionBehaviors.ScrambleOnHover="True" FontSize="15.5" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        <Border x:Name="UniversalDumpStateBadge" CornerRadius="10" Padding="8,2" Margin="10,0,0,0"
+                                                Background="{DynamicResource AccentSoftBrush}" VerticalAlignment="Center">
+                                            <TextBlock x:Name="UniversalDumpStateBadgeText" Text="DROP BIN READY" FontSize="9.5" FontWeight="Bold"
+                                                       Foreground="{DynamicResource AccentBrush}"/>
+                                        </Border>
+                                    </StackPanel>
+                                    <TextBlock x:Name="UniversalDumpPromptText"
+                                               Text="Drop files or folders directly into the bin — or click anywhere on the bin to browse"
+                                               FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                                    <WrapPanel Margin="0,7,0,0">
+                                        <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="7,2" Margin="0,0,6,4">
+                                            <TextBlock Text="PDF / Images" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                        </Border>
+                                        <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="7,2" Margin="0,0,6,4">
+                                            <TextBlock Text="Excel / CSV" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                        </Border>
+                                        <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="7,2" Margin="0,0,6,4">
+                                            <TextBlock Text="Bank MT940 / OFX" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                        </Border>
+                                        <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="7,2" Margin="0,0,0,4">
+                                            <TextBlock Text="GST / JSON / ZIP" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                        </Border>
+                                    </WrapPanel>
+                                    <TextBlock Text="AAH classifies locally and routes each file to Bank, GST, Purchase, Sales, Cash or Journal automatically."
+                                               FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </Grid>
+                        </Grid>
+
+                        <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
+                            <Button Click="UniversalDumpBrowseFiles_Click" Style="{StaticResource PrimaryButtonStyle}"
+                                    behaviors:MotionBehaviors.ClickEffect="True" Padding="12,9" HorizontalContentAlignment="Center"
+                                    ToolTip="Browse and immediately dump one or more accounting files">
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                    <iconPacks:PackIconMaterial Kind="FileUploadOutline" Width="15" Height="15" Margin="0,0,7,0" VerticalAlignment="Center"/>
+                                    <TextBlock Text="Browse Files" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
+                            <UniformGrid Columns="2" Margin="0,7,0,0">
+                                <Button Content="Browse Folder" Click="UniversalDumpBrowseFolder_Click"
+                                        Style="{StaticResource DashboardSecondaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True"
+                                        Padding="8,7" Margin="0,0,4,0" FontSize="11.5"
+                                        ToolTip="Choose a folder to stage directly through Universal Dump"/>
+                                <Button Content="Queue / OCR…" Click="UniversalDump_Click"
+                                        Style="{StaticResource DashboardSecondaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True"
+                                        Padding="8,7" Margin="4,0,0,0" FontSize="11.5"
+                                        ToolTip="Open multi-source Universal Dump queue and Review in InvoiceVision"/>
+                            </UniformGrid>
+                            <Button Content="Import Accounting Workbook" Click="AccountingWorkbook_Click"
+                                    Style="{StaticResource DashboardSecondaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True"
+                                    Padding="10,7" Margin="0,7,0,0" FontSize="11.5"
+                                    ToolTip="Import the linked multi-module Accounting Workbook (Master, Bank, Ledger Mapping, Sales/Credit Note, Purchase/Debit Note and Journal) in dependency order."/>
+                        </StackPanel>
+                    </Grid>
+
+                    <Border x:Name="UniversalDumpStatusBanner" Visibility="Collapsed" Margin="0,10,0,0" Padding="12,8" CornerRadius="8"
+                            Background="{DynamicResource SuccessSoftBrush}" BorderBrush="{DynamicResource SuccessBrush}" BorderThickness="1">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="UniversalDumpStatusText" FontSize="11.5" FontWeight="SemiBold"
+                                       Foreground="{DynamicResource SuccessTextBrush}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            <Button Grid.Column="1" Content="Open Import Jobs →" Click="UniversalDumpOpenJobs_Click"
+                                    Style="{StaticResource DashboardSecondaryButtonStyle}" Padding="9,4" Margin="10,0,6,0" FontSize="11"/>
+                            <Button Grid.Column="2" Content="×" Click="UniversalDumpDismissStatus_Click" Padding="7,2"
+                                    Background="Transparent" BorderThickness="0" FontWeight="Bold" Cursor="Hand" ToolTip="Dismiss"/>
+                        </Grid>
                     </Border>
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock Text="UNIVERSAL DUMP" behaviors:MotionBehaviors.ScrambleOnHover="True" FontSize="16" FontWeight="SemiBold"/>
-                        <TextBlock Text="Drop mixed Bank / GST / Purchase / Sales / Cash / Journal files here" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
-                        <TextBlock Text="AAH classifies locally and routes each supported file to the correct module." FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Button Content="Import Accounting Workbook" Click="AccountingWorkbook_Click" Style="{StaticResource DashboardSecondaryButtonStyle}" Padding="12,8" Margin="0,0,8,0" ToolTip="Import the linked multi-module Accounting Workbook (Master, Bank, Ledger Mapping, Sales/Credit Note, Purchase/Debit Note and Journal) in dependency order."/>
-                        <Button Content="Browse Files / Folder" Click="UniversalDump_Click" Style="{StaticResource PrimaryButtonStyle}" Padding="14,8"/>
-                    </StackPanel>
-                </Grid>
+                </StackPanel>
             </Border>
 
             <Grid Margin="0,14,0,0">

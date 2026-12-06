@@ -360,6 +360,7 @@
                             Background="#14FFFFFF"
                             BorderBrush="#22FFFFFF"
                             BorderThickness="1"
+                            behaviors:MotionBehaviors.ScrambleOnHover="True"
                             Cursor="Hand"
                             HorizontalContentAlignment="Stretch"
                             ToolTip="Close this client workspace and return to the Client Directory">
@@ -373,12 +374,14 @@
                                            VerticalAlignment="Center" />
                             </StackPanel>
                             <TextBlock Text="{Binding WorkspaceButtonText}"
+                                       behaviors:MotionBehaviors.ScrambleOnChange="True"
                                        Foreground="White"
                                        FontWeight="SemiBold"
                                        FontSize="14"
                                        Margin="0,5,0,0"
                                        TextTrimming="CharacterEllipsis" />
                             <TextBlock Text="{Binding CurrentClientDetail}"
+                                       behaviors:MotionBehaviors.ScrambleOnChange="True"
                                        Foreground="#94A3B8"
                                        FontSize="11"
                                        Margin="0,3,0,0"
@@ -391,6 +394,7 @@
                     <StackPanel Margin="12,0,12,7"
                                 Visibility="{Binding HasConfiguredBranchWorkspaces, Converter={StaticResource BooleanToVisibilityConverter}}">
                         <TextBlock Text="COMPANY / BRANCH" Foreground="#94A3B8" FontSize="10"
+                                   behaviors:MotionBehaviors.ScrambleOnHover="True"
                                    FontWeight="SemiBold" Margin="0,0,0,4"/>
                         <TextBlock Text="{Binding BranchAccountingHint}" Foreground="#94A3B8"
                                    FontSize="10" TextWrapping="Wrap" Margin="0,0,0,5"/>
@@ -410,6 +414,7 @@
                                     <Setter Property="Foreground" Value="White"/>
                                     <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
                                     <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+                                    <Setter Property="behaviors:MotionBehaviors.ScrambleOnHover" Value="True"/>
                                     <Setter Property="Cursor" Value="Hand"/>
                                     <Setter Property="Template">
                                         <Setter.Value>
@@ -542,6 +547,8 @@
                             Background="#0DFFFFFF"
                             BorderBrush="#1AFFFFFF"
                             BorderThickness="1"
+                            behaviors:MotionBehaviors.ScrambleOnHover="True"
+                            behaviors:MotionBehaviors.ClickEffect="True"
                             Foreground="#CBD5E1"
                             Cursor="Hand"
                             HorizontalContentAlignment="Stretch"
@@ -564,10 +571,12 @@
                             Padding="16,10,16,12">
                         <StackPanel>
                             <TextBlock Text="VERSION"
+                                       behaviors:MotionBehaviors.ScrambleOnHover="True"
                                        Foreground="#94A3B8"
                                        FontWeight="SemiBold"
                                        FontSize="10" />
                             <TextBlock Text="4.0.0"
+                                       behaviors:MotionBehaviors.ScrambleOnHover="True"
                                        Foreground="#E2E8F0"
                                        FontSize="12"
                                        FontWeight="SemiBold"
@@ -579,6 +588,7 @@
                                        ToolTip="Accounting Automation Hub v4.0.0 — Governance, Universal Dump, Import Jobs/Undo, Cash &amp; Journal Automation, Excel VBA Parity &amp; Tally Integration"
                                        Margin="0,2,0,0" />
                             <TextBlock Text="Ctrl+H  Keyboard shortcuts"
+                                       behaviors:MotionBehaviors.ScrambleOnHover="True"
                                        Foreground="#93C5FD"
                                        FontSize="10.5"
                                        FontWeight="SemiBold"

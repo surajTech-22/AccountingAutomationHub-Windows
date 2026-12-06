@@ -5,12 +5,25 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
 using AccountingAutomationHub.Desktop.Services;
+using AccountingAutomationHub.Desktop.ViewModels;
 
 namespace AccountingAutomationHub.Desktop.Views;
 
 public partial class ConsolidatedBranchDashboardView : UserControl
 {
     public ConsolidatedBranchDashboardView() => InitializeComponent();
+
+    private void OpenBranch_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement element &&
+            element.Tag is string scopeId &&
+            !string.IsNullOrWhiteSpace(scopeId) &&
+            DataContext is ConsolidatedBranchDashboardViewModel vm)
+        {
+            vm.OpenBranch(scopeId);
+            e.Handled = true;
+        }
+    }
 
     private void ConsolidatedScrollViewer_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {

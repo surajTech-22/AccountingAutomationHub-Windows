@@ -3,6 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Dump / Universal Import" Height="570" Width="820"
         MinHeight="480" MinWidth="700" WindowStartupLocation="CenterOwner"
+        AllowDrop="True" DragOver="Window_DragOver" Drop="Window_Drop"
         Background="{DynamicResource AppBackgroundBrush}">
     <Grid Margin="18">
         <Grid.RowDefinitions>
@@ -14,7 +15,7 @@
         </Grid.RowDefinitions>
         <StackPanel>
             <TextBlock Text="Dump / Universal Import" FontSize="22" FontWeight="SemiBold"/>
-            <TextBlock Text="Add mixed PDF, Excel, CSV, text or supported bank-exchange files. The Hub copies them to the local Document Vault, classifies content, routes high-confidence files to the correct module, and sends ambiguous files to Review Required."
+            <TextBlock Text="Drop or add mixed PDF, Excel, CSV, text or supported bank-exchange files. The Hub copies them to the local Document Vault, classifies content, routes high-confidence files to the correct module, and sends ambiguous files to Review Required."
                        Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,5,0,0"/>
         </StackPanel>
 
@@ -26,13 +27,21 @@
             <Button Content="Review in InvoiceVision" Click="OpenInvoiceVision_Click" Padding="12,7" Margin="8,0,0,0" Visibility="Visible"/>
         </WrapPanel>
 
-        <Border Grid.Row="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Background="{DynamicResource SurfaceBrush}">
+        <Border Grid.Row="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Background="{DynamicResource SurfaceBrush}"
+                AllowDrop="True" DragOver="Window_DragOver" Drop="Window_Drop">
             <Grid>
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                 <Grid Grid.Row="0" Margin="12,10,12,8">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <TextBlock Text="Selected sources" FontWeight="SemiBold"/>
-                    <TextBlock Grid.Column="1" x:Name="SelectionCountText" Text="0 source(s)" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Canvas Width="20" Height="22" Margin="0,0,8,0" VerticalAlignment="Center">
+                        <Path Data="M 4,4 L 16,4 L 16,6 L 4,6 Z" Fill="{DynamicResource AccentBrush}"/>
+                        <Path Data="M 5.5,7.5 L 14.5,7.5 L 13.5,19 L 6.5,19 Z" Fill="{DynamicResource SurfaceAltBrush}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.4"/>
+                    </Canvas>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Text="Selected sources" FontWeight="SemiBold"/>
+                        <TextBlock Text="  •  Drag files or folders directly into this bin" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <TextBlock Grid.Column="2" x:Name="SelectionCountText" Text="0 source(s)" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
                 </Grid>
                 <ListBox Grid.Row="1" x:Name="SourceList" SelectionMode="Extended" Margin="8,0,8,8"/>
             </Grid>

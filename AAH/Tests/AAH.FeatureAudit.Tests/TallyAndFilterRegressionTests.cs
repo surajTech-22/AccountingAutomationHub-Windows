@@ -44,6 +44,8 @@ internal static class TallyAndFilterRegressionTests
         TestWorkspaceSelectorSettingsAndScannerAnimations();
         TestPurchaseSalesGstLedgerMappingAndViceVersa();
         TestPreviousFyCarryForwardLiveTallySyncNoUniqueCollision();
+        TestLeftPanelClientScrambleDustbinAndConsolidatedContracts();
+        TestConsolidatedDetailedReportSqliteEndToEnd();
         Console.WriteLine("PASS all Tally sync/alter/cleanup/merge, Bank mapping swap, and comma multi-filter regression tests.");
     }
 
@@ -2260,6 +2262,282 @@ internal static class TallyAndFilterRegressionTests
                 Check(active.Length == 1 && active[0].Source == "Live Tally",
                     $"Re-running Previous FY carry-forward revived retired duplicate ledger '{ledgerName}'.");
             }
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            try { File.Delete(dbPath); } catch (IOException) { }
+            try { File.Delete(dbPath + "-wal"); } catch (IOException) { }
+            try { File.Delete(dbPath + "-shm"); } catch (IOException) { }
+        }
+    }
+
+    private static void TestLeftPanelClientScrambleDustbinAndConsolidatedContracts()
+    {
+        var root = FindRepoRootForTallyTests();
+        var desktopDir = Path.Combine(root, "AAH", "src", "AccountingAutomationHub.Desktop");
+        var controlsXaml = File.ReadAllText(Path.Combine(desktopDir, "Themes", "Controls.xaml"));
+        var mainWindowXaml = File.ReadAllText(Path.Combine(desktopDir, "MainWindow.xaml"));
+        var dashboardXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "DashboardView.xaml"));
+        var dashboardCode = File.ReadAllText(Path.Combine(desktopDir, "Views", "DashboardView.xaml.cs"));
+        var dumpWindowXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "UniversalDumpWindow.xaml"));
+        var dumpWindowCode = File.ReadAllText(Path.Combine(desktopDir, "Views", "UniversalDumpWindow.xaml.cs"));
+        var consolidatedXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "ConsolidatedBranchDashboardView.xaml"));
+        var consolidatedCode = File.ReadAllText(Path.Combine(desktopDir, "Views", "ConsolidatedBranchDashboardView.xaml.cs"));
+        var consolidatedVm = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "ConsolidatedBranchDashboardViewModel.cs"));
+        var consolidatedExport = File.ReadAllText(Path.Combine(desktopDir, "Services", "ConsolidatedReportExportService.cs"));
+
+        var navStyleStart = controlsXaml.IndexOf("<Style x:Key=\"NavigationItemStyle\"", StringComparison.Ordinal);
+        var navStyleEnd = controlsXaml.IndexOf("</Style>", navStyleStart, StringComparison.Ordinal);
+        var navStyleSlice = controlsXaml[navStyleStart..navStyleEnd];
+        Check(navStyleSlice.Contains("MotionBehaviors.ScrambleOnHover", StringComparison.Ordinal) &&
+              !controlsXaml.Contains("ColorAnimation", StringComparison.Ordinal),
+            "NavigationItemStyle must enable ScrambleOnHover without ColorAnimation.");
+
+        Check(mainWindowXaml.Contains("Command=\"{Binding CloseWorkspaceCommand}\"", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("behaviors:MotionBehaviors.ScrambleOnHover=\"True\"", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("WorkspaceButtonText", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("SidebarBranchWorkspaces", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("OpenSettingsCommand", StringComparison.Ordinal),
+            "MainWindow.xaml must wire left-panel scramble across workspace, branches, and Settings.");
+
+        Check(dashboardXaml.Contains("Text=\"Client Identity\" behaviors:MotionBehaviors.ScrambleOnHover=\"True\"", StringComparison.Ordinal) &&
+              dashboardXaml.Contains("Text=\"{Binding ClientName, Mode=OneWay}\" behaviors:MotionBehaviors.ScrambleOnHover=\"True\" behaviors:MotionBehaviors.ScrambleOnChange=\"True\"", StringComparison.Ordinal) &&
+              dashboardXaml.Contains("x:Name=\"UniversalDumpCard\"", StringComparison.Ordinal) &&
+              dashboardXaml.Contains("x:Name=\"UniversalDumpDropBay\"", StringComparison.Ordinal) &&
+              dashboardXaml.Contains("x:Name=\"DumpBinLidGroup\"", StringComparison.Ordinal) &&
+              dashboardXaml.Contains("x:Name=\"DumpBinBody\"", StringComparison.Ordinal) &&
+              dashboardXaml.Contains("AllowDrop=\"True\"", StringComparison.Ordinal) &&
+              dashboardXaml.Contains("Drop=\"UniversalDumpTile_Drop\"", StringComparison.Ordinal) &&
+              dashboardXaml.Contains("UniversalDumpBrowseFiles_Click", StringComparison.Ordinal) &&
+              dashboardXaml.Contains("UniversalDumpBrowseFolder_Click", StringComparison.Ordinal) &&
+              dashboardXaml.Contains("x:Name=\"UniversalDumpStatusBanner\"", StringComparison.Ordinal) &&
+              dashboardCode.Contains("AnimateDumpBinLid(", StringComparison.Ordinal) &&
+              dashboardCode.Contains("BrowseAndStageUniversalDumpFiles(", StringComparison.Ordinal),
+            "DashboardView must wire Client Identity scramble and redesigned Dustbin Universal Dump with direct drop and browse.");
+
+        Check(dumpWindowXaml.Contains("AllowDrop=\"True\"", StringComparison.Ordinal) &&
+              dumpWindowXaml.Contains("Review in InvoiceVision", StringComparison.Ordinal) &&
+              dumpWindowCode.Contains("Window_Drop", StringComparison.Ordinal),
+            "UniversalDumpWindow must allow direct file drop while preserving InvoiceVision review.");
+
+        XDocument.Parse(consolidatedXaml);
+        Check(!consolidatedXaml.Contains("BranchLedger", StringComparison.Ordinal) &&
+              consolidatedXaml.Contains("ConsolidatedKpiCardStyle", StringComparison.Ordinal) &&
+              consolidatedXaml.Contains("lvc:CartesianChart", StringComparison.Ordinal) &&
+              consolidatedXaml.Contains("Consolidated Reports", StringComparison.Ordinal) &&
+              consolidatedXaml.Contains("ItemsSource=\"{Binding BranchDetailRows}\"", StringComparison.Ordinal) &&
+              consolidatedXaml.Contains("ItemsSource=\"{Binding FilteredMonthlyRows}\"", StringComparison.Ordinal) &&
+              consolidatedXaml.Contains("ItemsSource=\"{Binding GstBranchRows}\"", StringComparison.Ordinal) &&
+              consolidatedXaml.Contains("ItemsSource=\"{Binding FilteredGstSlabRows}\"", StringComparison.Ordinal) &&
+              consolidatedXaml.Contains("ItemsSource=\"{Binding TreasuryRows}\"", StringComparison.Ordinal) &&
+              consolidatedXaml.Contains("ItemsSource=\"{Binding FilteredTopCustomers}\"", StringComparison.Ordinal) &&
+              consolidatedXaml.Contains("ItemsSource=\"{Binding FilteredTopSuppliers}\"", StringComparison.Ordinal) &&
+              consolidatedXaml.Contains("ItemsSource=\"{Binding FilteredExceptionRows}\"", StringComparison.Ordinal) &&
+              consolidatedCode.Contains("OpenBranch_Click", StringComparison.Ordinal) &&
+              consolidatedVm.Contains("ExportCompleteWorkbook", StringComparison.Ordinal) &&
+              consolidatedExport.Contains("ExportCompleteWorkbookXlsx", StringComparison.Ordinal),
+            "ConsolidatedBranchDashboardView must expose KPI cards, LiveCharts analytics, 7 report tabs, branch drill-down, and Excel/CSV/PDF exports.");
+    }
+
+    private static void TestConsolidatedDetailedReportSqliteEndToEnd()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"aah-cons-detail-{Guid.NewGuid():N}.db");
+        try
+        {
+            var clients = new SqliteClientRepository(dbPath);
+            clients.Initialize();
+            var branches = new SqliteInternalBranchAccountRepository(dbPath);
+            var salesRepo = new SqliteSalesRecordRepository(dbPath);
+            salesRepo.Initialize();
+            var purchaseRepo = new SqlitePurchaseRecordRepository(dbPath);
+            purchaseRepo.Initialize();
+            var bankingRepo = new SqliteBankingRepository($"Data Source={dbPath};Pooling=False;");
+            bankingRepo.Initialize();
+            var gstRepo = new SqliteGstRepository(dbPath);
+            gstRepo.Initialize();
+
+            var parent = clients.Save(new ClientProfile
+            {
+                ClientCode = "PARENT01",
+                ClientName = "Balaji Holdings",
+                FinancialYear = "2026-27",
+                Pan = "ABCDE1234F",
+                Gstin = "29ABCDE1234F1Z5",
+                AdditionalGstins = ["27ABCDE1234F1Z5"]
+            });
+            var kaBranch = branches.GetOrCreate(parent.Id, "KA-29", "Karnataka Branch", "29ABCDE1234F1Z5");
+            var mhBranch = branches.GetOrCreate(parent.Id, "MH-27", "Maharashtra Branch", "27ABCDE1234F1Z5");
+
+            // Unassigned parent legacy sale MUST stay isolated from verified branch totals
+            salesRepo.ReplaceAutomaticImport(parent.Id, "2026-27", new SalesAutoImportResult
+            {
+                ClientGstin = parent.Gstin,
+                FinancialYear = "2026-27",
+                SourceFingerprint = "LEGACY-PARENT",
+                Records =
+                [
+                    new SalesImportRecord
+                    {
+                        Destination = "Sales",
+                        ClientGstin = parent.Gstin,
+                        CustomerName = "Legacy Unassigned Buyer",
+                        DocumentNumber = "LEG-1",
+                        DocumentDate = new DateTime(2026, 5, 10),
+                        Rate = 18m,
+                        TaxableValue = 40000m,
+                        Cgst = 3600m,
+                        Sgst = 3600m,
+                        DocumentValue = 47200m
+                    }
+                ]
+            });
+
+            // Karnataka Branch: 1 Sale (1,00,000 taxable, 18% GST) + 1 Credit Note (10,000 taxable, 18% GST)
+            salesRepo.ReplaceAutomaticImport(kaBranch.Id, "2026-27", new SalesAutoImportResult
+            {
+                ClientGstin = kaBranch.Gstin,
+                FinancialYear = "2026-27",
+                SourceFingerprint = "KA-SALES-1",
+                Records =
+                [
+                    new SalesImportRecord
+                    {
+                        Destination = "Sales",
+                        DocumentType = "Tax Invoice",
+                        ClientGstin = kaBranch.Gstin,
+                        CustomerName = "Beta Retail",
+                        CustomerGstin = "29BBBBB1111B1Z1",
+                        DocumentNumber = "KA-001",
+                        DocumentDate = new DateTime(2026, 6, 15),
+                        Rate = 18m,
+                        TaxableValue = 100000m,
+                        Cgst = 9000m,
+                        Sgst = 9000m,
+                        DocumentValue = 118000m
+                    },
+                    new SalesImportRecord
+                    {
+                        Destination = "Credit Note",
+                        DocumentType = "Credit Note",
+                        ClientGstin = kaBranch.Gstin,
+                        CustomerName = "Beta Retail",
+                        CustomerGstin = "29BBBBB1111B1Z1",
+                        DocumentNumber = "KA-CN-1",
+                        DocumentDate = new DateTime(2026, 7, 5),
+                        Rate = 18m,
+                        TaxableValue = 10000m,
+                        Cgst = 900m,
+                        Sgst = 900m,
+                        DocumentValue = 11800m
+                    }
+                ]
+            });
+
+            // Maharashtra Branch: 1 Purchase (50,000 taxable, 18% IGST) marked Mismatch
+            purchaseRepo.ReplaceAutomaticImport(mhBranch.Id, "2026-27", new PurchaseAutoImportResult
+            {
+                ClientGstin = mhBranch.Gstin,
+                FinancialYear = "2026-27",
+                SourceFingerprint = "MH-PUR-1",
+                Records =
+                [
+                    new PurchaseImportRecord
+                    {
+                        Destination = "Purchase",
+                        DocumentType = "Tax Invoice",
+                        ReconciliationStatus = "Mismatch",
+                        ClientGstin = mhBranch.Gstin,
+                        SupplierName = "Alpha Wholesale",
+                        SupplierGstin = "29AAAAA1111A1Z1",
+                        DocumentNumber = "MH-PUR-1",
+                        DocumentDate = new DateTime(2026, 6, 20),
+                        Rate = 18m,
+                        TaxableValue = 50000m,
+                        Igst = 9000m,
+                        DocumentValue = 59000m
+                    }
+                ],
+                Issues = [],
+                Warnings = [],
+                Summary = new PurchaseImportSummary { PurchaseRows = 1 },
+                Verification = new PurchaseSourceVerification
+                {
+                    TwoA = new PurchaseFormVerification(),
+                    TwoB = new PurchaseFormVerification()
+                },
+                SourceManifest = []
+            });
+
+            // Use BankStatements + CashEntries + Gstr3bReturns via SQLite cleanly
+            using (var conn = new SqliteConnection($"Data Source={dbPath};Pooling=False;"))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = $"""
+                    INSERT INTO BankAccounts(ClientId, FinancialYear, BankName, AccountNumber, AccountType, CreatedUtc, UpdatedUtc)
+                    VALUES ({kaBranch.Id}, '2026-27', 'HDFC', '1001', 'Current', '2026-06-01', '2026-06-01');
+                    INSERT INTO BankStatements(ClientId, FinancialYear, BankAccountId, SourceFile, FileHash, ImportedUtc)
+                    SELECT {kaBranch.Id}, '2026-27', Id, 'stmt.xlsx', 'HASH1', '2026-06-30'
+                    FROM BankAccounts WHERE ClientId={kaBranch.Id};
+                    INSERT INTO BankTransactions(ClientId, FinancialYear, StatementId, BankAccountId, TransactionDate, Narration, Debit, Credit, LedgerName, MappingStatus, Fingerprint, RecordStatus, ImportedUtc)
+                    SELECT {kaBranch.Id}, '2026-27', s.Id, a.Id, '2026-06-16', 'NEFT BETA', 0, 150000, 'Beta Retail', 'Mapped', 'FP-1', 'Active', '2026-06-16'
+                    FROM BankAccounts a JOIN BankStatements s ON s.BankAccountId=a.Id WHERE a.ClientId={kaBranch.Id};
+                    INSERT INTO BankTransactions(ClientId, FinancialYear, StatementId, BankAccountId, TransactionDate, Narration, Debit, Credit, LedgerName, MappingStatus, Fingerprint, RecordStatus, ImportedUtc)
+                    SELECT {kaBranch.Id}, '2026-27', s.Id, a.Id, '2026-06-17', 'NEFT RENT', 40000, 0, '', 'Mapping Required', 'FP-2', 'Active', '2026-06-17'
+                    FROM BankAccounts a JOIN BankStatements s ON s.BankAccountId=a.Id WHERE a.ClientId={kaBranch.Id};
+                    INSERT INTO CashEntries(ClientId, FinancialYear, EntryDate, EntryLedger, Debit, Credit, Status, EntryId, UpdatedUtc)
+                    VALUES ({kaBranch.Id}, '2026-27', '2026-06-18', 'Cash Sales', 10000, 0, 'Ready', 'C1', '2026-06-18'),
+                           ({kaBranch.Id}, '2026-27', '2026-06-19', 'Conveyance', 0, 2500, 'Review Required', 'C2', '2026-06-19');
+                    INSERT INTO Gstr3bReturns(ClientId, FinancialYear, Gstin, PeriodKey, OutwardTaxable, OutwardCgst, OutwardSgst, NetItcIgst, ImportedUtc)
+                    VALUES ({kaBranch.Id}, '2026-27', '{kaBranch.Gstin}', '2026-06', 100000, 9000, 9000, 0, '2026-07-15');
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+
+            var readback = new SqliteConsolidatedBranchReadbackRepository(dbPath);
+            var report = readback.ReadDetailedReport(parent.Id, "2026-27");
+
+            Check(report.BranchDetails.Count == 2, $"Expected 2 verified branches, got {report.BranchDetails.Count}.");
+            var ka = report.BranchDetails.Single(b => b.ClientId == kaBranch.Id);
+            var mh = report.BranchDetails.Single(b => b.ClientId == mhBranch.Id);
+
+            Check(ka.SalesCount == 2 && ka.SalesCreditNoteCount == 1 &&
+                  ka.SalesTaxable == 90000m && ka.SalesTotalGst == 16200m &&
+                  ka.BankNetFlow == 110000m && ka.BankPendingMappingCount == 1 &&
+                  ka.CashNetFlow == 7500m && ka.CashPendingCount == 1 &&
+                  ka.Gstr3bFiledPeriods == 1,
+                $"KA branch detailed metrics mismatch: SalesTax={ka.SalesTaxable}, BankNet={ka.BankNetFlow}, CashNet={ka.CashNetFlow}.");
+
+            Check(mh.PurchaseCount == 1 && mh.PurchaseTaxable == 50000m && mh.PurchaseTotalGst == 9000m &&
+                  mh.PurchaseMismatchCount == 1,
+                $"MH branch detailed metrics mismatch: PurchTax={mh.PurchaseTaxable}, Mismatch={mh.PurchaseMismatchCount}.");
+
+            var totalSalesTaxable = report.BranchDetails.Sum(b => b.SalesTaxable);
+            var totalPurchaseTaxable = report.BranchDetails.Sum(b => b.PurchaseTaxable);
+            var netMargin = report.BranchDetails.Sum(b => b.EstimatedGrossMargin);
+            var netGst = report.BranchDetails.Sum(b => b.NetGstLiability);
+            Check(totalSalesTaxable == 90000m && totalPurchaseTaxable == 50000m && netMargin == 40000m && netGst == 7200m,
+                $"Expected legacy-isolated totals Sales=90000, Purch=50000, Margin=40000, NetGST=7200; got {totalSalesTaxable}/{totalPurchaseTaxable}/{netMargin}/{netGst}.");
+
+            Check(report.MonthlyRows.Count == 12 &&
+                  report.MonthlyRows.Single(m => m.PeriodKey == "2026-06").SalesTaxable == 100000m &&
+                  report.MonthlyRows.Single(m => m.PeriodKey == "2026-06").PurchaseTaxable == 50000m &&
+                  report.MonthlyRows.Single(m => m.PeriodKey == "2026-07").SalesTaxable == -10000m,
+                "Expected chronological 12-month Apr-Mar breakdown with Credit Note in Jul 2026.");
+
+            var slab18 = report.GstSlabRows.Single(s => s.Rate == 18m);
+            Check(slab18.NetTaxable == 40000m && slab18.NetGst == 7200m,
+                $"Expected 18% GST slab net taxable=40000 and GST=7200, got {slab18.NetTaxable}/{slab18.NetGst}.");
+
+            Check(report.TopParties.Any(p => p.Category == "Customer" && p.PartyName == "Beta Retail" && p.TaxableValue == 90000m) &&
+                  report.TopParties.Any(p => p.Category == "Supplier" && p.PartyName == "Alpha Wholesale" && p.TaxableValue == 50000m),
+                "Expected TopParties to aggregate net customer and supplier totals.");
+
+            Check(report.Exceptions.Any(e => e.Module == "Banking" && e.ScopeId == "KA-29") &&
+                  report.Exceptions.Any(e => e.Module == "Cash" && e.ScopeId == "KA-29") &&
+                  report.Exceptions.Any(e => e.Module == "Purchase" && e.ScopeId == "MH-27"),
+                "Expected Exceptions report to surface Banking, Cash, and 2A/2B Mismatch reviews across branches.");
         }
         finally
         {

@@ -473,6 +473,7 @@
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         <Setter Property="FocusVisualStyle" Value="{x:Null}" />
         <Setter Property="behaviors:MotionBehaviors.ClickRipple" Value="True" />
+        <Setter Property="behaviors:MotionBehaviors.ScrambleOnHover" Value="True" />
         <Setter Property="Cursor" Value="Hand" />
         <Setter Property="Template">
             <Setter.Value>

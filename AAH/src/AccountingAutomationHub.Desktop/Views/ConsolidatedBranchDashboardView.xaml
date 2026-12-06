@@ -1,7 +1,40 @@
 <UserControl x:Class="AccountingAutomationHub.Desktop.Views.ConsolidatedBranchDashboardView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:views="clr-namespace:AccountingAutomationHub.Desktop.Views">
+             xmlns:views="clr-namespace:AccountingAutomationHub.Desktop.Views"
+             xmlns:behaviors="clr-namespace:AccountingAutomationHub.Desktop.Behaviors"
+             xmlns:lvc="clr-namespace:LiveChartsCore.SkiaSharpView.WPF;assembly=LiveChartsCore.SkiaSharpView.WPF"
+             xmlns:iconPacks="http://metro.mahapps.com/winfx/xaml/iconpacks">
+    <UserControl.Resources>
+        <Style x:Key="ConsolidatedKpiCardStyle" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="11"/>
+            <Setter Property="Padding" Value="15,13"/>
+            <Setter Property="Margin" Value="5"/>
+            <Setter Property="behaviors:MotionBehaviors.HoverLift" Value="True"/>
+            <Setter Property="behaviors:MotionBehaviors.RevealGlow" Value="True"/>
+        </Style>
+        <Style x:Key="RightAlignedCellTextStyle" TargetType="TextBlock">
+            <Setter Property="HorizontalAlignment" Value="Right"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextAlignment" Value="Right"/>
+        </Style>
+        <Style x:Key="RightAlignedHeaderStyle" TargetType="DataGridColumnHeader">
+            <Setter Property="HorizontalContentAlignment" Value="Right"/>
+        </Style>
+        <Style x:Key="ConsolidatedSecondaryButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="11,6"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+    </UserControl.Resources>
+
     <!-- Consolidated branch counts are read-only and exclude unverified parent
          history. The original Dashboard Tally panel below retains its existing
          parent Client/FY link/export commands without reclassifying branch data. -->
@@ -10,72 +43,504 @@
                   PreviewMouseWheel="ConsolidatedScrollViewer_PreviewMouseWheel"
                   Background="{DynamicResource AppBackgroundBrush}">
         <StackPanel Margin="20,20,20,28">
+            <!-- 1. EXECUTIVE CLIENT IDENTITY & COMMAND BAR -->
             <Border Style="{StaticResource CardBorderStyle}">
                 <StackPanel>
-                    <!-- Restore the original consolidated dashboard structure.
-                         Scope-safe existing commands sit inside its original identity
-                         heading; no extra workspace card or new folder/import method. -->
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="Client Identity" Style="{StaticResource SectionTitleStyle}"
-                                   VerticalAlignment="Center"/>
-                        <WrapPanel Grid.Column="1" HorizontalAlignment="Right">
+                        <StackPanel VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock Text="Client Identity" behaviors:MotionBehaviors.ScrambleOnHover="True"
+                                           Style="{StaticResource SectionTitleStyle}" Margin="0" VerticalAlignment="Center"/>
+                                <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="10" Padding="9,3" Margin="12,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="CONSOLIDATED COMMAND CENTER" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/>
+                                </Border>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                                <TextBlock Text="{Binding Status}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                <TextBlock Text="  ·  " FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                <TextBlock Text="{Binding LastRefreshedText}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                            </StackPanel>
+                        </StackPanel>
+                        <WrapPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
                             <Button Content="Open / Link Folder"
                                     Command="{Binding ExistingDashboardWorkspace.OpenLinkedFolderCommand}"
-                                    Padding="9,5" Margin="0,0,6,0"/>
+                                    Style="{StaticResource ConsolidatedSecondaryButtonStyle}"
+                                    behaviors:MotionBehaviors.ClickEffect="True" Margin="0,0,6,0"/>
                             <Button Content="Open Last Export Diagnostics"
                                     Command="{Binding ExistingDashboardWorkspace.OpenTallyDiagnosticFolderCommand}"
-                                    Padding="9,5" Margin="0,0,6,0"/>
+                                    Style="{StaticResource ConsolidatedSecondaryButtonStyle}"
+                                    behaviors:MotionBehaviors.ClickEffect="True" Margin="0,0,6,0"/>
+                            <Button Content="Export Full Reports (Excel)"
+                                    Command="{Binding ExportConsolidatedWorkbookCommand}"
+                                    Style="{StaticResource PrimaryButtonStyle}"
+                                    behaviors:MotionBehaviors.ClickEffect="True" Padding="12,6" Margin="0,0,6,0"/>
                             <Button Content="Refresh"
-                                    Command="{Binding RefreshConsolidatedCommand}" Padding="9,5"/>
+                                    Command="{Binding RefreshConsolidatedCommand}"
+                                    Style="{StaticResource ConsolidatedSecondaryButtonStyle}"
+                                    behaviors:MotionBehaviors.ClickEffect="True"/>
                         </WrapPanel>
                     </Grid>
-                    <Grid Margin="0,13,0,0">
+
+                    <Grid Margin="0,14,0,0">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="110"/>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="20"/>
                             <ColumnDefinition Width="110"/>
                             <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="20"/>
+                            <ColumnDefinition Width="80"/>
+                            <ColumnDefinition Width="0.7*"/>
                         </Grid.ColumnDefinitions>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
-                        <TextBlock Grid.Row="0" Text="Client Name" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding ClientName}" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                        <TextBlock Grid.Row="0" Grid.Column="3" Text="Primary GSTIN" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                        <TextBlock Grid.Row="0" Grid.Column="4" Text="{Binding PrimaryGstin}" FontWeight="SemiBold"/>
-                        <TextBlock Grid.Row="1" Margin="0,10,0,0" Text="Branch books" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                        <TextBlock Grid.Row="1" Grid.Column="1" Margin="0,10,0,0" Text="{Binding BranchSummary}"/>
-                        <TextBlock Grid.Row="1" Grid.Column="3" Margin="0,10,0,0" Text="PAN" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                        <TextBlock Grid.Row="1" Grid.Column="4" Margin="0,10,0,0" Text="{Binding Pan}"/>
+                        <TextBlock Grid.Row="0" Grid.Column="0" Text="Client Name" behaviors:MotionBehaviors.ScrambleOnHover="True" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                        <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding ClientName}" behaviors:MotionBehaviors.ScrambleOnHover="True" behaviors:MotionBehaviors.ScrambleOnChange="True" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        <TextBlock Grid.Row="0" Grid.Column="3" Text="Primary GSTIN" behaviors:MotionBehaviors.ScrambleOnHover="True" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                        <TextBlock Grid.Row="0" Grid.Column="4" Text="{Binding PrimaryGstin}" behaviors:MotionBehaviors.ScrambleOnHover="True" behaviors:MotionBehaviors.ScrambleOnChange="True" FontWeight="SemiBold"/>
+                        <TextBlock Grid.Row="0" Grid.Column="6" Text="State" behaviors:MotionBehaviors.ScrambleOnHover="True" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                        <TextBlock Grid.Row="0" Grid.Column="7" Text="{Binding State}" behaviors:MotionBehaviors.ScrambleOnHover="True" behaviors:MotionBehaviors.ScrambleOnChange="True" TextWrapping="Wrap"/>
+
+                        <TextBlock Grid.Row="1" Grid.Column="0" Margin="0,10,0,0" Text="Branch books" behaviors:MotionBehaviors.ScrambleOnHover="True" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                        <TextBlock Grid.Row="1" Grid.Column="1" Margin="0,10,0,0" Text="{Binding BranchSummary}" behaviors:MotionBehaviors.ScrambleOnHover="True" behaviors:MotionBehaviors.ScrambleOnChange="True"/>
+                        <TextBlock Grid.Row="1" Grid.Column="3" Margin="0,10,0,0" Text="PAN" behaviors:MotionBehaviors.ScrambleOnHover="True" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                        <TextBlock Grid.Row="1" Grid.Column="4" Margin="0,10,0,0" Text="{Binding Pan}" behaviors:MotionBehaviors.ScrambleOnHover="True" behaviors:MotionBehaviors.ScrambleOnChange="True"/>
                     </Grid>
+
+                    <Border Margin="0,12,0,0" Padding="10,7" CornerRadius="8" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                        <TextBlock Text="{Binding ConsolidationNotice}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                    </Border>
+
+                    <!-- Quick-Jump Branch Pills -->
+                    <ItemsControl ItemsSource="{Binding BranchDetailRows}" Margin="0,10,0,0">
+                        <ItemsControl.ItemsPanel>
+                            <ItemsPanelTemplate>
+                                <WrapPanel/>
+                            </ItemsPanelTemplate>
+                        </ItemsControl.ItemsPanel>
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Button Click="OpenBranch_Click" Tag="{Binding ScopeId}" Cursor="Hand"
+                                        Padding="10,6" Margin="0,4,8,0"
+                                        Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                                        behaviors:MotionBehaviors.ClickEffect="True"
+                                        ToolTip="Click to switch directly to this branch workspace">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Ellipse Width="8" Height="8" Margin="0,0,7,0" VerticalAlignment="Center">
+                                            <Ellipse.Style>
+                                                <Style TargetType="Ellipse">
+                                                    <Setter Property="Fill" Value="{DynamicResource TextSecondaryBrush}"/>
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding HealthState}" Value="Green">
+                                                            <Setter Property="Fill" Value="{DynamicResource SuccessBrush}"/>
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding HealthState}" Value="Amber">
+                                                            <Setter Property="Fill" Value="{DynamicResource WarningBrush}"/>
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Ellipse.Style>
+                                        </Ellipse>
+                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="11.5" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                        <TextBlock Text="{Binding Gstin}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                        <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="6" Padding="6,1" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding ReadinessDisplay}" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/>
+                                        </Border>
+                                        <TextBlock Text=" Open →" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Margin="6,0,0,0" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
                 </StackPanel>
             </Border>
 
-            <Border Style="{StaticResource CardBorderStyle}" Margin="0,14,0,0">
-                <Grid MinHeight="86">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                    <Border Width="54" Height="54" CornerRadius="12" Background="{DynamicResource AccentSoftBrush}"
-                            VerticalAlignment="Center">
-                        <TextBlock Text="⇩" FontSize="29" Foreground="{DynamicResource AccentBrush}"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                    </Border>
-                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                        <TextBlock Text="UNIVERSAL DUMP" FontSize="16" FontWeight="SemiBold"/>
-                        <TextBlock Margin="0,4,0,0" Text="Select a configured branch from the left sidebar to import under that branch's own accounting records."
-                                   Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
-                        <TextBlock Margin="0,3,0,0" FontSize="10"
-                                   Text="Consolidated is a reporting view; it does not post unassigned files to the parent."
-                                   Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+            <!-- 2. SIX EXECUTIVE FINANCIAL & COMPLIANCE KPI CARDS -->
+            <UniformGrid Columns="3" Margin="-5,11,-5,0">
+                <Border Style="{StaticResource ConsolidatedKpiCardStyle}">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="26" Height="26" CornerRadius="7" Background="{DynamicResource AccentSoftBrush}" Margin="0,0,8,0">
+                                <iconPacks:PackIconMaterial Kind="TrendingUp" Width="14" Height="14" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <TextBlock Text="Consolidated Sales (Taxable)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding TotalSalesTaxableDisplay}" FontSize="23" FontWeight="Bold" Margin="0,8,0,0"/>
+                        <TextBlock Text="{Binding SalesBreakdownSubtext}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                     </StackPanel>
-                </Grid>
+                </Border>
+
+                <Border Style="{StaticResource ConsolidatedKpiCardStyle}">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="26" Height="26" CornerRadius="7" Background="{DynamicResource InfoSoftBrush}" Margin="0,0,8,0">
+                                <iconPacks:PackIconMaterial Kind="CartOutline" Width="14" Height="14" Foreground="{DynamicResource InfoBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <TextBlock Text="Consolidated Purchases (Taxable)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding TotalPurchaseTaxableDisplay}" FontSize="23" FontWeight="Bold" Margin="0,8,0,0"/>
+                        <TextBlock Text="{Binding PurchaseBreakdownSubtext}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource ConsolidatedKpiCardStyle}">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="26" Height="26" CornerRadius="7" Background="{DynamicResource SuccessSoftBrush}" Margin="0,0,8,0">
+                                <iconPacks:PackIconMaterial Kind="ChartAreaspline" Width="14" Height="14" Foreground="{DynamicResource SuccessBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <TextBlock Text="Estimated Gross Margin" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding EstimatedGrossMarginDisplay}" FontSize="23" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}" Margin="0,8,0,0"/>
+                        <TextBlock Text="{Binding GrossMarginSubtext}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource ConsolidatedKpiCardStyle}">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="26" Height="26" CornerRadius="7" Background="{DynamicResource WarningSoftBrush}" Margin="0,0,8,0">
+                                <iconPacks:PackIconMaterial Kind="ScaleBalance" Width="14" Height="14" Foreground="{DynamicResource WarningBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <TextBlock Text="{Binding NetGstPositionLabel}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding NetGstPositionDisplay}" FontSize="23" FontWeight="Bold" Margin="0,8,0,0"/>
+                        <TextBlock Text="{Binding NetGstSubtext}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource ConsolidatedKpiCardStyle}">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="26" Height="26" CornerRadius="7" Background="{DynamicResource AccentSoftBrush}" Margin="0,0,8,0">
+                                <iconPacks:PackIconMaterial Kind="BankOutline" Width="14" Height="14" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <TextBlock Text="Bank Treasury Net Flow" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <TextBlock Text="{Binding TotalBankNetFlowDisplay}" FontSize="23" FontWeight="Bold" Margin="0,8,0,0"/>
+                        <TextBlock Text="{Binding TreasurySubtext}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource ConsolidatedKpiCardStyle}">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="26" Height="26" CornerRadius="7" Background="{DynamicResource SuccessSoftBrush}" Margin="0,0,8,0">
+                                <iconPacks:PackIconMaterial Kind="ShieldCheckOutline" Width="14" Height="14" Foreground="{DynamicResource SuccessBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <TextBlock Text="Compliance &amp; Readiness" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Margin="0,8,0,0" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding OverallReadinessDisplay}" FontSize="23" FontWeight="Bold"/>
+                            <Border CornerRadius="8" Padding="8,2" Margin="10,0,0,0" VerticalAlignment="Center">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding HasOpenExceptions}" Value="True">
+                                                <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <TextBlock Text="{Binding ExceptionBadgeText}" FontSize="10" FontWeight="Bold">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{DynamicResource SuccessTextBrush}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasOpenExceptions}" Value="True">
+                                                    <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Border>
+                        </StackPanel>
+                        <TextBlock Text="{Binding Gstr3bFiledSummaryText}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                    </StackPanel>
+                </Border>
+            </UniformGrid>
+
+            <!-- 3. INTERACTIVE VISUAL ANALYTICS CHARTS -->
+            <Grid Margin="0,12,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="1.25*"/>
+                    <ColumnDefinition Width="12"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}">
+                    <StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel>
+                                <TextBlock Text="Monthly Sales vs Purchases" behaviors:MotionBehaviors.ScrambleOnHover="True" FontSize="15.5" FontWeight="SemiBold"/>
+                                <TextBlock Text="Chronological Apr–Mar taxable turnover across selected scope" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
+                            </StackPanel>
+                            <ComboBox Grid.Column="1" Width="190" Height="29" VerticalAlignment="Center"
+                                      ItemsSource="{Binding BranchFilterChoices}"
+                                      SelectedItem="{Binding SelectedBranchFilter, Mode=TwoWay}"
+                                      DisplayMemberPath="DisplayName"/>
+                        </Grid>
+                        <lvc:CartesianChart Height="235" Margin="0,10,0,0"
+                                            Series="{Binding MonthlySalesPurchaseChartSeries}"
+                                            XAxes="{Binding MonthlyChartXAxes}"
+                                            YAxes="{Binding MonthlyChartYAxes}"/>
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="2" Style="{StaticResource CardBorderStyle}">
+                    <StackPanel>
+                        <TextBlock Text="Branch Turnover Comparison" behaviors:MotionBehaviors.ScrambleOnHover="True" FontSize="15.5" FontWeight="SemiBold"/>
+                        <TextBlock Text="Side-by-side verified taxable Sales &amp; Purchases by branch" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
+                        <lvc:CartesianChart Height="235" Margin="0,10,0,0"
+                                            Series="{Binding BranchComparisonChartSeries}"
+                                            XAxes="{Binding BranchChartXAxes}"
+                                            YAxes="{Binding BranchChartYAxes}"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- 4. COMPLETE CONSOLIDATED REPORTS SUITE (7 TABS + EXCEL / CSV / PDF EXPORTS) -->
+            <Border Style="{StaticResource CardBorderStyle}" Margin="0,14,0,0">
+                <StackPanel>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock Text="Consolidated Reports" behaviors:MotionBehaviors.ScrambleOnHover="True" Style="{StaticResource SectionTitleStyle}" Margin="0"/>
+                            <TextBlock Text="Comprehensive branch matrix, monthly P&amp;L trends, GST &amp; GSTR-3B reconciliation, tax slabs, treasury, parties and open exceptions"
+                                       FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                        </StackPanel>
+                        <WrapPanel Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <ComboBox Width="185" Height="30" Margin="0,0,8,0"
+                                      ItemsSource="{Binding BranchFilterChoices}"
+                                      SelectedItem="{Binding SelectedBranchFilter, Mode=TwoWay}"
+                                      DisplayMemberPath="DisplayName"
+                                      ToolTip="Filter Monthly Trends, Tax Slabs, Parties and Exceptions by branch"/>
+                            <Button Content="Export Full Excel (.xlsx)" Command="{Binding ExportConsolidatedWorkbookCommand}"
+                                    Style="{StaticResource PrimaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True"
+                                    Padding="12,6" Margin="0,0,6,0" ToolTip="Export all 8 Consolidated report sheets to one Excel workbook"/>
+                            <Button Content="Export Tab CSV" Command="{Binding ExportConsolidatedCsvCommand}"
+                                    Style="{StaticResource ConsolidatedSecondaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True"
+                                    Margin="0,0,6,0" ToolTip="Export the currently selected report tab as CSV"/>
+                            <Button Content="Export Tab PDF" Command="{Binding ExportConsolidatedPdfCommand}"
+                                    Style="{StaticResource ConsolidatedSecondaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True"
+                                    ToolTip="Export the currently selected report tab as PDF"/>
+                        </WrapPanel>
+                    </Grid>
+
+                    <TextBlock Text="{Binding ReportExportStatus}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Margin="0,6,0,0"/>
+
+                    <TabControl SelectedIndex="{Binding SelectedReportTabIndex, Mode=TwoWay}" Margin="0,10,0,0">
+                        <!-- TAB 0: BRANCH EXECUTIVE MATRIX -->
+                        <TabItem Header="Branch Executive Matrix">
+                            <DataGrid ItemsSource="{Binding BranchDetailRows}" IsReadOnly="True" Height="305" Margin="0,8,0,0"
+                                      AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                                      HeadersVisibility="Column" GridLinesVisibility="Horizontal">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Branch" Width="1.6*" Binding="{Binding Name}"/>
+                                    <DataGridTextColumn Header="GSTIN" Width="1.35*" Binding="{Binding Gstin}"/>
+                                    <DataGridTextColumn Header="State" Width="0.9*" Binding="{Binding State}"/>
+                                    <DataGridTextColumn Header="Sales Taxable" Width="*" Binding="{Binding SalesTaxableDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Sales GST" Width="0.85*" Binding="{Binding SalesTotalGstDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Purch Taxable" Width="*" Binding="{Binding PurchaseTaxableDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Input ITC" Width="0.85*" Binding="{Binding PurchaseTotalGstDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Est. Margin" Width="*" Binding="{Binding MarginDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Net GST" Width="0.9*" Binding="{Binding NetGstDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Bank Net" Width="0.9*" Binding="{Binding BankNetFlowDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Actions" Width="0.55*" Binding="{Binding OpenActionCount}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Health" Width="0.85*" Binding="{Binding HealthLabel}"/>
+                                    <DataGridTemplateColumn Header="Workspace" Width="78">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <Button Content="Open →" Click="OpenBranch_Click" Tag="{Binding ScopeId}" Padding="6,2" FontSize="10.5"/>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </TabItem>
+
+                        <!-- TAB 1: MONTHLY TRENDS -->
+                        <TabItem Header="Monthly Trends (Apr–Mar)">
+                            <StackPanel Margin="0,8,0,0">
+                                <DataGrid ItemsSource="{Binding FilteredMonthlyRows}" IsReadOnly="True" Height="280"
+                                          AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                                          HeadersVisibility="Column" GridLinesVisibility="Horizontal">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Month" Width="1*" Binding="{Binding MonthLabel}"/>
+                                        <DataGridTextColumn Header="Sales #" Width="0.6*" Binding="{Binding SalesCount}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Sales Taxable" Width="1.1*" Binding="{Binding SalesTaxableDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Sales GST" Width="0.95*" Binding="{Binding SalesGstDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Purch #" Width="0.6*" Binding="{Binding PurchaseCount}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Purch Taxable" Width="1.1*" Binding="{Binding PurchaseTaxableDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Purch GST" Width="0.95*" Binding="{Binding PurchaseGstDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Net Margin" Width="1.05*" Binding="{Binding NetMarginDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Net GST" Width="0.95*" Binding="{Binding NetGstDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Bank Net Flow" Width="1.05*" Binding="{Binding BankNetFlowDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Cash Net" Width="0.9*" Binding="{Binding CashNetFlowDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Text="{Binding MonthlySummaryFooterText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="2,8,0,0"/>
+                            </StackPanel>
+                        </TabItem>
+
+                        <!-- TAB 2: GST & GSTR-3B COMPLIANCE -->
+                        <TabItem Header="GST &amp; GSTR-3B Compliance">
+                            <StackPanel Margin="0,8,0,0">
+                                <DataGrid ItemsSource="{Binding GstBranchRows}" IsReadOnly="True" Height="280"
+                                          AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                                          HeadersVisibility="Column" GridLinesVisibility="Horizontal">
+                                    <DataGrid.Columns>
+                                        <DataGridTextColumn Header="Branch" Width="1.45*" Binding="{Binding BranchName}"/>
+                                        <DataGridTextColumn Header="GSTIN" Width="1.3*" Binding="{Binding Gstin}"/>
+                                        <DataGridTextColumn Header="Sales Taxable" Width="*" Binding="{Binding BooksSalesTaxableDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Books Output GST" Width="*" Binding="{Binding BooksOutputTotalDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Purch Taxable" Width="*" Binding="{Binding BooksPurchaseTaxableDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Books Input ITC" Width="*" Binding="{Binding BooksInputTotalDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Net GST" Width="0.95*" Binding="{Binding NetGstPositionDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="3B Filed" Width="0.6*" Binding="{Binding Gstr3bFiledCount}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="3B Out GST" Width="0.95*" Binding="{Binding Gstr3bOutwardGstDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="3B Net ITC" Width="0.95*" Binding="{Binding Gstr3bNetItcDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Out Var" Width="0.85*" Binding="{Binding OutputVarianceDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                        <DataGridTextColumn Header="Recon Status" Width="0.95*" Binding="{Binding ReconStatus}"/>
+                                    </DataGrid.Columns>
+                                </DataGrid>
+                                <TextBlock Text="{Binding GstSummaryFooterText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="2,8,0,0"/>
+                            </StackPanel>
+                        </TabItem>
+
+                        <!-- TAB 3: GST TAX SLABS -->
+                        <TabItem Header="GST Tax Slabs">
+                            <DataGrid ItemsSource="{Binding FilteredGstSlabRows}" IsReadOnly="True" Height="305" Margin="0,8,0,0"
+                                      AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                                      HeadersVisibility="Column" GridLinesVisibility="Horizontal">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="GST Rate Slab" Width="*" Binding="{Binding RateLabel}"/>
+                                    <DataGridTextColumn Header="Sales Invoices" Width="0.8*" Binding="{Binding SalesCount}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Sales Taxable" Width="1.2*" Binding="{Binding SalesTaxableDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Sales GST" Width="1.1*" Binding="{Binding SalesGstDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Purchase Invoices" Width="0.85*" Binding="{Binding PurchaseCount}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Purchase Taxable" Width="1.2*" Binding="{Binding PurchaseTaxableDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Purchase ITC" Width="1.1*" Binding="{Binding PurchaseGstDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Net Taxable Base" Width="1.2*" Binding="{Binding NetTaxableDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Net GST Impact" Width="1.1*" Binding="{Binding NetGstDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </TabItem>
+
+                        <!-- TAB 4: BANKING & CASH TREASURY -->
+                        <TabItem Header="Banking &amp; Cash Treasury">
+                            <DataGrid ItemsSource="{Binding TreasuryRows}" IsReadOnly="True" Height="305" Margin="0,8,0,0"
+                                      AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                                      HeadersVisibility="Column" GridLinesVisibility="Horizontal">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Branch" Width="1.5*" Binding="{Binding BranchName}"/>
+                                    <DataGridTextColumn Header="Bank Accts" Width="0.7*" Binding="{Binding BankAccountCount}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Bank Txns" Width="0.7*" Binding="{Binding BankTxnCount}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Bank Inflow" Width="1.1*" Binding="{Binding BankTotalCreditDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Bank Outflow" Width="1.1*" Binding="{Binding BankTotalDebitDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Bank Net Flow" Width="1.1*" Binding="{Binding BankNetFlowDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Mapped %" Width="0.7*" Binding="{Binding BankMappedDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Pending Maps" Width="0.75*" Binding="{Binding BankPendingMappingCount}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Cash Txns" Width="0.7*" Binding="{Binding CashCount}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                    <DataGridTextColumn Header="Cash Net Flow" Width="1.05*" Binding="{Binding CashNetFlowDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </TabItem>
+
+                        <!-- TAB 5: TOP CUSTOMERS & SUPPLIERS -->
+                        <TabItem Header="Top Customers &amp; Suppliers">
+                            <StackPanel Margin="0,8,0,0">
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="300"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Filter Party / GSTIN / Branch:" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                    <TextBox Grid.Column="1" Height="28" Padding="8,4"
+                                             Text="{Binding PartySearchText, UpdateSourceTrigger=PropertyChanged}"/>
+                                    <TextBlock Grid.Column="2" Text="Top 50 Customers &amp; Suppliers across selected scope (aggregated by GSTIN / party)"
+                                               FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="12,0,0,0"/>
+                                </Grid>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="10"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Top Customers (Sales)" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                        <DataGrid ItemsSource="{Binding FilteredTopCustomers}" IsReadOnly="True" Height="248"
+                                                  AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                                                  HeadersVisibility="Column" GridLinesVisibility="Horizontal">
+                                            <DataGrid.Columns>
+                                                <DataGridTextColumn Header="Customer" Width="1.5*" Binding="{Binding PartyName}"/>
+                                                <DataGridTextColumn Header="GSTIN" Width="1.2*" Binding="{Binding PartyGstin}"/>
+                                                <DataGridTextColumn Header="Inv #" Width="0.5*" Binding="{Binding InvoiceCount}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                                <DataGridTextColumn Header="Taxable" Width="*" Binding="{Binding TaxableValueDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                                <DataGridTextColumn Header="Total" Width="*" Binding="{Binding TotalValueDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                            </DataGrid.Columns>
+                                        </DataGrid>
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Top Suppliers (Purchases)" FontWeight="SemiBold" Margin="0,0,0,4"/>
+                                        <DataGrid ItemsSource="{Binding FilteredTopSuppliers}" IsReadOnly="True" Height="248"
+                                                  AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                                                  HeadersVisibility="Column" GridLinesVisibility="Horizontal">
+                                            <DataGrid.Columns>
+                                                <DataGridTextColumn Header="Supplier" Width="1.5*" Binding="{Binding PartyName}"/>
+                                                <DataGridTextColumn Header="GSTIN" Width="1.2*" Binding="{Binding PartyGstin}"/>
+                                                <DataGridTextColumn Header="Inv #" Width="0.5*" Binding="{Binding InvoiceCount}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                                <DataGridTextColumn Header="Taxable" Width="*" Binding="{Binding TaxableValueDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                                <DataGridTextColumn Header="Total" Width="*" Binding="{Binding TotalValueDisplay}" HeaderStyle="{StaticResource RightAlignedHeaderStyle}" ElementStyle="{StaticResource RightAlignedCellTextStyle}"/>
+                                            </DataGrid.Columns>
+                                        </DataGrid>
+                                    </StackPanel>
+                                </Grid>
+                            </StackPanel>
+                        </TabItem>
+
+                        <!-- TAB 6: EXCEPTIONS & OPEN ACTIONS -->
+                        <TabItem Header="Exceptions &amp; Open Actions">
+                            <DataGrid ItemsSource="{Binding FilteredExceptionRows}" IsReadOnly="True" Height="305" Margin="0,8,0,0"
+                                      AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+                                      HeadersVisibility="Column" GridLinesVisibility="Horizontal">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Branch" Width="1.3*" Binding="{Binding BranchName}"/>
+                                    <DataGridTextColumn Header="Module" Width="0.8*" Binding="{Binding Module}"/>
+                                    <DataGridTextColumn Header="Severity" Width="0.7*" Binding="{Binding Severity}"/>
+                                    <DataGridTextColumn Header="Issue" Width="1.4*" Binding="{Binding Title}"/>
+                                    <DataGridTextColumn Header="Details" Width="2.1*" Binding="{Binding Detail}"/>
+                                    <DataGridTextColumn Header="Status" Width="0.75*" Binding="{Binding Status}"/>
+                                    <DataGridTemplateColumn Header="Fix" Width="78">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <Button Content="Open →" Click="OpenBranch_Click" Tag="{Binding ScopeId}" Padding="6,2" FontSize="10.5"/>
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </TabItem>
+                    </TabControl>
+                </StackPanel>
             </Border>
 
+            <!-- 5. ACCOUNTING ACTIVITY & AUTO IMPORT ACTIVITY -->
             <Grid Margin="0,14,0,0">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*"/>
@@ -87,50 +552,56 @@
                         <TextBlock Text="Accounting Activity" Style="{StaticResource SectionTitleStyle}"/>
                         <UniformGrid Columns="2" Margin="0,10,0,0">
                             <Border Padding="10" Margin="3" CornerRadius="8" BorderBrush="{DynamicResource BorderBrush}"
-                                    Background="{DynamicResource AppBackgroundBrush}" BorderThickness="1">
+                                    Background="{DynamicResource AppBackgroundBrush}" BorderThickness="1"
+                                    behaviors:MotionBehaviors.HoverLift="True" behaviors:MotionBehaviors.RevealGlow="True">
                                 <StackPanel>
                                     <TextBlock Text="Bank Statement" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11"/>
-                                    <TextBlock Text="{Binding VerifiedBankingCount}" FontSize="22" FontWeight="SemiBold" Margin="0,5,0,0"/>
+                                    <TextBlock Text="{Binding VerifiedBankingCount}" behaviors:MotionBehaviors.RollNumber="True" FontSize="22" FontWeight="SemiBold" Margin="0,5,0,0"/>
                                     <TextBlock Text="Branch-owned transactions" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>
                                 </StackPanel>
                             </Border>
                             <Border Padding="10" Margin="3" CornerRadius="8" BorderBrush="{DynamicResource BorderBrush}"
-                                    Background="{DynamicResource AppBackgroundBrush}" BorderThickness="1">
+                                    Background="{DynamicResource AppBackgroundBrush}" BorderThickness="1"
+                                    behaviors:MotionBehaviors.HoverLift="True" behaviors:MotionBehaviors.RevealGlow="True">
                                 <StackPanel>
                                     <TextBlock Text="Purchase" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11"/>
-                                    <TextBlock Text="{Binding VerifiedPurchaseCount}" FontSize="22" FontWeight="SemiBold" Margin="0,5,0,0"/>
+                                    <TextBlock Text="{Binding VerifiedPurchaseCount}" behaviors:MotionBehaviors.RollNumber="True" FontSize="22" FontWeight="SemiBold" Margin="0,5,0,0"/>
                                     <TextBlock Text="Branch-owned records" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>
                                 </StackPanel>
                             </Border>
                             <Border Padding="10" Margin="3" CornerRadius="8" BorderBrush="{DynamicResource BorderBrush}"
-                                    Background="{DynamicResource AppBackgroundBrush}" BorderThickness="1">
+                                    Background="{DynamicResource AppBackgroundBrush}" BorderThickness="1"
+                                    behaviors:MotionBehaviors.HoverLift="True" behaviors:MotionBehaviors.RevealGlow="True">
                                 <StackPanel>
                                     <TextBlock Text="Sales" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11"/>
-                                    <TextBlock Text="{Binding VerifiedSalesCount}" FontSize="22" FontWeight="SemiBold" Margin="0,5,0,0"/>
+                                    <TextBlock Text="{Binding VerifiedSalesCount}" behaviors:MotionBehaviors.RollNumber="True" FontSize="22" FontWeight="SemiBold" Margin="0,5,0,0"/>
                                     <TextBlock Text="Branch-owned records" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>
                                 </StackPanel>
                             </Border>
                             <Border Padding="10" Margin="3" CornerRadius="8" BorderBrush="{DynamicResource BorderBrush}"
-                                    Background="{DynamicResource AppBackgroundBrush}" BorderThickness="1">
+                                    Background="{DynamicResource AppBackgroundBrush}" BorderThickness="1"
+                                    behaviors:MotionBehaviors.HoverLift="True" behaviors:MotionBehaviors.RevealGlow="True">
                                 <StackPanel>
                                     <TextBlock Text="Journal" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11"/>
-                                    <TextBlock Text="{Binding VerifiedJournalCount}" FontSize="22" FontWeight="SemiBold" Margin="0,5,0,0"/>
+                                    <TextBlock Text="{Binding VerifiedJournalCount}" behaviors:MotionBehaviors.RollNumber="True" FontSize="22" FontWeight="SemiBold" Margin="0,5,0,0"/>
                                     <TextBlock Text="Branch-owned vouchers" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>
                                 </StackPanel>
                             </Border>
                             <Border Padding="10" Margin="3" CornerRadius="8" BorderBrush="{DynamicResource BorderBrush}"
-                                    Background="{DynamicResource AppBackgroundBrush}" BorderThickness="1">
+                                    Background="{DynamicResource AppBackgroundBrush}" BorderThickness="1"
+                                    behaviors:MotionBehaviors.HoverLift="True" behaviors:MotionBehaviors.RevealGlow="True">
                                 <StackPanel>
                                     <TextBlock Text="Cash Entries" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11"/>
-                                    <TextBlock Text="{Binding VerifiedCashCount}" FontSize="22" FontWeight="SemiBold" Margin="0,5,0,0"/>
+                                    <TextBlock Text="{Binding VerifiedCashCount}" behaviors:MotionBehaviors.RollNumber="True" FontSize="22" FontWeight="SemiBold" Margin="0,5,0,0"/>
                                     <TextBlock Text="Branch-owned entries" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>
                                 </StackPanel>
                             </Border>
                             <Border Padding="10" Margin="3" CornerRadius="8" BorderBrush="{DynamicResource BorderBrush}"
-                                    Background="{DynamicResource AppBackgroundBrush}" BorderThickness="1">
+                                    Background="{DynamicResource AppBackgroundBrush}" BorderThickness="1"
+                                    behaviors:MotionBehaviors.HoverLift="True" behaviors:MotionBehaviors.RevealGlow="True">
                                 <StackPanel>
                                     <TextBlock Text="Branches" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11"/>
-                                    <TextBlock Text="{Binding BranchCount}" FontSize="22" FontWeight="SemiBold" Margin="0,5,0,0"/>
+                                    <TextBlock Text="{Binding BranchCount}" behaviors:MotionBehaviors.RollNumber="True" FontSize="22" FontWeight="SemiBold" Margin="0,5,0,0"/>
                                     <TextBlock Text="Separate accounting books" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>
                                 </StackPanel>
                             </Border>
@@ -148,20 +619,68 @@
                                   AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
                                   HeadersVisibility="Column" GridLinesVisibility="Horizontal">
                             <DataGrid.Columns>
-                                <DataGridTextColumn Header="Branch" Width="2*" Binding="{Binding Name}"/>
-                                <DataGridTextColumn Header="Sales" Width="*" Binding="{Binding SalesDisplay}"/>
-                                <DataGridTextColumn Header="Purchase" Width="*" Binding="{Binding PurchaseDisplay}"/>
-                                <DataGridTextColumn Header="Bank" Width="*" Binding="{Binding BankDisplay}"/>
+                                <DataGridTextColumn Header="Branch" Width="1.8*" Binding="{Binding Name}"/>
+                                <DataGridTextColumn Header="Sales" Width="0.75*" Binding="{Binding SalesDisplay}"/>
+                                <DataGridTextColumn Header="Purchase" Width="0.8*" Binding="{Binding PurchaseDisplay}"/>
+                                <DataGridTextColumn Header="Bank" Width="0.75*" Binding="{Binding BankDisplay}"/>
+                                <DataGridTextColumn Header="Cash" Width="0.7*" Binding="{Binding CashDisplay}"/>
+                                <DataGridTextColumn Header="Journal" Width="0.7*" Binding="{Binding JournalDisplay}"/>
+                                <DataGridTemplateColumn Header="Go" Width="68">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Button Content="Open" Click="OpenBranch_Click" Tag="{Binding ScopeId}" Padding="6,2" FontSize="10.5"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
                             </DataGrid.Columns>
                         </DataGrid>
                     </StackPanel>
                 </Border>
             </Grid>
+
+            <!-- 6. UNIVERSAL DUMP GUIDANCE (MATCHING DUSTBIN ICON) -->
+            <Border Style="{StaticResource CardBorderStyle}" Margin="0,14,0,0">
+                <Grid MinHeight="86">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="72"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Border Width="58" Height="58" CornerRadius="12" Background="{DynamicResource AccentSoftBrush}"
+                            VerticalAlignment="Center" HorizontalAlignment="Left">
+                        <Canvas Width="42" Height="44">
+                            <Path Data="M 16,10 C 16,6 26,6 26,10" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            <Path Data="M 8,12 Q 8,10 10.5,10 L 31.5,10 Q 34,10 34,12 L 34,14 L 8,14 Z" Fill="{DynamicResource AccentBrush}"/>
+                            <Path Data="M 11,16 L 31,16 L 28.5,37 Q 28,39.5 25.5,39.5 L 16.5,39.5 Q 14,39.5 13.5,37 Z"
+                                  Fill="{DynamicResource SurfaceBrush}" Stroke="{DynamicResource AccentBrush}" StrokeThickness="2" StrokeLineJoin="Round"/>
+                            <Rectangle Canvas.Left="16.5" Canvas.Top="21" Width="2" Height="13" RadiusX="1" RadiusY="1" Fill="{DynamicResource AccentBrush}" Opacity="0.6"/>
+                            <Rectangle Canvas.Left="20.5" Canvas.Top="21" Width="2" Height="13" RadiusX="1" RadiusY="1" Fill="{DynamicResource AccentBrush}" Opacity="0.6"/>
+                            <Rectangle Canvas.Left="24.5" Canvas.Top="21" Width="2" Height="13" RadiusX="1" RadiusY="1" Fill="{DynamicResource AccentBrush}" Opacity="0.6"/>
+                        </Canvas>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="UNIVERSAL DUMP" behaviors:MotionBehaviors.ScrambleOnHover="True" FontSize="16" FontWeight="SemiBold"/>
+                        <TextBlock Margin="0,4,0,0" Text="Select a configured branch from the left sidebar (or click Open above) to dump files directly into that branch's own dustbin and accounting records."
+                                   Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                        <TextBlock Margin="0,3,0,0" FontSize="10"
+                                   Text="Consolidated is a reporting view; it does not post unassigned files to the parent."
+                                   Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- 7. EMBEDDED NATIVE TALLY PANEL & IMPORT PROGRESS -->
+            <Border Style="{StaticResource CardBorderStyle}" Margin="0,14,0,0" Padding="14,10">
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <iconPacks:PackIconMaterial Kind="Sync" Width="15" Height="15" Foreground="{DynamicResource AccentBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="Consolidated Tally Verification: " FontWeight="SemiBold" FontSize="12" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding TallyImportProgressStatus}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                </StackPanel>
+            </Border>
+
             <!-- The EXACT same Dashboard Tally Link / Export / Auto Sync card.
                  Never substitute the Tally Import recovery page in its place. -->
             <views:DashboardView DataContext="{Binding ExistingDashboardWorkspace}"
                                  TallyOnlyMode="True"
                                  ConsolidatedImportWorkspace="{Binding ConsolidatedImportWorkspace}"/>
+
+            <!-- 8. HISTORICAL RECONCILIATION BUCKET -->
             <Border Margin="0,14,0,0" Style="{StaticResource CardBorderStyle}">
                 <StackPanel>
                     <TextBlock Text="Historical records reconciliation" FontWeight="SemiBold" FontSize="13"/>

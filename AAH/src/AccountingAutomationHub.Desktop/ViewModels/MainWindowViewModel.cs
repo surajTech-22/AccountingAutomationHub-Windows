@@ -1392,6 +1392,15 @@ public sealed class MainWindowViewModel :
         finally { _refreshingBranchWorkspaces = false; }
     }
 
+    private void OpenBranchWorkspaceByScopeId(string scopeId)
+    {
+        if (string.IsNullOrWhiteSpace(scopeId) || !HasBranchWorkspaces) return;
+        var target = SidebarBranchWorkspaces.FirstOrDefault(x =>
+            x.ScopeId.Equals(scopeId, StringComparison.OrdinalIgnoreCase));
+        if (target is not null)
+            SelectedSidebarBranchWorkspace = target;
+    }
+
     public double SidebarWidth => NetworkClientRuntime.IsNetworkClient ? 200d : 260d;
 
     public string CurrentClient =>
@@ -3384,7 +3393,8 @@ public sealed class MainWindowViewModel :
                     !_consolidatedDashboardPage.FinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase))
                     _consolidatedDashboardPage = new ConsolidatedBranchDashboardViewModel(
                         client, _dashboardViewModel,
-                        () => ReadConsolidatedTallyProgressStatus(client.Id, client.FinancialYear));
+                        () => ReadConsolidatedTallyProgressStatus(client.Id, client.FinancialYear),
+                        OpenBranchWorkspaceByScopeId);
                 if (_consolidatedTallyImportPage is null ||
                     _consolidatedTallyImportPage.ParentClientId != client.Id ||
                     !_consolidatedTallyImportPage.FinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase))
