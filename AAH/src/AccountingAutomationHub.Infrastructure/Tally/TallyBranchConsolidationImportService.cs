@@ -748,7 +748,7 @@ public sealed class TallyBranchConsolidationImportService(TallyHttpService tally
         // Fresh Tally master exports can contain legacy 0x04 bytes in free-text
         // descriptions. Repair only text, never protected names, IDs or attributes.
         var doc = TallyConsolidatedXmlTextSafety.ParseDocument(xml, "live Tally master readback");
-        var masters = new List<MasterRecord>();
+        var masters = new List<(MasterRecord Record, bool IsDirty)>();
         foreach (var element in doc.Descendants().Where(x =>
                      x.Name.LocalName is "GROUP" or "LEDGER" or "VOUCHERTYPE"))
         {
@@ -756,25 +756,33 @@ public sealed class TallyBranchConsolidationImportService(TallyHttpService tally
                 el.Elements().FirstOrDefault(x => x.Name.LocalName.Equals(key, StringComparison.OrdinalIgnoreCase))?.Value?.Trim()
                 ?? el.Attributes().FirstOrDefault(x => x.Name.LocalName.Equals(key, StringComparison.OrdinalIgnoreCase))?.Value?.Trim()
                 ?? "";
-            var name = Field(element, "NAME");
+            var rawName = element.Elements().FirstOrDefault(x => x.Name.LocalName.Equals("NAME", StringComparison.OrdinalIgnoreCase)) is { Value.Length: > 0 } nameEl
+                ? nameEl.Value
+                : element.Attributes().FirstOrDefault(x => x.Name.LocalName.Equals("NAME", StringComparison.OrdinalIgnoreCase))?.Value ?? "";
+            var name = rawName.Trim();
             if (name.Length == 0) continue;
-            masters.Add(new MasterRecord
+            var isDirty = rawName.Length != name.Length || rawName.IndexOfAny(['\r', '\n']) >= 0;
+            masters.Add((new MasterRecord
             {
                 Type = element.Name.LocalName switch { "GROUP" => "Group", "LEDGER" => "Ledger", _ => "Voucher Type" },
                 Name = name,
                 Parent = Field(element, "PARENT"),
                 TallyMasterId = Field(element, "MASTERID")
-            });
+            }, isDirty));
         }
         if (masters.Count == 0)
             throw new InvalidOperationException("Tally returned no readable master objects.");
 
         // Multiple Tally collection reports may echo the same object. Do not
         // mistake an echo for another master, but reject conflicting identifiers.
+        // Prefer clean names when a legacy CR/LF or whitespace-suffixed duplicate exists.
         var distinct = new List<MasterRecord>();
-        foreach (var group in masters.GroupBy(x => (x.Type.ToUpperInvariant(), x.Name.ToUpperInvariant())))
+        foreach (var group in masters.GroupBy(x => (x.Record.Type.ToUpperInvariant(), x.Record.Name.ToUpperInvariant())))
         {
-            var entries = group.ToArray();
+            var cleanEntries = group.Where(x => !x.IsDirty).Select(x => x.Record).ToArray();
+            var entries = cleanEntries.Length > 0
+                ? cleanEntries
+                : group.Select(x => x.Record).ToArray();
             var parents = entries.Select(x => x.Parent).Where(x => x.Length > 0)
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             var ids = entries.Select(x => x.TallyMasterId).Where(x => x.Length > 0)

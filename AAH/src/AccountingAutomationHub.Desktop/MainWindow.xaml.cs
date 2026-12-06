@@ -80,6 +80,8 @@ public partial class MainWindow : Window
             TallyTopPanel.Visibility = Visibility.Collapsed;
             TitleBrandColumn.Width = new GridLength(205);
             TopToolColumn.Width = GridLength.Auto;
+            TopToolColumn.MinWidth = 0;
+            TopToolColumn.MaxWidth = double.PositiveInfinity;
             NetworkModeBanner.Visibility = Visibility.Visible;
             AutomaticGstSyncBadge.Visibility = Visibility.Collapsed;
             UndoButton.Visibility = Visibility.Collapsed;

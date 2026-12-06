@@ -1996,7 +1996,13 @@ public sealed class TallyConsolidatedVoucherImportService(
     private static string Value(XElement x, string name) =>
         x.Elements().FirstOrDefault(a => Is(a, name))?.Value.Trim() ?? "";
     private static string MasterName(XElement x) =>
-        Field(x, "NAME") is { Length: > 0 } name ? name : Value(x, "NAME");
+        Value(x, "NAME") is { Length: > 0 } name ? name : Field(x, "NAME");
+    private static string RawMasterName(XElement x) =>
+        x.Elements().FirstOrDefault(e => Is(e, "NAME")) is { Value.Length: > 0 } element
+            ? element.Value
+            : x.Attributes().FirstOrDefault(a => IgnoreCase.Equals(a.Name.LocalName, "NAME"))?.Value ?? "";
+    private static bool HasDirtyMasterWhitespace(string raw) =>
+        raw.Length != raw.Trim().Length || raw.IndexOfAny(['\r', '\n']) >= 0;
     private static string MasterKey(string type, string name) =>
         type.ToUpperInvariant() + "|" + name.Trim().ToUpperInvariant();
     private static string Key(DateTime date, string type, string number) =>
@@ -2813,18 +2819,37 @@ public sealed class TallyConsolidatedVoucherImportService(
             }
         }
         var stockXml = await tally.ExportStockMastersAsync(destination, token).ConfigureAwait(false);
+        return ReadMasterAuthorityFromXml(masterXml, stockXml);
+    }
+
+    internal static Dictionary<string, XElement> ReadMasterAuthorityFromXml(
+        string masterXml, string stockXml)
+    {
         var result = new Dictionary<string, XElement>(IgnoreCase);
+        var isDirtyByKey = new Dictionary<string, bool>(IgnoreCase);
         foreach (var raw in new[] { masterXml, stockXml })
         foreach (var item in TallyConsolidatedXmlTextSafety.ParseDocument(
             raw, "live consolidated master/stock authority").Descendants())
         {
             if (!PriorMasters.Contains(item.Name.LocalName) &&
                 !MasterOrder.Contains(item.Name.LocalName)) continue;
-            var name = MasterName(item);
+            var rawName = RawMasterName(item);
+            var name = rawName.Trim();
             if (name.Length == 0) continue;
+            var dirty = HasDirtyMasterWhitespace(rawName);
             var key = MasterKey(item.Name.LocalName, name);
             if (result.TryGetValue(key, out var existing))
             {
+                var existingDirty = isDirtyByKey[key];
+                if (!dirty && existingDirty)
+                {
+                    result[key] = new XElement(item);
+                    isDirtyByKey[key] = false;
+                    continue;
+                }
+                if (dirty && !existingDirty)
+                    continue;
+
                 var before = Value(existing, "PARENT");
                 var after = Value(item, "PARENT");
                 if (before.Length > 0 && after.Length > 0 && !IgnoreCase.Equals(before, after))
@@ -2832,7 +2857,11 @@ public sealed class TallyConsolidatedVoucherImportService(
                 if (item.Descendants().Count() > existing.Descendants().Count())
                     result[key] = new XElement(item);
             }
-            else result.Add(key, new XElement(item));
+            else
+            {
+                result.Add(key, new XElement(item));
+                isDirtyByKey.Add(key, dirty);
+            }
         }
         if (result.Count == 0)
             throw new InvalidOperationException("Live Tally Master authority is empty.");

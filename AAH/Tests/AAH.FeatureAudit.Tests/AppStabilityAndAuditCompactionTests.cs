@@ -667,13 +667,16 @@ internal static class AppStabilityAndAuditCompactionTests
               appXaml.Contains("NavigationIconKindConverter", StringComparison.Ordinal),
             "App.xaml must use MinRowHeight and DataGridCell left padding so multi-line rows and selection rails never clip or overlap text.");
         Check(mainWindowXaml.Contains("x:Name=\"TallyTopPanel\"", StringComparison.Ordinal) &&
-              mainWindowXaml.Contains("MaxWidth=\"400\"", StringComparison.Ordinal) &&
+              !mainWindowXaml.Contains("MaxWidth=\"400\"", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("TallyConnectionBadgeText", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("TextTrimming=\"CharacterEllipsis\"", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("HorizontalContentAlignment=\"Stretch\"", StringComparison.Ordinal) &&
               mainWindowXaml.Contains("UseLayoutRounding=\"True\"", StringComparison.Ordinal) &&
               mainWindowXaml.Contains("TextOptions.TextFormattingMode=\"Display\"", StringComparison.Ordinal) &&
               mainWindowXaml.Contains("MotionBehaviors.ScrambleOnChange", StringComparison.Ordinal) &&
               mainWindowXaml.Contains("NavigationIconKindConverter", StringComparison.Ordinal) &&
               mainWindowXaml.Contains("RowDefinition Height=\"Auto\"", StringComparison.Ordinal),
-            "MainWindow.xaml must keep TallyTopPanel compact, enable ClearType layout rounding, scramble page titles, and leave the sidebar footer unclipped.");
+            "MainWindow.xaml must keep TallyTopPanel responsive and unclipped, enable ClearType layout rounding, scramble page titles, and leave the sidebar footer unclipped.");
         Check(clientViewXaml.Contains("MotionBehaviors.HoverLift", StringComparison.Ordinal) &&
               clientViewXaml.Contains("MotionBehaviors.SlideInFromRight", StringComparison.Ordinal) &&
               clientViewXaml.Contains("MotionBehaviors.EntranceStaggerIndex", StringComparison.Ordinal) &&

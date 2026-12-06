@@ -30,6 +30,7 @@ internal static class TallyAndFilterRegressionTests
         TestSameNameMergePreservesArchiveAndReorientsCleanLedger();
         TestBankExactNameDisambiguationHelper();
         TestClearStaleSyncErrorWhenCurrent();
+        TestConsolidatedWrapperParityAndTopBarUnclippedContracts();
         Console.WriteLine("PASS all Tally sync/alter/cleanup/merge, Bank mapping swap, and comma multi-filter regression tests.");
     }
 
@@ -1090,5 +1091,164 @@ internal static class TallyAndFilterRegressionTests
         {
             DeleteTempDb(dbPath);
         }
+    }
+
+    private static void TestConsolidatedWrapperParityAndTopBarUnclippedContracts()
+    {
+        var readMasterAuthority = typeof(TallyConsolidatedVoucherImportService).GetMethod(
+            "ReadMasterAuthorityFromXml",
+            BindingFlags.NonPublic | BindingFlags.Static)
+            ?? throw new InvalidOperationException("ReadMasterAuthorityFromXml method not found.");
+
+        const string dirtyFirstXml =
+            """
+            <ENVELOPE>
+              <LEDGER NAME="ABC Traders">
+                <NAME>ABC Traders&#13;&#10;</NAME>
+                <PARENT>Suspense A/c</PARENT>
+                <MASTERID>202</MASTERID>
+              </LEDGER>
+              <LEDGER NAME="ABC Traders">
+                <NAME>ABC Traders</NAME>
+                <PARENT>Sundry Debtors</PARENT>
+                <MASTERID>101</MASTERID>
+              </LEDGER>
+            </ENVELOPE>
+            """;
+        const string cleanFirstXml =
+            """
+            <ENVELOPE>
+              <LEDGER NAME="ABC Traders">
+                <NAME>ABC Traders</NAME>
+                <PARENT>Sundry Debtors</PARENT>
+                <MASTERID>101</MASTERID>
+              </LEDGER>
+              <LEDGER NAME="ABC Traders">
+                <NAME>ABC Traders&#13;&#10;</NAME>
+                <PARENT>Suspense A/c</PARENT>
+                <MASTERID>202</MASTERID>
+              </LEDGER>
+            </ENVELOPE>
+            """;
+
+        foreach (var xml in new[] { dirtyFirstXml, cleanFirstXml })
+        {
+            var dict = (IReadOnlyDictionary<string, XElement>)(readMasterAuthority.Invoke(null, [xml, "<ENVELOPE/>"])
+                ?? throw new InvalidOperationException("ReadMasterAuthorityFromXml returned null."));
+            Check(dict.TryGetValue("LEDGER|ABC TRADERS", out var kept) &&
+                  string.Equals(kept.Element("PARENT")?.Value.Trim(), "Sundry Debtors", StringComparison.OrdinalIgnoreCase),
+                "Consolidated ReadMasterAuthorityFromXml must prefer clean Ledger over CR/LF duplicate.");
+        }
+
+        const string conflictingCleanXml =
+            """
+            <ENVELOPE>
+              <LEDGER NAME="ABC Traders">
+                <NAME>ABC Traders</NAME>
+                <PARENT>Sundry Debtors</PARENT>
+              </LEDGER>
+              <LEDGER NAME="ABC Traders">
+                <NAME>ABC Traders</NAME>
+                <PARENT>Sundry Creditors</PARENT>
+              </LEDGER>
+            </ENVELOPE>
+            """;
+        var threwParentConflict = false;
+        try
+        {
+            readMasterAuthority.Invoke(null, [conflictingCleanXml, "<ENVELOPE/>"]);
+        }
+        catch (TargetInvocationException ex) when (
+            ex.InnerException is InvalidOperationException inner &&
+            inner.Message.Contains("conflicting Master parents", StringComparison.Ordinal))
+        {
+            threwParentConflict = true;
+        }
+        Check(threwParentConflict, "Clean consolidated masters with conflicting parents must still throw.");
+
+        const string liveMastersWithDirtyDup =
+            """
+            <AAHMASTEREXPORT>
+              <RESPONSE>
+                <LEDGER NAME="ABC Traders">
+                  <NAME>ABC Traders&#13;&#10;</NAME>
+                  <PARENT>Suspense A/c</PARENT>
+                  <MASTERID>202</MASTERID>
+                </LEDGER>
+                <LEDGER NAME="ABC Traders">
+                  <NAME>ABC Traders</NAME>
+                  <PARENT>Sundry Debtors</PARENT>
+                  <MASTERID>101</MASTERID>
+                </LEDGER>
+              </RESPONSE>
+            </AAHMASTEREXPORT>
+            """;
+        var parsedMasters = TallyBranchConsolidationImportService.ReadLiveMasters(liveMastersWithDirtyDup);
+        Check(parsedMasters.Count == 1 &&
+              parsedMasters[0].TallyMasterId == "101" &&
+              parsedMasters[0].Parent == "Sundry Debtors",
+            "ReadLiveMasters must prefer clean Ledger MASTERID/Parent over trailing-newline duplicate.");
+
+        const string conflictingCleanLiveMasters =
+            """
+            <AAHMASTEREXPORT>
+              <RESPONSE>
+                <LEDGER NAME="ABC Traders">
+                  <NAME>ABC Traders</NAME>
+                  <PARENT>Sundry Debtors</PARENT>
+                  <MASTERID>101</MASTERID>
+                </LEDGER>
+                <LEDGER NAME="ABC Traders">
+                  <NAME>ABC Traders</NAME>
+                  <PARENT>Sundry Debtors</PARENT>
+                  <MASTERID>999</MASTERID>
+                </LEDGER>
+              </RESPONSE>
+            </AAHMASTEREXPORT>
+            """;
+        var threwIdentityConflict = false;
+        try
+        {
+            TallyBranchConsolidationImportService.ReadLiveMasters(conflictingCleanLiveMasters);
+        }
+        catch (InvalidOperationException ex) when (
+            ex.Message.Contains("conflicting Master identities", StringComparison.Ordinal))
+        {
+            threwIdentityConflict = true;
+        }
+        Check(threwIdentityConflict, "Clean live masters with conflicting MASTERIDs must still throw.");
+
+        var root = FindRepoRootForTallyTests();
+        var desktopDir = Path.Combine(root, "AAH", "src", "AccountingAutomationHub.Desktop");
+        var dashboardCode = File.ReadAllText(Path.Combine(desktopDir, "Views", "DashboardView.xaml.cs"));
+        var wrapperCode = File.ReadAllText(Path.Combine(desktopDir, "Services", "TallyConsolidatedPreImportAuthorityWrapper.cs"));
+        var mainVmCode = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "MainWindowViewModel.cs"));
+        var auditViewXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "AuditWorkspaceView.xaml"));
+
+        Check(dashboardCode.Contains("Dispatcher.CheckAccess()", StringComparison.Ordinal) &&
+              dashboardCode.Contains("Dispatcher.BeginInvoke(", StringComparison.Ordinal) &&
+              dashboardCode.Contains("ScheduleRefreshInstalledTallyLogo", StringComparison.Ordinal),
+            "DashboardView.xaml.cs must marshal SharedAuthorityChanged logo refreshes onto the Dispatcher.");
+        Check(wrapperCode.Contains("LastMasterAlterId = liveMarker.LastMasterAlterId", StringComparison.Ordinal),
+            "TallyConsolidatedPreImportAuthorityWrapper must forward LastMasterAlterId from liveMarker.");
+        Check(mainVmCode.Contains("imported.CreatedGroups > 0 || imported.CreatedCashLedgers > 0 || imported.CreatedVoucherTypes > 0", StringComparison.Ordinal) &&
+              mainVmCode.Contains("result.ImportedVouchers > 0 || result.CreatedMasters > 0", StringComparison.Ordinal) &&
+              mainVmCode.Contains("FormatTallyConnectionBadge(", StringComparison.Ordinal),
+            "MainWindowViewModel must refresh Tally coordinator after consolidated master creation and expose FormatTallyConnectionBadge.");
+        Check(!auditViewXaml.Contains("Width=\"560\"", StringComparison.Ordinal) &&
+              auditViewXaml.Contains("TextTrimming=\"CharacterEllipsis\"", StringComparison.Ordinal),
+            "AuditWorkspaceView.xaml must use responsive top Tally column sizing and CharacterEllipsis trimming.");
+    }
+
+    private static string FindRepoRootForTallyTests()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            if (Directory.Exists(Path.Combine(dir.FullName, "AAH", "src")))
+                return dir.FullName;
+            dir = dir.Parent;
+        }
+        throw new DirectoryNotFoundException("Could not locate AAH repository root.");
     }
 }

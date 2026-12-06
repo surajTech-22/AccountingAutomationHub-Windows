@@ -1080,6 +1080,7 @@ public sealed class MainWindowViewModel :
             OnPropertyChanged();
             OnPropertyChanged(nameof(TallyLinkActionLabel));
             OnPropertyChanged(nameof(TallyLinkActionTooltip));
+            OnPropertyChanged(nameof(TallyConnectionBadgeText));
             ConfirmTopTallyLinkCommand.RaiseCanExecuteChanged();
             OpenLinkedTallyCommand.RaiseCanExecuteChanged();
         }
@@ -1119,6 +1120,30 @@ public sealed class MainWindowViewModel :
             : "Confirm the selected open Tally CompanyKey only for the active Client/FY accounting scope.";
 
     public string TallyConnectionStatus => _tallyCoordinator.ConnectionStatus;
+
+    public string TallyConnectionBadgeText => FormatTallyConnectionBadge(
+        IsTallyConnected, IsTallyBusy, TallyConnectionStatus, TallyLinkActionLabel);
+
+    internal static string FormatTallyConnectionBadge(
+        bool isConnected, bool isBusy, string? connectionStatus, string? linkActionLabel)
+    {
+        if (isBusy) return "Syncing…";
+        var status = (connectionStatus ?? string.Empty).Trim();
+        if (status.Contains("offline", StringComparison.OrdinalIgnoreCase) ||
+            status.Contains("not reachable", StringComparison.OrdinalIgnoreCase) ||
+            !isConnected)
+            return "Offline";
+        if (status.Contains("rechecking", StringComparison.OrdinalIgnoreCase) ||
+            status.Contains("cooling down", StringComparison.OrdinalIgnoreCase) ||
+            status.Contains("retry", StringComparison.OrdinalIgnoreCase))
+            return "Rechecking";
+        if (status.Contains("linked", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(linkActionLabel, "Linked", StringComparison.OrdinalIgnoreCase))
+            return "Linked";
+        return status.Contains("checking", StringComparison.OrdinalIgnoreCase)
+            ? "Checking…"
+            : "Connected";
+    }
 
     public bool IsTallyConnected =>
         _tallyCoordinator.IsConnected;
@@ -1358,6 +1383,7 @@ public sealed class MainWindowViewModel :
             OnPropertyChanged(nameof(WorkspacePageTitle));
             OnPropertyChanged(nameof(WorkspacePageSubtitle));
             OnPropertyChanged(nameof(TallyConnectionStatus));
+            OnPropertyChanged(nameof(TallyConnectionBadgeText));
             OnPropertyChanged(nameof(TallyLinkActionLabel));
             OnPropertyChanged(nameof(TallyLinkActionTooltip));
         }
@@ -2493,6 +2519,22 @@ public sealed class MainWindowViewModel :
                 separateVoucherTypes ? false : separateCashLedgers,
                 accountingFinancialYear: financialYear, usedVoucherTypesByBranch: usedTypes,
                 createOnlyVoucherTypes: separateVoucherTypes);
+            if ((imported.CreatedGroups > 0 || imported.CreatedCashLedgers > 0 || imported.CreatedVoucherTypes > 0) &&
+                _clientContext.CurrentClient?.Id == parent.Id &&
+                _tallyCoordinator.GetCurrentClientLink() is { } masterLink &&
+                masterLink.ClientId == parent.Id &&
+                masterLink.CompanyKey.Equals(link.CompanyKey, StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    await _tallyCoordinator.RefreshNowAsync(
+                        forceLinkedSynchronization: true, forceFullBaseline: false);
+                }
+                catch (Exception syncError) when (syncError is not OperationCanceledException)
+                {
+                    ApplicationState = "Consolidated masters created in Tally; live authority sync pending: " + syncError.Message;
+                }
+            }
             var diagnostic = await SaveConsolidatedExistingDiagnosticsAsync(
                 parent, destination, "Consolidated branch master verification: " + imported.Status,
                 0, 0);
@@ -3197,7 +3239,7 @@ public sealed class MainWindowViewModel :
             // If the sync is unavailable, the real accepted vouchers stay
             // VERIFIED, the diagnostics explicitly say PENDING, and the
             // existing finally retry remains read-only.
-            if (result.ImportedVouchers > 0 &&
+            if ((result.ImportedVouchers > 0 || result.CreatedMasters > 0) &&
                 _clientContext.CurrentClient?.Id == parentId &&
                 _tallyCoordinator.GetCurrentClientLink() is { } checkpointLink &&
                 checkpointLink.ClientId == parentId &&
@@ -3798,6 +3840,7 @@ public sealed class MainWindowViewModel :
             OnPropertyChanged(nameof(TallyLinkActionLabel));
             OnPropertyChanged(nameof(TallyLinkActionTooltip));
             OnPropertyChanged(nameof(TallyConnectionStatus));
+            OnPropertyChanged(nameof(TallyConnectionBadgeText));
         }
         NotifyWorkspaceChanged();
         ConfirmTopTallyLinkCommand.RaiseCanExecuteChanged();
@@ -4249,6 +4292,7 @@ public sealed class MainWindowViewModel :
         OnPropertyChanged(nameof(TallyCompanies));
         OnPropertyChanged(nameof(SelectedTallyCompany));
         OnPropertyChanged(nameof(TallyConnectionStatus));
+        OnPropertyChanged(nameof(TallyConnectionBadgeText));
         OnPropertyChanged(nameof(TallyLinkActionLabel));
         OnPropertyChanged(nameof(TallyLinkActionTooltip));
         OnPropertyChanged(nameof(IsTallyConnected));

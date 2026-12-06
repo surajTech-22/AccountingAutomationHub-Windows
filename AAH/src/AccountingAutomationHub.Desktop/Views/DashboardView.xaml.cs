@@ -212,15 +212,29 @@ public partial class DashboardView : UserControl
     {
         // MainWindow notifies CurrentClient and CurrentFinancialYear on workspace
         // changes (not CurrentClientId). Re-evaluate even while Dashboard stays loaded.
-        if ((e.PropertyName is nameof(MainWindowViewModel.CurrentClient) or
-            nameof(MainWindowViewModel.CurrentFinancialYear)) &&
-            IsLoaded && _tallyLogoOwner is not null)
-            RefreshInstalledTallyLogo(_tallyLogoOwner);
+        if (e.PropertyName is not (nameof(MainWindowViewModel.CurrentClient) or
+            nameof(MainWindowViewModel.CurrentFinancialYear)))
+            return;
+        ScheduleRefreshInstalledTallyLogo();
     }
 
     private void TallyLogoLinkChanged(object? sender, EventArgs e)
     {
         // After confirming/rebinding a company its saved application family can change.
+        ScheduleRefreshInstalledTallyLogo();
+    }
+
+    private void ScheduleRefreshInstalledTallyLogo()
+    {
+        // SharedAuthorityChanged can fire from background Tally sync threads; marshal
+        // onto the WPF Dispatcher before reading IsLoaded or updating visuals.
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(
+                new Action(ScheduleRefreshInstalledTallyLogo),
+                DispatcherPriority.Background);
+            return;
+        }
         if (IsLoaded && _tallyLogoOwner is not null)
             RefreshInstalledTallyLogo(_tallyLogoOwner);
     }

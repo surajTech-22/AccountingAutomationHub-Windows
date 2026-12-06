@@ -11,7 +11,7 @@
         PreviewKeyDown="AuditWorkspaceView_PreviewKeyDown">
 <Grid>
     <Grid.RowDefinitions>
-        <RowDefinition Height="42"/>
+        <RowDefinition Height="46"/>
         <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
 
@@ -19,9 +19,9 @@
     <Border Grid.Row="0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
         <Grid>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="270"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="560"/>
+                <ColumnDefinition Width="252"/>
+                <ColumnDefinition Width="1*" MinWidth="110"/>
+                <ColumnDefinition Width="1.4*" MinWidth="360" MaxWidth="620"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
@@ -35,17 +35,23 @@
             </StackPanel>
             <TextBlock Grid.Column="1" Text="{Binding Status, Mode=OneWay}" ToolTip="{Binding Status}" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Stretch" TextAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="12,0" FontSize="11"/>
 
-            <Grid Grid.Column="2" Margin="8,5,8,5" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True" Visibility="{Binding HasActiveWorkspace, Converter={StaticResource BooleanToVisibilityConverter}}">
+            <Grid Grid.Column="2" Margin="8,6,8,6" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True" Visibility="{Binding HasActiveWorkspace, Converter={StaticResource BooleanToVisibilityConverter}}">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="52"/><ColumnDefinition Width="32"/>
+                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
                     <TextBlock Text="TALLY" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="8" FontWeight="SemiBold"/>
-                    <TextBlock Text="{Binding TallyConnectionStatus, Mode=OneWay}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="9" MaxWidth="130" TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding TallyConnectionStatus, Mode=OneWay}" ToolTip="{Binding TallyConnectionStatus, Mode=OneWay}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="9.5" MaxWidth="175" TextTrimming="CharacterEllipsis"/>
                 </StackPanel>
-                <ComboBox Grid.Column="1" Height="29" MinWidth="230" ItemsSource="{Binding LiveTallyCompanies}" SelectedItem="{Binding SelectedLiveTallyCompany, Mode=TwoWay}" DisplayMemberPath="Name" ToolTip="Select a live Tally company, then press Link" VerticalContentAlignment="Center"/>
-                <Button Grid.Column="2" Content="Link" Command="{Binding LinkTallyCommand}" Height="29" Margin="4,0,0,0" Padding="7,0" ToolTip="Explicitly link this Audit client to the selected live Tally company"/>
-                <Button Grid.Column="3" Content="↻" Command="{Binding RefreshLinkedTallyAuthorityCommand}" Width="29" Height="29" Margin="4,0,0,0" Padding="0" FontSize="15" ToolTip="Refresh the linked Tally company, FY vouchers and Master-group authority"/>
+                <ComboBox Grid.Column="1" Height="28" MinWidth="160" Padding="7,2,2,2" ItemsSource="{Binding LiveTallyCompanies}" SelectedItem="{Binding SelectedLiveTallyCompany, Mode=TwoWay}" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Center" ToolTip="{Binding SelectedLiveTallyCompany.Name, TargetNullValue='Select a live Tally company, then press Link'}">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" VerticalAlignment="Center"/>
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
+                <Button Grid.Column="2" Content="Link" Command="{Binding LinkTallyCommand}" Height="28" Margin="5,0,0,0" Padding="9,0" ToolTip="Explicitly link this Audit client to the selected live Tally company"/>
+                <Button Grid.Column="3" Content="↻" Command="{Binding RefreshLinkedTallyAuthorityCommand}" Width="28" Height="28" Margin="4,0,0,0" Padding="0" FontSize="15" ToolTip="Refresh the linked Tally company, FY vouchers and Master-group authority"/>
             </Grid>
 
             <StackPanel Grid.Column="3" Orientation="Horizontal" shell:WindowChrome.IsHitTestVisibleInChrome="True">

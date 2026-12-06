@@ -217,6 +217,7 @@ public sealed class TallyConsolidatedPreImportAuthorityWrapper(
             CompanyName = destination.Name,
             VoucherCount = saved.LastVoucherCount,
             LastAlterId = saved.LastAlterId,
+            LastMasterAlterId = liveMarker.LastMasterAlterId,
             // Native per-Voucher ALTERIDs have been verified on the live
             // index; the global $$LastAlterID itself was NOT available.
             HasReliableAlterId = true,

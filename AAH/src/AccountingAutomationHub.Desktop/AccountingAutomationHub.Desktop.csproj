@@ -5,9 +5,9 @@
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>disable</ImplicitUsings>
-    <Version>4.0.0.700</Version>
-    <AssemblyVersion>4.0.0.700</AssemblyVersion>
-    <FileVersion>4.0.0.700</FileVersion>
+    <Version>4.0.0.701</Version>
+    <AssemblyVersion>4.0.0.701</AssemblyVersion>
+    <FileVersion>4.0.0.701</FileVersion>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <RootNamespace>AccountingAutomationHub.Desktop</RootNamespace>
     <AssemblyName>AccountingAutomationHub</AssemblyName>
