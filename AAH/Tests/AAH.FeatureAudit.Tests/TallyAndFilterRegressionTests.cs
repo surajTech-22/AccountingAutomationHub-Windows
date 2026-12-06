@@ -1438,7 +1438,7 @@ internal static class TallyAndFilterRegressionTests
                 new() { Name = "Input CGST @ 9%", Parent = "Duties & Taxes", Type = "Ledger", Source = "Purchase sync", TallyMasterId = "" }
             ];
 
-            // When current selection is AAH ("Purchase @ 18%"), Live Tally candidates must come FIRST.
+            // When current selection is AAH ("Purchase @ 18%"), strict vice-versa returns ONLY Tally candidates.
             var whenAah = GstAccountLedgerCatalog.GetViceVersaCandidates(
                 GstAccountLedgerModules.Purchase,
                 GstAccountLedgerRoles.Purchase,
@@ -1447,10 +1447,10 @@ internal static class TallyAndFilterRegressionTests
                 GstLedgerVariants.Normal,
                 "Purchase @ 18%",
                 catalogMasters);
-            Check(whenAah.Count > 0 && whenAah[0].IsLiveTally,
-                "Vice-versa catalog must show Live Tally ledgers first when current ledger is an AAH default.");
+            Check(whenAah.Count > 0 && whenAah.All(c => c.IsLiveTally),
+                "Strict vice-versa catalog must show ONLY Live Tally ledgers when current ledger is an AAH default.");
 
-            // When current selection is Live Tally ("Purchases @ 18% Tally"), AAH Default must come FIRST.
+            // When current selection is Live Tally ("Purchases @ 18% Tally"), strict vice-versa returns ONLY AAH candidates (AAH Default first).
             var whenTally = GstAccountLedgerCatalog.GetViceVersaCandidates(
                 GstAccountLedgerModules.Purchase,
                 GstAccountLedgerRoles.Purchase,
@@ -1460,10 +1460,10 @@ internal static class TallyAndFilterRegressionTests
                 "Purchases @ 18% Tally",
                 catalogMasters);
             Check(whenTally.Count > 0 &&
-                  !whenTally[0].IsLiveTally &&
+                  whenTally.All(c => !c.IsLiveTally) &&
                   whenTally[0].IsAahDefault &&
                   whenTally[0].Name == "Purchase @ 18%",
-                "Vice-versa catalog must show AAH default first when current ledger is a Live Tally ledger.");
+                "Strict vice-versa catalog must show ONLY AAH ledgers (with AAH default first) when current ledger is a Live Tally ledger.");
 
             // SuggestLiveTallyMatch: local vs interstate scope, ambiguous tie rejection, and Not-shown-in-2B isolation
             var suggestedLocal = GstAccountLedgerCatalog.SuggestLiveTallyMatch(
@@ -1550,6 +1550,69 @@ internal static class TallyAndFilterRegressionTests
                       GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Sgst, GstAccountLedgerRateKeys.All,
                       GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, carryAndBookMasters)?.Name == "State Tax",
                 "SuggestLiveTallyMatch must match carried-forward and book Tally ledgers for Purchase/IGST/CGST/SGST slots.");
+
+            // 1c. Balaji Trading Co 26-27: Live Tally bound ledgers supersede stale Previous FY carry-forward,
+            // exclude Indirect Expenses, distinguish exact spacing ("Purchase @5%" vs "Purchase @ 5%"), and strictly separate vice-versa dropdowns.
+            const string balajiCompany = "Balaji Trading Co 26-27";
+            IReadOnlyList<MasterRecord> balajiMixedMasters =
+            [
+                new() { Name = "Purchase Accounts", Parent = "Primary", Type = "Group", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "10" },
+                new() { Name = "Duties & Taxes", Parent = "Current Liabilities", Type = "Group", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "12" },
+                new() { Name = "Indirect Expenses", Parent = "Primary", Type = "Group", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "13" },
+                new() { Name = "Purchase @0%", Parent = "Purchase Accounts", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "611" },
+                new() { Name = "Purchase @5%", Parent = "Purchase Accounts", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "613" },
+                new() { Name = "Igst Purchase@5%", Parent = "Purchase Accounts", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "670" },
+                new() { Name = "Purchase @18%", Parent = "Purchase Accounts", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "620" },
+                new() { Name = "Igst Input@5%", Parent = "Duties & Taxes", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "671" },
+                new() { Name = "Cgst Input@2.5%", Parent = "Duties & Taxes", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "614" },
+                new() { Name = "Cgst Input @9%", Parent = "Duties & Taxes", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "621" },
+                new() { Name = "Sgst Input@2.5%", Parent = "Duties & Taxes", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "615" },
+                new() { Name = "Sgst Input @9%", Parent = "Duties & Taxes", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "622" },
+                new() { Name = "Round Off", Parent = "Indirect Expenses", Type = "Ledger", Company = balajiCompany, Source = "Live Tally", TallyMasterId = "617" },
+                // Stale Previous FY carry-forward ledgers (must be ignored once Live Tally ledgers are bound)
+                new() { Name = "Purchase @ 12%", Parent = "Purchase Accounts", Type = "Ledger", Company = "Balaji Trading Co", Source = "Previous FY carry-forward", TallyMasterId = "" },
+                new() { Name = "Central Tax", Parent = "Duties & Taxes", Type = "Ledger", Company = "Balaji Trading Co", Source = "Previous FY carry-forward", TallyMasterId = "" },
+                new() { Name = "Professional Tax", Parent = "Indirect Expenses", Type = "Ledger", Company = "Balaji Trading Co", Source = "Previous FY carry-forward", TallyMasterId = "" },
+                new() { Name = "Salary Expenses", Parent = "Indirect Expenses", Type = "Ledger", Company = "Balaji Trading Co", Source = "Previous FY carry-forward", TallyMasterId = "" },
+                // Genuine AAH local ledgers
+                new() { Name = "Purchase @ 5%", Parent = "Purchase Accounts", Type = "Ledger", Company = "Balaji Trading Co", Source = "Purchase sync", TallyMasterId = "" },
+                new() { Name = "Exempted Purchase", Parent = "Purchase Accounts", Type = "Ledger", Company = "Balaji Trading Co", Source = "Purchase sync", TallyMasterId = "" },
+                new() { Name = "Input CGST @ 2.5%", Parent = "Duties & Taxes", Type = "Ledger", Company = "Balaji Trading Co", Source = "Purchase sync", TallyMasterId = "" }
+            ];
+
+            Check(!GstAccountLedgerCatalog.IsLiveTallyLedger("Purchase @ 5%", balajiMixedMasters, balajiCompany) &&
+                  GstAccountLedgerCatalog.IsLiveTallyLedger("Purchase @5%", balajiMixedMasters, balajiCompany),
+                "Exact name distinction must keep AAH 'Purchase @ 5%' distinct from Live Tally 'Purchase @5%'.");
+
+            var balajiWhenAah = GstAccountLedgerCatalog.GetViceVersaCandidates(
+                GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "5",
+                GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "Purchase @ 5%", balajiMixedMasters, balajiCompany);
+            Check(balajiWhenAah.Count == 4 &&
+                  balajiWhenAah.All(c => c.IsLiveTally) &&
+                  balajiWhenAah[0].Name == "Purchase @5%" &&
+                  !balajiWhenAah.Any(c => c.Name is "Purchase @ 5%" or "Exempted Purchase" or "Purchase @ 12%" or "Round Off" or "Professional Tax" or "Salary Expenses"),
+                $"When current is AAH 'Purchase @ 5%', dropdown must show ONLY Live Tally Purchase ledgers (got: [{string.Join(", ", balajiWhenAah.Select(x => x.Name))}]).");
+
+            var balajiWhenTally = GstAccountLedgerCatalog.GetViceVersaCandidates(
+                GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "5",
+                GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, "Purchase @5%", balajiMixedMasters, balajiCompany);
+            Check(balajiWhenTally.Count >= 1 &&
+                  balajiWhenTally.All(c => !c.IsLiveTally) &&
+                  balajiWhenTally[0].Name == "Purchase @ 5%" &&
+                  balajiWhenTally[0].IsAahDefault &&
+                  !balajiWhenTally.Any(c => c.Name is "Purchase @5%" or "Purchase @ 12%" or "Round Off" or "Salary Expenses"),
+                $"When current is Live Tally 'Purchase @5%', dropdown must show ONLY AAH ledgers (got: [{string.Join(", ", balajiWhenTally.Select(x => x.Name))}]).");
+
+            Check(GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "0", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name == "Purchase @0%" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "5", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name == "Purchase @5%" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "5", GstAccountLedgerScopes.Interstate, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name == "Igst Purchase@5%" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "18", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name == "Purchase @18%" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Igst, "5", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name == "Igst Input@5%" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, "2.5", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name == "Cgst Input@2.5%" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, "9", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name == "Cgst Input @9%" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Sgst, "2.5", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name == "Sgst Input@2.5%" &&
+                  GstAccountLedgerCatalog.SuggestLiveTallyMatch(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Sgst, "9", GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, balajiMixedMasters, balajiCompany)?.Name == "Sgst Input @9%",
+                "SuggestLiveTallyMatch failed to match Balaji Trading Co 26-27 Live Tally ledgers cleanly.");
 
             // 2. Repository round-trip & split/common resolution tests
             var purchaseProfile = new GstAccountLedgerMappingProfile(
@@ -1934,6 +1997,7 @@ internal static class TallyAndFilterRegressionTests
                   mappingWinXaml.Contains("SuggestFromTally_Click", StringComparison.Ordinal) &&
                   mappingWinXaml.Contains("ResetDefaults_Click", StringComparison.Ordinal) &&
                   mappingWinXaml.Contains("SwitchRow_Click", StringComparison.Ordinal) &&
+                  mappingWinXaml.Contains("TargetCombo_DropDownClosed", StringComparison.Ordinal) &&
                   mappingWinXaml.Contains("QuickFlipLabel", StringComparison.Ordinal),
                 "GstAccountLedgerMappingWindow must expose all 4 toggles, Suggest, Reset, Rows width 90, and vice-versa QuickFlip actions.");
 

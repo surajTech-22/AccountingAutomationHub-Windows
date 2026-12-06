@@ -50,6 +50,8 @@ public sealed class GstLedgerOptionItem : ISuggestionTextItem
 public sealed class GstLedgerMappingRow : INotifyPropertyChanged
 {
     private readonly IReadOnlyList<MasterRecord> _masters;
+    private readonly string? _linkedTallyCompany;
+    private readonly bool _hasAnyTallyLedgerInRole;
     private string _targetLedgerName = string.Empty;
     private bool _targetIsLiveTally;
 
@@ -68,7 +70,8 @@ public sealed class GstLedgerMappingRow : INotifyPropertyChanged
         string canonicalAahDefault,
         string initialTargetLedgerName,
         GstLedgerCandidate? suggestedLiveTally,
-        IReadOnlyList<MasterRecord> masters)
+        IReadOnlyList<MasterRecord> masters,
+        string? linkedTallyCompany = null)
     {
         Module = module;
         Role = role;
@@ -85,9 +88,14 @@ public sealed class GstLedgerMappingRow : INotifyPropertyChanged
         SuggestedLiveTallyName = suggestedLiveTally?.Name ?? string.Empty;
         SuggestedLiveTallyMasterId = suggestedLiveTally?.TallyMasterId ?? string.Empty;
         _masters = masters;
+        _linkedTallyCompany = string.IsNullOrWhiteSpace(linkedTallyCompany) ? null : linkedTallyCompany.Trim();
+        _hasAnyTallyLedgerInRole = GstAccountLedgerCatalog
+            .GetViceVersaCandidates(Module, Role, RateKey, SupplyScope, Variant, string.Empty, _masters, _linkedTallyCompany)
+            .Any(c => c.IsLiveTally);
 
-        RebuildViceVersaOptions(preferTallyFirstWhenAah: !currentIsLiveTally);
         TargetLedgerName = initialTargetLedgerName;
+        var initialTargetIsTally = GstAccountLedgerCatalog.IsLiveTallyLedger(initialTargetLedgerName, _masters, _linkedTallyCompany);
+        RebuildViceVersaOptions(preferTallyFirstWhenAah: !initialTargetIsTally);
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -157,11 +165,11 @@ public sealed class GstLedgerMappingRow : INotifyPropertyChanged
 
     private string ResolveTallyBadge(string? ledgerName)
     {
-        var label = GstAccountLedgerCatalog.ResolveTallySourceLabel(ledgerName, _masters);
+        var label = GstAccountLedgerCatalog.ResolveTallySourceLabel(ledgerName, _masters, _linkedTallyCompany);
         return string.IsNullOrWhiteSpace(label) ? "Tally" : label;
     }
 
-    public bool HasAnyLiveTallyOption => TargetOptions.Any(o => o.IsLiveTally);
+    public bool HasAnyLiveTallyOption => _hasAnyTallyLedgerInRole;
 
     public string QuickFlipLabel => TargetIsLiveTally ? "→ AAH" : "→ Tally";
 
@@ -175,16 +183,16 @@ public sealed class GstLedgerMappingRow : INotifyPropertyChanged
         get
         {
             if (TargetIsLiveTally)
-                return $"Currently mapped to Live Tally. Click to switch back to AAH default '{CanonicalAahDefault}'.";
+                return $"Currently on Tally. Click to switch back to AAH default '{CanonicalAahDefault}'.";
             if (!string.IsNullOrWhiteSpace(SuggestedLiveTallyName))
-                return $"Currently on AAH. Click to switch to Live Tally ledger '{SuggestedLiveTallyName}'.";
+                return $"Currently on AAH. Click to switch to Tally ledger '{SuggestedLiveTallyName}'.";
             if (HasAnyLiveTallyOption)
-                return "Currently on AAH. Click to view & pick an existing Live Tally ledger (sorted at top).";
+                return "Currently on AAH. Click to view & pick an existing Tally ledger.";
             return "No synced Live Tally ledger found in this group yet. Sync masters from Tally or choose/type a ledger.";
         }
     }
 
-    public string ResolveTargetMasterId() => GstAccountLedgerCatalog.ResolveMasterId(TargetLedgerName, _masters);
+    public string ResolveTargetMasterId() => GstAccountLedgerCatalog.ResolveMasterId(TargetLedgerName, _masters, _linkedTallyCompany);
 
     public string ResolveTargetSource() =>
         TargetIsLiveTally
@@ -214,7 +222,10 @@ public sealed class GstLedgerMappingRow : INotifyPropertyChanged
             return true;
         }
 
-        var liveTally = TargetOptions.Where(o => o.IsLiveTally).ToArray();
+        var liveTally = GstAccountLedgerCatalog
+            .GetViceVersaCandidates(Module, Role, RateKey, SupplyScope, Variant, string.Empty, _masters, _linkedTallyCompany)
+            .Where(o => o.IsLiveTally)
+            .ToArray();
         if (liveTally.Length == 1)
         {
             TargetLedgerName = liveTally[0].Name;
@@ -234,24 +245,22 @@ public sealed class GstLedgerMappingRow : INotifyPropertyChanged
 
     public void RebuildViceVersaOptions(bool preferTallyFirstWhenAah)
     {
-        var anchorForOrder = preferTallyFirstWhenAah ? CanonicalAahDefault : "TALLY_FIRST_MARKER";
         IReadOnlyList<GstLedgerCandidate> candidates;
         if (preferTallyFirstWhenAah)
         {
             candidates = GstAccountLedgerCatalog.GetViceVersaCandidates(
-                Module, Role, RateKey, SupplyScope, Variant, CanonicalAahDefault, _masters);
+                Module, Role, RateKey, SupplyScope, Variant, string.Empty, _masters, _linkedTallyCompany);
         }
         else
         {
             var tallyProbe = !string.IsNullOrWhiteSpace(TargetLedgerName) &&
-                             GstAccountLedgerCatalog.IsLiveTallyLedger(TargetLedgerName, _masters)
+                             GstAccountLedgerCatalog.IsLiveTallyLedger(TargetLedgerName, _masters, _linkedTallyCompany)
                 ? TargetLedgerName
-                : _masters.FirstOrDefault(GstAccountLedgerCatalog.IsTallyMaster)?.Name ?? string.Empty;
+                : GstAccountLedgerCatalog.ResolveEffectiveTallyMasters(_masters, _linkedTallyCompany).FirstOrDefault()?.Name ?? string.Empty;
             candidates = GstAccountLedgerCatalog.GetViceVersaCandidates(
-                Module, Role, RateKey, SupplyScope, Variant, tallyProbe, _masters);
+                Module, Role, RateKey, SupplyScope, Variant, tallyProbe, _masters, _linkedTallyCompany);
         }
 
-        _ = anchorForOrder;
         TargetOptions.Clear();
         foreach (var candidate in candidates)
             TargetOptions.Add(GstLedgerOptionItem.FromCandidate(candidate));
@@ -263,7 +272,7 @@ public sealed class GstLedgerMappingRow : INotifyPropertyChanged
 
     private void UpdateTargetMetadata()
     {
-        TargetIsLiveTally = GstAccountLedgerCatalog.IsLiveTallyLedger(_targetLedgerName, _masters);
+        TargetIsLiveTally = GstAccountLedgerCatalog.IsLiveTallyLedger(_targetLedgerName, _masters, _linkedTallyCompany);
         OnPropertyChanged(nameof(TargetSourceBadge));
         OnPropertyChanged(nameof(QuickFlipLabel));
         OnPropertyChanged(nameof(QuickFlipToolTip));

@@ -407,6 +407,7 @@ public sealed class MainWindowViewModel :
         _purchaseViewModel.AttachParityServices(
             _masterRepository, _refreshCoordinator, _ledgerTotalService, _liveChangeHub,
             _stockMasterRepository, purchaseStockNormalizationService, _automationService);
+        _purchaseViewModel.AttachLinkedTallyCompanyProvider(clientId => _tallyRepository?.GetLinkForClient(clientId)?.CompanyName);
 
         _balanceSheetViewModel = new AccountingStatementViewModel(
             profitAndLoss: false,
@@ -552,6 +553,7 @@ public sealed class MainWindowViewModel :
                 _liveChangeHub,
                 _applicationPreferences,
                 _automationService);
+        _salesViewModel.AttachLinkedTallyCompanyProvider(clientId => _tallyRepository.GetLinkForClient(clientId)?.CompanyName);
 
         _masterViewModel =
             new MasterCentreViewModel(

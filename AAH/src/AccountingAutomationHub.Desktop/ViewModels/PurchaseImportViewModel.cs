@@ -57,6 +57,7 @@ public sealed class PurchaseImportViewModel :
     private LedgerTotalService? _ledgerTotalService;
     private AccountingLiveChangeHub? _liveChangeHub;
     private BackgroundAutomationService? _automationService;
+    private Func<long, string?>? _linkedTallyCompanyProvider;
     private CancellationTokenSource? _cancellationSource;
     private long _automaticImportGeneration;
     private bool _rootPromptAttempted;
@@ -223,6 +224,9 @@ public sealed class PurchaseImportViewModel :
         RefreshIndirectExpenseLedgerOptions();
         RefreshCommands();
     }
+
+    public void AttachLinkedTallyCompanyProvider(Func<long, string?> provider) =>
+        _linkedTallyCompanyProvider = provider ?? throw new ArgumentNullException(nameof(provider));
 
     public string Gstr2AFilePath
     {
@@ -3148,6 +3152,7 @@ public sealed class PurchaseImportViewModel :
         var masters = _masterRepository.Get(clientId, fy, includeArchived: false).ToArray();
         var savedProfile = _gstLedgerMappingRepository.GetProfile(clientId, fy, GstAccountLedgerModules.Purchase);
         var savedRows = _purchaseRecordRepository.GetRecords(clientId, fy).ToArray();
+        var linkedTallyCompany = _linkedTallyCompanyProvider?.Invoke(clientId);
 
         var window = new GstAccountLedgerMappingWindow(
             GstAccountLedgerModules.Purchase,
@@ -3155,7 +3160,8 @@ public sealed class PurchaseImportViewModel :
             fy,
             masters,
             savedProfile,
-            purchaseRows: savedRows)
+            purchaseRows: savedRows,
+            linkedTallyCompany: linkedTallyCompany)
         {
             Owner = System.Windows.Application.Current?.MainWindow
         };
@@ -3301,6 +3307,7 @@ public sealed class PurchaseImportViewModel :
             .Get(client.Id, client.FinancialYear, includeArchived: false)
             .ToArray();
         var rows = preloadedRows ?? AllRows;
+        var linkedTallyCompany = _linkedTallyCompanyProvider?.Invoke(client.Id);
 
         var observedPurchase = rows
             .Where(r => !r.IsGstIncludedInCost)
@@ -3314,7 +3321,8 @@ public sealed class PurchaseImportViewModel :
                 GstAccountLedgerModules.Purchase,
                 GstAccountLedgerRoles.Purchase,
                 masters,
-                observedPurchase)
+                observedPurchase,
+                linkedTallyCompany)
             .Select(GstLedgerOptionItem.FromCandidate)
             .ToArray();
         ReplaceRows(PurchaseAccountLedgerOptions, purchaseOptions);
@@ -3331,7 +3339,8 @@ public sealed class PurchaseImportViewModel :
                 GstAccountLedgerModules.Purchase,
                 GstAccountLedgerRoles.Igst,
                 masters,
-                observedTax)
+                observedTax,
+                linkedTallyCompany)
             .Select(GstLedgerOptionItem.FromCandidate)
             .ToArray();
         ReplaceRows(PurchaseTaxLedgerOptions, taxOptions);

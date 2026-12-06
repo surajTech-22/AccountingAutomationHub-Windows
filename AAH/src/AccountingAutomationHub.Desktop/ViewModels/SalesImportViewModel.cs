@@ -50,6 +50,7 @@ public sealed class SalesImportViewModel :
     private readonly BackgroundAutomationService? _automationService;
     private readonly SqliteGovernanceRepository _governanceRepository;
     private readonly SqliteAutomationRepository _automationRepository;
+    private Func<long, string?>? _linkedTallyCompanyProvider;
 
     private CancellationTokenSource? _cancellationSource;
     private long _automaticImportGeneration;
@@ -2755,6 +2756,7 @@ public sealed class SalesImportViewModel :
         var masters = _masterRepository.Get(client.Id, fy, includeArchived: false).ToArray();
         var savedProfile = _gstLedgerMappingRepository.GetProfile(client.Id, fy, GstAccountLedgerModules.Sales);
         var savedRows = _salesRecordRepository.GetRecords(client.Id, fy).ToArray();
+        var linkedTallyCompany = _linkedTallyCompanyProvider?.Invoke(client.Id);
 
         var window = new GstAccountLedgerMappingWindow(
             GstAccountLedgerModules.Sales,
@@ -2762,7 +2764,8 @@ public sealed class SalesImportViewModel :
             fy,
             masters,
             savedProfile,
-            salesRows: savedRows)
+            salesRows: savedRows,
+            linkedTallyCompany: linkedTallyCompany)
         {
             Owner = System.Windows.Application.Current?.MainWindow
         };
@@ -2859,6 +2862,9 @@ public sealed class SalesImportViewModel :
         }
     }
 
+    public void AttachLinkedTallyCompanyProvider(Func<long, string?> provider) =>
+        _linkedTallyCompanyProvider = provider ?? throw new ArgumentNullException(nameof(provider));
+
     private void RefreshSalesLedgerOptions(
         IReadOnlyList<MasterRecord>? preloadedMasters = null,
         IReadOnlyCollection<SalesImportRecord>? preloadedRows = null)
@@ -2874,6 +2880,7 @@ public sealed class SalesImportViewModel :
             .Get(client.Id, client.FinancialYear, includeArchived: false)
             .ToArray();
         var rows = preloadedRows ?? AllRows;
+        var linkedTallyCompany = _linkedTallyCompanyProvider?.Invoke(client.Id);
 
         var observedSales = rows
             .Select(r => r.SalesLedger)
@@ -2886,7 +2893,8 @@ public sealed class SalesImportViewModel :
                 GstAccountLedgerModules.Sales,
                 GstAccountLedgerRoles.Sales,
                 masters,
-                observedSales)
+                observedSales,
+                linkedTallyCompany)
             .Select(GstLedgerOptionItem.FromCandidate)
             .ToArray();
         ReplaceRows(SalesAccountLedgerOptions, salesOptions);
@@ -2902,7 +2910,8 @@ public sealed class SalesImportViewModel :
                 GstAccountLedgerModules.Sales,
                 GstAccountLedgerRoles.Igst,
                 masters,
-                observedTax)
+                observedTax,
+                linkedTallyCompany)
             .Select(GstLedgerOptionItem.FromCandidate)
             .ToArray();
         ReplaceRows(SalesTaxLedgerOptions, taxOptions);

@@ -315,6 +315,48 @@ public static class GstAccountLedgerCatalog
                source.Equals("Local / Unbound", StringComparison.OrdinalIgnoreCase);
     }
 
+    public static bool HasBoundLiveTallyLedgers(
+        IReadOnlyList<MasterRecord> masters,
+        string? linkedTallyCompany = null)
+    {
+        if (masters.Count == 0) return false;
+        var bound = masters.Where(m =>
+            !m.IsArchived &&
+            m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(m.TallyMasterId));
+        if (string.IsNullOrWhiteSpace(linkedTallyCompany))
+            return bound.Any();
+        var trimmedCompany = linkedTallyCompany.Trim();
+        return bound.Any(m => m.Company.Trim().Equals(trimmedCompany, StringComparison.OrdinalIgnoreCase)) || bound.Any();
+    }
+
+    public static IReadOnlyList<MasterRecord> ResolveEffectiveTallyMasters(
+        IReadOnlyList<MasterRecord> masters,
+        string? linkedTallyCompany = null)
+    {
+        if (masters.Count == 0) return [];
+        var bound = masters
+            .Where(m => !m.IsArchived &&
+                        m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(m.TallyMasterId))
+            .ToArray();
+        if (bound.Length > 0)
+        {
+            if (!string.IsNullOrWhiteSpace(linkedTallyCompany))
+            {
+                var trimmedCompany = linkedTallyCompany.Trim();
+                var linkedMatches = bound
+                    .Where(m => m.Company.Trim().Equals(trimmedCompany, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                if (linkedMatches.Length > 0)
+                    return linkedMatches;
+            }
+            return bound;
+        }
+
+        return masters.Where(IsTallyMaster).ToArray();
+    }
+
     public static string ResolveTallySourceLabel(MasterRecord master)
     {
         if (!IsTallyMaster(master)) return string.Empty;
@@ -325,35 +367,41 @@ public static class GstAccountLedgerCatalog
         return "Tally";
     }
 
-    public static string ResolveTallySourceLabel(string? ledgerName, IReadOnlyList<MasterRecord> masters)
+    public static string ResolveTallySourceLabel(
+        string? ledgerName,
+        IReadOnlyList<MasterRecord> masters,
+        string? linkedTallyCompany = null)
     {
-        var key = TallyMasterIdentity.Key(ledgerName);
-        if (key.Length == 0 || masters.Count == 0) return string.Empty;
-        var matches = masters
-            .Where(m => TallyMasterIdentity.Key(m.Name).Equals(key, StringComparison.OrdinalIgnoreCase) && IsTallyMaster(m))
+        var trimmed = (ledgerName ?? string.Empty).Trim();
+        if (trimmed.Length == 0 || masters.Count == 0) return string.Empty;
+        var matches = ResolveEffectiveTallyMasters(masters, linkedTallyCompany)
+            .Where(m => m.Name.Trim().Equals(trimmed, StringComparison.OrdinalIgnoreCase))
             .OrderByDescending(m => !string.IsNullOrWhiteSpace(m.TallyMasterId))
             .ToArray();
         return matches.Length > 0 ? ResolveTallySourceLabel(matches[0]) : string.Empty;
     }
 
-    public static bool IsLiveTallyLedger(string? ledgerName, IReadOnlyList<MasterRecord> masters)
+    public static bool IsLiveTallyLedger(
+        string? ledgerName,
+        IReadOnlyList<MasterRecord> masters,
+        string? linkedTallyCompany = null)
     {
-        var key = TallyMasterIdentity.Key(ledgerName);
-        if (key.Length == 0 || masters.Count == 0) return false;
-        return masters.Any(m =>
-            TallyMasterIdentity.Key(m.Name).Equals(key, StringComparison.OrdinalIgnoreCase) &&
-            IsTallyMaster(m));
+        var trimmed = (ledgerName ?? string.Empty).Trim();
+        if (trimmed.Length == 0 || masters.Count == 0) return false;
+        return ResolveEffectiveTallyMasters(masters, linkedTallyCompany)
+            .Any(m => m.Name.Trim().Equals(trimmed, StringComparison.OrdinalIgnoreCase));
     }
 
-    public static string ResolveMasterId(string? ledgerName, IReadOnlyList<MasterRecord> masters)
+    public static string ResolveMasterId(
+        string? ledgerName,
+        IReadOnlyList<MasterRecord> masters,
+        string? linkedTallyCompany = null)
     {
-        var key = TallyMasterIdentity.Key(ledgerName);
-        if (key.Length == 0 || masters.Count == 0) return string.Empty;
-        return masters
+        var trimmed = (ledgerName ?? string.Empty).Trim();
+        if (trimmed.Length == 0 || masters.Count == 0) return string.Empty;
+        return ResolveEffectiveTallyMasters(masters, linkedTallyCompany)
             .FirstOrDefault(m =>
-                !m.IsArchived &&
-                m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
-                TallyMasterIdentity.Key(m.Name).Equals(key, StringComparison.OrdinalIgnoreCase) &&
+                m.Name.Trim().Equals(trimmed, StringComparison.OrdinalIgnoreCase) &&
                 !string.IsNullOrWhiteSpace(m.TallyMasterId))
             ?.TallyMasterId.Trim() ?? string.Empty;
     }
@@ -362,10 +410,23 @@ public static class GstAccountLedgerCatalog
         string module,
         string role,
         IReadOnlyList<MasterRecord> masters,
-        IReadOnlyList<string>? aahObservedNames = null)
+        IReadOnlyList<string>? aahObservedNames = null,
+        string? linkedTallyCompany = null)
     {
-        var raw = CollectAllowedLedgers(module, role, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal, masters, aahObservedNames);
-        return raw
+        var (tallyLedgers, aahLedgers) = CollectAllowedLedgersSplit(
+            module, role, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal,
+            masters, aahObservedNames, linkedTallyCompany);
+
+        var combined = new Dictionary<string, GstLedgerCandidate>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in tallyLedgers)
+            combined[item.Name] = item;
+        foreach (var item in aahLedgers)
+        {
+            if (!combined.ContainsKey(item.Name))
+                combined[item.Name] = item;
+        }
+
+        return combined.Values
             .OrderByDescending(c => c.IsLiveTally)
             .ThenByDescending(c => ScorePrimaryGroupRank(module, role, c.ParentGroup, masters))
             .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
@@ -373,9 +434,9 @@ public static class GstAccountLedgerCatalog
     }
 
     /// <summary>
-    /// Vice-versa ordering per user specification:
-    /// - If the current ledger is a Live Tally ledger -> show AAH options FIRST (default AAH at top), then Live Tally options.
-    /// - If the current ledger is an AAH ledger (or empty) -> show Live Tally options FIRST (best match at top), then AAH options.
+    /// Strict vice-versa dropdown candidates:
+    /// - If the current ledger is a Tally ledger -> return ONLY AAH options (default AAH at top).
+    /// - If the current ledger is an AAH ledger (or empty) -> return ONLY Tally options (best match at top).
     /// </summary>
     public static IReadOnlyList<GstLedgerCandidate> GetViceVersaCandidates(
         string module,
@@ -384,29 +445,32 @@ public static class GstAccountLedgerCatalog
         string supplyScope,
         string variant,
         string? currentLedgerName,
-        IReadOnlyList<MasterRecord> masters)
+        IReadOnlyList<MasterRecord> masters,
+        string? linkedTallyCompany = null)
     {
-        var currentIsTally = IsLiveTallyLedger(currentLedgerName, masters);
+        var currentIsTally = IsLiveTallyLedger(currentLedgerName, masters, linkedTallyCompany);
         var defaultAahName = GstAccountLedgerMappingProfile.DefaultAahLedgerName(module, role, rateKey, supplyScope, variant);
-        var all = CollectAllowedLedgers(module, role, rateKey, supplyScope, variant, masters,
-            string.IsNullOrWhiteSpace(defaultAahName) ? null : [defaultAahName]);
+        var (rawTally, rawAah) = CollectAllowedLedgersSplit(
+            module, role, rateKey, supplyScope, variant, masters,
+            string.IsNullOrWhiteSpace(defaultAahName) ? null : [defaultAahName],
+            linkedTallyCompany);
 
-        var tallyLedgers = all
-            .Where(c => c.IsLiveTally)
-            .OrderByDescending(c => ScoreTallyCandidate(module, role, rateKey, supplyScope, variant, c.Name, c.ParentGroup, masters))
+        var tallyLedgers = rawTally
+            .OrderByDescending(c => ScorePrimaryGroupRank(module, role, c.ParentGroup, masters))
+            .ThenByDescending(c => ScoreTallyCandidate(module, role, rateKey, supplyScope, variant, c.Name, c.ParentGroup, masters))
             .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        var aahLedgers = all
-            .Where(c => !c.IsLiveTally)
+        var aahLedgers = rawAah
             .OrderByDescending(c => c.IsAahDefault)
             .ThenByDescending(c => ScoreAahCandidate(module, role, rateKey, supplyScope, variant, c.Name))
             .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        return currentIsTally
-            ? [.. aahLedgers, .. tallyLedgers]
-            : [.. tallyLedgers, .. aahLedgers];
+        if (currentIsTally)
+            return aahLedgers.Length > 0 ? aahLedgers : tallyLedgers;
+
+        return tallyLedgers.Length > 0 ? tallyLedgers : aahLedgers;
     }
 
     public static GstLedgerCandidate? SuggestLiveTallyMatch(
@@ -415,14 +479,14 @@ public static class GstAccountLedgerCatalog
         string rateKey,
         string supplyScope,
         string variant,
-        IReadOnlyList<MasterRecord> masters)
+        IReadOnlyList<MasterRecord> masters,
+        string? linkedTallyCompany = null)
     {
         // Do not auto-route "Not shown in 2B" tax lines into ordinary claimable Input GST Tally ledgers
         // unless Tally explicitly has a Not-shown-in-2B ledger. Users can still pick any ledger manually.
-        var allTally = CollectAllowedLedgers(module, role, rateKey, supplyScope, variant, masters, null)
-            .Where(c => c.IsLiveTally)
-            .ToArray();
-        if (allTally.Length == 0) return null;
+        var (allTally, _) = CollectAllowedLedgersSplit(
+            module, role, rateKey, supplyScope, variant, masters, null, linkedTallyCompany);
+        if (allTally.Count == 0) return null;
 
         var scored = allTally
             .Select(c => (Candidate: c, Score: ScoreTallyCandidate(module, role, rateKey, supplyScope, variant, c.Name, c.ParentGroup, masters)))
@@ -441,20 +505,32 @@ public static class GstAccountLedgerCatalog
         return scored[0].Candidate;
     }
 
-    private static IReadOnlyList<GstLedgerCandidate> CollectAllowedLedgers(
+    private static (IReadOnlyList<GstLedgerCandidate> TallyLedgers, IReadOnlyList<GstLedgerCandidate> AahLedgers) CollectAllowedLedgersSplit(
         string module,
         string role,
         string rateKey,
         string supplyScope,
         string variant,
         IReadOnlyList<MasterRecord> masters,
-        IReadOnlyList<string>? extraAahNames)
+        IReadOnlyList<string>? extraAahNames,
+        string? linkedTallyCompany)
     {
         var defaultAahName = GstAccountLedgerMappingProfile.DefaultAahLedgerName(module, role, rateKey, supplyScope, variant);
-        var defaultAahKey = TallyMasterIdentity.Key(defaultAahName);
+        var defaultAahTrimmed = (defaultAahName ?? string.Empty).Trim();
         var allowedGroupKeys = ResolveAllowedGroupKeys(module, role, masters);
 
-        var byKey = new Dictionary<string, GstLedgerCandidate>(StringComparer.OrdinalIgnoreCase);
+        var effectiveTally = ResolveEffectiveTallyMasters(masters, linkedTallyCompany);
+        var effectiveTallyIds = effectiveTally
+            .Where(m => m.PersistentId > 0)
+            .Select(m => m.PersistentId)
+            .ToHashSet();
+        var effectiveTallyNames = effectiveTally
+            .Select(m => (m.Name ?? string.Empty).Trim())
+            .Where(n => n.Length > 0)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var tallyByName = new Dictionary<string, GstLedgerCandidate>(StringComparer.OrdinalIgnoreCase);
+        var aahByName = new Dictionary<string, GstLedgerCandidate>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var master in masters)
         {
@@ -466,23 +542,41 @@ public static class GstAccountLedgerCatalog
             if (allowedGroupKeys.Count > 0 && !allowedGroupKeys.Contains(parentKey))
                 continue;
 
-            var key = TallyMasterIdentity.Key(name);
-            var isTally = IsTallyMaster(master);
-            var sourceLabel = ResolveTallySourceLabel(master);
-            var isAahDefault = !isTally && key.Equals(defaultAahKey, StringComparison.OrdinalIgnoreCase);
+            var isEffectiveTally = master.PersistentId > 0
+                ? effectiveTallyIds.Contains(master.PersistentId)
+                : IsTallyMaster(master) && effectiveTallyNames.Contains(name);
 
-            var candidate = new GstLedgerCandidate(
-                name,
-                (master.Parent ?? string.Empty).Trim(),
-                (master.TallyMasterId ?? string.Empty).Trim(),
-                isTally,
-                isAahDefault,
-                sourceLabel);
+            if (isEffectiveTally)
+            {
+                var candidate = new GstLedgerCandidate(
+                    name,
+                    (master.Parent ?? string.Empty).Trim(),
+                    (master.TallyMasterId ?? string.Empty).Trim(),
+                    IsLiveTally: true,
+                    IsAahDefault: false,
+                    SourceLabel: ResolveTallySourceLabel(master));
 
-            if (!byKey.TryGetValue(key, out var existing) ||
-                (!existing.IsLiveTally && candidate.IsLiveTally) ||
-                (string.IsNullOrWhiteSpace(existing.TallyMasterId) && !string.IsNullOrWhiteSpace(candidate.TallyMasterId)))
-                byKey[key] = candidate;
+                if (!tallyByName.TryGetValue(name, out var existing) ||
+                    (string.IsNullOrWhiteSpace(existing.TallyMasterId) && !string.IsNullOrWhiteSpace(candidate.TallyMasterId)))
+                    tallyByName[name] = candidate;
+                continue;
+            }
+
+            // Once real Live Tally ledgers are synced, skip stale carry-forward / other-company Tally shadows.
+            if (IsTallyMaster(master))
+                continue;
+
+            var isAahDefault = name.Equals(defaultAahTrimmed, StringComparison.OrdinalIgnoreCase);
+            if (!aahByName.ContainsKey(name))
+            {
+                aahByName[name] = new GstLedgerCandidate(
+                    name,
+                    (master.Parent ?? string.Empty).Trim(),
+                    string.Empty,
+                    IsLiveTally: false,
+                    IsAahDefault: isAahDefault,
+                    SourceLabel: isAahDefault ? "AAH Default" : "AAH Local");
+            }
         }
 
         if (extraAahNames is not null)
@@ -491,18 +585,19 @@ public static class GstAccountLedgerCatalog
             {
                 var name = (rawExtra ?? string.Empty).Trim();
                 if (name.Length == 0) continue;
-                var key = TallyMasterIdentity.Key(name);
-                if (byKey.ContainsKey(key)) continue;
-                byKey[key] = new GstLedgerCandidate(
+                if (aahByName.ContainsKey(name) || tallyByName.ContainsKey(name)) continue;
+                var isAahDefault = name.Equals(defaultAahTrimmed, StringComparison.OrdinalIgnoreCase);
+                aahByName[name] = new GstLedgerCandidate(
                     name,
                     DefaultParentForRole(module, role, variant),
                     string.Empty,
                     IsLiveTally: false,
-                    IsAahDefault: key.Equals(defaultAahKey, StringComparison.OrdinalIgnoreCase));
+                    IsAahDefault: isAahDefault,
+                    SourceLabel: isAahDefault ? "AAH Default" : "AAH Local");
             }
         }
 
-        return byKey.Values.ToArray();
+        return (tallyByName.Values.ToArray(), aahByName.Values.ToArray());
     }
 
     private static string DefaultParentForRole(string module, string role, string variant)
@@ -518,9 +613,9 @@ public static class GstAccountLedgerCatalog
     private static HashSet<string> ResolveAllowedGroupKeys(string module, string role, IReadOnlyList<MasterRecord> masters)
     {
         var roots = role.Equals(GstAccountLedgerRoles.Purchase, StringComparison.OrdinalIgnoreCase)
-            ? new[] { "Purchase Accounts", "Direct Expenses", "Indirect Expenses", "Purchase" }
+            ? new[] { "Purchase Accounts", "Direct Expenses", "Purchase" }
             : role.Equals(GstAccountLedgerRoles.Sales, StringComparison.OrdinalIgnoreCase)
-                ? new[] { "Sales Accounts", "Direct Incomes", "Indirect Incomes", "Sales" }
+                ? new[] { "Sales Accounts", "Direct Incomes", "Sales" }
                 : module.Equals(GstAccountLedgerModules.Purchase, StringComparison.OrdinalIgnoreCase)
                     ? new[] { "Duties & Taxes", "Duties and Taxes", GstMasterClassificationPolicy.InputNotShownInTwoBGroup }
                     : new[] { "Duties & Taxes", "Duties and Taxes" };

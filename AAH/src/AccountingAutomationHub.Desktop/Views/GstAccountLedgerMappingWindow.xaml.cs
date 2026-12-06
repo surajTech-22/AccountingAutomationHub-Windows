@@ -23,6 +23,7 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
     private readonly GstAccountLedgerMappingProfile _savedProfile;
     private readonly IReadOnlyCollection<PurchaseImportRecord> _purchaseRows;
     private readonly IReadOnlyCollection<SalesImportRecord> _salesRows;
+    private readonly string? _linkedTallyCompany;
     private readonly Dictionary<string, string> _draftTargets = new(StringComparer.OrdinalIgnoreCase);
 
     private bool _splitLocalInterstate;
@@ -40,7 +41,8 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
         IReadOnlyList<MasterRecord> masters,
         GstAccountLedgerMappingProfile savedProfile,
         IReadOnlyCollection<PurchaseImportRecord>? purchaseRows = null,
-        IReadOnlyCollection<SalesImportRecord>? salesRows = null)
+        IReadOnlyCollection<SalesImportRecord>? salesRows = null,
+        string? linkedTallyCompany = null)
     {
         _module = string.Equals(module, GstAccountLedgerModules.Sales, StringComparison.OrdinalIgnoreCase)
             ? GstAccountLedgerModules.Sales
@@ -49,6 +51,7 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
         _savedProfile = savedProfile ?? GstAccountLedgerMappingProfile.Empty(_module);
         _purchaseRows = purchaseRows ?? [];
         _salesRows = salesRows ?? [];
+        _linkedTallyCompany = string.IsNullOrWhiteSpace(linkedTallyCompany) ? null : linkedTallyCompany.Trim();
 
         _splitLocalInterstate = _savedProfile.Settings.SplitLocalInterstate;
         _useCommonBusinessLedger = _savedProfile.Settings.UseCommonBusinessLedger;
@@ -66,14 +69,14 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
         WindowTitle = $"{HeadingText} · {clientName}";
         SubtitleText = $"{clientName} · FY {financialYear} · Map AAH rate-wise ledgers to existing Live Tally ledgers (or revert Tally ledgers back to AAH defaults).";
 
-        var liveCount = _masters.Count(m =>
-            !m.IsArchived &&
-            m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
-            !string.IsNullOrWhiteSpace(m.TallyMasterId));
-        var tallyCount = _masters.Count(GstAccountLedgerCatalog.IsTallyMaster);
+        var effectiveTallyMasters = GstAccountLedgerCatalog.ResolveEffectiveTallyMasters(_masters, _linkedTallyCompany);
+        var liveCount = effectiveTallyMasters.Count(m => !string.IsNullOrWhiteSpace(m.TallyMasterId));
+        var tallyCount = effectiveTallyMasters.Count;
         HasLiveTallyLedgers = tallyCount > 0;
         LiveTallyStatusText = liveCount > 0
-            ? $"{liveCount:N0} Live Tally ledger{(liveCount == 1 ? string.Empty : "s")} synced"
+            ? string.IsNullOrWhiteSpace(_linkedTallyCompany)
+                ? $"{liveCount:N0} Live Tally ledger{(liveCount == 1 ? string.Empty : "s")} synced"
+                : $"{liveCount:N0} Live Tally ledger{(liveCount == 1 ? string.Empty : "s")} · {_linkedTallyCompany}"
             : tallyCount > 0
                 ? $"{tallyCount:N0} Tally / Previous FY ledger{(tallyCount == 1 ? string.Empty : "s")} available"
                 : "No Tally ledgers synced yet (using AAH ledgers)";
@@ -338,10 +341,10 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
                 : _savedProfile.FindExactRuleTarget(role, rateKey, supplyScope, variant) ?? defaultAah;
 
         var currentIsTally = !currentIsMixed &&
-                             GstAccountLedgerCatalog.IsLiveTallyLedger(currentSummary, _masters);
+                             GstAccountLedgerCatalog.IsLiveTallyLedger(currentSummary, _masters, _linkedTallyCompany);
 
         var suggestedTally = GstAccountLedgerCatalog.SuggestLiveTallyMatch(
-            _module, role, rateKey, supplyScope, variant, _masters);
+            _module, role, rateKey, supplyScope, variant, _masters, _linkedTallyCompany);
 
         var draftKey = $"{role}|{rateKey}|{supplyScope}|{variant}";
         string initialTarget;
@@ -363,7 +366,7 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
             _module, role, rateKey, supplyScope, variant,
             slotTitle, slotSubtitle,
             count, currentSummary, currentIsTally, currentIsMixed,
-            defaultAah, initialTarget, suggestedTally, _masters);
+            defaultAah, initialTarget, suggestedTally, _masters, _linkedTallyCompany);
         row.PropertyChanged += (_, args) =>
         {
             if (args.PropertyName is nameof(GstLedgerMappingRow.TargetLedgerName) or nameof(GstLedgerMappingRow.TargetIsLiveTally))
@@ -556,6 +559,12 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
         }
     }
 
+    private void TargetCombo_DropDownClosed(object sender, EventArgs e)
+    {
+        if (sender is not SearchableComboBox { DataContext: GstLedgerMappingRow row }) return;
+        row.RebuildViceVersaOptions(preferTallyFirstWhenAah: !row.TargetIsLiveTally);
+    }
+
     private void SuggestFromTally_Click(object sender, RoutedEventArgs e)
     {
         var applied = 0;
@@ -563,6 +572,7 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
         {
             if (string.IsNullOrWhiteSpace(row.SuggestedLiveTallyName)) continue;
             row.TargetLedgerName = row.SuggestedLiveTallyName;
+            row.RebuildViceVersaOptions(preferTallyFirstWhenAah: !row.TargetIsLiveTally);
             applied++;
         }
         UpdateFooterSummary();

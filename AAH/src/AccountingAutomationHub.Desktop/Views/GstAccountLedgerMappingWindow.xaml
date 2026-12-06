@@ -154,7 +154,7 @@
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock Text="Vice-versa mode: Live Tally ledgers show AAH options first; AAH ledgers show Live Tally options first. Custom typed names are preserved across reimports."
+                    <TextBlock Text="Vice-versa mode: AAH ledgers show only Tally options; Tally ledgers show only AAH options. Use Switch (→ Tally / → AAH) to flip anytime."
                                FontSize="10.5"
                                Foreground="{DynamicResource TextSecondaryBrush}"
                                VerticalAlignment="Center"
@@ -270,6 +270,7 @@
                                                                  EnableMouseWheelSelection="False"
                                                                  UpdateSourceWhileTyping="True"
                                                                  SelectFirstVisibleOnNoMatch="False"
+                                                                 DropDownClosed="TargetCombo_DropDownClosed"
                                                                  MinHeight="30"
                                                                  Padding="6,2"
                                                                  Background="White"
