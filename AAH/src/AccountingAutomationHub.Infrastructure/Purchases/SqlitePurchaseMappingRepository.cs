@@ -138,6 +138,53 @@ public sealed class SqlitePurchaseMappingRepository : IPurchaseMappingRepository
         return profiles;
     }
 
+    public IReadOnlyList<PurchaseMappingProfile> GetReusableProfiles(long clientId, string financialYear)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT HeaderSignature,SheetName,HeaderRow,DataStartRow,GstTreatment,MappingJson
+            FROM PurchaseHeaderMappings
+            ORDER BY
+                CASE WHEN ClientId=$ClientId AND FinancialYear=$FinancialYear THEN 0
+                     WHEN ClientId=$ClientId THEN 1
+                     ELSE 2 END,
+                UpdatedUtc DESC,
+                Id DESC;
+            """;
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$FinancialYear", (financialYear ?? string.Empty).Trim());
+
+        var profiles = new List<PurchaseMappingProfile>();
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            Dictionary<string, string>? mapping;
+            try
+            {
+                mapping = JsonSerializer.Deserialize<Dictionary<string, string>>(reader.GetString(5));
+            }
+            catch
+            {
+                continue;
+            }
+            if (mapping is null) continue;
+
+            var headerRow = reader.IsDBNull(2) ? 1 : Math.Max(1, reader.GetInt32(2));
+            var dataStartRow = reader.IsDBNull(3) ? headerRow + 1 : Math.Max(headerRow + 1, reader.GetInt32(3));
+            profiles.Add(new PurchaseMappingProfile
+            {
+                HeaderSignature = reader.IsDBNull(0) ? string.Empty : reader.GetString(0),
+                SheetName = reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
+                HeaderRow = headerRow,
+                DataStartRow = dataStartRow,
+                GstTreatment = reader.IsDBNull(4) ? PurchaseTreatmentPolicy.NotShownInTwoB : PurchaseTreatmentPolicy.NormalizePurchaseTreatment(reader.GetString(4)),
+                Mapping = new Dictionary<string, string>(mapping, StringComparer.OrdinalIgnoreCase)
+            });
+        }
+        return profiles;
+    }
+
     public void Save(long clientId, string financialYear, PurchaseMappingProfile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);

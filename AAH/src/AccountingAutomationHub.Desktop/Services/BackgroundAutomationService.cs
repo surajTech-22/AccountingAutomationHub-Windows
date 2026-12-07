@@ -7976,10 +7976,10 @@ public sealed class BackgroundAutomationService : IDisposable
     {
         var service = new SalesManualImportService();
         var first = service.Inspect(workbook, path);
-        var saved = _settings.GetBool(ApplicationSettingKeys.SalesUseSavedMappings)
-            ? _salesMappingRepository.Get(folder.ClientId, folder.FinancialYear, first.HeaderSignature)
-            : null;
-        var inspection = service.Inspect(workbook, path, saved);
+        SalesMappingProfile? savedProfile = null;
+        var inspection = first;
+        if (_settings.GetBool(ApplicationSettingKeys.SalesUseSavedMappings))
+            (savedProfile, inspection) = ResolveSalesMappingProfile(service, workbook, path, folder.ClientId, folder.FinancialYear, first);
         var client = _clientRepository.GetById(folder.ClientId)
             ?? throw new InvalidOperationException("The client linked to this Automation Folder no longer exists.");
 
@@ -8004,7 +8004,7 @@ public sealed class BackgroundAutomationService : IDisposable
             return;
         }
 
-        if (!inspection.IsComplete)
+        if (!inspection.HeaderDetected || !inspection.IsComplete)
         {
             RecordHistory(folder, path, fileHash, "Sales", "Needs Action", $"Sales header mapping is required. Signature: {inspection.HeaderSignature}");
             var newAction = AddAction(folder, "Sales", "Header Mapping", Path.GetFileName(path), $"A Sales Register was detected but its header mapping is incomplete. Open Sales and map this format once.\nSource: {path}\nHeader signature: {inspection.HeaderSignature}", fileHash);
@@ -8013,7 +8013,11 @@ public sealed class BackgroundAutomationService : IDisposable
             return;
         }
 
-        var options = _salesMappingRepository.GetOptions(folder.ClientId, folder.FinancialYear, inspection.HeaderSignature);
+        var gstTreatment = string.IsNullOrWhiteSpace(savedProfile?.GstTreatment) ? "AUTO" : savedProfile!.GstTreatment;
+        var taxColumnMode = string.IsNullOrWhiteSpace(savedProfile?.TaxColumnMode) ? "SINGLE" : savedProfile!.TaxColumnMode;
+        var selectedSheetName = savedProfile?.SheetName ?? inspection.SheetName;
+        var selectedHeaderRow = savedProfile?.HeaderRow ?? inspection.HeaderRow;
+        var selectedDataStartRow = savedProfile?.DataStartRow ?? inspection.DataStartRow;
         var result = await Task.Run(() => service.Import(
             workbook,
             path,
@@ -8022,9 +8026,12 @@ public sealed class BackgroundAutomationService : IDisposable
             client.ClientName,
             folder.FinancialYear,
             inspection.SuggestedMapping,
-            options.GstTreatment,
-            options.TaxColumnMode,
-            fileHash), cancellationToken).ConfigureAwait(false);
+            gstTreatment,
+            taxColumnMode,
+            fileHash,
+            selectedSheetName,
+            selectedHeaderRow,
+            selectedDataStartRow), cancellationToken).ConfigureAwait(false);
 
         var masterSummary = new SalesAccountingMasterSyncService(_masterRepository).Ensure(
             folder.ClientId, folder.FinancialYear, client.ClientName, result.Records);
@@ -8104,10 +8111,10 @@ public sealed class BackgroundAutomationService : IDisposable
 
             var service = new SalesManualImportService();
             var first = service.Inspect(importPath);
-            var saved = _settings.GetBool(ApplicationSettingKeys.SalesUseSavedMappings)
-                ? _salesMappingRepository.Get(folder.ClientId, folder.FinancialYear, first.HeaderSignature)
-                : null;
-            var inspection = service.Inspect(importPath, saved);
+            SalesMappingProfile? savedProfile = null;
+            var inspection = first;
+            if (_settings.GetBool(ApplicationSettingKeys.SalesUseSavedMappings))
+                (savedProfile, inspection) = ResolveSalesMappingProfile(service, importPath, folder.ClientId, folder.FinancialYear, first);
             var client = _clientRepository.GetById(folder.ClientId)
                 ?? throw new InvalidOperationException("The client linked to this Automation Folder no longer exists.");
 
@@ -8129,7 +8136,7 @@ public sealed class BackgroundAutomationService : IDisposable
                 return;
             }
 
-            if (!inspection.IsComplete)
+            if (!inspection.HeaderDetected || !inspection.IsComplete)
             {
                 RecordHistory(folder, path, fileHash, "Sales", "Needs Action", $"Sales header mapping is required. Signature: {inspection.HeaderSignature}");
                 var newAction = AddAction(folder, "Sales", "Header Mapping", Path.GetFileName(path), $"A Sales Register was detected but its header mapping is incomplete. Open Sales and map this format once.\nSource: {path}\nHeader signature: {inspection.HeaderSignature}", fileHash);
@@ -8138,7 +8145,11 @@ public sealed class BackgroundAutomationService : IDisposable
                 return;
             }
 
-            var options = _salesMappingRepository.GetOptions(folder.ClientId, folder.FinancialYear, inspection.HeaderSignature);
+            var gstTreatment = string.IsNullOrWhiteSpace(savedProfile?.GstTreatment) ? "AUTO" : savedProfile!.GstTreatment;
+            var taxColumnMode = string.IsNullOrWhiteSpace(savedProfile?.TaxColumnMode) ? "SINGLE" : savedProfile!.TaxColumnMode;
+            var selectedSheetName = savedProfile?.SheetName ?? inspection.SheetName;
+            var selectedHeaderRow = savedProfile?.HeaderRow ?? inspection.HeaderRow;
+            var selectedDataStartRow = savedProfile?.DataStartRow ?? inspection.DataStartRow;
             var result = await Task.Run(() => service.Import(
                 importPath,
                 folder.ClientId,
@@ -8146,8 +8157,11 @@ public sealed class BackgroundAutomationService : IDisposable
                 client.ClientName,
                 folder.FinancialYear,
                 inspection.SuggestedMapping,
-                options.GstTreatment,
-                options.TaxColumnMode), cancellationToken);
+                gstTreatment,
+                taxColumnMode,
+                selectedSheetName,
+                selectedHeaderRow,
+                selectedDataStartRow), cancellationToken);
 
             var embeddedTallyMasters = 0;
             if (Path.GetExtension(importPath).Equals(".xml", StringComparison.OrdinalIgnoreCase))
@@ -8292,6 +8306,76 @@ public sealed class BackgroundAutomationService : IDisposable
         return updatedRows + summaryRows;
     }
 
+    private (SalesMappingProfile? Profile, SalesManualInspection Inspection) ResolveSalesMappingProfile(
+        SalesManualImportService service,
+        OpenXmlWorkbookData workbook,
+        string sourcePath,
+        long clientId,
+        string financialYear,
+        SalesManualInspection firstInspection) =>
+        ResolveSalesMappingProfile(
+            clientId,
+            financialYear,
+            firstInspection,
+            profile => service.Inspect(workbook, sourcePath, profile.Mapping, profile.SheetName, profile.HeaderRow, profile.DataStartRow));
+
+    private (SalesMappingProfile? Profile, SalesManualInspection Inspection) ResolveSalesMappingProfile(
+        SalesManualImportService service,
+        string sourcePath,
+        long clientId,
+        string financialYear,
+        SalesManualInspection firstInspection) =>
+        ResolveSalesMappingProfile(
+            clientId,
+            financialYear,
+            firstInspection,
+            profile => service.Inspect(sourcePath, profile.Mapping, profile.SheetName, profile.HeaderRow, profile.DataStartRow));
+
+    private (SalesMappingProfile? Profile, SalesManualInspection Inspection) ResolveSalesMappingProfile(
+        long clientId,
+        string financialYear,
+        SalesManualInspection firstInspection,
+        Func<SalesMappingProfile, SalesManualInspection> inspectWithProfile)
+    {
+        var candidates = new List<SalesMappingProfile>();
+        var exact = string.IsNullOrWhiteSpace(firstInspection.HeaderSignature)
+            ? null
+            : _salesMappingRepository.GetProfile(clientId, financialYear, firstInspection.HeaderSignature);
+        if (exact is not null) candidates.Add(exact);
+
+        foreach (var profile in _salesMappingRepository.GetReusableProfiles(clientId, financialYear))
+        {
+            if (candidates.Any(existing =>
+                existing.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(existing.SheetName ?? string.Empty, profile.SheetName ?? string.Empty, StringComparison.OrdinalIgnoreCase) &&
+                existing.HeaderRow == profile.HeaderRow &&
+                existing.DataStartRow == profile.DataStartRow))
+            {
+                continue;
+            }
+            candidates.Add(profile);
+        }
+
+        foreach (var profile in candidates)
+        {
+            try
+            {
+                var profiled = inspectWithProfile(profile);
+                if (!profiled.HeaderDetected ||
+                    !profiled.IsComplete ||
+                    !profiled.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                return (profile, profiled);
+            }
+            catch
+            {
+                // Saved layout may target a sheet absent from this workbook; keep checking.
+            }
+        }
+
+        return (null, firstInspection);
+    }
+
     private (PurchaseMappingProfile? Profile, PurchaseManualInspection Inspection) ResolvePurchaseMappingProfile(
         AutomationFolderRegistration folder,
         PurchaseManualImportService service,
@@ -8305,9 +8389,13 @@ public sealed class BackgroundAutomationService : IDisposable
         var profiles = new List<PurchaseMappingProfile>();
         var exact = _purchaseMappingRepository.Get(folder.ClientId, folder.FinancialYear, first.HeaderSignature);
         if (exact is not null) profiles.Add(exact);
-        foreach (var profile in _purchaseMappingRepository.GetAll(folder.ClientId, folder.FinancialYear))
+        foreach (var profile in _purchaseMappingRepository.GetReusableProfiles(folder.ClientId, folder.FinancialYear))
         {
-            if (profiles.Any(existing => existing.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase)))
+            if (profiles.Any(existing =>
+                existing.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(existing.SheetName ?? string.Empty, profile.SheetName ?? string.Empty, StringComparison.OrdinalIgnoreCase) &&
+                existing.HeaderRow == profile.HeaderRow &&
+                existing.DataStartRow == profile.DataStartRow))
                 continue;
             profiles.Add(profile);
         }
@@ -8323,7 +8411,8 @@ public sealed class BackgroundAutomationService : IDisposable
                     profile.SheetName,
                     profile.HeaderRow,
                     profile.DataStartRow);
-                if (!profiled.IsComplete ||
+                if (!profiled.HeaderDetected ||
+                    !profiled.IsComplete ||
                     !profiled.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase))
                     continue;
                 return (profile, profiled);

@@ -121,6 +121,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     private string _mappingHeaderSearch = string.Empty;
     private string _mappingStatus = "Global header mapping ready. Existing aliases stay protected and are not displayed here.";
     private readonly List<SettingsHeaderFieldRow> _selectedMappingFields = [];
+    private GlobalHeaderMappingRecord? _selectedSavedGlobalHeaderMapping;
     private CaProfileRow? _selectedCaProfile;
     private FirmProfileRow? _selectedFirmProfile;
 
@@ -154,6 +155,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         MappingModuleOptions = new ObservableCollection<string>(ImportHeaderMappingCatalog.Modules);
         MappingHeaderFields = [];
         PendingHeaderMappings = [];
+        SavedGlobalHeaderMappings = [];
         CaProfiles = [];
         FirmProfiles = [];
         ImportHeaderMappingRuntime.Initialize();
@@ -168,6 +170,8 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         SaveCaProfilesCommand = new RelayCommand(SaveCaProfiles, () => !NetworkClientRuntime.IsNetworkClient);
         AddSelectedMappingHeadersCommand = new RelayCommand(AddSelectedMappingHeaders, () => _selectedMappingFields.Count > 0);
         SaveGlobalHeaderMappingsCommand = new RelayCommand(SaveGlobalHeaderMappings);
+        DeleteGlobalHeaderMappingCommand = new RelayCommand(DeleteSelectedGlobalHeaderMapping, () => SelectedSavedGlobalHeaderMapping is not null);
+        RefreshSavedGlobalHeaderMappings();
         SaveLanLocalSettingsCommand = new RelayCommand(SaveNetworkLocalSettings, () => NetworkClientRuntime.IsNetworkClient);
         BrowseRootFolderCommand = new RelayCommand(BrowseRootFolder);
         CreateFolderHereCommand = new RelayCommand(CreateFolderHere);
@@ -302,6 +306,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     public ObservableCollection<string> MappingModuleOptions { get; }
     public ObservableCollection<SettingsHeaderFieldRow> MappingHeaderFields { get; }
     public ObservableCollection<PendingGlobalHeaderMappingRow> PendingHeaderMappings { get; }
+    public ObservableCollection<GlobalHeaderMappingRecord> SavedGlobalHeaderMappings { get; }
 
     public ObservableCollection<FirmProfileRow> FirmProfiles { get; }
     public FirmProfileRow? SelectedFirmProfile
@@ -334,6 +339,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     public RelayCommand SaveCommand { get; }
     public RelayCommand AddSelectedMappingHeadersCommand { get; }
     public RelayCommand SaveGlobalHeaderMappingsCommand { get; }
+    public RelayCommand DeleteGlobalHeaderMappingCommand { get; }
     public RelayCommand SaveLanLocalSettingsCommand { get; }
     public RelayCommand BrowseRootFolderCommand { get; }
     public RelayCommand CreateFolderHereCommand { get; }
@@ -488,6 +494,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
             {
                 _selectedMappingFields.Clear();
                 RebuildMappingHeaderFields();
+                RefreshSavedGlobalHeaderMappings();
                 AddSelectedMappingHeadersCommand.RaiseCanExecuteChanged();
             }
         }
@@ -513,6 +520,45 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         _selectedMappingFields.Clear();
         _selectedMappingFields.AddRange(rows.Where(item => item is not null));
         AddSelectedMappingHeadersCommand.RaiseCanExecuteChanged();
+    }
+
+    public GlobalHeaderMappingRecord? SelectedSavedGlobalHeaderMapping
+    {
+        get => _selectedSavedGlobalHeaderMapping;
+        set
+        {
+            if (SetProperty(ref _selectedSavedGlobalHeaderMapping, value))
+                DeleteGlobalHeaderMappingCommand.RaiseCanExecuteChanged();
+        }
+    }
+
+    private void RefreshSavedGlobalHeaderMappings()
+    {
+        var previousId = SelectedSavedGlobalHeaderMapping?.Id;
+        SavedGlobalHeaderMappings.Clear();
+        foreach (var row in ImportHeaderMappingRuntime.GetAllGlobalMappings()
+            .Where(item => item.Module.Equals(SelectedMappingModule, StringComparison.OrdinalIgnoreCase)))
+        {
+            SavedGlobalHeaderMappings.Add(row);
+        }
+        SelectedSavedGlobalHeaderMapping = previousId.HasValue
+            ? SavedGlobalHeaderMappings.FirstOrDefault(item => item.Id == previousId.Value)
+            : null;
+        DeleteGlobalHeaderMappingCommand.RaiseCanExecuteChanged();
+    }
+
+    private void DeleteSelectedGlobalHeaderMapping()
+    {
+        if (SelectedSavedGlobalHeaderMapping is null) return;
+        var target = SelectedSavedGlobalHeaderMapping;
+        if (!ImportHeaderMappingRuntime.DeleteGlobalMapping(target.Id))
+        {
+            MappingStatus = $"Global alias '{target.SourceHeader}' was already removed or not found.";
+            RefreshSavedGlobalHeaderMappings();
+            return;
+        }
+        RefreshSavedGlobalHeaderMappings();
+        MappingStatus = $"Removed saved global header alias '{target.SourceHeader}' -> {target.CanonicalField} ({target.Module}).";
     }
 
     public LanUserActivityRow? SelectedLanUser { get => _selectedLanUser; set { if(SetProperty(ref _selectedLanUser, value)) { GenerateMobileEnrollmentQrCommand.RaiseCanExecuteChanged(); GenerateMobileLoginQrCommand.RaiseCanExecuteChanged(); } } }
@@ -796,8 +842,9 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         foreach (var row in PendingHeaderMappings.Where(row => candidates.Contains(row) && !row.Status.Contains("cannot", StringComparison.OrdinalIgnoreCase) && !row.Status.Contains("already mapped to", StringComparison.OrdinalIgnoreCase)).ToArray())
             PendingHeaderMappings.Remove(row);
 
-        MappingStatus = $"Global mapping update: {added:N0} added · {already:N0} already recognized · {conflicts:N0} conflict(s). Existing mappings remain append-only and hidden.";
+        MappingStatus = $"Global mapping update: {added:N0} added · {already:N0} already recognized · {conflicts:N0} conflict(s). Saved aliases for {SelectedMappingModule} are listed below.";
         SaveGlobalHeaderMappingsCommand.RaiseCanExecuteChanged();
+        RefreshSavedGlobalHeaderMappings();
     }
 
     private void Save()

@@ -4,7 +4,12 @@ namespace AccountingAutomationHub.Application.Sales;
 
 public interface ISalesManualImportService
 {
-    SalesManualInspection Inspect(string path, IReadOnlyDictionary<string, string>? savedMapping = null);
+    SalesManualInspection Inspect(
+        string path,
+        IReadOnlyDictionary<string, string>? savedMapping = null,
+        string? sheetName = null,
+        int? headerRow = null,
+        int? dataStartRow = null);
     SalesManualImportResult Import(
         string path,
         long clientId,
@@ -13,7 +18,10 @@ public interface ISalesManualImportService
         string financialYear,
         IReadOnlyDictionary<string, string> mapping,
         string gstTreatment,
-        string taxColumnMode);
+        string taxColumnMode,
+        string? selectedSheetName = null,
+        int? selectedHeaderRow = null,
+        int? selectedDataStartRow = null);
 }
 
 public sealed class SalesManualInspection
@@ -24,6 +32,14 @@ public sealed class SalesManualInspection
     public IReadOnlyDictionary<string, string> SuggestedMapping { get; set; } = new Dictionary<string, string>();
     public IReadOnlyDictionary<string, string> SampleValues { get; set; } = new Dictionary<string, string>();
     public bool IsComplete { get; set; }
+    public bool HeaderDetected { get; set; } = true;
+    public bool SelectedSheetIsHidden { get; set; }
+    public string DetectionMessage { get; set; } = string.Empty;
+    public string SheetName { get; set; } = string.Empty;
+    public int HeaderRow { get; set; }
+    public int DataStartRow { get; set; }
+    public IReadOnlyList<string> AvailableSheets { get; set; } = [];
+    public IReadOnlyList<string> HiddenSheets { get; set; } = [];
     public string DetectedMode { get; set; } = string.Empty;
     public bool IsB2cs { get; set; }
     public bool HasRateBuckets { get; set; }

@@ -33,8 +33,7 @@ public sealed class ActionCenterViewModel : PageViewModel
     private string _headerMappingStatus = "Select a spreadsheet Action Required item to inspect its headers.";
     private string _actionHeaderSearchText = string.Empty;
     private bool _hasHeaderMappingPanel;
-    private bool _headerAutoRetryBusy;
-    private string _lastAutoRetryPath = string.Empty;
+    private bool _canApplyHeaderMappingRetry;
 
     public ActionCenterViewModel(
         ActiveClientContext clientContext,
@@ -58,6 +57,7 @@ public sealed class ActionCenterViewModel : PageViewModel
         ReimportAllCommand = new AsyncRelayCommand(ReimportAllAsync, () => _allOpen.Count > 0);
         ClearAllCommand = new RelayCommand(ClearAll, () => _clientContext.CurrentClient is not null && _allOpen.Count > 0);
         ResolveCommand = new RelayCommand(ResolveSelected, () => SelectedAction is not null);
+        ApplyHeaderMappingRetryCommand = new RelayCommand(ApplyHeaderMappingRetry, () => _canApplyHeaderMappingRetry);
 
         _clientContext.PropertyChanged += (_, e) =>
         {
@@ -88,6 +88,7 @@ public sealed class ActionCenterViewModel : PageViewModel
     public ObservableCollection<string> ModuleOptions { get; } = ["All Modules"];
     public ObservableCollection<string> HeaderMappingModuleOptions { get; } = new(ImportHeaderMappingCatalog.Modules);
     public ObservableCollection<ActionHeaderCanonicalOption> HeaderCanonicalOptions { get; } = [];
+    public RelayCommand ApplyHeaderMappingRetryCommand { get; }
     public ObservableCollection<ActionMatchedHeaderRow> MatchedHeaders { get; } = [];
     public ObservableCollection<ActionUnmatchedHeaderRow> UnmatchedHeaders { get; } = [];
 
@@ -443,7 +444,8 @@ public sealed class ActionCenterViewModel : PageViewModel
     {
         // A completed/failed retry may reopen the same physical source as a fresh Action Required row.
         // Keep the anti-double-queue guard scoped to the current selection session, not permanently to the file path.
-        _lastAutoRetryPath = string.Empty;
+        _canApplyHeaderMappingRetry = false;
+        ApplyHeaderMappingRetryCommand.RaiseCanExecuteChanged();
         MatchedHeaders.Clear();
         UnmatchedHeaders.Clear();
         HeaderCanonicalOptions.Clear();
@@ -546,13 +548,21 @@ public sealed class ActionCenterViewModel : PageViewModel
         }
         catch (Exception exception)
         {
+            _canApplyHeaderMappingRetry = false;
+            ApplyHeaderMappingRetryCommand.RaiseCanExecuteChanged();
             HeaderMappingStatus = $"Header inspection could not read this source: {exception.Message}";
         }
     }
 
     private void EvaluateTemporaryHeaderMappings()
     {
-        if (_headerAutoRetryBusy || !HasHeaderMappingPanel || SelectedAction is null) return;
+        _canApplyHeaderMappingRetry = false;
+        if (!HasHeaderMappingPanel || SelectedAction is null || SelectedSourcePath.Length == 0)
+        {
+            ApplyHeaderMappingRetryCommand.RaiseCanExecuteChanged();
+            return;
+        }
+
         var canonical = MatchedHeaders.Select(item => item.CanonicalField)
             .Concat(UnmatchedHeaders.Where(item => item.SelectedCanonical is not null).Select(item => item.SelectedCanonical!.Key))
             .ToArray();
@@ -560,6 +570,7 @@ public sealed class ActionCenterViewModel : PageViewModel
         if (missing.Count > 0)
         {
             HeaderMappingStatus = $"Temporary mapping for this file only. Resolve required header(s): {string.Join(", ", missing)}.";
+            ApplyHeaderMappingRetryCommand.RaiseCanExecuteChanged();
             return;
         }
 
@@ -569,30 +580,44 @@ public sealed class ActionCenterViewModel : PageViewModel
         if (duplicateTarget is not null)
         {
             HeaderMappingStatus = $"Two source columns are assigned to {duplicateTarget.First().SelectedCanonical!.DisplayName}. Choose one source column for that AAH header.";
+            ApplyHeaderMappingRetryCommand.RaiseCanExecuteChanged();
             return;
         }
 
+        _canApplyHeaderMappingRetry = true;
+        HeaderMappingStatus = "All required headers are matched. Click 'Apply Mapping & Retry Import' to run this one-file temporary mapping (it is disposed after this import attempt).";
+        ApplyHeaderMappingRetryCommand.RaiseCanExecuteChanged();
+    }
+
+    private void ApplyHeaderMappingRetry()
+    {
+        if (!_canApplyHeaderMappingRetry || !HasHeaderMappingPanel || SelectedAction is null) return;
         var path = SelectedSourcePath;
-        if (path.Length == 0 || _lastAutoRetryPath.Equals(path, StringComparison.OrdinalIgnoreCase)) return;
+        if (path.Length == 0 || !File.Exists(path))
+        {
+            HeaderMappingStatus = "The source file for this action could not be found on disk.";
+            return;
+        }
+
         var temporary = UnmatchedHeaders.Where(item => item.SelectedCanonical is not null)
             .ToDictionary(item => item.SourceHeader, item => item.SelectedCanonical!.Key, StringComparer.OrdinalIgnoreCase);
-        _headerAutoRetryBusy = true;
-        try
+        var queued = _automationService.RetryFileWithTemporaryHeaders(
+            SelectedAction.ClientId,
+            SelectedAction.FinancialYear,
+            path,
+            SelectedHeaderMappingModule,
+            temporary);
+        if (queued)
         {
-            var queued = _automationService.RetryFileWithTemporaryHeaders(
-                SelectedAction.ClientId,
-                SelectedAction.FinancialYear,
-                path,
-                SelectedHeaderMappingModule,
-                temporary);
-            if (queued)
-            {
-                _lastAutoRetryPath = path;
-                HeaderMappingStatus = "All required headers are matched. AAH automatically queued the normal importer with this one-file mapping; the temporary mapping is disposed after this import attempt.";
-            }
-            else HeaderMappingStatus = "All required headers are matched, but the file could not be queued from its linked Automation Folder.";
+            _canApplyHeaderMappingRetry = false;
+            ApplyHeaderMappingRetryCommand.RaiseCanExecuteChanged();
+            HeaderMappingStatus = "Temporary mapping queued for the normal importer; the mapping is disposed after this import attempt.";
+            Refresh();
         }
-        finally { _headerAutoRetryBusy = false; }
+        else
+        {
+            HeaderMappingStatus = "All required headers are matched, but the file could not be queued from its linked Automation Folder.";
+        }
     }
 
     private static bool IsHeaderMappingAction(ActionRequiredItem action)

@@ -22,6 +22,7 @@ internal static class Program
         BankTransferUtrMatchingTests.Run();
         AppStabilityAndAuditCompactionTests.Run();
         TallyAndFilterRegressionTests.Run();
+        ExcelHeaderMappingRegressionTests.Run();
         foreach (var count in new[] { 1, 2, 31, 365 })
         foreach (var seed in new[] { 1, 19, 137 })
         {

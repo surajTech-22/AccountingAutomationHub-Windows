@@ -157,10 +157,11 @@ public sealed class OpenXmlWorkbookReader
             archive,
             partPath);
 
-        var rows =
-            new Dictionary<int, IReadOnlyDictionary<int, string>>();
+        var mutableRows =
+            new Dictionary<int, Dictionary<int, string>>();
 
         var maxRow = 0;
+        var nextRowNumber = 1;
 
         var rowElements = document
             .Root?
@@ -172,20 +173,21 @@ public sealed class OpenXmlWorkbookReader
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (!int.TryParse(
+            var rowNumber = int.TryParse(
                     (string?)rowElement.Attribute("r"),
                     NumberStyles.Integer,
                     CultureInfo.InvariantCulture,
-                    out var rowNumber))
-            {
-                continue;
-            }
+                    out var explicitRowNumber) && explicitRowNumber > 0
+                ? explicitRowNumber
+                : nextRowNumber;
+            nextRowNumber = rowNumber + 1;
 
             maxRow = Math.Max(
                 maxRow,
                 rowNumber);
 
             var cells = new Dictionary<int, string>();
+            var nextColumnIndex = 1;
 
             foreach (var cellElement in
                      rowElement.Elements(
@@ -195,8 +197,10 @@ public sealed class OpenXmlWorkbookReader
                     (string?)cellElement.Attribute("r")
                     ?? string.Empty;
 
-                var columnIndex =
-                    ParseColumnIndex(reference);
+                var columnIndex = reference.Length > 0
+                    ? ParseColumnIndex(reference)
+                    : nextColumnIndex;
+                nextColumnIndex = Math.Max(columnIndex + 1, nextColumnIndex + 1);
 
                 if (columnIndex <= 0 ||
                     columnIndex > 180)
@@ -216,9 +220,15 @@ public sealed class OpenXmlWorkbookReader
 
             if (cells.Count > 0)
             {
-                rows[rowNumber] = cells;
+                mutableRows[rowNumber] = cells;
             }
         }
+
+        ApplySafeMergePropagation(document, mutableRows, ref maxRow);
+
+        var rows = mutableRows.ToDictionary(
+            pair => pair.Key,
+            pair => (IReadOnlyDictionary<int, string>)pair.Value);
 
         return new OpenXmlWorksheetData
         {
@@ -348,4 +358,66 @@ public sealed class OpenXmlWorkbookReader
             value,
             "true",
             StringComparison.OrdinalIgnoreCase);
+
+    private static void ApplySafeMergePropagation(
+        XDocument worksheetDocument,
+        Dictionary<int, Dictionary<int, string>> rows,
+        ref int maxRow)
+    {
+        var mergeElements = worksheetDocument
+            .Root?
+            .Element(SpreadsheetNamespace + "mergeCells")
+            ?.Elements(SpreadsheetNamespace + "mergeCell");
+        if (mergeElements is null) return;
+
+        foreach (var merge in mergeElements)
+        {
+            var reference = ((string?)merge.Attribute("ref") ?? string.Empty).Trim();
+            var colon = reference.IndexOf(':');
+            if (colon <= 0 || colon >= reference.Length - 1) continue;
+            if (!TryParseCellCoordinates(reference[..colon], out var startRow, out var startCol) ||
+                !TryParseCellCoordinates(reference[(colon + 1)..], out var endRow, out var endCol))
+                continue;
+
+            if (startRow > endRow || startCol > endCol || startCol > 180) continue;
+            if (!rows.TryGetValue(startRow, out var startRowCells) ||
+                !startRowCells.TryGetValue(startCol, out var topLeft) ||
+                string.IsNullOrWhiteSpace(topLeft))
+                continue;
+
+            var trimmed = topLeft.Trim();
+            var sameRowHorizontal = startRow == endRow && endCol > startCol && (endCol - startCol) <= 12;
+            var headerBandVertical = startCol == endCol && endRow > startRow && endRow <= 25 && (endRow - startRow) <= 4 &&
+                !decimal.TryParse(trimmed.Replace(",", string.Empty, StringComparison.Ordinal), NumberStyles.Any, CultureInfo.InvariantCulture, out _);
+            if (!sameRowHorizontal && !headerBandVertical) continue;
+
+            for (var r = startRow; r <= endRow; r++)
+            {
+                if (!rows.TryGetValue(r, out var targetCells))
+                    rows[r] = targetCells = new Dictionary<int, string>();
+                for (var c = startCol; c <= Math.Min(endCol, 180); c++)
+                {
+                    if (!targetCells.TryGetValue(c, out var existing) || string.IsNullOrWhiteSpace(existing))
+                        targetCells[c] = topLeft;
+                }
+                maxRow = Math.Max(maxRow, r);
+            }
+        }
+    }
+
+    private static bool TryParseCellCoordinates(string cellRef, out int row, out int col)
+    {
+        row = 0;
+        col = 0;
+        if (string.IsNullOrWhiteSpace(cellRef)) return false;
+        var span = cellRef.AsSpan().Trim();
+        var index = 0;
+        while (index < span.Length && (span[index] is >= 'A' and <= 'Z' or >= 'a' and <= 'z'))
+        {
+            col = (col * 26) + (char.ToUpperInvariant(span[index]) - 'A' + 1);
+            index++;
+        }
+        return col > 0 && index < span.Length &&
+               int.TryParse(span[index..], NumberStyles.Integer, CultureInfo.InvariantCulture, out row) && row > 0;
+    }
 }

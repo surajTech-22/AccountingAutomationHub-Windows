@@ -17,42 +17,113 @@ public sealed class SalesManualImportService : ISalesManualImportService
 {
     private readonly FlexibleWorkbookReader _reader = new();
 
-    public SalesManualInspection Inspect(string path, IReadOnlyDictionary<string, string>? savedMapping = null)
+    public SalesManualInspection Inspect(
+        string path,
+        IReadOnlyDictionary<string, string>? savedMapping = null,
+        string? sheetName = null,
+        int? headerRow = null,
+        int? dataStartRow = null)
     {
         if (Path.GetExtension(path).Equals(".xml", StringComparison.OrdinalIgnoreCase))
             return InspectTallyVoucherXml(path);
 
-        return ReadWorkbookSource(path, workbook => Inspect(workbook, path, savedMapping));
+        return ReadWorkbookSource(path, workbook => Inspect(workbook, path, savedMapping, sheetName, headerRow, dataStartRow));
     }
 
-    public SalesManualInspection Inspect(OpenXmlWorkbookData workbook, string sourcePath, IReadOnlyDictionary<string, string>? savedMapping = null)
+    public SalesManualInspection Inspect(
+        OpenXmlWorkbookData workbook,
+        string sourcePath,
+        IReadOnlyDictionary<string, string>? savedMapping = null,
+        string? sheetName = null,
+        int? headerRow = null,
+        int? dataStartRow = null)
     {
         ArgumentNullException.ThrowIfNull(workbook);
         using var headerMappingScope = ImportHeaderMappingRuntime.BeginSource(sourcePath);
         var path = sourcePath;
-        // Exact GST portal Excel layout: import invoice rows from "GSTR1 Report"
-        // only, never duplicate their summaries from the other workbook tabs.
-        if (Gstr1ReportWorksheetNormalizer.TryNormalize(workbook, out var invoiceWorkbook))
-            workbook = invoiceWorkbook;
-        if (TryBuildTallySalesRegisterRateSummaryInspection(workbook, path, out var rateSummaryInspection))
-            return rateSummaryInspection;
+        var explicitSelection = !string.IsNullOrWhiteSpace(sheetName) && headerRow.HasValue;
+        if (!explicitSelection)
+        {
+            // Exact GST portal Excel layout: import invoice rows from "GSTR1 Report"
+            // only, never duplicate their summaries from the other workbook tabs.
+            if (Gstr1ReportWorksheetNormalizer.TryNormalize(workbook, out var invoiceWorkbook))
+                workbook = invoiceWorkbook;
+            if (TryBuildTallySalesRegisterRateSummaryInspection(workbook, path, out var rateSummaryInspection))
+                return rateSummaryInspection;
+        }
 
-        var best = workbook.Worksheets.Values
-            .Select(InspectSheet)
-            .OrderByDescending(item => item.Score)
-            .ThenBy(item => item.HeaderRow)
-            .FirstOrDefault();
-        if (best is null || best.Score < 2)
-            throw new InvalidDataException("No usable Sales header row was detected in the selected workbook.");
+        var readableSheets = workbook.Worksheets.Values
+            .Where(sheet => sheet.MaxRow > 0)
+            .ToArray();
+        if (readableSheets.Length == 0)
+            throw new InvalidDataException("No readable worksheet rows were found in the selected workbook.");
+
+        SheetInspection best;
+        if (explicitSelection)
+        {
+            var selectedSheet = readableSheets.FirstOrDefault(sheet =>
+                sheet.Name.Equals(sheetName!.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (selectedSheet is null)
+                throw new InvalidDataException($"Worksheet '{sheetName}' was not found in the selected workbook.");
+            if (headerRow!.Value < 1 || headerRow.Value > selectedSheet.MaxRow)
+                throw new InvalidDataException($"Header Row must be between 1 and {selectedSheet.MaxRow:N0} for sheet '{selectedSheet.Name}'.");
+            var requestedDataStart = dataStartRow.GetValueOrDefault(headerRow.Value + 1);
+            if (requestedDataStart <= headerRow.Value)
+                throw new InvalidDataException("Data Start Row must be below the selected Header Row.");
+            best = InspectSheet(selectedSheet, headerRow.Value, requestedDataStart);
+        }
+        else
+        {
+            var visibleBest = FindBestHeader(workbook, visibleOnly: true);
+            if (visibleBest is not null && visibleBest.Score >= 2)
+            {
+                best = visibleBest;
+            }
+            else
+            {
+                var allBest = FindBestHeader(workbook, visibleOnly: false);
+                best = allBest is not null && allBest.Score >= 2
+                    ? allBest
+                    : FindBestFallbackCandidate(workbook)
+                      ?? new SheetInspection(readableSheets[0].Name, readableSheets[0].State, 1, 2, [], new Dictionary<string, string>(), new Dictionary<string, string>(), 0, "Unknown", [], false, 0);
+            }
+        }
 
         var mapping = new Dictionary<string, string>(best.Mapping, StringComparer.OrdinalIgnoreCase);
         if (savedMapping is not null)
         {
-            foreach (var pair in savedMapping)
-                if (best.Headers.Contains(pair.Key, StringComparer.OrdinalIgnoreCase)) mapping[pair.Key] = pair.Value;
+            foreach (var header in best.Headers.Where(value => !string.IsNullOrWhiteSpace(value)))
+            {
+                if (!savedMapping.TryGetValue(header, out var savedTarget))
+                    continue;
+
+                if (string.IsNullOrWhiteSpace(savedTarget))
+                {
+                    mapping[header] = string.Empty;
+                }
+                else if (SalesManualFieldCatalog.TargetFields.Contains(savedTarget.Trim(), StringComparer.OrdinalIgnoreCase))
+                {
+                    mapping[header] = savedTarget.Trim();
+                }
+                else
+                {
+                    mapping[header] = string.Empty;
+                }
+            }
         }
         foreach (var bucket in best.RateBuckets)
             mapping[best.Headers[bucket.ColumnIndex - 1]] = string.Empty;
+
+        var selectedSheetIsHidden = best.SheetState.Equals("hidden", StringComparison.OrdinalIgnoreCase) ||
+                                    best.SheetState.Equals("veryHidden", StringComparison.OrdinalIgnoreCase);
+        var autoDetected = explicitSelection
+            ? best.Headers.Any(value => !string.IsNullOrWhiteSpace(value))
+            : best.Score >= 2 && !selectedSheetIsHidden;
+        var detectionMessage = autoDetected
+            ? $"Sales headers detected in '{best.SheetName}' row {best.HeaderRow:N0}."
+            : selectedSheetIsHidden
+                ? $"No usable visible-sheet Sales header was detected. '{best.SheetName}' is hidden in the workbook. Confirm the Header Row and Data Start Row, then rescan."
+                : $"No built-in Sales header matched automatically. Previewing the most likely header row ({best.HeaderRow:N0}) in '{best.SheetName}'. Map the columns you need or change the Header Row.";
 
         return new SalesManualInspection
         {
@@ -62,6 +133,18 @@ public sealed class SalesManualImportService : ISalesManualImportService
             SuggestedMapping = mapping,
             SampleValues = best.SampleValues,
             IsComplete = IsComplete(mapping.Values, best.RateBuckets, best.IsB2cs),
+            HeaderDetected = autoDetected,
+            SelectedSheetIsHidden = selectedSheetIsHidden,
+            DetectionMessage = detectionMessage,
+            SheetName = best.SheetName,
+            HeaderRow = best.HeaderRow,
+            DataStartRow = best.DataStartRow,
+            AvailableSheets = readableSheets.Select(sheet => sheet.Name).ToArray(),
+            HiddenSheets = readableSheets
+                .Where(sheet => sheet.State.Equals("hidden", StringComparison.OrdinalIgnoreCase) ||
+                                sheet.State.Equals("veryHidden", StringComparison.OrdinalIgnoreCase))
+                .Select(sheet => sheet.Name)
+                .ToArray(),
             DetectedMode = best.DetectedMode,
             IsB2cs = best.IsB2cs,
             HasRateBuckets = best.RateBuckets.Count > 0
@@ -76,13 +159,17 @@ public sealed class SalesManualImportService : ISalesManualImportService
         string financialYear,
         IReadOnlyDictionary<string, string> mapping,
         string gstTreatment,
-        string taxColumnMode)
+        string taxColumnMode,
+        string? selectedSheetName = null,
+        int? selectedHeaderRow = null,
+        int? selectedDataStartRow = null)
     {
         if (Path.GetExtension(path).Equals(".xml", StringComparison.OrdinalIgnoreCase))
             return ImportTallyVoucherXml(path, clientId, clientGstin, companyName, financialYear, gstTreatment, taxColumnMode);
 
         return ReadWorkbookSource(path, workbook =>
-            Import(workbook, path, clientId, clientGstin, companyName, financialYear, mapping, gstTreatment, taxColumnMode));
+            Import(workbook, path, clientId, clientGstin, companyName, financialYear, mapping, gstTreatment, taxColumnMode,
+                selectedSheetName: selectedSheetName, selectedHeaderRow: selectedHeaderRow, selectedDataStartRow: selectedDataStartRow));
     }
 
     public SalesManualImportResult Import(
@@ -95,15 +182,20 @@ public sealed class SalesManualImportService : ISalesManualImportService
         IReadOnlyDictionary<string, string> mapping,
         string gstTreatment,
         string taxColumnMode,
-        string sourceHashOverride = "")
+        string sourceHashOverride = "",
+        string? selectedSheetName = null,
+        int? selectedHeaderRow = null,
+        int? selectedDataStartRow = null)
     {
         ArgumentNullException.ThrowIfNull(workbook);
         using var headerMappingScope = ImportHeaderMappingRuntime.BeginSource(sourcePath);
         var path = sourcePath;
+        var explicitSelection = !string.IsNullOrWhiteSpace(selectedSheetName) && selectedHeaderRow.HasValue;
         // This affects Excel Manual Sales only: validate the active branch and FY
         // and preserve the original source IGST/CGST/SGST split, independently
         // of the generic manual Sales "LOCAL"/"INTER" conversion selection.
-        if (Gstr1ReportWorksheetNormalizer.TryNormalize(
+        if (!explicitSelection &&
+            Gstr1ReportWorksheetNormalizer.TryNormalize(
                 workbook, out var invoiceWorkbook, clientGstin, financialYear))
         {
             workbook = invoiceWorkbook;
@@ -113,13 +205,14 @@ public sealed class SalesManualImportService : ISalesManualImportService
         var records = new List<SalesImportRecord>();
         var issues = new List<SalesImportIssue>();
         var itemSequence = 0;
+        var importedHeaderSignature = string.Empty;
         // Auto Import already read the source once for recognition. Reuse its deterministic
         // cache hash so Sales does not reopen/read the physical file merely to hash it again.
         var sourceHash = string.IsNullOrWhiteSpace(sourceHashOverride) ? FileHash(path) : sourceHashOverride.Trim();
         var fullSourcePath = Path.GetFullPath(path);
         var sourceFile = Path.GetFileName(path);
 
-        if (TryParseTallySalesRegisterRateMappings(workbook, out var rateMappings, out _))
+        if (!explicitSelection && TryParseTallySalesRegisterRateMappings(workbook, out var rateMappings, out _))
         {
             var summaryRecords = rateMappings
                 .Select((rateMapping, index) => BuildTallySalesRegisterSummaryRecord(
@@ -139,20 +232,58 @@ public sealed class SalesManualImportService : ISalesManualImportService
 
         foreach (var sheet in workbook.Worksheets.Values)
         {
-            var inspection = InspectSheet(sheet);
-            if (inspection.Score < 2) continue;
+            if (!string.IsNullOrWhiteSpace(selectedSheetName) &&
+                !sheet.Name.Equals(selectedSheetName.Trim(), StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var isSelectedOverride = !string.IsNullOrWhiteSpace(selectedSheetName) &&
+                                     selectedHeaderRow.HasValue &&
+                                     sheet.Name.Equals(selectedSheetName.Trim(), StringComparison.OrdinalIgnoreCase);
+            var inspection = isSelectedOverride
+                ? InspectSheet(
+                    sheet,
+                    selectedHeaderRow!.Value,
+                    selectedDataStartRow.GetValueOrDefault(selectedHeaderRow.Value + 1))
+                : InspectSheet(sheet);
+
+            var matchingExplicit = mapping.Count(pair =>
+                inspection.Headers.Contains(pair.Key, StringComparer.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(pair.Value));
+
+            if (!isSelectedOverride && inspection.Score < 2 && matchingExplicit == 0) continue;
 
             var effective = new Dictionary<string, string>(inspection.Mapping, StringComparer.OrdinalIgnoreCase);
+            var explicitlyMappedHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var pair in mapping)
-                if (inspection.Headers.Contains(pair.Key, StringComparer.OrdinalIgnoreCase)) effective[pair.Key] = pair.Value;
-            ApplyContextAwareHeaderRules(inspection.Headers, effective);
+            {
+                if (!inspection.Headers.Contains(pair.Key, StringComparer.OrdinalIgnoreCase)) continue;
+                explicitlyMappedHeaders.Add(pair.Key);
+                if (string.IsNullOrWhiteSpace(pair.Value))
+                {
+                    effective[pair.Key] = string.Empty;
+                    continue;
+                }
+                if (SalesManualFieldCatalog.TargetFields.Contains(pair.Value.Trim(), StringComparer.OrdinalIgnoreCase))
+                    effective[pair.Key] = pair.Value.Trim();
+            }
+
+            if (!isSelectedOverride && explicitlyMappedHeaders.Count == 0)
+                ApplyContextAwareHeaderRules(inspection.Headers, effective);
+
             foreach (var bucket in inspection.RateBuckets)
-                effective[inspection.Headers[bucket.ColumnIndex - 1]] = string.Empty;
+            {
+                var bucketHeader = inspection.Headers[bucket.ColumnIndex - 1];
+                if (!explicitlyMappedHeaders.Contains(bucketHeader) ||
+                    string.IsNullOrWhiteSpace(effective.GetValueOrDefault(bucketHeader)))
+                    effective[bucketHeader] = string.Empty;
+            }
             if (!IsComplete(effective.Values, inspection.RateBuckets, inspection.IsB2cs))
             {
                 issues.Add(new SalesImportIssue { SourceFile = sourceFile, Section = sheet.Name, RowNumber = inspection.HeaderRow, Message = $"Required Sales fields could not be mapped in sheet '{sheet.Name}'." });
                 continue;
             }
+            if (string.IsNullOrEmpty(importedHeaderSignature))
+                importedHeaderSignature = HeaderSignature(inspection.Headers);
 
             var columnTargets = new Dictionary<int, string>();
             for (var i = 0; i < inspection.Headers.Count; i++)
@@ -169,7 +300,7 @@ public sealed class SalesManualImportService : ISalesManualImportService
                 var cells = sheet.Rows.TryGetValue(rowNumber, out var rowCells) ? rowCells : new Dictionary<int, string>();
                 if (cells.Count == 0) continue;
                 var rowText = string.Join(" ", cells.OrderBy(pair => pair.Key).Take(8).Select(pair => pair.Value)).Trim();
-                if (rowText.Length == 0 || IsTotalRow(rowText)) continue;
+                if (rowText.Length == 0 || ImportHeaderMappingCatalog.IsSummaryOrTotalRow(cells)) continue;
 
                 var baseRecord = new SalesImportRecord
                 {
@@ -287,6 +418,11 @@ public sealed class SalesManualImportService : ISalesManualImportService
                         issues.Add(new SalesImportIssue { SourceFile = sourceFile, Section = sheet.Name, RowNumber = rowNumber, Message = $"{record.DocumentNumber}: document date is missing." });
                         continue;
                     }
+                    if (!IsInsideFinancialYear(record.DocumentDate.Value, financialYear))
+                    {
+                        issues.Add(new SalesImportIssue { SourceFile = sourceFile, Section = sheet.Name, RowNumber = rowNumber, Message = $"{record.DocumentNumber}: document date {record.DocumentDate:dd-MM-yyyy} is outside selected FY {financialYear}." });
+                        continue;
+                    }
                     if (record.CustomerName.Length == 0)
                         record.CustomerName = record.CustomerGstin.Length == 15 ? record.CustomerGstin : "B2C Sales";
                     // Fix125: keep the source party text immutable so Manual Sales B2C
@@ -302,7 +438,7 @@ public sealed class SalesManualImportService : ISalesManualImportService
         {
             SourcePath = path,
             SourceHash = sourceHash,
-            HeaderSignature = records.Count > 0 ? Inspect(workbook, path, mapping).HeaderSignature : string.Empty,
+            HeaderSignature = importedHeaderSignature,
             Records = records,
             Issues = issues,
             SalesRows = records.Count(row => !row.Destination.Contains("Credit", StringComparison.OrdinalIgnoreCase)),
@@ -310,29 +446,8 @@ public sealed class SalesManualImportService : ISalesManualImportService
         };
     }
 
-    private T ReadWorkbookSource<T>(string path, Func<OpenXmlWorkbookData, T> action)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(path);
-        var effectivePath = path;
-        string? convertedPath = null;
-        try
-        {
-            if (Path.GetExtension(path).Equals(".xls", StringComparison.OrdinalIgnoreCase))
-            {
-                convertedPath = ExcelComWorkbookMaterializer.ConvertToOpenXml(path, string.Empty, 0, "SalesRateMap");
-                effectivePath = convertedPath;
-            }
-
-            return action(_reader.Read(effectivePath, CancellationToken.None));
-        }
-        finally
-        {
-            if (!string.IsNullOrWhiteSpace(convertedPath))
-            {
-                try { File.Delete(convertedPath); } catch { }
-            }
-        }
-    }
+    private T ReadWorkbookSource<T>(string path, Func<OpenXmlWorkbookData, T> action) =>
+        ImportHeaderInspectionService.ReadWithComFallback(_reader, path, "SalesRateMap", action);
 
     private static bool TryBuildTallySalesRegisterRateSummaryInspection(
         OpenXmlWorkbookData workbook,
@@ -924,16 +1039,19 @@ public sealed class SalesManualImportService : ISalesManualImportService
         if (record.BatchAmount == 0m) record.BatchAmount = record.ItemAmount;
 
         var gstMode = (gstTreatment ?? string.Empty).Trim().ToUpperInvariant();
-        if (gstMode.StartsWith("LOCAL") && record.Igst != 0m && record.Cgst == 0m && record.Sgst == 0m)
+        if (gstMode.Length > 0 && !gstMode.StartsWith("AUTO"))
         {
-            record.Cgst = Math.Round(record.Igst / 2m, 2, MidpointRounding.AwayFromZero);
-            record.Sgst = record.Igst - record.Cgst;
-            record.Igst = 0m;
-        }
-        else if (gstMode.StartsWith("INTER") && record.Igst == 0m && (record.Cgst != 0m || record.Sgst != 0m))
-        {
-            record.Igst = record.Cgst + record.Sgst;
-            record.Cgst = 0m; record.Sgst = 0m;
+            if (gstMode.StartsWith("LOCAL") && record.Igst != 0m && record.Cgst == 0m && record.Sgst == 0m)
+            {
+                record.Cgst = Math.Round(record.Igst / 2m, 2, MidpointRounding.AwayFromZero);
+                record.Sgst = record.Igst - record.Cgst;
+                record.Igst = 0m;
+            }
+            else if (gstMode.StartsWith("INTER") && record.Igst == 0m && (record.Cgst != 0m || record.Sgst != 0m))
+            {
+                record.Igst = record.Cgst + record.Sgst;
+                record.Cgst = 0m; record.Sgst = 0m;
+            }
         }
 
         // Fix13 Rate=0 fallback retained. Keep the inherited PurchaseImportUtilities proof path
@@ -1154,7 +1272,9 @@ public sealed class SalesManualImportService : ISalesManualImportService
             var genericTotal = genericTaxes.Sum();
             if (genericTaxes.Count > 0)
             {
-                if (gstMode.StartsWith("INTER"))
+                var autoInterstate = (gstMode.Length == 0 || gstMode.StartsWith("AUTO")) &&
+                                     ImportHeaderMappingCatalog.IsInterstatePlaceOfSupply(source.PlaceOfSupply, source.ClientGstin);
+                if (gstMode.StartsWith("INTER") || autoInterstate)
                 {
                     record.Igst += genericTotal;
                 }
@@ -1243,7 +1363,7 @@ public sealed class SalesManualImportService : ISalesManualImportService
             case "DocumentType": record.DocumentType=text; if(text.Contains("credit",StringComparison.OrdinalIgnoreCase)) record.Destination="Credit Note"; break;
             case "DocumentNumber": record.DocumentNumber=text; break; case "DocumentDate": record.DocumentDate=ParseDate(text,uses1904); break;
             case "DocumentValue": record.DocumentValue=ParseDecimal(text); break; case "Rate": record.Rate=ParseDecimal(text); break;
-            case "TaxableValue": record.TaxableValue=ParseDecimal(text); break; case "Igst": record.Igst=ParseDecimal(text); break; case "Cgst": record.Cgst=ParseDecimal(text); break; case "Sgst": record.Sgst=ParseDecimal(text); break; case "Cess": record.Cess=ParseDecimal(text); break; case "CessRate": record.CessRate=ParseDecimal(text); break; case "RoundOff": record.RoundOff=ParseDecimal(text); break;
+            case "TaxableValue": record.TaxableValue += ParseDecimal(text); break; case "Igst": record.Igst=ParseDecimal(text); break; case "Cgst": record.Cgst=ParseDecimal(text); break; case "Sgst": record.Sgst=ParseDecimal(text); break; case "Cess": record.Cess=ParseDecimal(text); break; case "CessRate": record.CessRate=ParseDecimal(text); break; case "RoundOff": record.RoundOff=ParseDecimal(text); break;
             case "SalesLedger": record.SalesLedger=text; break; case "IgstLedger": record.IgstLedger=text; break; case "CgstLedger": record.CgstLedger=text; break; case "SgstLedger": record.SgstLedger=text; break;
             case "GstDate": record.GstDate=ParseDate(text,uses1904); break; case "PlaceOfSupply": record.PlaceOfSupply=text; break; case "Narration": record.Narration=text; break; case "ImportSource": record.ImportSource=text; break;
             case "ItemName": record.ItemName=text; break; case "HsnCode": record.HsnCode=text; break; case "ActualQuantity": record.ActualQuantity=ParseDecimal(text); break; case "Unit": record.Unit=text; break;
@@ -1263,66 +1383,196 @@ public sealed class SalesManualImportService : ISalesManualImportService
         }
     }
 
-    private static SheetInspection InspectSheet(OpenXmlWorksheetData sheet)
+    private static SheetInspection? FindBestHeader(OpenXmlWorkbookData workbook, bool visibleOnly) =>
+        workbook.Worksheets.Values
+            .Where(sheet => sheet.MaxRow > 0)
+            .Where(sheet => !visibleOnly ||
+                            (!sheet.State.Equals("hidden", StringComparison.OrdinalIgnoreCase) &&
+                             !sheet.State.Equals("veryHidden", StringComparison.OrdinalIgnoreCase)))
+            .Select(sheet => InspectSheet(sheet))
+            .OrderByDescending(item => IsComplete(item.Mapping.Values, item.RateBuckets, item.IsB2cs))
+            .ThenByDescending(item => item.Score)
+            .ThenBy(item => item.HeaderRow)
+            .FirstOrDefault();
+
+    private static SheetInspection? FindBestFallbackCandidate(OpenXmlWorkbookData workbook)
     {
         SheetInspection? best = null;
-        var maxHeaderRow = Math.Min(12, Math.Max(1, sheet.MaxRow));
-        for (var row=1; row<=maxHeaderRow; row++)
+        var bestLikelihood = int.MinValue;
+        var visible = workbook.Worksheets.Values
+            .Where(sheet => sheet.MaxRow > 0 &&
+                            !sheet.State.Equals("hidden", StringComparison.OrdinalIgnoreCase) &&
+                            !sheet.State.Equals("veryHidden", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var candidates = visible.Length > 0 ? visible : workbook.Worksheets.Values.Where(sheet => sheet.MaxRow > 0).ToArray();
+        foreach (var sheet in candidates)
         {
-            foreach (var depth in new[]{1,2})
+            var maxScan = Math.Min(60, sheet.MaxRow);
+            var bestRow = 1;
+            var rowLikelihood = int.MinValue;
+            for (var row = 1; row <= maxScan; row++)
             {
-                if (row+depth-1>sheet.MaxRow) continue;
-                var headers=BuildHeaders(sheet,row,depth);
-                if(headers.Count==0) continue;
-                var mapping=headers.ToDictionary(
+                if (!sheet.Rows.TryGetValue(row, out var cells) || cells.Count < 2) continue;
+                var score = ImportHeaderMappingCatalog.ComputeHeaderLikelihood(cells.Values);
+                if (score > rowLikelihood)
+                {
+                    rowLikelihood = score;
+                    bestRow = row;
+                }
+            }
+            var inspected = InspectSheet(sheet, bestRow, bestRow + 1);
+            if (best is null || rowLikelihood > bestLikelihood)
+            {
+                best = inspected;
+                bestLikelihood = rowLikelihood;
+            }
+        }
+        return best;
+    }
+
+    private static SheetInspection InspectSheet(
+        OpenXmlWorksheetData sheet,
+        int? forcedHeaderRow = null,
+        int? forcedDataStartRow = null)
+    {
+        SheetInspection? best = null;
+        var firstRow = forcedHeaderRow.GetValueOrDefault(1);
+        var lastRow = forcedHeaderRow.HasValue
+            ? forcedHeaderRow.Value
+            : Math.Min(60, Math.Max(1, sheet.MaxRow));
+        var depths = forcedHeaderRow.HasValue ? new[] { 1 } : new[] { 1, 2 };
+
+        for (var row = firstRow; row <= lastRow; row++)
+        {
+            foreach (var depth in depths)
+            {
+                if (row + depth - 1 > sheet.MaxRow) continue;
+                if (depth == 2 && IsLikelyReportBannerRow(sheet, row, row + 1)) continue;
+
+                var dataStart = forcedHeaderRow.HasValue
+                    ? Math.Max(row + 1, forcedDataStartRow.GetValueOrDefault(row + 1))
+                    : row + depth;
+                var headers = BuildHeaders(sheet, row, depth, forcedHeaderRow.HasValue ? dataStart : null);
+                if (headers.Count == 0 && !forcedHeaderRow.HasValue) continue;
+
+                var mapping = headers.ToDictionary(
                     header => header,
                     header =>
                     {
+                        if (string.IsNullOrWhiteSpace(header)) return string.Empty;
                         var builtIn = SalesManualFieldCatalog.ResolveBuiltInOnly(header);
                         return builtIn.Length > 0 ? builtIn : SalesManualFieldCatalog.Resolve(header);
                     },
                     StringComparer.OrdinalIgnoreCase);
-                ApplyContextAwareHeaderRules(headers, mapping);
-                var rateBuckets=DetectRateBuckets(headers);
+                if (!forcedHeaderRow.HasValue)
+                    ApplyContextAwareHeaderRules(headers, mapping);
+                var rateBuckets = DetectRateBuckets(headers);
                 foreach (var bucket in rateBuckets)
                     mapping[headers[bucket.ColumnIndex - 1]] = string.Empty;
-                var isB2cs=IsB2csSheet(sheet.Name, headers, mapping);
-                var monthColumn=FindHeaderColumn(headers, "MONTH");
+                var isB2cs = IsB2csSheet(sheet.Name, headers, mapping);
+                var monthColumn = FindHeaderColumn(headers, "MONTH");
                 if (isB2cs && monthColumn > 0)
                     mapping[headers[monthColumn - 1]] = "DocumentDate";
-                var mapped=mapping.Values.Count(value=>value.Length>0);
-                var required=RequiredScore(mapping.Values, rateBuckets, isB2cs);
-                var score=mapped+required*3+Math.Min(6, rateBuckets.Count);
-                var samples=BuildSamples(sheet,row+depth,headers.Count,headers);
-                var candidate=new SheetInspection(sheet.Name,row,row+depth,headers,mapping,samples,score,
-                    mapping.Values.Contains("ItemName",StringComparer.OrdinalIgnoreCase)?"Inventory":isB2cs?"B2CS":"Accounting",
-                    rateBuckets,isB2cs,monthColumn);
-                if(best is null||candidate.Score>best.Score) best=candidate;
+                var mapped = mapping.Values.Count(value => value.Length > 0);
+                var required = RequiredScore(mapping.Values, rateBuckets, isB2cs);
+                var score = mapped + required * 3 + Math.Min(6, rateBuckets.Count);
+                var samples = BuildSamples(sheet, dataStart, headers.Count, headers);
+                var candidate = new SheetInspection(sheet.Name, sheet.State, row, dataStart, headers, mapping, samples, score,
+                    mapping.Values.Contains("ItemName", StringComparer.OrdinalIgnoreCase) ? "Inventory" : isB2cs ? "B2CS" : "Accounting",
+                    rateBuckets, isB2cs, monthColumn);
+                if (best is null || candidate.Score > best.Score) best = candidate;
             }
         }
-        return best??new SheetInspection(sheet.Name,1,2,[],new Dictionary<string,string>(),new Dictionary<string,string>(),0,"Unknown",[],false,0);
+        return best ?? new SheetInspection(
+            sheet.Name,
+            sheet.State,
+            Math.Max(1, firstRow),
+            Math.Max(2, forcedDataStartRow.GetValueOrDefault(firstRow + 1)),
+            [],
+            new Dictionary<string, string>(),
+            new Dictionary<string, string>(),
+            0,
+            "Unknown",
+            [],
+            false,
+            0);
     }
 
-    private static IReadOnlyList<string> BuildHeaders(OpenXmlWorksheetData sheet,int startRow,int depth)
+    private static bool IsLikelyReportBannerRow(OpenXmlWorksheetData sheet, int topRow, int childRow)
     {
-        var columns=Enumerable.Range(1,180).Where(col=>Enumerable.Range(startRow,depth).Any(row=>sheet.GetCell(row,col).Trim().Length>0)).ToArray();
-        if(columns.Length==0) return [];
-        var max=columns.Max(); var result=new List<string>(); var seen=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase); string parent="";
-        for(var col=1;col<=max;col++)
+        var topCells = sheet.Rows.TryGetValue(topRow, out var topDict)
+            ? topDict.Values.Where(v => !string.IsNullOrWhiteSpace(v)).ToArray()
+            : [];
+        var childCount = sheet.Rows.TryGetValue(childRow, out var childDict)
+            ? childDict.Values.Count(v => !string.IsNullOrWhiteSpace(v))
+            : 0;
+        if (topCells.Length == 0) return true;
+        if (topCells.Length <= 2 && childCount >= 4) return true;
+        foreach (var raw in topCells)
         {
+            var text = Clean(raw);
+            if (text.Length > 40) return true;
+            var lower = text.ToLowerInvariant();
+            if (lower.Contains("from ") || lower.Contains(" to ") || lower.Contains("period") ||
+                lower.Contains("register") || lower.Contains("voucher series") || lower.Contains("gstin") ||
+                lower.Contains("page ") || lower.Contains("statement"))
+                return true;
+        }
+        return false;
+    }
+
+    private static IReadOnlyList<string> BuildHeaders(OpenXmlWorksheetData sheet, int startRow, int depth, int? forcedDataStartRow = null)
+    {
+        var colSet = Enumerable.Range(1, 180)
+            .Where(col =>
+                Enumerable.Range(startRow, depth).Any(row => sheet.GetCell(row, col).Trim().Length > 0) ||
+                (forcedDataStartRow.HasValue &&
+                 Enumerable.Range(forcedDataStartRow.Value, 5).Any(row => row <= sheet.MaxRow && sheet.GetCell(row, col).Trim().Length > 0)))
+            .ToArray();
+        if (colSet.Length == 0) return [];
+        var max = colSet.Max();
+        var colLookup = colSet.ToHashSet();
+        var result = new List<string>(max);
+        var seen = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var parent = "";
+        for (var col = 1; col <= max; col++)
+        {
+            if (!colLookup.Contains(col))
+            {
+                result.Add(string.Empty);
+                continue;
+            }
             string header;
-            if(depth==1) header=Clean(sheet.GetCell(startRow,col));
+            if (depth == 1)
+            {
+                header = Clean(sheet.GetCell(startRow, col));
+            }
             else
             {
-                var top=Clean(sheet.GetCell(startRow,col)); if(top.Length>0) parent=top;
-                var child=Clean(sheet.GetCell(startRow+1,col));
-                if(child.Length>0 && parent.Length>0 && !child.Equals(parent,StringComparison.OrdinalIgnoreCase)) header=parent+" > "+child;
-                else header=child.Length>0?child:top;
-                if(!TryParseRateBucketHeader(header, out _, out _) &&
-                   SalesManualFieldCatalog.Resolve(header).Length==0 && child.Length>0 && SalesManualFieldCatalog.Resolve(child).Length>0) header=child;
+                var top = Clean(sheet.GetCell(startRow, col));
+                if (top.Length > 0) parent = top;
+                var child = Clean(sheet.GetCell(startRow + 1, col));
+                if (child.Length > 0 && parent.Length > 0 && !child.Equals(parent, StringComparison.OrdinalIgnoreCase))
+                    header = parent + " > " + child;
+                else
+                    header = child.Length > 0 ? child : top;
+                if (!TryParseRateBucketHeader(header, out _, out _) &&
+                    SalesManualFieldCatalog.Resolve(header).Length == 0 &&
+                    child.Length > 0 &&
+                    SalesManualFieldCatalog.Resolve(child).Length > 0)
+                    header = child;
             }
-            if(header.Length==0) header=$"Column {col}";
-            if(seen.TryGetValue(header,out var count)){count++;seen[header]=count;header+=$" [{count}]";}else seen[header]=1;
+            if (header.Length == 0) header = $"Column {ImportHeaderMappingCatalog.GetExcelColumnLabel(col)}";
+            if (seen.TryGetValue(header, out var count))
+            {
+                count++;
+                seen[header] = count;
+                header += $" [{count}]";
+            }
+            else
+            {
+                seen[header] = 1;
+            }
             result.Add(header);
         }
         return result;
@@ -1333,9 +1583,11 @@ public sealed class SalesManualImportService : ISalesManualImportService
         var result=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
         for(var col=1;col<=count;col++)
         {
+            var header = headers[col - 1];
+            if (string.IsNullOrWhiteSpace(header)) continue;
             string sample="";
             for(var row=dataStart;row<=Math.Min(sheet.MaxRow,dataStart+12);row++){sample=Clean(sheet.GetCell(row,col));if(sample.Length>0)break;}
-            result[headers[col-1]]=sample;
+            result[header]=sample;
         }
         return result;
     }
@@ -1360,7 +1612,6 @@ public sealed class SalesManualImportService : ISalesManualImportService
         return score;
     }
     private static bool HasUsableRow(SalesImportRecord r)=>r.DocumentNumber.Length>0||r.DocumentDate is not null||r.CustomerName.Length>0||r.ItemName.Length>0||Math.Abs(r.DocumentValue)>0.005m||Math.Abs(r.TaxableValue)>0.005m||Math.Abs(r.ItemAmount)>0.005m;
-    private static bool IsTotalRow(string text)=>text.Trim().StartsWith("TOTAL",StringComparison.OrdinalIgnoreCase)||text.Contains("SUBTOTAL",StringComparison.OrdinalIgnoreCase)||text.Contains("GRAND TOTAL",StringComparison.OrdinalIgnoreCase);
     private static string HeaderSignature(IEnumerable<string> headers){var canonical=string.Join("|",headers.Select(SalesManualFieldCatalog.Normalize));return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));}
     private static string FileHash(string path){using var stream=File.OpenRead(path);return Convert.ToHexString(SHA256.HashData(stream));}
     private static string NormalizeGstin(string value){var normalized=new string((value??string.Empty).Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());return normalized.Length==15?normalized:string.Empty;}
@@ -1372,7 +1623,7 @@ public sealed class SalesManualImportService : ISalesManualImportService
     private static string FormatRate(decimal rate)=>rate.ToString(rate==decimal.Truncate(rate)?"0":"0.##",CultureInfo.InvariantCulture);
 
     private sealed record SheetInspection(
-        string SheetName,int HeaderRow,int DataStartRow,IReadOnlyList<string> Headers,
+        string SheetName,string SheetState,int HeaderRow,int DataStartRow,IReadOnlyList<string> Headers,
         IReadOnlyDictionary<string,string> Mapping,IReadOnlyDictionary<string,string> SampleValues,
         int Score,string DetectedMode,IReadOnlyList<RateBucketColumn> RateBuckets,bool IsB2cs,int MonthColumnIndex);
 

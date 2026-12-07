@@ -97,7 +97,16 @@
                                             </DataGrid.Columns>
                                         </DataGrid>
                                     </Grid>
-                                    <TextBlock Text="{Binding HeaderMappingStatus}" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                                    <DockPanel LastChildFill="True" Margin="0,8,0,0">
+                                        <Button DockPanel.Dock="Right"
+                                                Content="Apply Mapping &amp; Retry Import"
+                                                Command="{Binding ApplyHeaderMappingRetryCommand}"
+                                                Style="{StaticResource PrimaryButtonStyle}"
+                                                Padding="12,6"
+                                                Margin="10,0,0,0"
+                                                VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding HeaderMappingStatus}" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                    </DockPanel>
                                 </StackPanel>
                             </Border>
                         </StackPanel>

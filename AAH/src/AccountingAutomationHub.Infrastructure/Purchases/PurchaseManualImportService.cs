@@ -23,11 +23,9 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
         IReadOnlyDictionary<string, string>? savedMapping = null,
         string? sheetName = null,
         int? headerRow = null,
-        int? dataStartRow = null)
-    {
-        var workbook = _reader.Read(path, CancellationToken.None);
-        return Inspect(workbook, path, savedMapping, sheetName, headerRow, dataStartRow);
-    }
+        int? dataStartRow = null) =>
+        ImportHeaderInspectionService.ReadWithComFallback(_reader, path, "PurchaseManual", workbook =>
+            Inspect(workbook, path, savedMapping, sheetName, headerRow, dataStartRow));
 
     public PurchaseManualInspection Inspect(
         OpenXmlWorkbookData workbook,
@@ -79,8 +77,12 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
             }
             else
             {
-                best = FindBestHeader(workbook, visibleOnly: false)
-                    ?? throw new InvalidDataException("No readable worksheet rows were found in the selected workbook.");
+                var allBest = FindBestHeader(workbook, visibleOnly: false);
+                best = allBest is not null && allBest.Score >= 2
+                    ? allBest
+                    : FindBestFallbackHeaderCandidate(workbook)
+                      ?? allBest
+                      ?? throw new InvalidDataException("No readable worksheet rows were found in the selected workbook.");
             }
         }
 
@@ -153,13 +155,11 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
         string? selectedSheetName = null,
         int? selectedHeaderRow = null,
         int? selectedDataStartRow = null,
-        string defaultGstTreatment = PurchaseTreatmentPolicy.NotShownInTwoB)
-    {
-        var workbook = _reader.Read(path, CancellationToken.None);
-        return Import(
-            workbook, path, clientId, clientGstin, companyName, financialYear, mapping,
-            selectedSheetName, selectedHeaderRow, selectedDataStartRow, defaultGstTreatment);
-    }
+        string defaultGstTreatment = PurchaseTreatmentPolicy.NotShownInTwoB) =>
+        ImportHeaderInspectionService.ReadWithComFallback(_reader, path, "PurchaseManual", workbook =>
+            Import(
+                workbook, path, clientId, clientGstin, companyName, financialYear, mapping,
+                selectedSheetName, selectedHeaderRow, selectedDataStartRow, defaultGstTreatment));
 
     public PurchaseManualImportResult Import(
         OpenXmlWorkbookData workbook,
@@ -180,6 +180,7 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
         var records = new List<PurchaseImportRecord>();
         var issues = new List<PurchaseImportIssue>();
         var itemSequence = 0;
+        var importedHeaderSignature = string.Empty;
         var normalizedClientGstin = PurchaseImportUtilities.NormalizeGstin(clientGstin);
 
         if (!TryFinancialYearRange(financialYear, out var fyStart, out var fyEnd))
@@ -231,6 +232,8 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
                 });
                 continue;
             }
+            if (string.IsNullOrEmpty(importedHeaderSignature))
+                importedHeaderSignature = HeaderSignature(inspection.Headers);
 
             var columnTargets = new Dictionary<int, string>();
             for (var index = 0; index < inspection.Headers.Count; index++)
@@ -250,12 +253,25 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
             {
                 if (!sheet.Rows.TryGetValue(rowNumber, out var rowCells) || rowCells.Count == 0) continue;
                 var rowText = string.Join(" ", rowCells.OrderBy(pair => pair.Key).Take(10).Select(pair => pair.Value)).Trim();
-                if (rowText.Length == 0 || IsTotalRow(rowText)) continue;
+                if (rowText.Length == 0 || ImportHeaderMappingCatalog.IsSummaryOrTotalRow(rowCells)) continue;
 
                 var row = new MutablePurchaseRow();
                 foreach (var pair in columnTargets)
                     Assign(row, pair.Value, sheet.GetCell(rowNumber, pair.Key), workbook.Uses1904DateSystem);
                 FinalizeDocumentIdentity(row);
+
+                var explicitSupplierName = row.SupplierName.Trim();
+                var explicitSupplierGstin = row.SupplierGstin.Trim();
+                var explicitDocNumber = row.DocumentNumber.Trim();
+                var startsNewVoucher =
+                    (explicitDocNumber.Length > 0 && !explicitDocNumber.Equals(carryDocument, StringComparison.OrdinalIgnoreCase)) ||
+                    (explicitSupplierName.Length > 0 && !explicitSupplierName.Equals(carrySupplier, StringComparison.OrdinalIgnoreCase)) ||
+                    (row.DocumentDate is DateTime explicitDate && carryDate is DateTime prevDate && explicitDate.Date != prevDate.Date);
+                if (startsNewVoucher)
+                {
+                    carryGstin = explicitSupplierGstin;
+                    carryDestination = string.Empty;
+                }
 
                 if (row.SupplierName.Length == 0) row.SupplierName = carrySupplier;
                 else carrySupplier = row.SupplierName;
@@ -319,7 +335,10 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
                     DocumentType = row.DocumentType.Length > 0 ? row.DocumentType.Trim() : destination,
                     DocumentNumber = row.DocumentNumber.Trim(),
                     DocumentDate = row.DocumentDate,
-                    GstDate = row.DocumentDate,
+                    GstDate = row.GstDate ?? (row.DocumentDate.HasValue && (row.FilingDate.HasValue || row.ReturnPeriod.Length > 0)
+                        ? PurchaseImportUtilities.CalculateWorkbookGstDate(row.DocumentDate.Value, row.FilingDate, row.ReturnPeriod)
+                        : row.DocumentDate),
+                    TwoBReturnPeriod = row.ReturnPeriod.Trim(),
                     SourceDocumentValue = row.DocumentValue,
                     DocumentValue = row.DocumentValue,
                     Rate = row.Rate,
@@ -331,7 +350,11 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
                     Cess = row.Cess,
                     RoundOff = row.RoundOff,
                     PurchaseLedger = row.PurchaseLedger.Trim(),
+                    IgstLedger = row.IgstLedger.Trim(),
+                    CgstLedger = row.CgstLedger.Trim(),
+                    SgstLedger = row.SgstLedger.Trim(),
                     ItemPurchaseLedger = row.ItemPurchaseLedger.Trim(),
+                    Narration = row.Narration.Trim(),
                     SourceSection = $"Manual Purchase Register • {sheet.Name}",
                     PlaceOfSupply = row.PlaceOfSupply.Trim(),
                     ReverseCharge = row.ReverseCharge.Trim(),
@@ -382,13 +405,7 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
         return new PurchaseManualImportResult
         {
             SourcePath = Path.GetFullPath(path),
-            HeaderSignature = Inspect(
-                workbook,
-                path,
-                mapping,
-                selectedSheetName,
-                selectedHeaderRow,
-                selectedDataStartRow).HeaderSignature,
+            HeaderSignature = importedHeaderSignature,
             Records = records,
             Issues = issues,
             PurchaseRows = records.Count(row => row.Destination.Equals("Purchase", StringComparison.OrdinalIgnoreCase)),
@@ -414,6 +431,41 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
         return candidates.FirstOrDefault();
     }
 
+    private static HeaderInspection? FindBestFallbackHeaderCandidate(OpenXmlWorkbookData workbook)
+    {
+        var visible = workbook.Worksheets.Values
+            .Where(sheet => sheet.MaxRow > 0 &&
+                            !sheet.State.Equals("hidden", StringComparison.OrdinalIgnoreCase) &&
+                            !sheet.State.Equals("veryHidden", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var sheets = visible.Length > 0 ? visible : workbook.Worksheets.Values.Where(sheet => sheet.MaxRow > 0).ToArray();
+        HeaderInspection? best = null;
+        var bestLikelihood = int.MinValue;
+        foreach (var sheet in sheets)
+        {
+            var maxScan = Math.Min(sheet.MaxRow, 60);
+            var bestRow = 1;
+            var likelihood = int.MinValue;
+            for (var r = 1; r <= maxScan; r++)
+            {
+                if (!sheet.Rows.TryGetValue(r, out var cells) || cells.Count < 2) continue;
+                var l = ImportHeaderMappingCatalog.ComputeHeaderLikelihood(cells.Values);
+                if (l > likelihood)
+                {
+                    likelihood = l;
+                    bestRow = r;
+                }
+            }
+            var inspected = InspectSheet(sheet, bestRow, bestRow + 1);
+            if (best is null || likelihood > bestLikelihood)
+            {
+                best = inspected;
+                bestLikelihood = likelihood;
+            }
+        }
+        return best;
+    }
+
     private static HeaderInspection InspectSheet(
         OpenXmlWorksheetData sheet,
         int? forcedHeaderRow = null,
@@ -423,7 +475,7 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
         var firstRow = forcedHeaderRow.GetValueOrDefault(1);
         var lastRow = forcedHeaderRow.HasValue
             ? forcedHeaderRow.Value
-            : Math.Min(sheet.MaxRow, 25);
+            : Math.Min(sheet.MaxRow, 60);
 
         for (var rowNumber = firstRow; rowNumber <= lastRow; rowNumber++)
         {
@@ -444,32 +496,76 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
                 continue;
             }
 
-            var maxColumn = Math.Min(cells.Keys.DefaultIfEmpty(0).Max(), 120);
-            var headers = Enumerable.Range(1, maxColumn)
-                .Select(column => sheet.GetCell(rowNumber, column).Trim())
-                .ToArray();
+            var dataStart = Math.Max(
+                rowNumber + 1,
+                forcedDataStartRow.GetValueOrDefault(rowNumber + 1));
+            var maxCol = cells.Keys.DefaultIfEmpty(0).Max();
+            for (var sampleRow = dataStart; sampleRow <= Math.Min(sheet.MaxRow, dataStart + 4); sampleRow++)
+            {
+                if (sheet.Rows.TryGetValue(sampleRow, out var sCells) && sCells.Count > 0)
+                    maxCol = Math.Max(maxCol, sCells.Keys.Max());
+            }
+            maxCol = Math.Min(maxCol, 120);
+
+            var rawHeaders = new string[maxCol];
+            var displayHeaders = new string[maxCol];
+            var seenHeaders = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (var col = 1; col <= maxCol; col++)
+            {
+                var raw = sheet.GetCell(rowNumber, col).Trim();
+                rawHeaders[col - 1] = raw;
+                var hasSample = false;
+                if (raw.Length == 0)
+                {
+                    for (var sampleRow = dataStart; sampleRow <= Math.Min(sheet.MaxRow, dataStart + 4); sampleRow++)
+                    {
+                        if (sheet.GetCell(sampleRow, col).Trim().Length > 0)
+                        {
+                            hasSample = true;
+                            break;
+                        }
+                    }
+                    if (!hasSample)
+                    {
+                        displayHeaders[col - 1] = string.Empty;
+                        continue;
+                    }
+                    raw = $"Column {ImportHeaderMappingCatalog.GetExcelColumnLabel(col)}";
+                }
+
+                var uniqueHeader = raw;
+                if (seenHeaders.TryGetValue(uniqueHeader, out var dupCount))
+                {
+                    dupCount++;
+                    seenHeaders[uniqueHeader] = dupCount;
+                    uniqueHeader += $" [{dupCount}]";
+                }
+                else
+                {
+                    seenHeaders[uniqueHeader] = 1;
+                }
+                displayHeaders[col - 1] = uniqueHeader;
+            }
+
             var mapping = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var samples = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var usedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var score = 0;
-            var dataStart = Math.Max(
-                rowNumber + 1,
-                forcedDataStartRow.GetValueOrDefault(rowNumber + 1));
 
-            for (var index = 0; index < headers.Length; index++)
+            for (var index = 0; index < displayHeaders.Length; index++)
             {
-                var header = headers[index];
+                var header = displayHeaders[index];
                 if (header.Length == 0) continue;
-                // Fix113: real header text is the first authority. A built-in Purchase alias
-                // always wins over persisted/global aliases. During explicit Header Recovery,
-                // unmatched headers stay blank so old global mappings cannot reappear after the
-                // user clears them; the user can map those columns explicitly in the window.
-                var builtIn = ImportHeaderMappingCatalog.ResolveBuiltIn(ImportHeaderMappingCatalog.Purchase, header);
+
+                var rawForResolve = rawHeaders[index];
+                var builtIn = rawForResolve.Length > 0
+                    ? ImportHeaderMappingCatalog.ResolveBuiltIn(ImportHeaderMappingCatalog.Purchase, rawForResolve)
+                    : string.Empty;
                 var resolved = builtIn.Length > 0
                     ? builtIn
-                    : forcedHeaderRow.HasValue
-                        ? string.Empty
-                        : ImportHeaderMappingRuntime.Resolve(ImportHeaderMappingCatalog.Purchase, header);
+                    : rawForResolve.Length > 0
+                        ? ImportHeaderMappingRuntime.Resolve(ImportHeaderMappingCatalog.Purchase, rawForResolve)
+                        : string.Empty;
                 if (resolved.Length > 0 && usedTargets.Add(resolved))
                 {
                     mapping[header] = resolved;
@@ -477,8 +573,6 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
                 }
                 else
                 {
-                    // Duplicate target suggestions are not guessed. The first stronger header
-                    // keeps the target and this source column is left for explicit review.
                     mapping[header] = string.Empty;
                 }
 
@@ -508,7 +602,7 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
                 sheet,
                 rowNumber,
                 dataStart,
-                headers,
+                displayHeaders,
                 mapping,
                 samples,
                 score);
@@ -561,6 +655,18 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
             case "NoteValue": row.NoteValue = PurchaseImportUtilities.ParseDecimal(text); break;
             case "OriginalInvoiceNo": row.OriginalInvoiceNo = text; break;
             case "OriginalInvoiceDate": row.OriginalInvoiceDate = PurchaseImportUtilities.ParseExcelDate(text, uses1904); break;
+            case "OriginalNoteNo": row.OriginalNoteNo = text; break;
+            case "OriginalNoteDate": row.OriginalNoteDate = PurchaseImportUtilities.ParseExcelDate(text, uses1904); break;
+            case "ReturnPeriod": row.ReturnPeriod = text; break;
+            case "FilingDate": row.FilingDate = PurchaseImportUtilities.ParseExcelDate(text, uses1904); break;
+            case "RoundOff": row.RoundOff = PurchaseImportUtilities.ParseDecimal(text); row.RoundOffExplicit = text.Trim().Length > 0; break;
+            case "PurchaseLedger": row.PurchaseLedger = text; break;
+            case "IgstLedger": row.IgstLedger = text; break;
+            case "CgstLedger": row.CgstLedger = text; break;
+            case "SgstLedger": row.SgstLedger = text; break;
+            case "Narration": row.Narration = text; break;
+            case "GstDate": row.GstDate = PurchaseImportUtilities.ParseExcelDate(text, uses1904); break;
+            case "CessRate": row.CessRate = PurchaseImportUtilities.ParseDecimal(text); break;
             case "SupplyType": row.SupplyType = text; break;
             case "DocumentType": row.DocumentType = text; break;
             case "ItemName": row.ItemName = text; break;
@@ -570,7 +676,7 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
             case "ItemRate": row.ItemRate = PurchaseImportUtilities.ParseDecimal(text); break;
             case "BilledQuantity": row.BilledQuantity = PurchaseImportUtilities.ParseDecimal(text); break;
             case "ItemAmount": row.ItemAmount = PurchaseImportUtilities.ParseDecimal(text); break;
-            case "ItemPurchaseLedger": row.ItemPurchaseLedger = text; row.PurchaseLedger = text; break;
+            case "ItemPurchaseLedger": row.ItemPurchaseLedger = text; if (string.IsNullOrWhiteSpace(row.PurchaseLedger)) row.PurchaseLedger = text; break;
             case "Godown": row.Godown = text; break;
             case "BatchName": row.BatchName = text; break;
             case "DiscountPercent": row.DiscountPercent = PurchaseImportUtilities.ParseDecimal(text); break;
@@ -595,12 +701,17 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
             row.DocumentValue = row.NoteValue != 0m ? row.NoteValue : row.InvoiceValue;
             row.HasDebitNoteEvidence = true;
             if (string.IsNullOrWhiteSpace(row.DocumentType)) row.DocumentType = "Debit Note";
-            return;
+        }
+        else
+        {
+            row.DocumentNumber = row.InvoiceNumber.Trim();
+            row.DocumentDate = row.InvoiceDate;
+            row.DocumentValue = row.InvoiceValue;
         }
 
-        row.DocumentNumber = row.InvoiceNumber.Trim();
-        row.DocumentDate = row.InvoiceDate;
-        row.DocumentValue = row.InvoiceValue;
+        if (string.IsNullOrWhiteSpace(row.OriginalInvoiceNo) && !string.IsNullOrWhiteSpace(row.OriginalNoteNo))
+            row.OriginalInvoiceNo = row.OriginalNoteNo.Trim();
+        row.OriginalInvoiceDate ??= row.OriginalNoteDate;
     }
 
     private static void NormalizeAmounts(MutablePurchaseRow row)
@@ -621,8 +732,15 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
         }
 
         var beforeRound = row.TaxableValue + row.Igst + row.Cgst + row.Sgst + row.Cess;
-        if (row.DocumentValue == 0m) row.DocumentValue = beforeRound;
-        row.RoundOff = Math.Round(row.DocumentValue - beforeRound, 2, MidpointRounding.AwayFromZero);
+        if (row.RoundOffExplicit)
+        {
+            if (row.DocumentValue == 0m) row.DocumentValue = beforeRound + row.RoundOff;
+        }
+        else
+        {
+            if (row.DocumentValue == 0m) row.DocumentValue = beforeRound;
+            row.RoundOff = Math.Round(row.DocumentValue - beforeRound, 2, MidpointRounding.AwayFromZero);
+        }
     }
 
     private static string ResolveManualGstTreatment(string rowTreatment, string defaultTreatment, bool isRcm)
@@ -665,12 +783,6 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
                text.Equals("YES", StringComparison.OrdinalIgnoreCase) ||
                text.Equals("TRUE", StringComparison.OrdinalIgnoreCase) ||
                text.Equals("1", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool IsTotalRow(string text)
-    {
-        var normalized = text.Trim().ToUpperInvariant();
-        return normalized is "TOTAL" or "GRAND TOTAL" || normalized.StartsWith("TOTAL ", StringComparison.Ordinal);
     }
 
     private static PurchaseImportIssue NewIssue(string path, string sheet, int row, string message) => new()
@@ -738,7 +850,18 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
         public string SupplyType = string.Empty;
         public string OriginalInvoiceNo = string.Empty;
         public DateTime? OriginalInvoiceDate;
+        public string OriginalNoteNo = string.Empty;
+        public DateTime? OriginalNoteDate;
+        public string ReturnPeriod = string.Empty;
+        public DateTime? FilingDate;
+        public DateTime? GstDate;
+        public bool RoundOffExplicit;
+        public decimal CessRate;
         public string PurchaseLedger = string.Empty;
+        public string IgstLedger = string.Empty;
+        public string CgstLedger = string.Empty;
+        public string SgstLedger = string.Empty;
+        public string Narration = string.Empty;
         public string ItemName = string.Empty;
         public string HsnCode = string.Empty;
         public decimal ActualQuantity;

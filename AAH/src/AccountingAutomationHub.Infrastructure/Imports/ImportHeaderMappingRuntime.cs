@@ -112,6 +112,19 @@ public static class ImportHeaderMappingRuntime
         return result;
     }
 
+    public static IReadOnlyList<GlobalHeaderMappingRecord> GetAllGlobalMappings()
+    {
+        EnsureLoaded();
+        return Repository.GetAll();
+    }
+
+    public static bool DeleteGlobalMapping(long id)
+    {
+        var deleted = Repository.Delete(id);
+        if (deleted) Reload();
+        return deleted;
+    }
+
     public static bool IsRequiredComplete(string module, IEnumerable<string> canonicalFields) =>
         ImportHeaderMappingCatalog.RequiredFieldsSatisfied(module, canonicalFields);
 

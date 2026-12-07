@@ -107,5 +107,16 @@ public sealed class SqliteGlobalHeaderMappingRepository
         return new(true, false, false, string.Empty, $"Added global mapping: {sourceHeader} → {ImportHeaderMappingCatalog.FindField(module, canonicalField)?.DisplayName ?? canonicalField}.");
     }
 
+    public bool Delete(long id)
+    {
+        if (id <= 0) return false;
+        Initialize();
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM GlobalImportHeaderMappings WHERE Id=$Id;";
+        command.Parameters.AddWithValue("$Id", id);
+        return command.ExecuteNonQuery() > 0;
+    }
+
     private SqliteConnection Open() => SqliteConnectionPolicy.Open(_connectionString);
 }

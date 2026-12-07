@@ -23,6 +23,8 @@ public partial class PurchaseHeaderMappingWindow : Window, INotifyPropertyChange
     private string _lastScannedSheet = string.Empty;
     private int _lastScannedHeaderRow;
     private string _gstTreatment = PurchaseTreatmentPolicy.NotShownInTwoB;
+    private readonly Dictionary<string, string> _keyToDisplay = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _displayToKey = new(StringComparer.OrdinalIgnoreCase);
 
     public PurchaseHeaderMappingWindow(
         IPurchaseManualImportService manualImportService,
@@ -37,20 +39,31 @@ public partial class PurchaseHeaderMappingWindow : Window, INotifyPropertyChange
         InitializeComponent();
         DataContext = this;
         GstTreatment = PurchaseTreatmentPolicy.NormalizePurchaseTreatment(gstTreatment);
+        var fields = ImportHeaderMappingCatalog.GetFields(ImportHeaderMappingCatalog.Purchase);
+        var options = new List<string> { string.Empty };
+        foreach (var field in fields)
+        {
+            var display = field.DisplayName;
+            if (_displayToKey.ContainsKey(display))
+                display = $"{display} ({field.Key})";
+            _keyToDisplay[field.Key] = display;
+            _displayToKey[display] = field.Key;
+            options.Add(display);
+        }
         TargetFields = new[] { string.Empty }
-            .Concat(ImportHeaderMappingCatalog.GetFields(ImportHeaderMappingCatalog.Purchase).Select(field => field.Key))
+            .Concat(fields.Select(field => field.Key))
             .ToArray();
+        TargetFieldOptions = options;
 
         ApplyInspection(inspection);
-        // New/unknown formats start from a fresh exact-row rescan. Explicit Remap opens
-        // the saved profile as-is so the user can adjust only the intended fields.
-        if (!preserveInitialMapping)
-            RescanSelection(showSuccess: false);
-        ValidationText = "Review this Purchase format once. After Import & Remember Mapping, Manual Import and Auto Import will use the same saved profile for this client and Financial Year.";
+        ValidationText = preserveInitialMapping
+            ? "Loaded saved Purchase format profile. Edit only what changed."
+            : "Review this Purchase format once. Type in any target field box to search readable AAH Purchase headers. Confirmed mappings are saved once the import succeeds.";
     }
 
     public ObservableCollection<SalesHeaderMappingRow> Rows { get; } = [];
     public IReadOnlyList<string> TargetFields { get; }
+    public IReadOnlyList<string> TargetFieldOptions { get; }
     public IReadOnlyList<string> AvailableSheets { get; private set; } = [];
     public IReadOnlyList<string> HiddenSheets { get; private set; } = [];
     public string HeaderSignature { get; private set; } = string.Empty;
@@ -74,10 +87,29 @@ public partial class PurchaseHeaderMappingWindow : Window, INotifyPropertyChange
     }
 
 
-    public IReadOnlyDictionary<string, string> Mapping => Rows.ToDictionary(
-        row => row.SourceHeader,
-        row => row.TargetField ?? string.Empty,
-        StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyDictionary<string, string> Mapping
+    {
+        get
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in Rows)
+            {
+                if (!string.IsNullOrWhiteSpace(row.SourceHeader))
+                    result[row.SourceHeader] = row.TargetField ?? string.Empty;
+            }
+            return result;
+        }
+    }
+
+    private string KeyToDisplay(string key) =>
+        _keyToDisplay.TryGetValue(key, out var display)
+            ? display
+            : ImportHeaderMappingCatalog.FindField(ImportHeaderMappingCatalog.Purchase, key)?.DisplayName ?? key;
+
+    private string DisplayToKey(string display) =>
+        _displayToKey.TryGetValue(display, out var key)
+            ? key
+            : TargetFields.FirstOrDefault(item => item.Equals(display, StringComparison.OrdinalIgnoreCase)) ?? string.Empty;
 
     public string SelectedSheetName
     {
@@ -162,11 +194,10 @@ public partial class PurchaseHeaderMappingWindow : Window, INotifyPropertyChange
                                 : string.Empty);
 
             Rows.Clear();
-            var seenHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (var index = 0; index < inspection.Headers.Count; index++)
             {
                 var header = inspection.Headers[index];
-                if (string.IsNullOrWhiteSpace(header) || !seenHeaders.Add(header)) continue;
+                if (string.IsNullOrWhiteSpace(header)) continue;
 
                 inspection.SuggestedMapping.TryGetValue(header, out var target);
                 inspection.SampleValues.TryGetValue(header, out var sample);
@@ -174,6 +205,8 @@ public partial class PurchaseHeaderMappingWindow : Window, INotifyPropertyChange
 
                 Rows.Add(new SalesHeaderMappingRow
                 {
+                    KeyToDisplay = KeyToDisplay,
+                    DisplayToKey = DisplayToKey,
                     SourceColumn = ExcelColumnName(index + 1),
                     SourceHeader = header,
                     SampleValue = sample ?? string.Empty,
@@ -182,7 +215,7 @@ public partial class PurchaseHeaderMappingWindow : Window, INotifyPropertyChange
                         ? "Unmapped — choose a field only if this column is needed"
                         : target.Equals(builtIn, StringComparison.OrdinalIgnoreCase)
                             ? "Detected from this header name"
-                            : "Saved Purchase profile"
+                            : "Saved / global Purchase profile"
                 });
             }
 
@@ -269,7 +302,7 @@ public partial class PurchaseHeaderMappingWindow : Window, INotifyPropertyChange
             .FirstOrDefault(group => group.Count() > 1);
         if (duplicate is not null)
         {
-            ValidationText = $"'{duplicate.Key}' is mapped more than once. Keep only the intended source column.";
+            ValidationText = $"'{KeyToDisplay(duplicate.Key)}' is mapped more than once. Keep only the intended source column.";
             return false;
         }
 

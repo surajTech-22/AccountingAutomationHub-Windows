@@ -729,7 +729,7 @@ public sealed class SalesImportViewModel :
         var dialog = new OpenFileDialog
         {
             Title = "Select Sales Register or Tally Voucher XML",
-            Filter = "Sales sources (*.xlsx;*.xlsm;*.xls;*.xml)|*.xlsx;*.xlsm;*.xls;*.xml|Excel files (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls|Tally Voucher XML (*.xml)|*.xml",
+            Filter = "Sales sources (*.xlsx;*.xlsm;*.xls;*.csv;*.txt;*.tsv;*.xml)|*.xlsx;*.xlsm;*.xls;*.csv;*.txt;*.tsv;*.xml|Excel files (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls|Delimited text (*.csv;*.txt;*.tsv)|*.csv;*.txt;*.tsv|Tally Voucher XML (*.xml)|*.xml|All files (*.*)|*.*",
             Multiselect = false
         };
         if (dialog.ShowDialog() != true) return;
@@ -777,25 +777,26 @@ public sealed class SalesImportViewModel :
                 return;
             }
 
-            var savedMapping = _salesMappingRepository.Get(client.Id, FinancialYear, firstInspection.HeaderSignature);
-            if (IsFix93StaleSalesRegisterProfile(firstInspection.HeaderSignature, savedMapping))
-            {
-                // Fix93 removes only the bad profile remembered by the older
-                // Sales Register "Import & Remember Mapping" dialog for this exact
-                // SNT header layout. Built-in aliases and Fix90 global mappings are untouched.
-                _salesMappingRepository.Delete(client.Id, FinancialYear, firstInspection.HeaderSignature);
-                savedMapping = null;
-            }
-            var options = _salesMappingRepository.GetOptions(client.Id, FinancialYear, firstInspection.HeaderSignature);
-            var inspection = _manualImportService.Inspect(dialog.FileName, savedMapping);
+            var (savedProfile, inspection) = ResolveSavedSalesProfile(client.Id, FinancialYear, dialog.FileName, firstInspection);
 
             IReadOnlyDictionary<string, string> mapping = inspection.SuggestedMapping;
-            var gstTreatment = string.IsNullOrWhiteSpace(options.GstTreatment) ? "LOCAL" : options.GstTreatment;
-            var taxColumnMode = string.IsNullOrWhiteSpace(options.TaxColumnMode) ? "SINGLE" : options.TaxColumnMode;
+            var gstTreatment = string.IsNullOrWhiteSpace(savedProfile?.GstTreatment) ? "AUTO" : savedProfile!.GstTreatment;
+            var taxColumnMode = string.IsNullOrWhiteSpace(savedProfile?.TaxColumnMode) ? "SINGLE" : savedProfile!.TaxColumnMode;
+            var selectedSheetName = savedProfile?.SheetName ?? inspection.SheetName;
+            var selectedHeaderRow = savedProfile?.HeaderRow ?? inspection.HeaderRow;
+            var selectedDataStartRow = savedProfile?.DataStartRow ?? inspection.DataStartRow;
+            var resolvedHeaderSignature = inspection.HeaderSignature;
+            var confirmedViaDialog = false;
 
-            if (!inspection.IsComplete)
+            if (!inspection.HeaderDetected || !inspection.IsComplete)
             {
-                var mappingWindow = new SalesHeaderMappingWindow(inspection, gstTreatment, taxColumnMode)
+                var mappingWindow = new SalesHeaderMappingWindow(
+                    _manualImportService,
+                    dialog.FileName,
+                    inspection,
+                    gstTreatment,
+                    taxColumnMode,
+                    preserveInitialMapping: savedProfile is not null)
                 {
                     Owner = System.Windows.Application.Current?.MainWindow
                 };
@@ -804,13 +805,16 @@ public sealed class SalesImportViewModel :
                     StatusText = "Manual Sales import cancelled before any saved Sales data was changed.";
                     return;
                 }
+                confirmedViaDialog = true;
                 mapping = mappingWindow.Mapping;
                 gstTreatment = mappingWindow.GstTreatmentCode;
                 taxColumnMode = mappingWindow.TaxColumnModeCode;
-                if (_applicationPreferences?.GetBool(ApplicationSettingKeys.SalesSaveConfirmedMappings) != false)
-                    _salesMappingRepository.Save(client.Id, FinancialYear, inspection.HeaderSignature, mapping, gstTreatment, taxColumnMode);
+                selectedSheetName = mappingWindow.SelectedSheetName;
+                selectedHeaderRow = mappingWindow.HeaderRow;
+                selectedDataStartRow = mappingWindow.DataStartRow;
+                resolvedHeaderSignature = mappingWindow.HeaderSignature;
             }
-            else if (savedMapping is not null)
+            else if (savedProfile is not null)
             {
                 // Keep the existing saved mapping. Known formats remain fully automatic.
                 mapping = inspection.SuggestedMapping;
@@ -835,7 +839,10 @@ public sealed class SalesImportViewModel :
                 FinancialYear,
                 mapping,
                 gstTreatment,
-                taxColumnMode);
+                taxColumnMode,
+                selectedSheetName,
+                selectedHeaderRow,
+                selectedDataStartRow);
 
             var embeddedTallyMasters = 0;
             if (Path.GetExtension(dialog.FileName).Equals(".xml", StringComparison.OrdinalIgnoreCase))
@@ -872,6 +879,22 @@ public sealed class SalesImportViewModel :
                 throw new InvalidOperationException(
                     $"Manual Sales committed {inserted:N0} new row(s), but the durable AAH Sales repository read-back returned only {committedSalesRows.Count:N0} total row(s). " +
                     "AAH did not mark this import as complete; the source workbook is unchanged.");
+
+            if (confirmedViaDialog &&
+                !string.IsNullOrWhiteSpace(resolvedHeaderSignature) &&
+                _applicationPreferences?.GetBool(ApplicationSettingKeys.SalesSaveConfirmedMappings) != false)
+            {
+                _salesMappingRepository.SaveProfile(client.Id, FinancialYear, new SalesMappingProfile
+                {
+                    HeaderSignature = resolvedHeaderSignature,
+                    SheetName = selectedSheetName,
+                    HeaderRow = selectedHeaderRow,
+                    DataStartRow = selectedDataStartRow,
+                    GstTreatment = gstTreatment,
+                    TaxColumnMode = taxColumnMode,
+                    Mapping = mapping
+                });
+            }
 
             // Fix127: file selection is only an intake method. After the repository commit,
             // Manual Sales enters the exact same committed-import bridge as Auto Import.
@@ -918,7 +941,7 @@ public sealed class SalesImportViewModel :
         var dialog = new OpenFileDialog
         {
             Title = "Select Sales Register to Remap",
-            Filter = "Excel files (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls|All supported files|*.xlsx;*.xlsm;*.xls",
+            Filter = "Sales sheets (*.xlsx;*.xlsm;*.xls;*.csv;*.txt;*.tsv)|*.xlsx;*.xlsm;*.xls;*.csv;*.txt;*.tsv|Excel files (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls|Delimited text (*.csv;*.txt;*.tsv)|*.csv;*.txt;*.tsv|All files (*.*)|*.*",
             Multiselect = false
         };
         if (dialog.ShowDialog() != true) return;
@@ -929,13 +952,14 @@ public sealed class SalesImportViewModel :
             ErrorText = string.Empty;
             StatusText = "Opening the saved Sales mapping profile for remap...";
             var first = _manualImportService.Inspect(dialog.FileName);
-            var saved = _salesMappingRepository.Get(client.Id, FinancialYear, first.HeaderSignature);
-            var options = _salesMappingRepository.GetOptions(client.Id, FinancialYear, first.HeaderSignature);
-            var inspection = _manualImportService.Inspect(dialog.FileName, saved);
+            var (savedProfile, inspection) = ResolveSavedSalesProfile(client.Id, FinancialYear, dialog.FileName, first);
             var window = new SalesHeaderMappingWindow(
+                _manualImportService,
+                dialog.FileName,
                 inspection,
-                string.IsNullOrWhiteSpace(options.GstTreatment) ? "LOCAL" : options.GstTreatment,
-                string.IsNullOrWhiteSpace(options.TaxColumnMode) ? "SINGLE" : options.TaxColumnMode)
+                string.IsNullOrWhiteSpace(savedProfile?.GstTreatment) ? "AUTO" : savedProfile!.GstTreatment,
+                string.IsNullOrWhiteSpace(savedProfile?.TaxColumnMode) ? "SINGLE" : savedProfile!.TaxColumnMode,
+                preserveInitialMapping: savedProfile is not null)
             {
                 Owner = System.Windows.Application.Current?.MainWindow
             };
@@ -955,15 +979,10 @@ public sealed class SalesImportViewModel :
                 FinancialYear,
                 window.Mapping,
                 window.GstTreatmentCode,
-                window.TaxColumnModeCode);
-
-            _salesMappingRepository.Save(
-                client.Id,
-                FinancialYear,
-                inspection.HeaderSignature,
-                window.Mapping,
-                window.GstTreatmentCode,
-                window.TaxColumnModeCode);
+                window.TaxColumnModeCode,
+                window.SelectedSheetName,
+                window.HeaderRow,
+                window.DataStartRow);
 
             var masterSummary = new SalesAccountingMasterSyncService(_masterRepository).Ensure(
                 client.Id, FinancialYear, CompanyName, result.Records);
@@ -984,6 +1003,20 @@ public sealed class SalesImportViewModel :
                 throw new InvalidOperationException(
                     $"Sales remap committed {inserted:N0} row(s), but the durable AAH Sales repository read-back returned only {committedSalesRows.Count:N0} total row(s). " +
                     "AAH did not publish an empty prepared-cache success.");
+
+            if (!string.IsNullOrWhiteSpace(window.HeaderSignature))
+            {
+                _salesMappingRepository.SaveProfile(client.Id, FinancialYear, new SalesMappingProfile
+                {
+                    HeaderSignature = window.HeaderSignature,
+                    SheetName = window.SelectedSheetName,
+                    HeaderRow = window.HeaderRow,
+                    DataStartRow = window.DataStartRow,
+                    GstTreatment = window.GstTreatmentCode,
+                    TaxColumnMode = window.TaxColumnModeCode,
+                    Mapping = window.Mapping
+                });
+            }
 
             PublishCommittedImport(client.Id, FinancialYear, "Sales", inserted, dialog.FileName, "Manual Remap");
             if (masterSummary.CreatedOrUpdated > 0)
@@ -1009,6 +1042,65 @@ public sealed class SalesImportViewModel :
             NotifyStatusVisibility();
             RefreshCommands();
         }
+    }
+
+    private (SalesMappingProfile? Profile, SalesManualInspection Inspection) ResolveSavedSalesProfile(
+        long clientId,
+        string financialYear,
+        string sourcePath,
+        SalesManualInspection firstInspection)
+    {
+        var profiles = new List<SalesMappingProfile>();
+        var exact = string.IsNullOrWhiteSpace(firstInspection.HeaderSignature)
+            ? null
+            : _salesMappingRepository.GetProfile(clientId, financialYear, firstInspection.HeaderSignature);
+        if (exact is not null)
+        {
+            if (IsFix93StaleSalesRegisterProfile(exact.HeaderSignature, exact.Mapping))
+                _salesMappingRepository.Delete(clientId, financialYear, exact.HeaderSignature);
+            else
+                profiles.Add(exact);
+        }
+
+        foreach (var profile in _salesMappingRepository.GetReusableProfiles(clientId, financialYear))
+        {
+            if (IsFix93StaleSalesRegisterProfile(profile.HeaderSignature, profile.Mapping))
+                continue;
+            if (profiles.Any(existing =>
+                existing.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(existing.SheetName ?? string.Empty, profile.SheetName ?? string.Empty, StringComparison.OrdinalIgnoreCase) &&
+                existing.HeaderRow == profile.HeaderRow &&
+                existing.DataStartRow == profile.DataStartRow))
+            {
+                continue;
+            }
+            profiles.Add(profile);
+        }
+
+        foreach (var profile in profiles)
+        {
+            try
+            {
+                var profiled = _manualImportService.Inspect(
+                    sourcePath,
+                    profile.Mapping,
+                    profile.SheetName,
+                    profile.HeaderRow,
+                    profile.DataStartRow);
+                if (!profiled.HeaderDetected ||
+                    !profiled.IsComplete ||
+                    !profiled.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                return (profile, profiled);
+            }
+            catch
+            {
+                // A profile from another workbook format may reference a worksheet that does not
+                // exist here. Keep scanning other saved profiles cleanly.
+            }
+        }
+
+        return (null, firstInspection);
     }
 
     private const string Fix93SntSalesHeaderSignature =

@@ -12,12 +12,14 @@ using System.Threading.Tasks;
 using System.Xml.Linq;
 using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Desktop.ViewModels;
+using AccountingAutomationHub.Desktop.Views;
 using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Domain.Tally;
 using AccountingAutomationHub.Infrastructure.Banking;
 using AccountingAutomationHub.Infrastructure.Clients;
+using AccountingAutomationHub.Infrastructure.Imports;
 using AccountingAutomationHub.Infrastructure.Journals;
 using AccountingAutomationHub.Infrastructure.Masters;
 using AccountingAutomationHub.Infrastructure.Persistence;
@@ -1436,8 +1438,9 @@ internal static class Program
             VerifyNetworkLiveRevisionPerClientScopingTest();
             VerifyNetworkReadOnlySnapshotBuildToFileAndCacheTest(clientRepo, client.Id);
             VerifyMobileLinkLoadBitmapDecodeCapTest(sampleDir);
+            VerifySalesAndPurchaseHeaderMappingWindowsStaTest();
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, and v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap.");
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
             return 0;
         }
         finally
@@ -2985,5 +2988,98 @@ internal static class Program
         Check(smallDecoded is not null && smallDecoded.PixelWidth == 800,
             $"Expected 800px JPEG not to upscale past 800, got {smallDecoded?.PixelWidth}.");
         Console.WriteLine("PASS: MobileLinkViewModel.LoadBitmapNoLock decode cap verified.");
+    }
+
+    private static void VerifySalesAndPurchaseHeaderMappingWindowsStaTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "AAH-MappingWindowsSta-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        Exception? threadError = null;
+        try
+        {
+            var salesCsv = Path.Combine(tempDir, "sales_sample.csv");
+            File.WriteAllText(salesCsv, "Bill Dt,Bill Number,Buyer Label,Net Amt\r\n05-04-2025,S-1,Alpha Co,1000\r\n");
+
+            var purchaseCsv = Path.Combine(tempDir, "purchase_sample.csv");
+            File.WriteAllText(purchaseCsv, "Dt,Doc Ref,Vendor Label,Total Amt,Rounding Label\r\n05-04-2025,P-1,Beta Supply,1180,-0.20\r\n");
+
+            var salesService = new SalesManualImportService();
+            var salesInspection = salesService.Inspect(salesCsv);
+            var purchaseService = new PurchaseManualImportService();
+            var purchaseInspection = purchaseService.Inspect(purchaseCsv);
+
+            var thread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SalesHeaderMappingWindow? salesWindow = null;
+                PurchaseHeaderMappingWindow? purchaseWindow = null;
+                try
+                {
+                    if (!UriParser.IsKnownScheme("pack"))
+                        _ = System.IO.Packaging.PackUriHelper.UriSchemePack;
+
+                    salesWindow = new SalesHeaderMappingWindow(salesService, salesCsv, salesInspection);
+                    Check(salesWindow.GstTreatmentCode == "AUTO",
+                        $"Expected SalesHeaderMappingWindow default GST Treatment = AUTO, got '{salesWindow.GstTreatmentCode}'.");
+                    var expectedCustomerDisplay = SalesManualFieldCatalog.DisplayName("CustomerName");
+                    var expectedDateDisplay = SalesManualFieldCatalog.DisplayName("DocumentDate");
+                    Check(salesWindow.TargetFieldOptions.Contains(expectedDateDisplay) &&
+                          salesWindow.TargetFieldOptions.Contains(expectedCustomerDisplay) &&
+                          !salesWindow.TargetFieldOptions.Contains("DocumentDate"),
+                        "Expected human-readable display names (not raw keys like DocumentDate) in Sales TargetFieldOptions.");
+
+                    var buyerRow = salesWindow.Rows.FirstOrDefault(r => r.SourceHeader == "Buyer Label");
+                    Check(buyerRow is not null && salesWindow.Rows.Count >= 4,
+                        $"Expected >=4 Sales rows including 'Buyer Label', got {salesWindow.Rows.Count}.");
+                    buyerRow!.TargetFieldDisplay = expectedCustomerDisplay;
+                    Check(buyerRow.TargetField == "CustomerName" &&
+                          salesWindow.Mapping.GetValueOrDefault("Buyer Label") == "CustomerName",
+                        $"Expected Sales TargetFieldDisplay='{expectedCustomerDisplay}' to sync to CustomerName, got '{buyerRow.TargetField}'.");
+                    buyerRow.TargetFieldDisplay = string.Empty;
+                    Check(string.IsNullOrEmpty(buyerRow.TargetField) &&
+                          string.IsNullOrEmpty(salesWindow.Mapping.GetValueOrDefault("Buyer Label")),
+                        "Clearing Sales TargetFieldDisplay did not clear TargetField.");
+
+                    purchaseWindow = new PurchaseHeaderMappingWindow(purchaseService, purchaseCsv, purchaseInspection);
+                    Check(purchaseWindow.Rows.Count >= 4,
+                        $"Expected PurchaseHeaderMappingWindow to preserve all inspected columns cleanly, got {purchaseWindow.Rows.Count}.");
+                    foreach (var key in new[] { "SupplierName", "RoundOff", "PurchaseLedger", "Narration", "GstDate", "CessRate" })
+                    {
+                        var field = ImportHeaderMappingCatalog.FindField(ImportHeaderMappingCatalog.Purchase, key);
+                        Check(field is not null && purchaseWindow.TargetFieldOptions.Contains(field.DisplayName),
+                            $"Missing readable Purchase option '{field?.DisplayName ?? key}' in PurchaseHeaderMappingWindow.");
+                    }
+
+                    var roundRow = purchaseWindow.Rows.FirstOrDefault(r => r.SourceHeader == "Rounding Label");
+                    var roundOffDisplay = ImportHeaderMappingCatalog.FindField(ImportHeaderMappingCatalog.Purchase, "RoundOff")!.DisplayName;
+                    Check(roundRow is not null, "Expected 'Rounding Label' row in PurchaseHeaderMappingWindow.");
+                    roundRow!.TargetFieldDisplay = roundOffDisplay;
+                    Check(roundRow.TargetField == "RoundOff" &&
+                          purchaseWindow.Mapping.GetValueOrDefault("Rounding Label") == "RoundOff",
+                        $"Expected Purchase TargetFieldDisplay='{roundOffDisplay}' to map cleanly to RoundOff, got '{roundRow.TargetField}'.");
+                }
+                catch (Exception ex)
+                {
+                    threadError = ex;
+                }
+                finally
+                {
+                    try { salesWindow?.Close(); } catch { }
+                    try { purchaseWindow?.Close(); } catch { }
+                    dispatcher.InvokeShutdown();
+                }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            thread.Join();
+
+            if (threadError is not null)
+                throw new InvalidOperationException("VerifySalesAndPurchaseHeaderMappingWindowsStaTest failed.", threadError);
+            Console.WriteLine("PASS: SalesHeaderMappingWindow & PurchaseHeaderMappingWindow STA mapping options and AUTO default verified.");
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
     }
 }

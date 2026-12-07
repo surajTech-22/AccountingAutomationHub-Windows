@@ -1,4 +1,6 @@
+using System.Text.RegularExpressions;
 using AccountingAutomationHub.Infrastructure.Sales;
+using AccountingAutomationHub.Infrastructure.Tally;
 
 namespace AccountingAutomationHub.Infrastructure.Imports;
 
@@ -56,8 +58,10 @@ public static class ImportHeaderMappingCatalog
                        (set.Contains("Debit") || set.Contains("Credit") || set.Contains("Amount")),
             Sales => set.Contains("DocumentDate") && set.Contains("DocumentNumber") &&
                      (set.Contains("DocumentValue") || set.Contains("TaxableValue") || set.Contains("ItemAmount")),
-            Purchase => set.Contains("GSTIN") && set.Contains("InvoiceNo") && set.Contains("InvoiceDate") &&
-                        (set.Contains("TaxableValue") || set.Contains("InvoiceValue")),
+            Purchase => (set.Contains("InvoiceDate") || set.Contains("NoteDate")) &&
+                        (set.Contains("InvoiceNo") || set.Contains("NoteNo")) &&
+                        (set.Contains("SupplierName") || set.Contains("GSTIN")) &&
+                        (set.Contains("TaxableValue") || set.Contains("InvoiceValue") || set.Contains("ItemAmount") || set.Contains("NoteValue")),
             Journal => set.Contains("Date") && set.Contains("Ledger") &&
                        (set.Contains("Amount") || set.Contains("Debit") || set.Contains("Credit")),
             Cash => set.Contains("Date") && set.Contains("EntryLedger") &&
@@ -85,10 +89,11 @@ public static class ImportHeaderMappingCatalog
                 if (!set.Contains("DocumentValue") && !set.Contains("TaxableValue") && !set.Contains("ItemAmount")) missing.Add("Invoice/Taxable/Item Amount");
                 break;
             case Purchase:
-                if (!set.Contains("GSTIN")) missing.Add("Supplier GSTIN");
-                if (!set.Contains("InvoiceNo")) missing.Add("Invoice Number");
-                if (!set.Contains("InvoiceDate")) missing.Add("Invoice Date");
-                if (!set.Contains("TaxableValue") && !set.Contains("InvoiceValue")) missing.Add("Taxable/Invoice Value");
+                if (!set.Contains("SupplierName") && !set.Contains("GSTIN")) missing.Add("Supplier Name or GSTIN");
+                if (!set.Contains("InvoiceNo") && !set.Contains("NoteNo")) missing.Add("Invoice / Debit Note Number");
+                if (!set.Contains("InvoiceDate") && !set.Contains("NoteDate")) missing.Add("Invoice / Debit Note Date");
+                if (!set.Contains("TaxableValue") && !set.Contains("InvoiceValue") && !set.Contains("ItemAmount") && !set.Contains("NoteValue"))
+                    missing.Add("Taxable / Invoice / Item / Note Value");
                 break;
             case Journal:
                 if (!set.Contains("Date")) missing.Add("Date");
@@ -123,6 +128,92 @@ public static class ImportHeaderMappingCatalog
 
     public static string NormalizeHeader(string? value) =>
         string.Concat((value ?? string.Empty).ToUpperInvariant().Where(char.IsLetterOrDigit));
+
+    public static string GetExcelColumnLabel(int column)
+    {
+        if (column <= 0) return string.Empty;
+        var value = column;
+        var result = string.Empty;
+        while (value > 0)
+        {
+            value--;
+            result = (char)('A' + value % 26) + result;
+            value /= 26;
+        }
+        return result;
+    }
+
+    public static int ComputeHeaderLikelihood(IEnumerable<string> values)
+    {
+        var score = 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in values.Take(80))
+        {
+            var value = (raw ?? string.Empty).Trim();
+            if (value.Length == 0) continue;
+            if (seen.Add(NormalizeHeader(value))) score += 2;
+            if (value.Any(char.IsLetter)) score += 3;
+            if (value.Length is >= 2 and <= 60) score += 1;
+            if (decimal.TryParse(value.Replace(",", string.Empty, StringComparison.Ordinal),
+                    System.Globalization.NumberStyles.Any,
+                    System.Globalization.CultureInfo.InvariantCulture, out _))
+                score -= 3;
+            if (DateTime.TryParse(value, out _)) score -= 2;
+        }
+        return score;
+    }
+
+    public static bool IsSummaryOrTotalRow(IReadOnlyDictionary<int, string>? cells)
+    {
+        if (cells is null || cells.Count == 0) return false;
+        foreach (var raw in cells.OrderBy(pair => pair.Key).Take(8).Select(pair => pair.Value))
+        {
+            var text = (raw ?? string.Empty).Trim();
+            if (text.Length == 0) continue;
+            var upper = Regex.Replace(text.ToUpperInvariant(), @"\s+", " ").Trim();
+            if (upper is "TOTAL" or "GRAND TOTAL" or "SUB TOTAL" or "SUBTOTAL" or "PAGE TOTAL" or
+                "MONTH TOTAL" or "NET TOTAL" or "DAY TOTAL" or "VOUCHER TOTAL" or "TOTAL:" or "GRAND TOTAL:")
+                return true;
+            if (upper.StartsWith("TOTAL:", StringComparison.Ordinal) ||
+                upper.StartsWith("SUB TOTAL", StringComparison.Ordinal) ||
+                upper.StartsWith("SUBTOTAL", StringComparison.Ordinal) ||
+                upper.StartsWith("GRAND TOTAL", StringComparison.Ordinal) ||
+                upper.StartsWith("PAGE TOTAL", StringComparison.Ordinal) ||
+                upper.StartsWith("MONTH TOTAL", StringComparison.Ordinal))
+                return true;
+            if (Regex.IsMatch(upper, @"^TOTAL\s*(?:\(|:|OF\b|FOR\b|\d|$)", RegexOptions.CultureInvariant))
+                return true;
+        }
+        return false;
+    }
+
+    public static bool IsInterstatePlaceOfSupply(string? placeOfSupply, string? clientGstin)
+    {
+        var client = new string((clientGstin ?? string.Empty).Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+        if (client.Length < 2 || !char.IsAsciiDigit(client[0]) || !char.IsAsciiDigit(client[1]))
+            return false;
+        var clientCode = client[..2];
+        var pos = (placeOfSupply ?? string.Empty).Trim();
+        if (pos.Length == 0) return false;
+
+        var codeMatch = Regex.Match(pos, @"^\s*(?<code>\d{1,2})(?:\b|-)", RegexOptions.CultureInvariant);
+        if (codeMatch.Success)
+        {
+            var posCode = codeMatch.Groups["code"].Value.PadLeft(2, '0');
+            return !posCode.Equals(clientCode, StringComparison.OrdinalIgnoreCase);
+        }
+
+        try
+        {
+            var clientState = TallyConsolidatedStateNamePolicy.Normalize(clientCode);
+            var posClean = Regex.Replace(pos, @"^\d+\s*[-–]\s*", string.Empty).Trim();
+            return posClean.Length > 0 && !posClean.Equals(clientState, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private static IReadOnlyDictionary<string, IReadOnlyList<ImportHeaderFieldDefinition>> BuildFields()
     {
@@ -167,7 +258,11 @@ public static class ImportHeaderMappingCatalog
                 new(Purchase, "OrderNumber", "Order Number"), new(Purchase, "TrackingNumber", "Tracking Number"),
                 new(Purchase, "ManufacturingDate", "Manufacturing Date"), new(Purchase, "ExpiryDate", "Expiry Date"),
                 new(Purchase, "ItemDescription", "Item Description"), new(Purchase, "CostCentre", "Cost Centre"),
-                new(Purchase, "FreeQuantity", "Free Quantity")
+                new(Purchase, "FreeQuantity", "Free Quantity"),
+                new(Purchase, "RoundOff", "Round Off"), new(Purchase, "PurchaseLedger", "Purchase Ledger"),
+                new(Purchase, "IgstLedger", "IGST Ledger"), new(Purchase, "CgstLedger", "CGST Ledger"),
+                new(Purchase, "SgstLedger", "SGST Ledger"), new(Purchase, "Narration", "Narration / Remarks"),
+                new(Purchase, "GstDate", "GST Date"), new(Purchase, "CessRate", "Cess Rate %")
             ],
             [Journal] =
             [
@@ -233,16 +328,27 @@ public static class ImportHeaderMappingCatalog
             ("DrCr", ["Dr/Cr", "Dr Cr", "Type", "Transaction Type"]));
 
         result[Purchase] = Map(
-            ("GSTIN", ["GSTIN", "Supplier GSTIN", "GSTIN of Supplier", "Vendor GSTIN"]),
-            ("SupplierName", ["Supplier Name", "Vendor Name", "Trade/Legal Name", "Trade Name"]),
-            ("InvoiceNo", ["Invoice No", "Invoice Number", "Document No", "Bill No"]),
-            ("InvoiceDate", ["Invoice Date", "Document Date", "Bill Date"]),
-            ("InvoiceValue", ["Invoice Value", "Invoice Total", "Document Value"]),
-            ("TaxableValue", ["Taxable Value", "Taxable Amount"]),
-            ("Rate", ["Rate", "GST Rate", "Rate %", "Tax Rate", "Tax Rate(%)", "Tax Rate %"]), ("IGST", ["IGST", "Integrated Tax"]),
-            ("CGST", ["CGST", "Central Tax"]), ("SGST", ["SGST", "State Tax", "State/UT Tax", "UTGST"]), ("Cess", ["Cess"]),
+            ("GSTIN", ["GSTIN", "Supplier GSTIN", "GSTIN of Supplier", "Vendor GSTIN", "GSTIN/UIN", "Party GSTIN"]),
+            ("SupplierName", ["Supplier Name", "Vendor Name", "Vendor", "Party Name", "Trade/Legal Name", "Trade Name"]),
+            ("InvoiceNo", ["Invoice No", "Invoice No.", "Invoice Number", "Document No", "Bill No", "Bill No.", "Vch No", "Voucher No"]),
+            ("InvoiceDate", ["Invoice Date", "Document Date", "Bill Date", "Date", "Voucher Date"]),
+            ("InvoiceValue", ["Invoice Value", "Invoice Total", "Document Value", "Net Amount", "Grand Total", "Bill Total"]),
+            ("TaxableValue", ["Taxable Value", "Taxable Amount", "Taxable Amt"]),
+            ("Rate", ["Rate", "GST Rate", "Rate %", "Tax Rate", "Tax Rate(%)", "Tax Rate %"]),
+            ("IGST", ["IGST", "Integrated Tax", "IGST Amount"]),
+            ("CGST", ["CGST", "Central Tax", "CGST Amount"]),
+            ("SGST", ["SGST", "State Tax", "State/UT Tax", "UTGST", "SGST Amount"]),
+            ("Cess", ["Cess", "Cess Amount"]),
+            ("CessRate", ["Cess Rate", "Cess %", "Cess Rate %"]),
+            ("RoundOff", ["Round Off", "Roundoff", "Rounding"]),
+            ("PurchaseLedger", ["Purchase Ledger", "Purchase Account"]),
+            ("IgstLedger", ["IGST Ledger", "Input IGST Ledger"]),
+            ("CgstLedger", ["CGST Ledger", "Input CGST Ledger"]),
+            ("SgstLedger", ["SGST Ledger", "Input SGST Ledger"]),
+            ("GstDate", ["GST Date"]),
+            ("Narration", ["Narration", "Remarks"]),
             ("PlaceOfSupply", ["Place of Supply", "State of Supply", "Supply State", "POS"]), ("ReverseCharge", ["Reverse Charge", "RCM"]),
-            ("ITCAvailability", ["ITC Availability", "ITC Available"]), ("GSTTreatment", ["GST Treatment", "GST Applicability", "Tax Treatment", "ITC Treatment", "2B Treatment"]), ("Reason", ["Reason", "Remarks"]),
+            ("ITCAvailability", ["ITC Availability", "ITC Available"]), ("GSTTreatment", ["GST Treatment", "GST Applicability", "Tax Treatment", "ITC Treatment", "2B Treatment"]), ("Reason", ["Reason"]),
             ("NoteNo", ["CR/DR Note No", "Credit Note No", "Debit Note No"]), ("NoteDate", ["CR/DR Note Date", "Credit Note Date", "Debit Note Date"]),
             ("NoteValue", ["CR/DR Note Value", "Credit Note Value", "Debit Note Value"]),
             ("OriginalInvoiceNo", ["Original Invoice No", "Original Invoice Number"]), ("OriginalInvoiceDate", ["Original Invoice Date"]),
@@ -256,7 +362,7 @@ public static class ImportHeaderMappingCatalog
             ("ItemRate", ["Item Rate", "Unit Rate", "Price", "Rate Per Unit"]),
             ("BilledQuantity", ["Billed Qty", "Billed Quantity"]),
             ("ItemAmount", ["Item Amount", "Line Amount"]),
-            ("ItemPurchaseLedger", ["Item Purchase Ledger", "Purchase Ledger"]),
+            ("ItemPurchaseLedger", ["Item Purchase Ledger"]),
             ("Godown", ["Godown", "Location", "Warehouse"]), ("BatchName", ["Batch", "Batch Name"]),
             ("DiscountPercent", ["Discount %", "Discount Percent"]), ("DiscountAmount", ["Discount Amount"]),
             ("OrderNumber", ["Order No", "Order Number", "PO No", "PO Number"]), ("TrackingNumber", ["Tracking No", "Tracking Number"]),

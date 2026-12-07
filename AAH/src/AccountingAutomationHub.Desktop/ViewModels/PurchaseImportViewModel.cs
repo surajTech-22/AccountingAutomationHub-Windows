@@ -1101,7 +1101,7 @@ public sealed class PurchaseImportViewModel :
         var dialog = new OpenFileDialog
         {
             Title = "Select Purchase Register / Purchase Sheet",
-            Filter = "Purchase sheets (*.xlsx;*.xlsm;*.csv;*.txt;*.tsv)|*.xlsx;*.xlsm;*.csv;*.txt;*.tsv|Excel workbooks (*.xlsx;*.xlsm)|*.xlsx;*.xlsm|Delimited text (*.csv;*.txt;*.tsv)|*.csv;*.txt;*.tsv|All files (*.*)|*.*",
+            Filter = "Purchase sheets (*.xlsx;*.xlsm;*.xls;*.csv;*.txt;*.tsv)|*.xlsx;*.xlsm;*.xls;*.csv;*.txt;*.tsv|Excel workbooks (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls|Delimited text (*.csv;*.txt;*.tsv)|*.csv;*.txt;*.tsv|All files (*.*)|*.*",
             Multiselect = false
         };
         if (dialog.ShowDialog() != true) return;
@@ -1133,6 +1133,7 @@ public sealed class PurchaseImportViewModel :
             int? selectedHeaderRow = savedProfile?.HeaderRow;
             int? selectedDataStartRow = savedProfile?.DataStartRow;
 
+            PurchaseMappingProfile? pendingProfileToSave = null;
             if (!inspection.HeaderDetected || !inspection.IsComplete)
             {
                 StatusText = "This Purchase workbook format is not yet mapped. Map it once; the same profile will be used by Manual Import and Auto Import.";
@@ -1161,7 +1162,7 @@ public sealed class PurchaseImportViewModel :
 
                 if (PreferenceEnabled(ApplicationSettingKeys.PurchaseSaveConfirmedMappings))
                 {
-                    _purchaseMappingRepository.Save(client.Id, FinancialYear, new PurchaseMappingProfile
+                    pendingProfileToSave = new PurchaseMappingProfile
                     {
                         HeaderSignature = mappingWindow.HeaderSignature,
                         SheetName = mappingWindow.SelectedSheetName,
@@ -1169,7 +1170,7 @@ public sealed class PurchaseImportViewModel :
                         DataStartRow = mappingWindow.DataStartRow,
                         GstTreatment = gstTreatment,
                         Mapping = mapping
-                    });
+                    };
                 }
             }
             else if (savedProfile is not null)
@@ -1216,6 +1217,9 @@ public sealed class PurchaseImportViewModel :
                 result,
                 replaceChoice == MessageBoxResult.Yes);
 
+            if (pendingProfileToSave is not null)
+                _purchaseMappingRepository.Save(client.Id, FinancialYear, pendingProfileToSave);
+
             _ledgerTotalService?.Invalidate(client.Id, client.FinancialYear);
             PublishCommittedImport(client.Id, FinancialYear, "Purchase", inserted, dialog.FileName, "Manual Import");
             if (stockSummary is not null && stockSummary.InventoryRows > 0)
@@ -1259,7 +1263,7 @@ public sealed class PurchaseImportViewModel :
         var dialog = new OpenFileDialog
         {
             Title = "Select Purchase Register to Remap",
-            Filter = "Purchase sheets (*.xlsx;*.xlsm;*.csv;*.txt;*.tsv)|*.xlsx;*.xlsm;*.csv;*.txt;*.tsv|Excel workbooks (*.xlsx;*.xlsm)|*.xlsx;*.xlsm|Delimited text (*.csv;*.txt;*.tsv)|*.csv;*.txt;*.tsv|All files (*.*)|*.*",
+            Filter = "Purchase sheets (*.xlsx;*.xlsm;*.xls;*.csv;*.txt;*.tsv)|*.xlsx;*.xlsm;*.xls;*.csv;*.txt;*.tsv|Excel workbooks (*.xlsx;*.xlsm;*.xls)|*.xlsx;*.xlsm;*.xls|Delimited text (*.csv;*.txt;*.tsv)|*.csv;*.txt;*.tsv|All files (*.*)|*.*",
             Multiselect = false
         };
         if (dialog.ShowDialog() != true) return;
@@ -1303,16 +1307,6 @@ public sealed class PurchaseImportViewModel :
                 window.DataStartRow,
                 window.GstTreatment);
 
-            _purchaseMappingRepository.Save(client.Id, FinancialYear, new PurchaseMappingProfile
-            {
-                HeaderSignature = window.HeaderSignature,
-                SheetName = window.SelectedSheetName,
-                HeaderRow = window.HeaderRow,
-                DataStartRow = window.DataStartRow,
-                GstTreatment = window.GstTreatment,
-                Mapping = window.Mapping
-            });
-
             var stockSummary = _stockNormalizationService?.Normalize(
                 client.Id,
                 FinancialYear,
@@ -1324,6 +1318,16 @@ public sealed class PurchaseImportViewModel :
                 result,
                 replaceExisting: false,
                 replaceSourcePath: result.SourcePath);
+
+            _purchaseMappingRepository.Save(client.Id, FinancialYear, new PurchaseMappingProfile
+            {
+                HeaderSignature = window.HeaderSignature,
+                SheetName = window.SelectedSheetName,
+                HeaderRow = window.HeaderRow,
+                DataStartRow = window.DataStartRow,
+                GstTreatment = window.GstTreatment,
+                Mapping = window.Mapping
+            });
 
             _ledgerTotalService?.Invalidate(client.Id, client.FinancialYear);
             PublishCommittedImport(client.Id, FinancialYear, "Purchase", inserted, dialog.FileName, "Manual Remap");
@@ -1367,9 +1371,13 @@ public sealed class PurchaseImportViewModel :
         var profiles = new List<PurchaseMappingProfile>();
         var exact = _purchaseMappingRepository.Get(clientId, financialYear, firstInspection.HeaderSignature);
         if (exact is not null) profiles.Add(exact);
-        foreach (var profile in _purchaseMappingRepository.GetAll(clientId, financialYear))
+        foreach (var profile in _purchaseMappingRepository.GetReusableProfiles(clientId, financialYear))
         {
-            if (profiles.Any(existing => existing.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase)))
+            if (profiles.Any(existing =>
+                existing.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(existing.SheetName ?? string.Empty, profile.SheetName ?? string.Empty, StringComparison.OrdinalIgnoreCase) &&
+                existing.HeaderRow == profile.HeaderRow &&
+                existing.DataStartRow == profile.DataStartRow))
                 continue;
             profiles.Add(profile);
         }
@@ -1384,7 +1392,8 @@ public sealed class PurchaseImportViewModel :
                     profile.SheetName,
                     profile.HeaderRow,
                     profile.DataStartRow);
-                if (!profiled.IsComplete ||
+                if (!profiled.HeaderDetected ||
+                    !profiled.IsComplete ||
                     !profiled.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase))
                     continue;
                 return (profile, profiled);

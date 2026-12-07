@@ -604,7 +604,34 @@
                                             </Grid>
                                         </Border>
                                     </Grid>
-                                    <TextBlock Grid.Row="2" Text="{Binding MappingStatus}" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                    <StackPanel Grid.Row="2" Margin="0,8,0,0">
+                                        <TextBlock Text="{Binding MappingStatus}" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                                        <Expander Header="Saved Global Header Aliases (View / Remove)" IsExpanded="False" Margin="0,8,0,0">
+                                            <StackPanel Margin="0,6,0,0">
+                                                <DataGrid ItemsSource="{Binding SavedGlobalHeaderMappings}"
+                                                          SelectedItem="{Binding SelectedSavedGlobalHeaderMapping, Mode=TwoWay}"
+                                                          AutoGenerateColumns="False"
+                                                          CanUserAddRows="False"
+                                                          IsReadOnly="True"
+                                                          RowHeaderWidth="0"
+                                                          SelectionMode="Single"
+                                                          MaxHeight="170">
+                                                    <DataGrid.Columns>
+                                                        <DataGridTextColumn Header="Module" Binding="{Binding Module, Mode=OneWay}" Width="0.8*" />
+                                                        <DataGridTextColumn Header="AAH Header" Binding="{Binding CanonicalField, Mode=OneWay}" Width="1.2*" />
+                                                        <DataGridTextColumn Header="Excel / Source Header" Binding="{Binding SourceHeader, Mode=OneWay}" Width="1.5*" />
+                                                        <DataGridTextColumn Header="Added (UTC)" Binding="{Binding CreatedUtc, Mode=OneWay, StringFormat={}{0:dd-MMM-yyyy}}" Width="0.9*" />
+                                                    </DataGrid.Columns>
+                                                </DataGrid>
+                                                <Button Content="Remove Selected Alias"
+                                                        Command="{Binding DeleteGlobalHeaderMappingCommand}"
+                                                        Style="{StaticResource SecondaryButtonStyle}"
+                                                        Padding="10,5"
+                                                        HorizontalAlignment="Right"
+                                                        Margin="0,6,0,0" />
+                                            </StackPanel>
+                                        </Expander>
+                                    </StackPanel>
                                 </Grid>
                             </TabItem>
                         </TabControl>

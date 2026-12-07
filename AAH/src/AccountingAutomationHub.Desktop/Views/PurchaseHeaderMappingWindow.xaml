@@ -1,6 +1,7 @@
 <Window x:Class="AccountingAutomationHub.Desktop.Views.PurchaseHeaderMappingWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:AccountingAutomationHub.Desktop.Controls"
         Title="Purchase Register Mapping" Height="720" Width="1060" MinHeight="560" MinWidth="820"
         WindowStartupLocation="CenterOwner" ResizeMode="CanResizeWithGrip">
     <Grid Margin="14">
@@ -76,11 +77,15 @@
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <ComboBox Grid.Column="0"
-                                          ItemsSource="{Binding DataContext.TargetFields,RelativeSource={RelativeSource AncestorType=Window}}"
-                                          SelectedItem="{Binding TargetField,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"
-                                          IsEditable="False" IsSynchronizedWithCurrentItem="False"
-                                          MaxDropDownHeight="400"/>
+                                <controls:SearchableComboBox Grid.Column="0"
+                                                             SourceItems="{Binding DataContext.TargetFieldOptions,RelativeSource={RelativeSource AncestorType=Window}}"
+                                                             Text="{Binding TargetFieldDisplay,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"
+                                                             UpdateSourceWhileTyping="False"
+                                                             AllowCustomText="False"
+                                                             OpenOnFocus="True"
+                                                             EnableMouseWheelSelection="False"
+                                                             SelectFirstVisibleOnNoMatch="False"
+                                                             MaxDropDownHeight="360"/>
                                 <Button Grid.Column="1" Content="×" Width="28" Height="26" Margin="6,0,0,0"
                                         Padding="0" ToolTip="Clear only this mapping" Click="ClearMapping_Click"/>
                             </Grid>

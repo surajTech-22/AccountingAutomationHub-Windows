@@ -19,7 +19,8 @@ internal static partial class PurchaseImportUtilities
         7.5m,
         12m,
         18m,
-        28m
+        28m,
+        40m
     ];
 
     public static string NormalizeHeader(
@@ -72,61 +73,37 @@ internal static partial class PurchaseImportUtilities
                 value.Where(char.IsLetterOrDigit))
             .ToUpperInvariant();
 
-    public static decimal ParseDecimal(
-        string value)
-    {
-        var normalized = value
-            .Trim()
-            .Replace(
-                ",",
-                string.Empty,
-                StringComparison.Ordinal);
-
-        if (normalized.Length == 0 ||
-            normalized == "-")
-        {
-            return 0m;
-        }
-
-        var isParenthesized =
-            normalized.StartsWith(
-                "(",
-                StringComparison.Ordinal) &&
-            normalized.EndsWith(
-                ")",
-                StringComparison.Ordinal);
-
-        if (isParenthesized)
-        {
-            normalized = normalized[1..^1];
-        }
-
-        if (!decimal.TryParse(
-                normalized,
-                NumberStyles.Float |
-                NumberStyles.AllowLeadingSign,
-                CultureInfo.InvariantCulture,
-                out var result))
-        {
-            return 0m;
-        }
-
-        return isParenthesized
-            ? -result
-            : result;
-    }
+    public static decimal ParseDecimal(string value) =>
+        TryParseDecimal(value, out var result) ? result : 0m;
 
     public static bool TryParseDecimal(string? value, out decimal result)
     {
         result = 0m;
-        var normalized = (value ?? string.Empty).Trim().Replace(",", string.Empty, StringComparison.Ordinal);
+        var normalized = CleanNumericToken(value);
         if (normalized.Length == 0 || normalized == "-") return false;
         var parenthesized = normalized.StartsWith("(", StringComparison.Ordinal) && normalized.EndsWith(")", StringComparison.Ordinal);
-        if (parenthesized) normalized = normalized[1..^1];
+        if (parenthesized) normalized = normalized[1..^1].Trim();
         if (!decimal.TryParse(normalized, NumberStyles.Float | NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out result))
             return false;
         if (parenthesized) result = -result;
         return true;
+    }
+
+    private static string CleanNumericToken(string? value)
+    {
+        var normalized = (value ?? string.Empty)
+            .Replace(",", string.Empty, StringComparison.Ordinal)
+            .Replace("₹", string.Empty, StringComparison.Ordinal)
+            .Trim();
+        if (normalized.StartsWith("INR", StringComparison.OrdinalIgnoreCase))
+            normalized = normalized[3..].Trim();
+        else if (normalized.StartsWith("RS.", StringComparison.OrdinalIgnoreCase))
+            normalized = normalized[3..].Trim();
+        else if (normalized.StartsWith("RS", StringComparison.OrdinalIgnoreCase))
+            normalized = normalized[2..].Trim();
+        if (normalized.EndsWith("%", StringComparison.Ordinal))
+            normalized = normalized[..^1].Trim();
+        return normalized;
     }
 
     /// <summary>
@@ -279,9 +256,19 @@ internal static partial class PurchaseImportUtilities
         [
             "dd-MM-yyyy",
             "dd/MM/yyyy",
+            "dd.MM.yyyy",
             "yyyy-MM-dd",
             "d-M-yyyy",
-            "d/M/yyyy"
+            "d/M/yyyy",
+            "d.M.yyyy",
+            "dd-MMM-yyyy",
+            "d-MMM-yyyy",
+            "dd/MMM/yyyy",
+            "d/MMM/yyyy",
+            "dd-MM-yy",
+            "dd/MM/yy",
+            "dd-MMM-yy",
+            "d-MMM-yy"
         ];
 
         if (DateTime.TryParseExact(

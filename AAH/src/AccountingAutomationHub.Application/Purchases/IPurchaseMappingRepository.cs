@@ -16,6 +16,7 @@ public interface IPurchaseMappingRepository
     void Initialize();
     PurchaseMappingProfile? Get(long clientId, string financialYear, string headerSignature);
     IReadOnlyList<PurchaseMappingProfile> GetAll(long clientId, string financialYear);
+    IReadOnlyList<PurchaseMappingProfile> GetReusableProfiles(long clientId, string financialYear);
     void Save(long clientId, string financialYear, PurchaseMappingProfile profile);
     void Delete(long clientId, string financialYear, string headerSignature);
 }

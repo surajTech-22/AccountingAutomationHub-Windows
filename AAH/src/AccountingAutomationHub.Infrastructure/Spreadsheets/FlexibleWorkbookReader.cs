@@ -102,7 +102,7 @@ public sealed class FlexibleWorkbookReader
     {
         if (!File.Exists(filePath)) throw new FileNotFoundException("The selected delimited source was not found.", filePath);
         var text = ReadTextWithEncodingFallback(filePath);
-        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        var lines = SplitLogicalCsvLines(text);
         var delimiter = DetectDelimiter(lines);
         var rows = new Dictionary<int, IReadOnlyDictionary<int, string>>();
         var rowNumber = 0;
@@ -136,6 +136,41 @@ public sealed class FlexibleWorkbookReader
         };
     }
 
+    public static IReadOnlyList<string> SplitLogicalCsvLines(string text)
+    {
+        var normalized = (text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n');
+        var lines = new List<string>();
+        var current = new StringBuilder();
+        var quoted = false;
+        for (var i = 0; i < normalized.Length; i++)
+        {
+            var ch = normalized[i];
+            if (ch == '"')
+            {
+                current.Append(ch);
+                if (quoted && i + 1 < normalized.Length && normalized[i + 1] == '"')
+                {
+                    current.Append('"');
+                    i++;
+                }
+                else
+                {
+                    quoted = !quoted;
+                }
+                continue;
+            }
+            if (ch == '\n' && !quoted)
+            {
+                lines.Add(current.ToString());
+                current.Clear();
+                continue;
+            }
+            current.Append(ch);
+        }
+        if (current.Length > 0 || normalized.EndsWith('\n'))
+            lines.Add(current.ToString());
+        return lines;
+    }
 
     private static OpenXmlWorkbookData ReadHtmlTable(string filePath, CancellationToken cancellationToken)
     {
@@ -145,24 +180,59 @@ public sealed class FlexibleWorkbookReader
             System.Text.RegularExpressions.RegexOptions.IgnoreCase |
             System.Text.RegularExpressions.RegexOptions.Singleline);
         var rows = new Dictionary<int, IReadOnlyDictionary<int, string>>();
+        var rowspanCarry = new Dictionary<(int Row, int Col), string>();
         var rowNumber = 0;
         foreach (System.Text.RegularExpressions.Match rowMatch in rowMatches)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var cellMatches = System.Text.RegularExpressions.Regex.Matches(
-                rowMatch.Groups[1].Value, "<t[dh]\\b[^>]*>(.*?)</t[dh]>",
+                rowMatch.Groups[1].Value, "<(t[dh])\\b([^>]*)>(.*?)</t[dh]>",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase |
                 System.Text.RegularExpressions.RegexOptions.Singleline);
-            if (cellMatches.Count == 0) continue;
+            if (cellMatches.Count == 0 && !rowspanCarry.Keys.Any(k => k.Row == rowNumber + 1)) continue;
             rowNumber++;
             var cells = new Dictionary<int, string>();
-            for (var index = 0; index < Math.Min(cellMatches.Count, 180); index++)
+            var colIndex = 1;
+
+            void ConsumeCarried(ref int col)
             {
-                var value = System.Text.RegularExpressions.Regex.Replace(
-                    cellMatches[index].Groups[1].Value, "<[^>]+>", " ");
-                value = System.Net.WebUtility.HtmlDecode(value).Replace('\u00A0', ' ').Trim();
-                if (value.Length > 0) cells[index + 1] = value;
+                while (col <= 180 && rowspanCarry.TryGetValue((rowNumber, col), out var carried))
+                {
+                    if (!string.IsNullOrEmpty(carried))
+                        cells[col] = carried;
+                    rowspanCarry.Remove((rowNumber, col));
+                    col++;
+                }
             }
+
+            foreach (System.Text.RegularExpressions.Match cellMatch in cellMatches)
+            {
+                ConsumeCarried(ref colIndex);
+                if (colIndex > 180) break;
+
+                var tag = cellMatch.Groups[1].Value;
+                var attrs = cellMatch.Groups[2].Value;
+                var colspan = ParseSpanAttribute(attrs, "colspan");
+                var rowspan = ParseSpanAttribute(attrs, "rowspan");
+
+                var value = System.Text.RegularExpressions.Regex.Replace(
+                    cellMatch.Groups[3].Value, "<[^>]+>", " ");
+                value = System.Net.WebUtility.HtmlDecode(value).Replace('\u00A0', ' ').Trim();
+
+                var copyAcrossColspan = tag.Equals("th", StringComparison.OrdinalIgnoreCase) || rowNumber <= 10;
+                for (var c = 0; c < colspan && colIndex + c <= 180; c++)
+                {
+                    var targetCol = colIndex + c;
+                    if (value.Length > 0 && (c == 0 || copyAcrossColspan))
+                        cells[targetCol] = value;
+
+                    for (var r = 1; r < rowspan; r++)
+                        rowspanCarry[(rowNumber + r, targetCol)] = (rowNumber <= 10 || tag.Equals("th", StringComparison.OrdinalIgnoreCase)) ? value : string.Empty;
+                }
+
+                colIndex += colspan;
+            }
+            ConsumeCarried(ref colIndex);
             if (cells.Count > 0) rows[rowNumber] = cells;
         }
 
@@ -186,6 +256,17 @@ public sealed class FlexibleWorkbookReader
                 [sheetName] = sheet
             }
         };
+    }
+
+    private static int ParseSpanAttribute(string attributes, string name)
+    {
+        var match = System.Text.RegularExpressions.Regex.Match(
+            attributes ?? string.Empty,
+            $@"\b{name}\s*=\s*(?:""(?<v>\d+)""|'(?<v>\d+)'|(?<v>\d+))",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        return match.Success && int.TryParse(match.Groups["v"].Value, out var span) && span >= 1
+            ? Math.Min(span, 50)
+            : 1;
     }
 
     private static int CountUnquoted(string line, char delimiter)
