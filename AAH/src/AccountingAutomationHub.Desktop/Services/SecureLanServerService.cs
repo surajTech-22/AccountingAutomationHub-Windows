@@ -73,6 +73,12 @@ public sealed class SecureLanServerService : IDisposable
     private Timer? _androidQrRotationTimer;
     private Timer? _replicationTimer;
     private Timer? _dataReplicationDebounceTimer;
+    private readonly object _replicationScheduleGate = new();
+    private static readonly TimeSpan AutoReplicationQuietDebounce = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan AutoReplicationMinInterval = TimeSpan.FromMinutes(10);
+    private DateTime _lastAutoReplicationCompletedUtc = DateTime.MinValue;
+    private bool _autoReplicationRunning;
+    private bool _autoReplicationPending;
     private volatile bool _disposed;
     private NetworkIdentityService? _identity;
     private ServerStorageService? _storage;
@@ -1923,7 +1929,7 @@ public sealed class SecureLanServerService : IDisposable
     public void NotifyAutomationSourceCompleted(long clientId, string financialYear, string sourcePath, string module)
     {
         if (!_settings.GetBool(ApplicationSettingKeys.SecurityServerMode) || _disposed || _storage is null) return;
-        NetworkLiveRevisionTracker.BumpAccountingData();
+        NetworkLiveRevisionTracker.BumpAccountingData(clientId);
         _ = Task.Run(async () =>
         {
             try
@@ -1938,15 +1944,67 @@ public sealed class SecureLanServerService : IDisposable
     public void NotifyLocalDataChanged(long clientId, string financialYear, string reason)
     {
         if (!_settings.GetBool(ApplicationSettingKeys.SecurityServerMode) || _disposed) return;
-        NetworkLiveRevisionTracker.BumpAccountingData();
-        // Debounce bursts of row-level live events into one consistent online backup/retention pass.
+        NetworkLiveRevisionTracker.BumpAccountingData(clientId);
+        // Debounce bursts and enforce a cooldown window so confirming dozens of Mobile Link
+        // invoices does not run dozens of back-to-back 484 MB database archive backups.
         // The app never blocks the accounting write waiting for the server copy.
-        _dataReplicationDebounceTimer ??= new Timer(async _ =>
-        {
-            try { if (_storage is not null) await _storage.RunReplicationAsync().ConfigureAwait(false); } catch { }
-        });
-        _dataReplicationDebounceTimer.Change(TimeSpan.FromSeconds(30), Timeout.InfiniteTimeSpan);
+        ScheduleDebouncedAutoReplication();
         _serverSecurity.LogEvent("ServerReplicationQueued", Environment.UserName, "SERVER", $"Client={clientId}; FY={financialYear}; {reason}", true);
+    }
+
+    private void ScheduleDebouncedAutoReplication()
+    {
+        lock (_replicationScheduleGate)
+        {
+            if (_disposed) return;
+            _autoReplicationPending = true;
+            if (_autoReplicationRunning) return;
+
+            var delay = AutoReplicationQuietDebounce;
+            if (_lastAutoReplicationCompletedUtc != DateTime.MinValue)
+            {
+                var elapsed = DateTime.UtcNow - _lastAutoReplicationCompletedUtc;
+                var remainingCooldown = AutoReplicationMinInterval - elapsed;
+                if (remainingCooldown > delay)
+                    delay = remainingCooldown;
+            }
+
+            _dataReplicationDebounceTimer ??= new Timer(_ => _ = RunScheduledAutoReplicationAsync(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            _dataReplicationDebounceTimer.Change(delay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private async Task RunScheduledAutoReplicationAsync()
+    {
+        lock (_replicationScheduleGate)
+        {
+            if (_disposed || _autoReplicationRunning || !_autoReplicationPending) return;
+            _autoReplicationPending = false;
+            _autoReplicationRunning = true;
+        }
+
+        try
+        {
+            if (_storage is not null && !_disposed)
+                await _storage.RunReplicationAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Background auto-replication failures are recorded in ServerSecurityEvents by ServerStorageService.
+        }
+        finally
+        {
+            var reschedule = false;
+            lock (_replicationScheduleGate)
+            {
+                _autoReplicationRunning = false;
+                _lastAutoReplicationCompletedUtc = DateTime.UtcNow;
+                if (_autoReplicationPending && !_disposed)
+                    reschedule = true;
+            }
+            if (reschedule)
+                ScheduleDebouncedAutoReplication();
+        }
     }
 
     public async Task StopAsync(CancellationToken cancellationToken = default)
@@ -1962,7 +2020,12 @@ public sealed class SecureLanServerService : IDisposable
         _leaseTimer?.Dispose(); _leaseTimer = null;
         _androidQrRotationTimer?.Dispose(); _androidQrRotationTimer = null;
         _replicationTimer?.Dispose(); _replicationTimer = null;
-        _dataReplicationDebounceTimer?.Dispose(); _dataReplicationDebounceTimer = null;
+        lock (_replicationScheduleGate)
+        {
+            _autoReplicationPending = false;
+            _dataReplicationDebounceTimer?.Dispose();
+            _dataReplicationDebounceTimer = null;
+        }
         var app = _application; _application = null; Endpoint = string.Empty; RemoteAssistInternetEndpoint = string.Empty; _activeServerCertificateQrPin = string.Empty;
         lock (_gate) _pairing = null;
         if (app is not null)
@@ -2815,7 +2878,11 @@ public sealed class SecureLanServerService : IDisposable
         var posture=EvaluateDevicePosture(device,approvedVersion,updateRequired);
         var revisions=_enterpriseControl.GetRevisions();
         var lockdown=_enterpriseControl.GetEmergencyLockdown();
-        return Results.Json(new{active=!posture.IsQuarantined&&!lockdown.IsActive,deviceId=device.DeviceId,serverUtc=DateTime.UtcNow,expiryDays=GetDeviceExpiryDays(device.DeviceType),registrationOtpRequired=device.DeviceType.Equals(ServerDeviceTypes.Windows,StringComparison.OrdinalIgnoreCase)&&!device.RegistrationOtpVerifiedUtc.HasValue,registrationOtpVerifiedUtc=device.RegistrationOtpVerifiedUtc,appVersion=device.AppVersion,serverVersion=RuntimeVersion,serverExecutable=RuntimeExecutablePath,approvedVersion,approvedSha256,updateRequired,updatePackageAvailable,forceUpdate=policy.ForceUpdate,forcedVersion=policy.ForcedVersion,healthState=posture.HealthState,riskScore=posture.RiskScore,quarantined=posture.IsQuarantined,quarantineReason=posture.QuarantineReason,authorizationRevision=revisions.AuthorizationRevision,devicePolicyRevision=revisions.DevicePolicyRevision,clientAccessRevision=revisions.ClientAccessRevision,securityPolicyRevision=revisions.SecurityPolicyRevision,accountingDataRevision=NetworkLiveRevisionTracker.AccountingDataRevision,emergencyLockdown=lockdown.IsActive,lockdownReason=lockdown.Reason,updateRing=policy.RingName,updateRingEnabled=policy.RingEnabled,updateForceAfterUtc=policy.ForceAfterUtc});
+        var scopedClientIds=_readModel is null
+            ? Array.Empty<long>()
+            : _readModel.GetClientsForUser(liveUser.WindowsUserName,(u,c,fy)=>NetworkHasClientAccess(liveUser,device,c,fy)).Select(x=>x.Id).Distinct().ToArray();
+        var accountingDataRevision=NetworkLiveRevisionTracker.GetRevisionForClients(scopedClientIds);
+        return Results.Json(new{active=!posture.IsQuarantined&&!lockdown.IsActive,deviceId=device.DeviceId,serverUtc=DateTime.UtcNow,expiryDays=GetDeviceExpiryDays(device.DeviceType),registrationOtpRequired=device.DeviceType.Equals(ServerDeviceTypes.Windows,StringComparison.OrdinalIgnoreCase)&&!device.RegistrationOtpVerifiedUtc.HasValue,registrationOtpVerifiedUtc=device.RegistrationOtpVerifiedUtc,appVersion=device.AppVersion,serverVersion=RuntimeVersion,serverExecutable=RuntimeExecutablePath,approvedVersion,approvedSha256,updateRequired,updatePackageAvailable,forceUpdate=policy.ForceUpdate,forcedVersion=policy.ForcedVersion,healthState=posture.HealthState,riskScore=posture.RiskScore,quarantined=posture.IsQuarantined,quarantineReason=posture.QuarantineReason,authorizationRevision=revisions.AuthorizationRevision,devicePolicyRevision=revisions.DevicePolicyRevision,clientAccessRevision=revisions.ClientAccessRevision,securityPolicyRevision=revisions.SecurityPolicyRevision,accountingDataRevision,emergencyLockdown=lockdown.IsActive,lockdownReason=lockdown.Reason,updateRing=policy.RingName,updateRingEnabled=policy.RingEnabled,updateForceAfterUtc=policy.ForceAfterUtc});
     }
 
     private IResult GetClients(HttpContext context)
@@ -2857,13 +2924,27 @@ public sealed class SecureLanServerService : IDisposable
         // replaces the empty shell with only the newly-authorised client data.
         try
         {
-            var bytes = canReadData
-                ? _snapshotService.Build(allowed)
-                : _snapshotService.BuildIdentityOnly(allowed.Select(id => _clients.GetById(id)).Where(x => x is not null).Select(x => x!).ToArray());
-            var diagnostic = _snapshotService.LastDiagnostic;
-            var summary = diagnostic?.ToLogText() ?? (allowed.Length == 0 ? "Standalone bootstrap database; Clients=0; awaiting Client Directory access." : $"Full desktop read-only snapshot; Clients={allowed.Length}");
+            var scopedRevision = canReadData ? NetworkLiveRevisionTracker.GetRevisionForClients(allowed) : 0L;
+            var snapshotFile = canReadData
+                ? _snapshotService.BuildToFile(allowed, scopedRevision)
+                : _snapshotService.BuildIdentityOnlyToFile(allowed.Select(id => _clients.GetById(id)).Where(x => x is not null).Select(x => x!).ToArray());
+            var diagnostic = snapshotFile.Diagnostic;
+            var summary = diagnostic.ToLogText();
             SafeLogEvent("NetworkReadOnlySnapshot", user.WindowsUserName, device.DeviceId, summary, true);
-            return Results.File(bytes, "application/octet-stream", $"AAH-ReadOnly-{DateTime.Now:yyyyMMdd-HHmmss}.db");
+            return Results.Stream(async outputStream =>
+            {
+                using (snapshotFile)
+                {
+                    await using var fs = new FileStream(
+                        snapshotFile.FilePath,
+                        FileMode.Open,
+                        FileAccess.Read,
+                        FileShare.ReadWrite | FileShare.Delete,
+                        bufferSize: 81920,
+                        useAsync: true);
+                    await fs.CopyToAsync(outputStream, 81920, context.RequestAborted).ConfigureAwait(false);
+                }
+            }, "application/octet-stream", $"AAH-ReadOnly-{DateTime.Now:yyyyMMdd-HHmmss}.db");
         }
         catch (NetworkSnapshotBuildException exception)
         {
@@ -3659,7 +3740,7 @@ public sealed class SecureLanServerService : IDisposable
             }
         }
 
-        if(result.WasSuccessful) NetworkLiveRevisionTracker.BumpAccountingData();
+        if(result.WasSuccessful) NetworkLiveRevisionTracker.BumpAccountingData(updated.ClientId);
         SafeLogEvent("DistributedImportMainServer",updated.RequestedBy,updated.SourceDeviceId,$"{jobId}; Success={result.WasSuccessful}; CommitVerified={result.CommitVerified}; Records={result.CommittedRecordCount}; Issue={result.IssueCode}; {result.Message}",result.WasSuccessful);
     }
 
@@ -6575,7 +6656,12 @@ public sealed class SecureLanServerService : IDisposable
         _leaseTimer?.Dispose(); _leaseTimer = null;
         _androidQrRotationTimer?.Dispose(); _androidQrRotationTimer = null;
         _replicationTimer?.Dispose(); _replicationTimer = null;
-        _dataReplicationDebounceTimer?.Dispose(); _dataReplicationDebounceTimer = null;
+        lock (_replicationScheduleGate)
+        {
+            _autoReplicationPending = false;
+            _dataReplicationDebounceTimer?.Dispose();
+            _dataReplicationDebounceTimer = null;
+        }
 
         var app = _application;
         _application = null;

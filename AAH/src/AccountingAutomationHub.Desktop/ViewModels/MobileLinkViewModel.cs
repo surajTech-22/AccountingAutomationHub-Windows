@@ -69,7 +69,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private bool _isAiAnalyzing;
 
     private bool _loading;
+    private bool _refreshPending;
     private bool _disposed;
+    private int _scanImageLoadVersion;
+    private int _agentPhotoLoadVersion;
     private bool _reconcilingMapping;
     private string _mappingValidationText = "Select a queued invoice to validate GST and totals.";
     private readonly HashSet<decimal> _recognizedSlabRates = new();
@@ -95,6 +98,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private System.IO.FileSystemWatcher? _handoffWatcher;
     private DispatcherTimer? _handoffDebounceTimer;
     private DispatcherTimer? _handoffPollTimer;
+    private DispatcherTimer? _mobileLinkRefreshDebounceTimer;
     private string _watchedHandoffDir = string.Empty;
     private readonly object _handoffReloadLock = new();
     private DateTime _lastAppliedHandoffWriteUtc = DateTime.MinValue;
@@ -629,7 +633,13 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         }
     }
 
-    public void PrepareForDisplay() => Refresh();
+    public void PrepareForDisplay()
+    {
+        if (System.Windows.Application.Current?.Dispatcher is not null)
+            RefreshFromUi();
+        else
+            Refresh();
+    }
 
     private void RetrySelectedOcr()
     {
@@ -650,7 +660,12 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
     private async Task RefreshFromUiAsync()
     {
-        if (_disposed || _loading) return;
+        if (_disposed) return;
+        if (_loading)
+        {
+            _refreshPending = true;
+            return;
+        }
         var client = _clientContext.CurrentClient;
         if (client is null) return;
         if (_server is null)
@@ -675,7 +690,15 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             ApplyRefreshSnapshot(snapshot.State, snapshot.Rows, snapshot.StockItems, snapshot.Units);
         }
         catch (Exception exception) { StatusText = "Mobile Link refresh failed: " + exception.Message; }
-        finally { _loading = false; }
+        finally
+        {
+            _loading = false;
+            if (_refreshPending && !_disposed)
+            {
+                _refreshPending = false;
+                _ = RefreshFromUiAsync();
+            }
+        }
     }
 
     public void Refresh()
@@ -786,7 +809,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
         var unchangedReadyScan = previousScan is not null &&
                                  nextSelected is not null &&
-                                 ScanImageSource is not null &&
+                                 (ScanImageSource is not null || !string.IsNullOrWhiteSpace(ScanImagePath)) &&
                                  previousScan.ScanId.Equals(nextSelected.ScanId, StringComparison.OrdinalIgnoreCase) &&
                                  previousScan.ClientId == nextSelected.ClientId &&
                                  previousScan.FinancialYear.Equals(nextSelected.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
@@ -2497,10 +2520,33 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
     private void OnMobileLinkChanged(object? sender, EventArgs e)
     {
-        if (_disposed || _loading) return;
+        if (_disposed) return;
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
-        if (dispatcher is null || dispatcher.CheckAccess()) Refresh();
-        else _ = dispatcher.BeginInvoke(new Action(Refresh), System.Windows.Threading.DispatcherPriority.Background);
+        if (dispatcher is null)
+        {
+            if (!_loading) Refresh();
+            return;
+        }
+
+        _ = dispatcher.BeginInvoke(new Action(() =>
+        {
+            if (_disposed) return;
+            _mobileLinkRefreshDebounceTimer ??= new DispatcherTimer(DispatcherPriority.Background, dispatcher)
+            {
+                Interval = TimeSpan.FromMilliseconds(150)
+            };
+            _mobileLinkRefreshDebounceTimer.Tick -= OnMobileLinkRefreshDebounceTick;
+            _mobileLinkRefreshDebounceTimer.Tick += OnMobileLinkRefreshDebounceTick;
+            _mobileLinkRefreshDebounceTimer.Stop();
+            _mobileLinkRefreshDebounceTimer.Start();
+        }), DispatcherPriority.Background);
+    }
+
+    private void OnMobileLinkRefreshDebounceTick(object? sender, EventArgs e)
+    {
+        _mobileLinkRefreshDebounceTimer?.Stop();
+        if (!_disposed)
+            _ = RefreshFromUiAsync();
     }
 
     private void OnQueueItemPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -2553,46 +2599,166 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             SelectedScan = visible[target];
     }
 
+    private sealed record AgentPhotoRegionData(
+        string Name,
+        double X1,
+        double Y1,
+        double X2,
+        double Y2,
+        bool Passed,
+        bool IsModified,
+        int OrientDeg);
+
+    private sealed record PreparedAgentPhotoData(
+        bool HasImage,
+        bool MissingHandoff,
+        string? ErrorMessage,
+        ImageSource? BaseBitmap,
+        List<AgentPhotoRegionData> Regions,
+        int PageOrientDeg);
+
     private void NavigateScanPage(int delta) => LoadScanPageAt(_currentScanPageIndex + delta);
 
     private void LoadScanPageAt(int pageIndex)
     {
-        var paths = SelectedScan?.ImagePaths ?? [];
-        if (paths.Count == 0)
+        var scan = SelectedScan;
+        var paths = scan?.ImagePaths ?? [];
+        var scanVersion = Interlocked.Increment(ref _scanImageLoadVersion);
+        var agentVersion = Interlocked.Increment(ref _agentPhotoLoadVersion);
+
+        if (scan is null || paths.Count == 0)
         {
             _currentScanPageIndex = 0;
             ScanImagePath = string.Empty;
             ScanImageSource = null;
+            AgentPhotoSource = null;
+            AgentPhotoStatusText = "No scan image selected.";
+            OnPropertyChanged(nameof(SelectedScanPageCount));
+            OnPropertyChanged(nameof(CurrentScanPageNumber));
+            OnPropertyChanged(nameof(ScanPageIndicatorText));
+            OnPropertyChanged(nameof(MultiPageViewerToolbarVisibility));
+            PrevScanPageCommand.RaiseCanExecuteChanged();
+            NextScanPageCommand.RaiseCanExecuteChanged();
+            return;
         }
-        else
+
+        _currentScanPageIndex = Math.Clamp(pageIndex, 0, paths.Count - 1);
+        var resolvedPageIndex = _currentScanPageIndex;
+        var candidate = ResolveExistingPagePath(paths, resolvedPageIndex);
+        ScanImagePath = candidate;
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null)
         {
-            _currentScanPageIndex = Math.Clamp(pageIndex, 0, paths.Count - 1);
-            var candidate = paths[_currentScanPageIndex];
-            if (!File.Exists(candidate))
-                candidate = paths.FirstOrDefault(File.Exists) ?? string.Empty;
-            ScanImagePath = candidate;
             ScanImageSource = LoadBitmapNoLock(candidate);
+            OnPropertyChanged(nameof(SelectedScanPageCount));
+            OnPropertyChanged(nameof(CurrentScanPageNumber));
+            OnPropertyChanged(nameof(ScanPageIndicatorText));
+            OnPropertyChanged(nameof(MultiPageViewerToolbarVisibility));
+            PrevScanPageCommand.RaiseCanExecuteChanged();
+            NextScanPageCommand.RaiseCanExecuteChanged();
+            var prepared = PrepareAgentPhotoData(scan, resolvedPageIndex, candidate, ScanImageSource);
+            ApplyPreparedAgentPhoto(prepared, resolvedPageIndex);
+            return;
         }
+
+        ScanImageSource = null;
+        AgentPhotoSource = null;
+        AgentPhotoStatusText = "Loading page preview...";
         OnPropertyChanged(nameof(SelectedScanPageCount));
         OnPropertyChanged(nameof(CurrentScanPageNumber));
         OnPropertyChanged(nameof(ScanPageIndicatorText));
         OnPropertyChanged(nameof(MultiPageViewerToolbarVisibility));
         PrevScanPageCommand.RaiseCanExecuteChanged();
         NextScanPageCommand.RaiseCanExecuteChanged();
-        RenderAgentPhotoForCurrentPage();
+
+        _ = Task.Run(() =>
+        {
+            var scanBmp = LoadBitmapNoLock(candidate);
+            var prepared = PrepareAgentPhotoData(scan, resolvedPageIndex, candidate, scanBmp);
+            return (Candidate: candidate, ScanBmp: scanBmp, Prepared: prepared);
+        }).ContinueWith(t =>
+        {
+            if (_disposed) return;
+            _ = dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_disposed || scanVersion != Volatile.Read(ref _scanImageLoadVersion)) return;
+                if (t.IsFaulted || t.IsCanceled)
+                {
+                    ScanImagePath = string.Empty;
+                    ScanImageSource = null;
+                    AgentPhotoSource = null;
+                    AgentPhotoStatusText = "Could not load page preview.";
+                    return;
+                }
+                var res = t.Result;
+                ScanImagePath = res.Candidate;
+                ScanImageSource = res.ScanBmp;
+                if (agentVersion == Volatile.Read(ref _agentPhotoLoadVersion))
+                    ApplyPreparedAgentPhoto(res.Prepared, resolvedPageIndex);
+            }), DispatcherPriority.Background);
+        }, TaskScheduler.Default);
+    }
+
+    private static string ResolveExistingPagePath(IReadOnlyList<string> paths, int pageIndex)
+    {
+        if (paths.Count == 0) return string.Empty;
+        var candidate = paths[Math.Clamp(pageIndex, 0, paths.Count - 1)];
+        if (!File.Exists(candidate))
+            candidate = paths.FirstOrDefault(File.Exists) ?? string.Empty;
+        return candidate;
     }
 
     private void RenderAgentPhotoForCurrentPage()
     {
+        var scan = SelectedScan;
+        var scanPath = ScanImagePath;
+        var scanBmp = ScanImageSource;
+        var pageIndex = _currentScanPageIndex;
+        var agentVersion = Interlocked.Increment(ref _agentPhotoLoadVersion);
+
+        if (scan is null || string.IsNullOrWhiteSpace(scanPath))
+        {
+            AgentPhotoSource = null;
+            AgentPhotoStatusText = "No scan image selected.";
+            return;
+        }
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null)
+        {
+            var prepared = PrepareAgentPhotoData(scan, pageIndex, scanPath, scanBmp);
+            ApplyPreparedAgentPhoto(prepared, pageIndex);
+            return;
+        }
+
+        _ = Task.Run(() => PrepareAgentPhotoData(scan, pageIndex, scanPath, scanBmp))
+            .ContinueWith(t =>
+            {
+                if (_disposed) return;
+                _ = dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_disposed || agentVersion != Volatile.Read(ref _agentPhotoLoadVersion)) return;
+                    if (t.IsFaulted || t.IsCanceled)
+                    {
+                        AgentPhotoSource = ScanImageSource;
+                        AgentPhotoStatusText = "Agent Photo render fallback.";
+                        return;
+                    }
+                    ApplyPreparedAgentPhoto(t.Result, pageIndex);
+                }), DispatcherPriority.Background);
+            }, TaskScheduler.Default);
+    }
+
+    private static PreparedAgentPhotoData PrepareAgentPhotoData(
+        MobileInvoiceQueueItem scan,
+        int pageIndex,
+        string scanImagePath,
+        ImageSource? cachedScanBmp)
+    {
         try
         {
-            var scan = SelectedScan;
-            if (scan is null || string.IsNullOrWhiteSpace(ScanImagePath))
-            {
-                AgentPhotoSource = null;
-                AgentPhotoStatusText = "No scan image selected.";
-                return;
-            }
+            if (string.IsNullOrWhiteSpace(scanImagePath))
+                return new PreparedAgentPhotoData(false, false, null, null, [], 0);
 
             var handoffJsonPath = string.Empty;
             if (!string.IsNullOrWhiteSpace(scan.EvidenceFolder))
@@ -2613,16 +2779,12 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             }
 
             if (string.IsNullOrWhiteSpace(handoffJsonPath) || !File.Exists(handoffJsonPath))
-            {
-                AgentPhotoSource = ScanImageSource;
-                AgentPhotoStatusText = "Agent zones not generated yet — run InvoiceVision OCR or click Open in InvoiceVision to Edit.";
-                return;
-            }
+                return new PreparedAgentPhotoData(true, true, null, cachedScanBmp, [], 0);
 
             using var doc = JsonDocument.Parse(File.ReadAllText(handoffJsonPath));
             var root = doc.RootElement;
 
-            var renderImagePath = ScanImagePath;
+            var renderImagePath = scanImagePath;
             foreach (var propName in new[] { "preprocessedPageImages", "preprocessedImages", "renderedPageImages" })
             {
                 if (root.TryGetProperty(propName, out var preArr) && preArr.ValueKind == JsonValueKind.Array)
@@ -2631,7 +2793,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                     var resolved = false;
                     foreach (var item in preArr.EnumerateArray())
                     {
-                        if (idx == _currentScanPageIndex && item.ValueKind == JsonValueKind.String)
+                        if (idx == pageIndex && item.ValueKind == JsonValueKind.String)
                         {
                             var p = item.GetString();
                             if (!string.IsNullOrWhiteSpace(p) && File.Exists(p))
@@ -2647,14 +2809,13 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 }
             }
 
-            if (LoadBitmapNoLock(renderImagePath) is not BitmapSource baseBmp)
-            {
-                AgentPhotoSource = ScanImageSource;
-                AgentPhotoStatusText = "Could not load page image for Agent Photo overlay.";
-                return;
-            }
+            var baseBmp = renderImagePath.Equals(scanImagePath, StringComparison.OrdinalIgnoreCase) && cachedScanBmp is not null
+                ? cachedScanBmp
+                : LoadBitmapNoLock(renderImagePath);
+            if (baseBmp is null)
+                return new PreparedAgentPhotoData(true, false, "Could not load page image for Agent Photo overlay.", cachedScanBmp, [], 0);
 
-            var regionsToDraw = new List<(string Name, double X1, double Y1, double X2, double Y2, bool Passed, bool IsModified, int OrientDeg)>();
+            var regionsToDraw = new List<AgentPhotoRegionData>();
             var pageOrientDeg = 0;
             if (root.TryGetProperty("agentRegions", out var regArr) && regArr.ValueKind == JsonValueKind.Array)
             {
@@ -2664,7 +2825,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                     var hasRegion = r.TryGetProperty("hasRegion", out var hr) && hr.ValueKind == JsonValueKind.True;
                     if (!hasRegion) continue;
                     var pIdx = r.TryGetProperty("pageIndex", out var pi) && pi.TryGetInt32(out var piVal) ? piVal : 0;
-                    if (pIdx != _currentScanPageIndex) continue;
+                    if (pIdx != pageIndex) continue;
 
                     var deg = r.TryGetProperty("detectedOrientationDeg", out var dEl) && dEl.TryGetInt32(out var dVal) ? dVal : 0;
                     if (deg != 0 && pageOrientDeg == 0) pageOrientDeg = deg;
@@ -2676,11 +2837,42 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                     var y2 = r.TryGetProperty("y2", out var y2e) ? y2e.GetDouble() : 0.0;
                     var passed = !r.TryGetProperty("passed", out var pe) || pe.ValueKind != JsonValueKind.False;
                     var isMod = r.TryGetProperty("isModified", out var me) && me.ValueKind == JsonValueKind.True;
-                    regionsToDraw.Add((name, x1, y1, x2, y2, passed, isMod, deg));
+                    regionsToDraw.Add(new AgentPhotoRegionData(name, x1, y1, x2, y2, passed, isMod, deg));
                 }
             }
 
-            var rotNorm = ((pageOrientDeg % 360) + 360) % 360;
+            return new PreparedAgentPhotoData(true, false, null, baseBmp, regionsToDraw, pageOrientDeg);
+        }
+        catch (Exception ex)
+        {
+            return new PreparedAgentPhotoData(true, false, "Agent Photo render fallback: " + ex.Message, cachedScanBmp, [], 0);
+        }
+    }
+
+    private void ApplyPreparedAgentPhoto(PreparedAgentPhotoData prepared, int pageIndex)
+    {
+        try
+        {
+            if (!prepared.HasImage)
+            {
+                AgentPhotoSource = null;
+                AgentPhotoStatusText = "No scan image selected.";
+                return;
+            }
+            if (prepared.MissingHandoff)
+            {
+                AgentPhotoSource = ScanImageSource ?? prepared.BaseBitmap;
+                AgentPhotoStatusText = "Agent zones not generated yet — run InvoiceVision OCR or click Open in InvoiceVision to Edit.";
+                return;
+            }
+            if (!string.IsNullOrWhiteSpace(prepared.ErrorMessage) || prepared.BaseBitmap is not BitmapSource baseBmp)
+            {
+                AgentPhotoSource = ScanImageSource ?? prepared.BaseBitmap;
+                AgentPhotoStatusText = prepared.ErrorMessage ?? "Could not load page image for Agent Photo overlay.";
+                return;
+            }
+
+            var rotNorm = ((prepared.PageOrientDeg % 360) + 360) % 360;
             BitmapSource uprightBmp = rotNorm != 0
                 ? new TransformedBitmap(baseBmp, new RotateTransform(rotNorm))
                 : baseBmp;
@@ -2697,7 +2889,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 var placedPills = new List<Rect>();
                 var typeface = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
 
-                foreach (var reg in regionsToDraw)
+                foreach (var reg in prepared.Regions)
                 {
                     var deg = ((reg.OrientDeg % 360) + 360) % 360;
                     double ux1, uy1, ux2, uy2;
@@ -2750,26 +2942,40 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             rtb.Render(dv);
             rtb.Freeze();
             AgentPhotoSource = rtb;
-            AgentPhotoStatusText = regionsToDraw.Count > 0
-                ? $"Page {_currentScanPageIndex + 1}: {regionsToDraw.Count} agent zones rendered (upright {rotNorm}°). Use Open in InvoiceVision to adjust boxes."
-                : $"Page {_currentScanPageIndex + 1}: 0 agent zones on this page (upright {rotNorm}°). Click Open in InvoiceVision to draw/edit zones.";
+            AgentPhotoStatusText = prepared.Regions.Count > 0
+                ? $"Page {pageIndex + 1}: {prepared.Regions.Count} agent zones rendered (upright {rotNorm}°). Use Open in InvoiceVision to adjust boxes."
+                : $"Page {pageIndex + 1}: 0 agent zones on this page (upright {rotNorm}°). Click Open in InvoiceVision to draw/edit zones.";
         }
         catch (Exception ex)
         {
-            AgentPhotoSource = ScanImageSource;
+            AgentPhotoSource = ScanImageSource ?? prepared.BaseBitmap;
             AgentPhotoStatusText = "Agent Photo render fallback: " + ex.Message;
         }
     }
 
-    private static ImageSource? LoadBitmapNoLock(string path)
+    internal static ImageSource? LoadBitmapNoLock(string path, int maxDecodeWidth = 1800)
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
         try
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            var decodeWidth = 0;
+            if (maxDecodeWidth > 0)
+            {
+                try
+                {
+                    var probe = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                    if (probe.Frames.Count > 0 && probe.Frames[0].PixelWidth > maxDecodeWidth)
+                        decodeWidth = maxDecodeWidth;
+                }
+                catch { /* Fall back to full decode if header probe is unsupported. */ }
+                stream.Position = 0;
+            }
             var bitmap = new BitmapImage();
             bitmap.BeginInit();
             bitmap.CacheOption = BitmapCacheOption.OnLoad;
+            if (decodeWidth > 0)
+                bitmap.DecodePixelWidth = decodeWidth;
             bitmap.StreamSource = stream;
             bitmap.EndInit();
             bitmap.Freeze();
@@ -3041,6 +3247,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         else if (_timingTimer.IsEnabled)
         {
             _timingTimer.Stop();
+        _mobileLinkRefreshDebounceTimer?.Stop();
         }
     }
 
@@ -3103,6 +3310,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     {
         if (_disposed) return; _disposed = true;
         _timingTimer.Stop();
+        _mobileLinkRefreshDebounceTimer?.Stop();
         lock (_handoffReloadLock)
         {
             _handoffDebounceTimer?.Stop();

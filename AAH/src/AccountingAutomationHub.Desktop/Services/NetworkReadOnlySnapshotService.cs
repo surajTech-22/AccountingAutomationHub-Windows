@@ -1,5 +1,9 @@
-﻿using System.IO;
+﻿using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Text;
+using System.Threading;
 using AccountingAutomationHub.Infrastructure.Persistence;
 using AccountingAutomationHub.Domain.Clients;
 using Microsoft.Data.Sqlite;
@@ -64,6 +68,27 @@ public sealed class NetworkSnapshotBuildException : Exception
     public NetworkSnapshotDiagnosticInfo Diagnostic { get; }
 }
 
+public sealed class DisposableSnapshotFile : IDisposable
+{
+    private Action? _onDispose;
+
+    internal DisposableSnapshotFile(string filePath, NetworkSnapshotDiagnosticInfo diagnostic, Action onDispose)
+    {
+        FilePath = filePath;
+        Diagnostic = diagnostic;
+        _onDispose = onDispose;
+    }
+
+    public string FilePath { get; }
+    public NetworkSnapshotDiagnosticInfo Diagnostic { get; }
+
+    public void Dispose()
+    {
+        var action = Interlocked.Exchange(ref _onDispose, null);
+        action?.Invoke();
+    }
+}
+
 /// <summary>
 /// Produces a disposable, device-scoped read-only working snapshot for the full desktop LAN UI.
 /// The snapshot contains only Clients granted to that enrolled device. Main-server security tables,
@@ -71,7 +96,26 @@ public sealed class NetworkSnapshotBuildException : Exception
 /// </summary>
 public sealed class NetworkReadOnlySnapshotService
 {
+    private sealed class CachedSnapshotEntry
+    {
+        public CachedSnapshotEntry(string key, string filePath, NetworkSnapshotDiagnosticInfo diagnostic)
+        {
+            Key = key;
+            FilePath = filePath;
+            Diagnostic = diagnostic;
+        }
+
+        public string Key { get; }
+        public string FilePath { get; }
+        public NetworkSnapshotDiagnosticInfo Diagnostic { get; }
+        public int ActiveReaders;
+        public bool Superseded;
+    }
+
     private readonly object _diagnosticSync = new();
+    private readonly SemaphoreSlim _buildGate = new(1, 1);
+    private readonly object _cacheSync = new();
+    private CachedSnapshotEntry? _cachedEntry;
     private NetworkSnapshotDiagnosticInfo? _lastDiagnostic;
 
     public NetworkSnapshotDiagnosticInfo? LastDiagnostic
@@ -81,126 +125,175 @@ public sealed class NetworkReadOnlySnapshotService
 
     public byte[] Build(IReadOnlyCollection<long> allowedClientIds)
     {
+        using var file = BuildToFile(allowedClientIds);
+        return ReadSnapshotPayloadWithRetry(file.FilePath, file.Diagnostic, "snapshot");
+    }
+
+    public DisposableSnapshotFile BuildToFile(IReadOnlyCollection<long> allowedClientIds, long revision = 0)
+    {
         var ids = allowedClientIds.Distinct().OrderBy(x => x).ToArray();
-        var diagnostic = NewDiagnostic(ids.Length);
+        var cacheKey = revision > 0
+            ? $"{ApplicationDataPaths.DatabasePath}|{revision}|{string.Join(",", ids)}"
+            : string.Empty;
+
+        if (cacheKey.Length > 0 && TryAcquireCachedSnapshot(cacheKey, out var hit))
+            return hit!;
+
+        _buildGate.Wait();
         try
         {
-            Stage(diagnostic, "Resolve client access", $"Resolved {ids.Length:N0} authorised client(s).");
+            if (cacheKey.Length > 0 && TryAcquireCachedSnapshot(cacheKey, out var coalescedHit))
+                return coalescedHit!;
 
-            // Repair 18: a newly enrolled LAN PC must be able to open AAH before Client Directory
-            // grants any client. Do not copy, filter or even open the authoritative Main Server
-            // accounting database for this zero-client state. Return a standalone valid SQLite
-            // bootstrap database with zero application rows instead.
-            if (ids.Length == 0)
-            {
-                diagnostic.Branch = "Zero-client standalone bootstrap";
-                Stage(diagnostic, "Create standalone bootstrap", "Authoritative accounting database is intentionally not opened for this branch.");
-                var bootstrap = BuildStandaloneBootstrap(diagnostic);
-                Complete(diagnostic, true);
-                return bootstrap;
-            }
-
-            diagnostic.Branch = "Authorised client-filtered snapshot";
-            var temp = CreateAahLanTempPath("AAH-LAN-RO", ".db");
+            PurgeStaleSnapshotFiles();
+            var diagnostic = NewDiagnostic(ids.Length);
             try
             {
-                Stage(diagnostic, "Check authoritative database", ApplicationDataPaths.DatabasePath);
-                UpdateDatabaseFacts(diagnostic);
-                if (!diagnostic.DatabaseExists)
-                    throw new FileNotFoundException("The authoritative Main Server accounting database does not exist.", ApplicationDataPaths.DatabasePath);
+                Stage(diagnostic, "Resolve client access", $"Resolved {ids.Length:N0} authorised client(s).");
 
-                Stage(diagnostic, "Copy authoritative database", "SQLite online backup to disposable LAN snapshot.");
-                BackupAuthoritativeDatabase(temp, diagnostic);
-
-                Stage(diagnostic, "Open disposable snapshot", temp);
-                using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+                // Repair 18: a newly enrolled LAN PC must be able to open AAH before Client Directory
+                // grants any client. Do not copy, filter or even open the authoritative Main Server
+                // accounting database for this zero-client state. Return a standalone valid SQLite
+                // bootstrap database with zero application rows instead.
+                if (ids.Length == 0)
                 {
-                    DataSource = temp,
-                    Mode = SqliteOpenMode.ReadWrite,
-                    Pooling = false
-                }.ToString()))
-                {
-                    connection.Open();
-                    using (var pragma = connection.CreateCommand())
-                    {
-                        pragma.CommandText = "PRAGMA foreign_keys=OFF; PRAGMA recursive_triggers=OFF; PRAGMA busy_timeout=8000;";
-                        pragma.ExecuteNonQuery();
-                    }
-
-                    Stage(diagnostic, "Remove copied triggers", "Audit and period-lock triggers are removed only from the disposable snapshot.");
-                    DropAllTriggers(connection);
-
-                    Stage(diagnostic, "Filter unauthorised client rows", $"Keeping Client IDs: {string.Join(",", ids)}");
-                    using var transaction = connection.BeginTransaction();
-                    var list = string.Join(",", ids);
-                    foreach (var table in GetTables(connection))
-                    {
-                        var columns = GetColumns(connection, table);
-                        if (table.Equals("Clients", StringComparison.OrdinalIgnoreCase))
-                            Execute(connection, transaction, $"DELETE FROM [Clients] WHERE Id NOT IN ({list});");
-                        else if (columns.Contains("ClientId"))
-                            Execute(connection, transaction, $"DELETE FROM [{Escape(table)}] WHERE ClientId NOT IN ({list});");
-                    }
-
-                    Stage(diagnostic, "Scrub Main Server security tables", "Removing users, credentials, sessions, devices, package registry and server audit data from LAN copy.");
-                    foreach (var table in new[]
-                    {
-                        "AppUsers","RolePermissions","UserClientAccess","LanDevices","DeviceClientAccess","NetworkCredentials",
-                        "NetworkSessions","NetworkLoginChallenges","FolderLinks","DistributionTickets","ServerPackageRegistry","ServerSecurityEvents","ServerArchivedFiles"
-                    })
-                        if (TableExists(connection, table)) Execute(connection, transaction, $"DELETE FROM [{Escape(table)}];");
-
-                    Stage(diagnostic, "Scrub machine-specific settings and paths", "Removing Tally, automation, OCR/Python and local path settings.");
-                    if (TableExists(connection, "AppSettings"))
-                        Execute(connection, transaction, "DELETE FROM AppSettings WHERE SettingKey LIKE 'Security%' OR SettingKey LIKE 'Tally%' OR SettingKey LIKE 'Automation%' OR SettingKey LIKE 'AutoImport%' OR SettingKey LIKE 'Pdf%' OR SettingKey LIKE 'BankOcr%' OR SettingKey LIKE '%Python%' OR SettingKey LIKE '%OCR%';");
-                    if (TableExists(connection, "AutomationFolders"))
-                        Execute(connection, transaction, "DELETE FROM AutomationFolders;");
-                    if (TableExists(connection, "AutomationFileHistory"))
-                        Execute(connection, transaction, "DELETE FROM AutomationFileHistory;");
-                    if (TableExists(connection, "DocumentVault"))
-                    {
-                        var c = GetColumns(connection, "DocumentVault");
-                        if (c.Contains("OriginalPath")) Execute(connection, transaction, "UPDATE DocumentVault SET OriginalPath='';");
-                        if (c.Contains("VaultPath"))
-                        {
-                            if (c.Contains("Id") && c.Contains("ClientId") && c.Contains("FinancialYear") && c.Contains("FileHash"))
-                                Execute(connection, transaction, "DELETE FROM DocumentVault WHERE Id NOT IN (SELECT MAX(Id) FROM DocumentVault GROUP BY ClientId, FinancialYear, LOWER(FileHash));");
-                            Execute(connection, transaction, "UPDATE DocumentVault SET VaultPath='';");
-                        }
-                    }
-                    transaction.Commit();
-
-                    Stage(diagnostic, "Compact disposable snapshot", "VACUUM");
-                    using var vacuum = connection.CreateCommand();
-                    vacuum.CommandText = "VACUUM;";
-                    vacuum.ExecuteNonQuery();
+                    diagnostic.Branch = "Zero-client standalone bootstrap";
+                    Stage(diagnostic, "Create standalone bootstrap", "Authoritative accounting database is intentionally not opened for this branch.");
+                    var bootstrapPath = BuildStandaloneBootstrapFile(diagnostic);
+                    Complete(diagnostic, true);
+                    return new DisposableSnapshotFile(bootstrapPath, diagnostic, () => DeleteQuietly(bootstrapPath));
                 }
 
-                Stage(diagnostic, "Read snapshot payload", temp);
-                var bytes = ReadSnapshotPayloadWithRetry(temp, diagnostic, "snapshot");
-                Stage(diagnostic, "Snapshot ready", $"Payload {bytes.Length:N0} bytes.");
-                Complete(diagnostic, true);
-                return bytes;
+                diagnostic.Branch = "Authorised client-filtered snapshot";
+                var temp = CreateAahLanTempPath("AAH-LAN-RO", ".db");
+                try
+                {
+                    Stage(diagnostic, "Check authoritative database", ApplicationDataPaths.DatabasePath);
+                    UpdateDatabaseFacts(diagnostic);
+                    if (!diagnostic.DatabaseExists)
+                        throw new FileNotFoundException("The authoritative Main Server accounting database does not exist.", ApplicationDataPaths.DatabasePath);
+
+                    Stage(diagnostic, "Copy authoritative database", "SQLite online backup to disposable LAN snapshot.");
+                    BackupAuthoritativeDatabase(temp, diagnostic);
+
+                    Stage(diagnostic, "Open disposable snapshot", temp);
+                    using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+                    {
+                        DataSource = temp,
+                        Mode = SqliteOpenMode.ReadWrite,
+                        Pooling = false
+                    }.ToString()))
+                    {
+                        connection.Open();
+                        using (var pragma = connection.CreateCommand())
+                        {
+                            pragma.CommandText = "PRAGMA foreign_keys=OFF; PRAGMA recursive_triggers=OFF; PRAGMA busy_timeout=15000; PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=FILE;";
+                            pragma.ExecuteNonQuery();
+                        }
+
+                        Stage(diagnostic, "Remove copied triggers", "Audit and period-lock triggers are removed only from the disposable snapshot.");
+                        DropAllTriggers(connection);
+
+                        Stage(diagnostic, "Filter unauthorised client rows", $"Keeping Client IDs: {string.Join(",", ids)}");
+                        using var transaction = connection.BeginTransaction();
+                        var list = string.Join(",", ids);
+                        foreach (var table in GetTables(connection))
+                        {
+                            var columns = GetColumns(connection, table);
+                            if (table.Equals("Clients", StringComparison.OrdinalIgnoreCase))
+                                Execute(connection, transaction, $"DELETE FROM [Clients] WHERE Id NOT IN ({list});");
+                            else if (columns.Contains("ClientId"))
+                                Execute(connection, transaction, $"DELETE FROM [{Escape(table)}] WHERE ClientId NOT IN ({list});");
+                        }
+
+                        Stage(diagnostic, "Scrub Main Server security tables", "Removing users, credentials, sessions, devices, package registry and server audit data from LAN copy.");
+                        foreach (var table in new[]
+                        {
+                            "AppUsers","RolePermissions","UserClientAccess","LanDevices","DeviceClientAccess","NetworkCredentials",
+                            "NetworkSessions","NetworkLoginChallenges","FolderLinks","DistributionTickets","ServerPackageRegistry","ServerSecurityEvents","ServerArchivedFiles"
+                        })
+                            if (TableExists(connection, table)) Execute(connection, transaction, $"DELETE FROM [{Escape(table)}];");
+
+                        Stage(diagnostic, "Scrub machine-specific settings and paths", "Removing Tally, automation, OCR/Python and local path settings.");
+                        if (TableExists(connection, "AppSettings"))
+                            Execute(connection, transaction, "DELETE FROM AppSettings WHERE SettingKey LIKE 'Security%' OR SettingKey LIKE 'Tally%' OR SettingKey LIKE 'Automation%' OR SettingKey LIKE 'AutoImport%' OR SettingKey LIKE 'Pdf%' OR SettingKey LIKE 'BankOcr%' OR SettingKey LIKE '%Python%' OR SettingKey LIKE '%OCR%';");
+                        if (TableExists(connection, "AutomationFolders"))
+                            Execute(connection, transaction, "DELETE FROM AutomationFolders;");
+                        if (TableExists(connection, "AutomationFileHistory"))
+                            Execute(connection, transaction, "DELETE FROM AutomationFileHistory;");
+                        if (TableExists(connection, "DocumentVault"))
+                        {
+                            var c = GetColumns(connection, "DocumentVault");
+                            if (c.Contains("OriginalPath")) Execute(connection, transaction, "UPDATE DocumentVault SET OriginalPath='';");
+                            if (c.Contains("VaultPath"))
+                            {
+                                if (c.Contains("Id") && c.Contains("ClientId") && c.Contains("FinancialYear") && c.Contains("FileHash"))
+                                    Execute(connection, transaction, "DELETE FROM DocumentVault WHERE Id NOT IN (SELECT MAX(Id) FROM DocumentVault GROUP BY ClientId, FinancialYear, LOWER(FileHash));");
+                                Execute(connection, transaction, "UPDATE DocumentVault SET VaultPath='';");
+                            }
+                        }
+                        transaction.Commit();
+
+                        for (var attempt = 1; attempt <= 2; attempt++)
+                        {
+                            try
+                            {
+                                Stage(diagnostic, attempt == 1 ? "Compact disposable snapshot" : "Retry compact disposable snapshot", "VACUUM");
+                                using var vacuum = connection.CreateCommand();
+                                vacuum.CommandText = "VACUUM;";
+                                vacuum.ExecuteNonQuery();
+                                break;
+                            }
+                            catch (SqliteException ex) when (ex.SqliteErrorCode is 10 or 5 or 6)
+                            {
+                                if (attempt < 2)
+                                {
+                                    Thread.Sleep(150);
+                                    continue;
+                                }
+                                Stage(diagnostic, "Compact disposable snapshot skipped", $"Transient SQLite error {ex.SqliteErrorCode} ({ex.Message}); proceeding with verified scrubbed snapshot.");
+                            }
+                        }
+                    }
+
+                    Stage(diagnostic, "Snapshot ready", $"File {SafeFileSize(temp):N0} bytes.");
+                    Complete(diagnostic, true);
+                    if (cacheKey.Length > 0)
+                        return StoreAndAcquireCachedSnapshot(cacheKey, temp, diagnostic);
+                    return new DisposableSnapshotFile(temp, diagnostic, () => DeleteQuietly(temp));
+                }
+                catch
+                {
+                    DeleteQuietly(temp);
+                    throw;
+                }
             }
-            finally
+            catch (NetworkSnapshotBuildException)
             {
-                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                throw;
+            }
+            catch (Exception exception)
+            {
+                Fail(diagnostic, exception);
+                throw new NetworkSnapshotBuildException(diagnostic, exception);
             }
         }
-        catch (NetworkSnapshotBuildException)
+        finally
         {
-            throw;
-        }
-        catch (Exception exception)
-        {
-            Fail(diagnostic, exception);
-            throw new NetworkSnapshotBuildException(diagnostic, exception);
+            _buildGate.Release();
         }
     }
 
     public byte[] BuildIdentityOnly(IReadOnlyCollection<ClientProfile> clients)
     {
+        using var file = BuildIdentityOnlyToFile(clients);
+        return ReadSnapshotPayloadWithRetry(file.FilePath, file.Diagnostic, "identity");
+    }
+
+    public DisposableSnapshotFile BuildIdentityOnlyToFile(IReadOnlyCollection<ClientProfile> clients)
+    {
         var allowed = clients.Where(x => x.Id > 0 && !x.IsArchived).GroupBy(x => x.Id).Select(x => x.First()).OrderBy(x => x.ClientCode).ToArray();
+        PurgeStaleSnapshotFiles();
         var diagnostic = NewDiagnostic(allowed.Length);
         diagnostic.Branch = allowed.Length == 0 ? "Zero-client standalone bootstrap" : "Client identity-only bootstrap";
         try
@@ -208,9 +301,9 @@ public sealed class NetworkReadOnlySnapshotService
             Stage(diagnostic, "Resolve client access", $"Resolved {allowed.Length:N0} authorised client identity row(s); accounting data is not included.");
             if (allowed.Length == 0)
             {
-                var zero = BuildStandaloneBootstrap(diagnostic);
+                var zeroPath = BuildStandaloneBootstrapFile(diagnostic);
                 Complete(diagnostic, true);
-                return zero;
+                return new DisposableSnapshotFile(zeroPath, diagnostic, () => DeleteQuietly(zeroPath));
             }
 
             var temp = CreateAahLanTempPath("AAH-LAN-IDENTITY", ".db");
@@ -263,13 +356,15 @@ public sealed class NetworkReadOnlySnapshotService
                         insert.ExecuteNonQuery();
                     }
                 }
-                Stage(diagnostic, "Read client identity payload", temp);
-                var bytes = ReadSnapshotPayloadWithRetry(temp, diagnostic, "identity");
-                Stage(diagnostic, "Client identity bootstrap ready", $"{allowed.Length:N0} client(s); {bytes.Length:N0} bytes; no accounting rows.");
+                Stage(diagnostic, "Client identity bootstrap ready", $"{allowed.Length:N0} client(s); {SafeFileSize(temp):N0} bytes; no accounting rows.");
                 Complete(diagnostic, true);
-                return bytes;
+                return new DisposableSnapshotFile(temp, diagnostic, () => DeleteQuietly(temp));
             }
-            finally { try { if (File.Exists(temp)) File.Delete(temp); } catch { } }
+            catch
+            {
+                DeleteQuietly(temp);
+                throw;
+            }
         }
         catch (Exception exception)
         {
@@ -291,7 +386,7 @@ public sealed class NetworkReadOnlySnapshotService
         }
     }
 
-    private byte[] BuildStandaloneBootstrap(NetworkSnapshotDiagnosticInfo diagnostic)
+    private string BuildStandaloneBootstrapFile(NetworkSnapshotDiagnosticInfo diagnostic)
     {
         var temp = CreateAahLanTempPath("AAH-LAN-BOOTSTRAP", ".db");
         try
@@ -316,17 +411,102 @@ public sealed class NetworkReadOnlySnapshotService
             }
 
             Stage(diagnostic, "Release bootstrap SQLite handle", "Non-pooled temporary SQLite connection disposed before payload read.");
-            Stage(diagnostic, "Read bootstrap payload", temp);
-            var bytes = ReadSnapshotPayloadWithRetry(temp, diagnostic, "bootstrap");
-            if (bytes.Length < 4096)
+            var size = SafeFileSize(temp);
+            if (size < 4096)
                 throw new InvalidDataException("The standalone LAN bootstrap database was not created correctly.");
-            Stage(diagnostic, "Bootstrap ready", $"Payload {bytes.Length:N0} bytes; zero application rows.");
-            return bytes;
+            Stage(diagnostic, "Bootstrap ready", $"File {size:N0} bytes; zero application rows.");
+            return temp;
         }
-        finally
+        catch
         {
-            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            DeleteQuietly(temp);
+            throw;
         }
+    }
+
+    private bool TryAcquireCachedSnapshot(string cacheKey, out DisposableSnapshotFile? snapshot)
+    {
+        lock (_cacheSync)
+        {
+            if (_cachedEntry is not null &&
+                !_cachedEntry.Superseded &&
+                string.Equals(_cachedEntry.Key, cacheKey, StringComparison.Ordinal) &&
+                File.Exists(_cachedEntry.FilePath))
+            {
+                var entry = _cachedEntry;
+                entry.ActiveReaders++;
+                SetLastDiagnostic(entry.Diagnostic);
+                snapshot = new DisposableSnapshotFile(entry.FilePath, entry.Diagnostic, () => ReleaseCachedEntry(entry));
+                return true;
+            }
+        }
+        snapshot = null;
+        return false;
+    }
+
+    private DisposableSnapshotFile StoreAndAcquireCachedSnapshot(
+        string cacheKey,
+        string filePath,
+        NetworkSnapshotDiagnosticInfo diagnostic)
+    {
+        var newEntry = new CachedSnapshotEntry(cacheKey, filePath, diagnostic) { ActiveReaders = 1 };
+        CachedSnapshotEntry? oldToDelete = null;
+        lock (_cacheSync)
+        {
+            if (_cachedEntry is not null)
+            {
+                _cachedEntry.Superseded = true;
+                if (_cachedEntry.ActiveReaders <= 0)
+                    oldToDelete = _cachedEntry;
+            }
+            _cachedEntry = newEntry;
+        }
+        if (oldToDelete is not null)
+            DeleteQuietly(oldToDelete.FilePath);
+        return new DisposableSnapshotFile(newEntry.FilePath, diagnostic, () => ReleaseCachedEntry(newEntry));
+    }
+
+    private void ReleaseCachedEntry(CachedSnapshotEntry entry)
+    {
+        bool shouldDelete = false;
+        lock (_cacheSync)
+        {
+            if (entry.ActiveReaders > 0) entry.ActiveReaders--;
+            if (entry.Superseded && entry.ActiveReaders <= 0)
+                shouldDelete = true;
+        }
+        if (shouldDelete)
+            DeleteQuietly(entry.FilePath);
+    }
+
+    private void PurgeStaleSnapshotFiles()
+    {
+        try
+        {
+            var folder = Path.Combine(Path.GetTempPath(), "AccountingAutomationHub", "LanSnapshots");
+            if (!Directory.Exists(folder)) return;
+            string? activePath;
+            lock (_cacheSync) activePath = _cachedEntry?.FilePath;
+            var cutoff = DateTime.UtcNow.AddHours(-1);
+            foreach (var file in Directory.EnumerateFiles(folder, "AAH-LAN-*.db*"))
+            {
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(activePath) &&
+                        file.Equals(activePath, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (File.GetLastWriteTimeUtc(file) < cutoff)
+                        File.Delete(file);
+                }
+                catch { }
+            }
+        }
+        catch { }
+    }
+
+    private static void DeleteQuietly(string path)
+    {
+        try { if (!string.IsNullOrWhiteSpace(path) && File.Exists(path)) File.Delete(path); } catch { }
     }
 
     private static byte[] ReadSnapshotPayloadWithRetry(string path, NetworkSnapshotDiagnosticInfo diagnostic, string payloadName)

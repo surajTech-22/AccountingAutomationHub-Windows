@@ -16,6 +16,8 @@ namespace AccountingAutomationHub.Desktop.Services;
 public sealed class ServerStorageService
 {
     public const string CurrentAndroidReleaseVersion = "4.0.0.702-mobile47";
+    private static readonly object _packageSyncGate = new();
+    private static readonly Dictionary<string, string> _androidPackageFastCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ApplicationPreferenceService _settings;
     private readonly ServerSecurityRepository _security;
     private readonly string _connectionString;
@@ -209,48 +211,51 @@ public sealed class ServerStorageService
 
     public void RegisterConfiguredPackages(string windowsServerEndpoint = "", string remoteAssistEndpoint = "")
     {
-        var windows = _settings.Get(ApplicationSettingKeys.SecurityNetworkClientPackagePath).Trim();
-        if (windows.Length == 0)
+        lock (_packageSyncGate)
         {
-            var bundled = Path.Combine(AppContext.BaseDirectory, "NetworkClient", "AAHNetworkClient.zip");
-            if (File.Exists(bundled)) windows = bundled;
-        }
-        if (windows.Length > 0 && windowsServerEndpoint.Trim().Length > 0)
-            windows = PrepareWindowsPackageForServer(windows, windowsServerEndpoint.Trim(), remoteAssistEndpoint.Trim());
+            var windows = _settings.Get(ApplicationSettingKeys.SecurityNetworkClientPackagePath).Trim();
+            if (windows.Length == 0)
+            {
+                var bundled = Path.Combine(AppContext.BaseDirectory, "NetworkClient", "AAHNetworkClient.zip");
+                if (File.Exists(bundled)) windows = bundled;
+            }
+            if (windows.Length > 0 && windowsServerEndpoint.Trim().Length > 0)
+                windows = PrepareWindowsPackageForServer(windows, windowsServerEndpoint.Trim(), remoteAssistEndpoint.Trim());
 
-        var android = _settings.Get(ApplicationSettingKeys.SecurityAndroidPackagePath).Trim();
-        var managedAndroid = GetManagedAndroidPackagePath();
-        var bundledAndroid = Path.Combine(AppContext.BaseDirectory, "Mobile", "AAHMobile.apk");
-        var bundledVersion = ReadAndroidPackageVersionSidecar(bundledAndroid);
-        var configuredVersion = ReadAndroidPackageVersionSidecar(android);
-        var managedVersion = ReadAndroidPackageVersionSidecar(managedAndroid);
+            var android = _settings.Get(ApplicationSettingKeys.SecurityAndroidPackagePath).Trim();
+            var managedAndroid = GetManagedAndroidPackagePath();
+            var bundledAndroid = Path.Combine(AppContext.BaseDirectory, "Mobile", "AAHMobile.apk");
+            var bundledVersion = ReadAndroidPackageVersionSidecar(bundledAndroid);
+            var configuredVersion = ReadAndroidPackageVersionSidecar(android);
+            var managedVersion = ReadAndroidPackageVersionSidecar(managedAndroid);
 
-        // A signed APK carried by the current Desktop release is the first authority whenever
-        // it matches CurrentAndroidReleaseVersion or is at least as new as any older local copy.
-        if (File.Exists(bundledAndroid) &&
-            (bundledVersion.Equals(CurrentAndroidReleaseVersion, StringComparison.OrdinalIgnoreCase) ||
-             (!string.IsNullOrWhiteSpace(bundledVersion) &&
-              CompareAndroidPackageVersions(bundledVersion, configuredVersion) >= 0 &&
-              CompareAndroidPackageVersions(bundledVersion, managedVersion) >= 0)))
-        {
-            android = PrepareAndroidPackageForServer(bundledAndroid);
+            // A signed APK carried by the current Desktop release is the first authority whenever
+            // it matches CurrentAndroidReleaseVersion or is at least as new as any older local copy.
+            if (File.Exists(bundledAndroid) &&
+                (bundledVersion.Equals(CurrentAndroidReleaseVersion, StringComparison.OrdinalIgnoreCase) ||
+                 (!string.IsNullOrWhiteSpace(bundledVersion) &&
+                  CompareAndroidPackageVersions(bundledVersion, configuredVersion) >= 0 &&
+                  CompareAndroidPackageVersions(bundledVersion, managedVersion) >= 0)))
+            {
+                android = PrepareAndroidPackageForServer(bundledAndroid);
+            }
+            else if (android.Length > 0 && File.Exists(android))
+            {
+                android = PrepareAndroidPackageForServer(android);
+            }
+            else if (File.Exists(managedAndroid))
+            {
+                // The Main Server keeps its own durable approved APK copy. A removable/download
+                // source path disappearing must not break phone updates after publication.
+                android = managedAndroid;
+            }
+            else if (File.Exists(bundledAndroid))
+            {
+                android = PrepareAndroidPackageForServer(bundledAndroid);
+            }
+            RegisterPackage("Windows", windows);
+            RegisterPackage("Android", android);
         }
-        else if (android.Length > 0 && File.Exists(android))
-        {
-            android = PrepareAndroidPackageForServer(android);
-        }
-        else if (File.Exists(managedAndroid))
-        {
-            // The Main Server keeps its own durable approved APK copy. A removable/download
-            // source path disappearing must not break phone updates after publication.
-            android = managedAndroid;
-        }
-        else if (File.Exists(bundledAndroid))
-        {
-            android = PrepareAndroidPackageForServer(bundledAndroid);
-        }
-        RegisterPackage("Windows", windows);
-        RegisterPackage("Android", android);
     }
 
     private string GetManagedAndroidPackagePath() =>
@@ -297,45 +302,109 @@ public sealed class ServerStorageService
         return mobileCmp != 0 ? mobileCmp : string.Compare(l, r, StringComparison.OrdinalIgnoreCase);
     }
 
-    private string PrepareAndroidPackageForServer(string sourcePath)
+    internal string PrepareAndroidPackageForServer(string sourcePath)
     {
         if (!File.Exists(sourcePath) || !Path.GetExtension(sourcePath).Equals(".apk", StringComparison.OrdinalIgnoreCase))
             return sourcePath;
 
-        var managed = GetManagedAndroidPackagePath();
-        Directory.CreateDirectory(Path.GetDirectoryName(managed)!);
-        var sourceFull = Path.GetFullPath(sourcePath);
-        var managedFull = Path.GetFullPath(managed);
-        var sourceHash = HashFile(sourceFull);
-        var existingAndroid = _security.GetPackage("Android");
-        var sourceSidecarVersion = ReadAndroidPackageVersionSidecar(sourceFull);
-        var publicationVersion =
-            !string.IsNullOrWhiteSpace(sourceSidecarVersion)
-                ? sourceSidecarVersion
-                : existingAndroid is not null &&
-                  existingAndroid.Sha256.Equals(sourceHash, StringComparison.OrdinalIgnoreCase) &&
-                  existingAndroid.Version.Trim().Length > 0
-                    ? existingAndroid.Version.Trim()
-                    : CurrentAndroidReleaseVersion;
-
-        if (!sourceFull.Equals(managedFull, StringComparison.OrdinalIgnoreCase) ||
-            !File.Exists(managedFull) ||
-            !HashFile(managedFull).Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
+        lock (_packageSyncGate)
         {
-            var temp = managedFull + ".tmp";
-            File.Copy(sourceFull, temp, true);
-            var copiedHash = HashFile(temp);
-            if (!copiedHash.Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
-            {
-                File.Delete(temp);
-                throw new InvalidDataException("Main Server Android APK staging failed SHA-256 verification.");
-            }
-            File.Move(temp, managedFull, true);
-        }
+            var managed = GetManagedAndroidPackagePath();
+            Directory.CreateDirectory(Path.GetDirectoryName(managed)!);
+            var sourceFull = Path.GetFullPath(sourcePath);
+            var managedFull = Path.GetFullPath(managed);
+            var sourceSidecarVersion = ReadAndroidPackageVersionSidecar(sourceFull);
+            var cacheKey = $"{sourceFull}|{managedFull}";
 
-        File.WriteAllText(managedFull + ".version", publicationVersion + Environment.NewLine, new UTF8Encoding(false));
-        File.WriteAllText(managedFull + ".sha256", sourceHash + "  " + Path.GetFileName(managedFull) + Environment.NewLine, new UTF8Encoding(false));
-        return managedFull;
+            if (File.Exists(managedFull) &&
+                File.Exists(managedFull + ".version") &&
+                File.Exists(managedFull + ".sha256"))
+            {
+                try
+                {
+                    var sInfo = new FileInfo(sourceFull);
+                    var mInfo = new FileInfo(managedFull);
+                    var stamp = $"{sInfo.Length}|{sInfo.LastWriteTimeUtc.Ticks}|{mInfo.Length}|{mInfo.LastWriteTimeUtc.Ticks}|{sourceSidecarVersion}";
+                    if (_androidPackageFastCache.TryGetValue(cacheKey, out var cachedStamp) &&
+                        string.Equals(cachedStamp, stamp, StringComparison.Ordinal))
+                    {
+                        return managedFull;
+                    }
+                }
+                catch
+                {
+                    // Fall through to full hash & staging check if file metadata query fails.
+                }
+            }
+
+            var sourceHash = HashFile(sourceFull);
+            var existingAndroid = _security.GetPackage("Android");
+            var publicationVersion =
+                !string.IsNullOrWhiteSpace(sourceSidecarVersion)
+                    ? sourceSidecarVersion
+                    : existingAndroid is not null &&
+                      existingAndroid.Sha256.Equals(sourceHash, StringComparison.OrdinalIgnoreCase) &&
+                      existingAndroid.Version.Trim().Length > 0
+                        ? existingAndroid.Version.Trim()
+                        : CurrentAndroidReleaseVersion;
+
+            var needsCopy = !sourceFull.Equals(managedFull, StringComparison.OrdinalIgnoreCase) &&
+                            (!File.Exists(managedFull) || !HashFile(managedFull).Equals(sourceHash, StringComparison.OrdinalIgnoreCase));
+            if (needsCopy)
+            {
+                var temp = $"{managedFull}.{Guid.NewGuid():N}.tmp";
+                try
+                {
+                    File.Copy(sourceFull, temp, true);
+                    var copiedHash = HashFile(temp);
+                    if (!copiedHash.Equals(sourceHash, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Main Server Android APK staging failed SHA-256 verification.");
+                    File.Move(temp, managedFull, true);
+                }
+                finally
+                {
+                    try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                }
+            }
+
+            var utf8NoBom = new UTF8Encoding(false);
+            WriteSidecarIfChanged(managedFull + ".version", publicationVersion + Environment.NewLine, utf8NoBom);
+            WriteSidecarIfChanged(managedFull + ".sha256", sourceHash + "  " + Path.GetFileName(managedFull) + Environment.NewLine, utf8NoBom);
+
+            try
+            {
+                var sInfo = new FileInfo(sourceFull);
+                var mInfo = new FileInfo(managedFull);
+                if (_androidPackageFastCache.Count >= 64) _androidPackageFastCache.Clear();
+                _androidPackageFastCache[cacheKey] = $"{sInfo.Length}|{sInfo.LastWriteTimeUtc.Ticks}|{mInfo.Length}|{mInfo.LastWriteTimeUtc.Ticks}|{sourceSidecarVersion}";
+            }
+            catch { }
+
+            return managedFull;
+        }
+    }
+
+    private static void WriteSidecarIfChanged(string sidecarPath, string content, Encoding encoding)
+    {
+        if (File.Exists(sidecarPath))
+        {
+            try
+            {
+                if (string.Equals(File.ReadAllText(sidecarPath, encoding), content, StringComparison.Ordinal))
+                    return;
+            }
+            catch { }
+        }
+        var temp = $"{sidecarPath}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temp, content, encoding);
+            File.Move(temp, sidecarPath, true);
+        }
+        finally
+        {
+            try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+        }
     }
 
     private static readonly object _resolvedVersionCacheGate = new();
@@ -467,75 +536,78 @@ public sealed class ServerStorageService
         if (!File.Exists(sourcePath) || !Path.GetExtension(sourcePath).Equals(".zip", StringComparison.OrdinalIgnoreCase)) return sourcePath;
         if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || !uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return sourcePath;
 
-        var packageFolder = Path.Combine(RootFolder, "System", "Packages");
-        Directory.CreateDirectory(packageFolder);
-        var output = Path.Combine(packageFolder, "AAHNetworkClient-MainServer.zip");
-        var stamp = output + ".source";
-        var sourceHash = HashFile(sourcePath);
-        var caPath = Path.Combine(ApplicationDataPaths.RootFolder, "Security", "AAH-LAN-Root-CA.cer");
-        if (!File.Exists(caPath))
-            throw new InvalidOperationException("Main Server public CA certificate is unavailable. Start the Main Server before sharing the LAN application.");
-        var caHash = HashFile(caPath);
-        var serverTlsPath = Path.Combine(ApplicationDataPaths.RootFolder, "Security", "AAH-LAN-Server.cer");
-        if (!File.Exists(serverTlsPath))
-            throw new InvalidOperationException("Main Server HTTPS public certificate is unavailable. Restart the Main Server before sharing the LAN application.");
-        var serverTlsHash = HashFile(serverTlsPath);
-        var effectiveRemoteAssistEndpoint = Uri.TryCreate(remoteAssistEndpoint, UriKind.Absolute, out var remoteUri) && remoteUri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-            ? remoteAssistEndpoint.TrimEnd('/')
-            : endpoint.TrimEnd('/');
-        var desiredStamp = sourceHash + "|" + endpoint + "|" + effectiveRemoteAssistEndpoint + "|" + caHash + "|" + serverTlsHash;
-        if (File.Exists(output) && File.Exists(stamp) && File.ReadAllText(stamp).Equals(desiredStamp, StringComparison.Ordinal)) return output;
-
-        var temp = output + ".tmp";
-        File.Copy(sourcePath, temp, true);
-        try
+        lock (_packageSyncGate)
         {
-            using (var archive = ZipFile.Open(temp, ZipArchiveMode.Update))
+            var packageFolder = Path.Combine(RootFolder, "System", "Packages");
+            Directory.CreateDirectory(packageFolder);
+            var output = Path.Combine(packageFolder, "AAHNetworkClient-MainServer.zip");
+            var stamp = output + ".source";
+            var sourceHash = HashFile(sourcePath);
+            var caPath = Path.Combine(ApplicationDataPaths.RootFolder, "Security", "AAH-LAN-Root-CA.cer");
+            if (!File.Exists(caPath))
+                throw new InvalidOperationException("Main Server public CA certificate is unavailable. Start the Main Server before sharing the LAN application.");
+            var caHash = HashFile(caPath);
+            var serverTlsPath = Path.Combine(ApplicationDataPaths.RootFolder, "Security", "AAH-LAN-Server.cer");
+            if (!File.Exists(serverTlsPath))
+                throw new InvalidOperationException("Main Server HTTPS public certificate is unavailable. Restart the Main Server before sharing the LAN application.");
+            var serverTlsHash = HashFile(serverTlsPath);
+            var effectiveRemoteAssistEndpoint = Uri.TryCreate(remoteAssistEndpoint, UriKind.Absolute, out var remoteUri) && remoteUri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+                ? remoteAssistEndpoint.TrimEnd('/')
+                : endpoint.TrimEnd('/');
+            var desiredStamp = sourceHash + "|" + endpoint + "|" + effectiveRemoteAssistEndpoint + "|" + caHash + "|" + serverTlsHash;
+            if (File.Exists(output) && File.Exists(stamp) && File.ReadAllText(stamp).Equals(desiredStamp, StringComparison.Ordinal)) return output;
+
+            var temp = $"{output}.{Guid.NewGuid():N}.tmp";
+            File.Copy(sourcePath, temp, true);
+            try
             {
-                archive.GetEntry(InstallationRoleService.MarkerFileName)?.Delete();
-                var roleEntry = archive.CreateEntry(InstallationRoleService.MarkerFileName, CompressionLevel.NoCompression);
-                using (var roleWriter = new StreamWriter(roleEntry.Open(), new UTF8Encoding(false)))
-                    roleWriter.Write(InstallationRoleService.LanClient);
+                using (var archive = ZipFile.Open(temp, ZipArchiveMode.Update))
+                {
+                    archive.GetEntry(InstallationRoleService.MarkerFileName)?.Delete();
+                    var roleEntry = archive.CreateEntry(InstallationRoleService.MarkerFileName, CompressionLevel.NoCompression);
+                    using (var roleWriter = new StreamWriter(roleEntry.Open(), new UTF8Encoding(false)))
+                        roleWriter.Write(InstallationRoleService.LanClient);
 
-                archive.GetEntry("AAH_MAIN_SERVER_ENDPOINT")?.Delete();
-                var entry = archive.CreateEntry("AAH_MAIN_SERVER_ENDPOINT", CompressionLevel.NoCompression);
-                using (var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false)))
-                    writer.Write(endpoint);
+                    archive.GetEntry("AAH_MAIN_SERVER_ENDPOINT")?.Delete();
+                    var entry = archive.CreateEntry("AAH_MAIN_SERVER_ENDPOINT", CompressionLevel.NoCompression);
+                    using (var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false)))
+                        writer.Write(endpoint);
 
-                archive.GetEntry("AAH_REMOTE_ASSIST_ENDPOINT")?.Delete();
-                var remoteAssistEntry = archive.CreateEntry("AAH_REMOTE_ASSIST_ENDPOINT", CompressionLevel.NoCompression);
-                using (var writer = new StreamWriter(remoteAssistEntry.Open(), new UTF8Encoding(false)))
-                    writer.Write(effectiveRemoteAssistEndpoint);
+                    archive.GetEntry("AAH_REMOTE_ASSIST_ENDPOINT")?.Delete();
+                    var remoteAssistEntry = archive.CreateEntry("AAH_REMOTE_ASSIST_ENDPOINT", CompressionLevel.NoCompression);
+                    using (var writer = new StreamWriter(remoteAssistEntry.Open(), new UTF8Encoding(false)))
+                        writer.Write(effectiveRemoteAssistEndpoint);
 
-                archive.GetEntry("AAH_MAIN_SERVER_CA.cer")?.Delete();
-                var caEntry = archive.CreateEntry("AAH_MAIN_SERVER_CA.cer", CompressionLevel.NoCompression);
-                using (var input = File.OpenRead(caPath))
-                using (var outputStream = caEntry.Open())
-                    input.CopyTo(outputStream);
+                    archive.GetEntry("AAH_MAIN_SERVER_CA.cer")?.Delete();
+                    var caEntry = archive.CreateEntry("AAH_MAIN_SERVER_CA.cer", CompressionLevel.NoCompression);
+                    using (var input = File.OpenRead(caPath))
+                    using (var outputStream = caEntry.Open())
+                        input.CopyTo(outputStream);
 
-                archive.GetEntry("AAH_MAIN_SERVER_CA_SHA256")?.Delete();
-                var caHashEntry = archive.CreateEntry("AAH_MAIN_SERVER_CA_SHA256", CompressionLevel.NoCompression);
-                using (var hashWriter = new StreamWriter(caHashEntry.Open(), new UTF8Encoding(false)))
-                    hashWriter.Write(caHash);
+                    archive.GetEntry("AAH_MAIN_SERVER_CA_SHA256")?.Delete();
+                    var caHashEntry = archive.CreateEntry("AAH_MAIN_SERVER_CA_SHA256", CompressionLevel.NoCompression);
+                    using (var hashWriter = new StreamWriter(caHashEntry.Open(), new UTF8Encoding(false)))
+                        hashWriter.Write(caHash);
 
-                archive.GetEntry("AAH_MAIN_SERVER_TLS.cer")?.Delete();
-                var serverTlsEntry = archive.CreateEntry("AAH_MAIN_SERVER_TLS.cer", CompressionLevel.NoCompression);
-                using (var input = File.OpenRead(serverTlsPath))
-                using (var outputStream = serverTlsEntry.Open())
-                    input.CopyTo(outputStream);
+                    archive.GetEntry("AAH_MAIN_SERVER_TLS.cer")?.Delete();
+                    var serverTlsEntry = archive.CreateEntry("AAH_MAIN_SERVER_TLS.cer", CompressionLevel.NoCompression);
+                    using (var input = File.OpenRead(serverTlsPath))
+                    using (var outputStream = serverTlsEntry.Open())
+                        input.CopyTo(outputStream);
 
-                archive.GetEntry("AAH_MAIN_SERVER_TLS_SHA256")?.Delete();
-                var serverTlsHashEntry = archive.CreateEntry("AAH_MAIN_SERVER_TLS_SHA256", CompressionLevel.NoCompression);
-                using (var hashWriter = new StreamWriter(serverTlsHashEntry.Open(), new UTF8Encoding(false)))
-                    hashWriter.Write(serverTlsHash);
+                    archive.GetEntry("AAH_MAIN_SERVER_TLS_SHA256")?.Delete();
+                    var serverTlsHashEntry = archive.CreateEntry("AAH_MAIN_SERVER_TLS_SHA256", CompressionLevel.NoCompression);
+                    using (var hashWriter = new StreamWriter(serverTlsHashEntry.Open(), new UTF8Encoding(false)))
+                        hashWriter.Write(serverTlsHash);
+                }
+                File.Move(temp, output, true);
+                WriteSidecarIfChanged(stamp, desiredStamp, new UTF8Encoding(false));
+                return output;
             }
-            File.Move(temp, output, true);
-            File.WriteAllText(stamp, desiredStamp, new UTF8Encoding(false));
-            return output;
-        }
-        finally
-        {
-            if (File.Exists(temp)) File.Delete(temp);
+            finally
+            {
+                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+            }
         }
     }
 

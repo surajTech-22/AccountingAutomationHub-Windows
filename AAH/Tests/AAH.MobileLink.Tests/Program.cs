@@ -1432,8 +1432,12 @@ internal static class Program
             VerifySidebarAndClientIdentityScrambleStaTest();
             VerifyConsolidatedWorkbookExportTest();
             VerifyWindowCaptionButtonsHitTestStaTest();
+            VerifyServerStorageConcurrentPackageStagingTest(prefs);
+            VerifyNetworkLiveRevisionPerClientScopingTest();
+            VerifyNetworkReadOnlySnapshotBuildToFileAndCacheTest(clientRepo, client.Id);
+            VerifyMobileLinkLoadBitmapDecodeCapTest(sampleDir);
 
-            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, and v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification.");
+            Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, and v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap.");
             return 0;
         }
         finally
@@ -2812,5 +2816,174 @@ internal static class Program
         {
             try { Directory.Delete(tempDir, true); } catch { }
         }
+    }
+
+    private static void VerifyServerStorageConcurrentPackageStagingTest(ApplicationPreferenceService prefs)
+    {
+        var serverRoot = Path.Combine(Path.GetTempPath(), "aah_pkg_stage_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(serverRoot);
+        var prevRoot = prefs.Get(ApplicationSettingKeys.SecurityServerRootFolder);
+        try
+        {
+            prefs.Set(ApplicationSettingKeys.SecurityServerRootFolder, serverRoot);
+            var security = new AccountingAutomationHub.Infrastructure.Governance.ServerSecurityRepository();
+            security.Initialize();
+            var storage = new ServerStorageService(prefs, security);
+
+            var srcApk = Path.Combine(serverRoot, "source_AAHMobile.apk");
+            File.WriteAllBytes(srcApk, Encoding.UTF8.GetBytes("SYNTHETIC-SIGNED-APK-BYTES-FOR-CONCURRENCY-TEST"));
+            File.WriteAllText(srcApk + ".version", ServerStorageService.CurrentAndroidReleaseVersion + Environment.NewLine, new UTF8Encoding(false));
+
+            var results = new string[8];
+            Parallel.For(0, 8, i =>
+            {
+                results[i] = storage.PrepareAndroidPackageForServer(srcApk);
+            });
+
+            var managedPath = results[0];
+            Check(results.All(r => string.Equals(r, managedPath, StringComparison.OrdinalIgnoreCase)),
+                "Expected all concurrent PrepareAndroidPackageForServer calls to return the same managed APK path.");
+            Check(File.Exists(managedPath) && File.Exists(managedPath + ".version") && File.Exists(managedPath + ".sha256"),
+                "Expected managed APK and .version / .sha256 sidecars to exist.");
+            var apkDir = Path.GetDirectoryName(managedPath)!;
+            var strayTmp = Directory.GetFiles(apkDir, "*.tmp");
+            Check(strayTmp.Length == 0, $"Expected 0 stray .tmp files after concurrent staging, found {strayTmp.Length}.");
+
+            var beforeUtc = File.GetLastWriteTimeUtc(managedPath);
+            Thread.Sleep(40);
+            var cachedResult = storage.PrepareAndroidPackageForServer(srcApk);
+            var afterUtc = File.GetLastWriteTimeUtc(managedPath);
+            Check(cachedResult == managedPath && beforeUtc == afterUtc,
+                "Expected repeated unchanged PrepareAndroidPackageForServer call to hit fast-path cache without rewriting APK.");
+            Console.WriteLine("PASS: ServerStorageService concurrent APK staging + fast-path skip verified.");
+        }
+        finally
+        {
+            prefs.Set(ApplicationSettingKeys.SecurityServerRootFolder, prevRoot);
+            try { Directory.Delete(serverRoot, true); } catch { }
+        }
+    }
+
+    private static void VerifyNetworkLiveRevisionPerClientScopingTest()
+    {
+        var r0Scoped = NetworkLiveRevisionTracker.GetRevisionForClients([3, 8]);
+        var r0Other = NetworkLiveRevisionTracker.GetRevisionForClients([999]);
+
+        NetworkLiveRevisionTracker.BumpAccountingData(18);
+        Check(NetworkLiveRevisionTracker.GetRevisionForClients([3, 8]) == r0Scoped,
+            "Client 18 change must not advance LAN revision for a user scoped to clients [3, 8].");
+        Check(NetworkLiveRevisionTracker.GetRevisionForClients([18]) > r0Other,
+            "Client 18 change must advance revision for client 18.");
+
+        NetworkLiveRevisionTracker.BumpAccountingData(3);
+        Check(NetworkLiveRevisionTracker.GetRevisionForClients([3, 8]) > r0Scoped,
+            "Client 3 change must advance LAN revision for clients [3, 8].");
+
+        var afterClient3 = NetworkLiveRevisionTracker.GetRevisionForClients([999]);
+        NetworkLiveRevisionTracker.BumpAccountingData();
+        Check(NetworkLiveRevisionTracker.GetRevisionForClients([999]) > afterClient3,
+            "Global BumpAccountingData() must advance revision for all client scopes.");
+        Console.WriteLine("PASS: NetworkLiveRevisionTracker per-client scoping verified.");
+    }
+
+    private static void VerifyNetworkReadOnlySnapshotBuildToFileAndCacheTest(
+        SqliteClientRepository clientRepo,
+        long client1Id)
+    {
+        var allowedClient2 = clientRepo.Save(new ClientProfile
+        {
+            ClientCode = "SNAP02",
+            ClientName = "ALLOWED SNAPSHOT CLIENT 2",
+            Gstin = "29AAAAA2222A1Z5",
+            FinancialYear = "2026-27"
+        });
+        var client2Id = allowedClient2.Id;
+        var hiddenClient = clientRepo.Save(new ClientProfile
+        {
+            ClientCode = "HIDE18",
+            ClientName = "EXCLUDED CLIENT FOR SNAPSHOT",
+            Gstin = "29HHHHH1111H1Z5",
+            FinancialYear = "2026-27"
+        });
+        var snapSvc = new NetworkReadOnlySnapshotService();
+        DisposableSnapshotFile? f1 = null;
+        DisposableSnapshotFile? f2 = null;
+        DisposableSnapshotFile? f3 = null;
+        string? cachedPath1 = null;
+        try
+        {
+            f1 = snapSvc.BuildToFile([client1Id, client2Id], revision: 5001);
+            cachedPath1 = f1.FilePath;
+            Check(File.Exists(f1.FilePath), "Expected BuildToFile to produce an on-disk SQLite file.");
+
+            using (var conn = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = f1.FilePath, Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString()))
+            {
+                conn.Open();
+                using var cmdClients = conn.CreateCommand();
+                cmdClients.CommandText = $"SELECT COUNT(*) FROM Clients WHERE Id = {hiddenClient.Id};";
+                Check(Convert.ToInt64(cmdClients.ExecuteScalar()) == 0, "Expected unauthorised client excluded from streamed snapshot.");
+                using var cmdUsers = conn.CreateCommand();
+                cmdUsers.CommandText = "SELECT COUNT(*) FROM AppUsers;";
+                Check(Convert.ToInt64(cmdUsers.ExecuteScalar()) == 0, "Expected AppUsers scrubbed from streamed snapshot.");
+            }
+
+            f2 = snapSvc.BuildToFile([client2Id, client1Id], revision: 5001);
+            Check(string.Equals(f1.FilePath, f2.FilePath, StringComparison.OrdinalIgnoreCase),
+                "Expected same revision & client set (any order) to reuse cached on-disk snapshot.");
+
+            f3 = snapSvc.BuildToFile([client1Id, client2Id], revision: 5002);
+            Check(!string.Equals(f3.FilePath, cachedPath1, StringComparison.OrdinalIgnoreCase),
+                "Expected new revision to build a fresh snapshot file.");
+            Check(File.Exists(cachedPath1), "Expected superseded cached snapshot to remain alive until all active readers dispose.");
+
+            f1.Dispose();
+            f1 = null;
+            Check(File.Exists(cachedPath1), "Expected cached snapshot to stay alive while f2 reader is still active.");
+            f2.Dispose();
+            f2 = null;
+            Check(!File.Exists(cachedPath1), "Expected superseded snapshot file to delete cleanly after last reader disposes.");
+
+            var legacyBytes = snapSvc.Build([client1Id]);
+            Check(legacyBytes.Length > 4096, "Expected backwards-compatible Build() byte[] API to remain functional.");
+            Console.WriteLine("PASS: NetworkReadOnlySnapshotService BuildToFile + ref-counted revision cache verified.");
+        }
+        finally
+        {
+            f1?.Dispose();
+            f2?.Dispose();
+            f3?.Dispose();
+            if (!string.IsNullOrWhiteSpace(cachedPath1) && File.Exists(cachedPath1))
+                try { File.Delete(cachedPath1); } catch { }
+        }
+    }
+
+    private static void VerifyMobileLinkLoadBitmapDecodeCapTest(string sampleDir)
+    {
+        var largeJpg = Path.Combine(sampleDir, "cap_large_3000.jpg");
+        var smallJpg = Path.Combine(sampleDir, "cap_small_800.jpg");
+
+        static void WriteSolidJpeg(string path, int width, int height)
+        {
+            var stride = width * 3;
+            var pixels = new byte[stride * height];
+            var bmp = System.Windows.Media.Imaging.BitmapSource.Create(
+                width, height, 96, 96,
+                System.Windows.Media.PixelFormats.Rgb24, null, pixels, stride);
+            var enc = new System.Windows.Media.Imaging.JpegBitmapEncoder { QualityLevel = 75 };
+            enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bmp));
+            using var fs = File.Create(path);
+            enc.Save(fs);
+        }
+
+        WriteSolidJpeg(largeJpg, 3000, 2000);
+        WriteSolidJpeg(smallJpg, 800, 600);
+
+        var largeDecoded = MobileLinkViewModel.LoadBitmapNoLock(largeJpg, 1800) as System.Windows.Media.Imaging.BitmapSource;
+        var smallDecoded = MobileLinkViewModel.LoadBitmapNoLock(smallJpg, 1800) as System.Windows.Media.Imaging.BitmapSource;
+        Check(largeDecoded is not null && largeDecoded.PixelWidth == 1800,
+            $"Expected 3000px JPEG to cap DecodePixelWidth at 1800, got {largeDecoded?.PixelWidth}.");
+        Check(smallDecoded is not null && smallDecoded.PixelWidth == 800,
+            $"Expected 800px JPEG not to upscale past 800, got {smallDecoded?.PixelWidth}.");
+        Console.WriteLine("PASS: MobileLinkViewModel.LoadBitmapNoLock decode cap verified.");
     }
 }

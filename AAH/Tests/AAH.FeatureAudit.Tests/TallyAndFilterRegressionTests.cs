@@ -46,6 +46,7 @@ internal static class TallyAndFilterRegressionTests
         TestPreviousFyCarryForwardLiveTallySyncNoUniqueCollision();
         TestLeftPanelClientScrambleDustbinAndConsolidatedContracts();
         TestConsolidatedDetailedReportSqliteEndToEnd();
+        TestServerReliabilityAndTallyDeltaRepairContracts();
         Console.WriteLine("PASS all Tally sync/alter/cleanup/merge, Bank mapping swap, and comma multi-filter regression tests.");
     }
 
@@ -2546,6 +2547,32 @@ internal static class TallyAndFilterRegressionTests
             try { File.Delete(dbPath + "-wal"); } catch (IOException) { }
             try { File.Delete(dbPath + "-shm"); } catch (IOException) { }
         }
+    }
+
+    private static void TestServerReliabilityAndTallyDeltaRepairContracts()
+    {
+        var root = FindRepoRootForTallyTests();
+        var desktopDir = Path.Combine(root, "AAH", "src", "AccountingAutomationHub.Desktop");
+        var tallyCoord = File.ReadAllText(Path.Combine(desktopDir, "Services", "TallyLiveConnectionCoordinator.cs"));
+        var storageCode = File.ReadAllText(Path.Combine(desktopDir, "Services", "ServerStorageService.cs"));
+        var snapshotCode = File.ReadAllText(Path.Combine(desktopDir, "Services", "NetworkReadOnlySnapshotService.cs"));
+        var lanCode = File.ReadAllText(Path.Combine(desktopDir, "Services", "SecureLanServerService.cs"));
+
+        Check(tallyCoord.Contains("delta mismatch baseline repair", StringComparison.Ordinal) &&
+              tallyCoord.Contains("forceFullBaseline: true", StringComparison.Ordinal),
+            "TallyLiveConnectionCoordinator must auto-recover incomplete ALTERID delta via single-pass full baseline repair.");
+        Check(storageCode.Contains("_packageSyncGate", StringComparison.Ordinal) &&
+              !storageCode.Contains("var temp = managedFull + \".tmp\"", StringComparison.Ordinal) &&
+              !storageCode.Contains("var temp = output + \".tmp\"", StringComparison.Ordinal),
+            "ServerStorageService must serialize package staging and use unique GUID temp filenames instead of shared .tmp paths.");
+        Check(snapshotCode.Contains("BuildToFile", StringComparison.Ordinal) &&
+              snapshotCode.Contains("_buildGate", StringComparison.Ordinal) &&
+              snapshotCode.Contains("Compact disposable snapshot skipped", StringComparison.Ordinal),
+            "NetworkReadOnlySnapshotService must serialize builds, stream from disk via BuildToFile, and skip transient VACUUM disk I/O errors.");
+        Check(lanCode.Contains("Results.Stream", StringComparison.Ordinal) &&
+              lanCode.Contains("AutoReplicationMinInterval", StringComparison.Ordinal) &&
+              lanCode.Contains("GetRevisionForClients", StringComparison.Ordinal),
+            "SecureLanServerService must stream snapshots, coalesce/rate-limit auto backups, and scope revisions per client.");
     }
 
     private static string FindRepoRootForTallyTests()

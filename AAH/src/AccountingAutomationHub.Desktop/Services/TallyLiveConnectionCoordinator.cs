@@ -3460,8 +3460,24 @@ Tally-style report availability
                 // In particular a new Cash master may have ALTERID 7880,
                 // while the 645 verified vouchers begin at 7881.
                 if (postImportNativeAlterId > previousCheckpoint)
-                    TallyNativeAlterIdCheckpointPolicy.RequireDeltaCoversUnconsumedVouchers(
-                        postImportIndex, delta.Vouchers, previousCheckpoint);
+                {
+                    try
+                    {
+                        TallyNativeAlterIdCheckpointPolicy.RequireDeltaCoversUnconsumedVouchers(
+                            postImportIndex, delta.Vouchers, previousCheckpoint);
+                    }
+                    catch (InvalidOperationException ex) when (!forceFullBaseline && !reason.Contains("delta mismatch baseline repair", StringComparison.OrdinalIgnoreCase))
+                    {
+                        LastOperationStatus = $"{reason}: Tally ALTERID delta mismatch detected ({ex.Message}); rebuilding complete FY authority baseline without advancing stale checkpoint…";
+                        await SynchronizeLinkedCompanyAsync(
+                            client,
+                            company,
+                            $"{reason} (delta mismatch baseline repair)",
+                            knownMarker: null,
+                            forceFullBaseline: true);
+                        return;
+                    }
+                }
                 var masterDelta = await Task.Run(() => _masterSyncService.SynchronizeDelta(
                     delta.Xml, client.Id, client.FinancialYear, company.Name));
                 _repository.UpsertVoucherIndexRecords(company.CompanyKey, client.FinancialYear, delta.Vouchers);
