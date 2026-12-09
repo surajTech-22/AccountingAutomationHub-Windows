@@ -36,8 +36,9 @@ internal static class PartyLedgerMappingRegressionTests
             VerifyFutureImportsAndXmlSkipBehavior();
             VerifyZeroEntryArchiveAndDeleteProtection();
             VerifyPendingTallyMetadataUpdateQueue();
+            VerifyMasterMergeCarriesPartyMetadata();
             VerifyTallyUpsertApplicableFromXml();
-            Console.WriteLine("PASS: PartyLedgerMappingRegressionTests (Tally party XML ingestion, Name-first & GSTIN matching, metadata repair, future Sales/Purchase imports, 0-entry deletion guard, pending Tally queue).");
+            Console.WriteLine("PASS: PartyLedgerMappingRegressionTests (Tally party XML ingestion, Name-first & GSTIN matching, metadata repair, Master merge metadata carry, future Sales/Purchase imports, 0-entry deletion guard, pending Tally queue).");
         }
         finally
         {
@@ -435,6 +436,92 @@ internal static class PartyLedgerMappingRegressionTests
             "Completed pending update should no longer appear in active queue.");
     }
 
+    private static void VerifyMasterMergeCarriesPartyMetadata()
+    {
+        var clients = new SqliteClientRepository();
+        var client = clients.GetAll(includeArchived: false).First();
+        var masters = new SqliteMasterRepository();
+
+        masters.Upsert(client.Id, "2025-26",
+        [
+            new MasterRecord
+            {
+                ClientId = client.Id,
+                FinancialYear = "2025-26",
+                Name = "Metro Cash & Carry",
+                Parent = "Sundry Creditors",
+                Type = "Ledger",
+                Source = "Manual",
+                Gstin = "29AACCM4684P1ZN",
+                Pan = "AACCM4684P",
+                State = "Karnataka",
+                Country = "India",
+                Pincode = "560001",
+                Address1 = "Plot 5, Industrial Area",
+                Address2 = "Yeshwanthpur, Bengaluru"
+            },
+            new MasterRecord
+            {
+                ClientId = client.Id,
+                FinancialYear = "2025-26",
+                Name = "Metro",
+                Parent = "Sundry Creditors",
+                Type = "Ledger",
+                Source = "Manual",
+                Address1 = "NA"
+            },
+            new MasterRecord
+            {
+                ClientId = client.Id,
+                FinancialYear = "2025-26",
+                Name = "Valid Preserve Source",
+                Parent = "Sundry Creditors",
+                Type = "Ledger",
+                Source = "Manual",
+                Gstin = "29AAACV1234K1Z5",
+                Pincode = "560099",
+                Address1 = "Overwrite Attempt"
+            },
+            new MasterRecord
+            {
+                ClientId = client.Id,
+                FinancialYear = "2025-26",
+                Name = "Valid Preserve Target",
+                Parent = "Sundry Creditors",
+                Type = "Ledger",
+                Source = "Manual",
+                Pincode = "560002",
+                Address1 = "Existing Valid Address"
+            }
+        ], markUserEdited: false);
+
+        var all = masters.Get(client.Id, "2025-26", includeArchived: false);
+        var fromMetro = all.First(m => m.Name == "Metro Cash & Carry");
+        var intoMetro = all.First(m => m.Name == "Metro");
+        masters.MergeLocalDuplicatePair(client.Id, "2025-26", fromMetro.PersistentId, intoMetro.PersistentId);
+
+        var mergedMetro = masters.Get(client.Id, "2025-26", includeArchived: false)
+            .First(m => m.PersistentId == intoMetro.PersistentId);
+        Check(mergedMetro.Gstin == "29AACCM4684P1ZN" &&
+              mergedMetro.Pan == "AACCM4684P" &&
+              mergedMetro.State == "Karnataka" &&
+              mergedMetro.Pincode == "560001" &&
+              mergedMetro.Address1 == "Plot 5, Industrial Area" &&
+              mergedMetro.Address2 == "Yeshwanthpur, Bengaluru",
+            $"Expected Master merge to carry full Address/Pincode/GSTIN/PAN/State from FROM to INTO, got Gstin={mergedMetro.Gstin}, Pin={mergedMetro.Pincode}, Addr1={mergedMetro.Address1}, Addr2={mergedMetro.Address2}.");
+
+        var fromPreserve = all.First(m => m.Name == "Valid Preserve Source");
+        var intoPreserve = all.First(m => m.Name == "Valid Preserve Target");
+        masters.MergeLocalDuplicatePair(client.Id, "2025-26", fromPreserve.PersistentId, intoPreserve.PersistentId);
+
+        var preserved = masters.Get(client.Id, "2025-26", includeArchived: false)
+            .First(m => m.PersistentId == intoPreserve.PersistentId);
+        Check(preserved.Gstin == "29AAACV1234K1Z5" &&
+              preserved.Pincode == "560002" &&
+              preserved.Address1 == "Existing Valid Address",
+            $"Expected Master merge to fill missing GSTIN while preserving valid INTO Address/Pincode, got Gstin={preserved.Gstin}, Pin={preserved.Pincode}, Addr1={preserved.Address1}.");
+    }
+
     private static void VerifyTallyUpsertApplicableFromXml()
     {
         var company = new AccountingAutomationHub.Domain.Tally.TallyCompanyInfo
@@ -451,13 +538,24 @@ internal static class PartyLedgerMappingRegressionTests
             State = "Karnataka",
             Country = "India",
             Address1 = "Line 1",
+            Address2 = "Bengaluru",
             Pincode = "560001"
         };
         var xml = TallyHttpService.BuildUpsertAccountingMasterXml(company, master, "Alter");
+        var topAddrIdx = xml.IndexOf("<ADDRESS.LIST TYPE=\"String\">", StringComparison.Ordinal);
+        var nameIdx = xml.IndexOf("<NAME>Test Party</NAME>", StringComparison.Ordinal);
+        var mailingIdx = xml.IndexOf("<LEDMAILINGDETAILS.LIST>", StringComparison.Ordinal);
+        var mailingAddrIdx = mailingIdx >= 0
+            ? xml.IndexOf("<ADDRESS.LIST TYPE=\"String\">", mailingIdx, StringComparison.Ordinal)
+            : -1;
         Check(xml.Contains("<APPLICABLEFROM>20250401</APPLICABLEFROM>", StringComparison.Ordinal) &&
               xml.Contains("<PARTYGSTIN>29AAACT1111A1Z5</PARTYGSTIN>", StringComparison.Ordinal) &&
               xml.Contains("<STATENAME>Karnataka</STATENAME>", StringComparison.Ordinal) &&
-              xml.Contains("<STATE>Karnataka</STATE>", StringComparison.Ordinal),
-            $"Expected Tally Alter XML to include APPLICABLEFROM, PARTYGSTIN, STATENAME and STATE, got: {xml}");
+              xml.Contains("<STATE>Karnataka</STATE>", StringComparison.Ordinal) &&
+              xml.Contains("<PINCODE>560001</PINCODE>", StringComparison.Ordinal) &&
+              xml.Contains("<ADDRESS>Line 1</ADDRESS>", StringComparison.Ordinal) &&
+              xml.Contains("<ADDRESS>Bengaluru</ADDRESS>", StringComparison.Ordinal) &&
+              topAddrIdx >= 0 && nameIdx > topAddrIdx && mailingAddrIdx > mailingIdx,
+            $"Expected Tally Alter XML to include <ADDRESS.LIST TYPE=\"String\"> before <NAME> and inside <LEDMAILINGDETAILS.LIST>, plus PINCODE/GSTIN/STATE, got: {xml}");
     }
 }

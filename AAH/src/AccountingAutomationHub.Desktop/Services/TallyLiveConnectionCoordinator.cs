@@ -1232,6 +1232,14 @@ public sealed class TallyLiveConnectionCoordinator :
                 Company = target.Company,
                 Source = target.Source,
                 OpeningBalance = target.OpeningBalance,
+                Gstin = target.Gstin,
+                Pan = target.Pan,
+                State = target.State,
+                Country = target.Country,
+                Pincode = target.Pincode,
+                Address1 = target.Address1,
+                Address2 = target.Address2,
+                Address3 = target.Address3,
                 IsArchived = false,
                 IsUserEdited = true
             };
@@ -1431,6 +1439,22 @@ public sealed class TallyLiveConnectionCoordinator :
         IReadOnlyList<TallyVoucherXmlSnapshot> sourceVoucherSnapshots = Array.Empty<TallyVoucherXmlSnapshot>();
         TallyImportResponse targetResponse = new();
 
+        var effectiveTarget = target;
+        if (target.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (var fallback in new[] { targetAuthority, source })
+            {
+                if (fallback is null) continue;
+                var confirmed = new PartyConfirmedMetadata(
+                    fallback.Gstin, fallback.Pan, fallback.State, fallback.Country,
+                    fallback.Pincode, fallback.Address1, fallback.Address2, fallback.Address3,
+                    "Merge Live Tally Carry");
+                var plan = PartyMetadataMerger.BuildPlan(effectiveTarget, confirmed);
+                if (plan.NeedsUpdate)
+                    effectiveTarget = plan.EnrichedMaster;
+            }
+        }
+
         var tallyTarget = new MasterRecord
         {
             PersistentId = target.PersistentId,
@@ -1442,6 +1466,14 @@ public sealed class TallyLiveConnectionCoordinator :
             Company = target.Company,
             Source = target.Source,
             OpeningBalance = mergedOpeningBalance,
+            Gstin = effectiveTarget.Gstin,
+            Pan = effectiveTarget.Pan,
+            State = effectiveTarget.State,
+            Country = effectiveTarget.Country,
+            Pincode = effectiveTarget.Pincode,
+            Address1 = effectiveTarget.Address1,
+            Address2 = effectiveTarget.Address2,
+            Address3 = effectiveTarget.Address3,
             IsArchived = false,
             IsUserEdited = true
         };

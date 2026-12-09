@@ -1441,6 +1441,7 @@ internal static class Program
             VerifyMobileLinkLoadBitmapDecodeCapTest(sampleDir);
             VerifySalesAndPurchaseHeaderMappingWindowsStaTest();
             VerifyPartyLedgerMappingWindowAndInvoiceVisionSyncTest();
+            VerifyV400715PartyAddressCarryMobileLinkTallyNameAndTopBarTest();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
             return 0;
@@ -3280,6 +3281,400 @@ internal static class Program
             if (threadError is not null)
                 throw new InvalidOperationException("VerifyPartyLedgerMappingWindowAndInvoiceVisionSyncTest failed.", threadError);
             Console.WriteLine("PASS: GstAccountLedgerMappingWindow Tab 2 Party Ledgers, 0-entry archive+delete, metadata repair & InvoiceVision sync verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400715PartyAddressCarryMobileLinkTallyNameAndTopBarTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "AAH-V715-Reg-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        ApplicationDataPaths.ConfigureRootOverride(tempDir);
+        try
+        {
+            ApplicationDataPaths.EnsureFolders();
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            var clients = new SqliteClientRepository();
+            clients.Initialize();
+            var client = clients.Save(new ClientProfile
+            {
+                ClientCode = "V715",
+                ClientName = "Balaji Trading Co",
+                Gstin = "29ABZPB5530G1ZE",
+                Pan = "ABZPB5530G",
+                FinancialYear = "2026-27"
+            });
+
+            var masters = new SqliteMasterRepository();
+            masters.Initialize();
+            masters.Upsert(client.Id, client.FinancialYear,
+            [
+                new MasterRecord
+                {
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Name = "Purchase",
+                    Parent = "Purchase Accounts",
+                    Type = "Ledger",
+                    Source = "Live Tally",
+                    TallyMasterId = "TM-PUR-715"
+                },
+                new MasterRecord
+                {
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Name = "CGST",
+                    Parent = "Duties & Taxes",
+                    Type = "Ledger",
+                    Source = "Live Tally",
+                    TallyMasterId = "TM-CGST-715"
+                },
+                new MasterRecord
+                {
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Name = "SGST",
+                    Parent = "Duties & Taxes",
+                    Type = "Ledger",
+                    Source = "Live Tally",
+                    TallyMasterId = "TM-SGST-715"
+                },
+                new MasterRecord
+                {
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Name = "Metro",
+                    Parent = "Sundry Creditors",
+                    Type = "Ledger",
+                    Source = "Live Tally",
+                    TallyMasterId = "TM-METRO-715"
+                },
+                new MasterRecord
+                {
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Name = "Alpha Hardware Pvt Ltd",
+                    Parent = "Sundry Creditors",
+                    Type = "Ledger",
+                    Source = "Live Tally",
+                    TallyMasterId = "TM-ALPHA-715",
+                    Gstin = "29AADCL9999K1ZD",
+                    Address1 = "99 Hardware St",
+                    Pincode = "560004"
+                },
+                new MasterRecord
+                {
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Name = "Zeta Live",
+                    Parent = "Sundry Creditors",
+                    Type = "Ledger",
+                    Source = "Live Tally",
+                    TallyMasterId = "TM-ZETA-715"
+                }
+            ], markUserEdited: false);
+
+            const string ZetaGstin = "29AAACS1234F1ZO";
+            var purRepo = new SqlitePurchaseRecordRepository(ApplicationDataPaths.DatabasePath);
+            purRepo.Initialize();
+            purRepo.SaveManualImport(client.Id, client.FinancialYear, new PurchaseManualImportResult
+            {
+                SourcePath = "v715-carry.xlsx",
+                PurchaseRows = 2,
+                Records =
+                [
+                    new PurchaseImportRecord
+                    {
+                        ClientGstin = client.Gstin!,
+                        CompanyName = client.ClientName,
+                        SupplierName = "Metro Cash & Carry",
+                        SupplierGstin = "29AACCM4684P1ZN",
+                        SupplierPan = "AACCM4684P",
+                        SupplierState = "Karnataka",
+                        SupplierPincode = "560022",
+                        SupplierAddressLine1 = "Plot 5, Industrial Area",
+                        SupplierAddressLine2 = "Yeshwanthpur, Bengaluru",
+                        DocumentNumber = "M-101",
+                        DocumentDate = new DateTime(2026, 11, 5),
+                        GstDate = new DateTime(2026, 11, 5),
+                        TaxableValue = 1000m,
+                        DocumentValue = 1180m,
+                        Destination = "Purchase",
+                        PlaceOfSupply = "Karnataka"
+                    },
+                    new PurchaseImportRecord
+                    {
+                        ClientGstin = client.Gstin!,
+                        CompanyName = client.ClientName,
+                        SupplierName = "Zeta Supplies",
+                        SupplierGstin = ZetaGstin,
+                        DocumentNumber = "Z-101",
+                        DocumentDate = new DateTime(2026, 11, 6),
+                        GstDate = new DateTime(2026, 11, 6),
+                        TaxableValue = 500m,
+                        DocumentValue = 590m,
+                        Destination = "Purchase",
+                        PlaceOfSupply = "Karnataka"
+                    }
+                ]
+            }, false);
+
+            masters.Upsert(client.Id, client.FinancialYear,
+            [
+                new MasterRecord
+                {
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Name = "Metro Obsolete Local",
+                    Parent = "Sundry Creditors",
+                    Type = "Ledger",
+                    Source = "Manual - Mobile Link",
+                    Gstin = "29AACCM4684P1ZN",
+                    Pan = "AACCM4684P",
+                    State = "Karnataka",
+                    Country = "India",
+                    Pincode = "560022",
+                    Address1 = "Plot 5, Industrial Area",
+                    Address2 = "Yeshwanthpur, Bengaluru"
+                }
+            ], markUserEdited: false);
+
+            var allMasters = masters.Get(client.Id, client.FinancialYear, includeArchived: false);
+            var purRows = purRepo.GetRecords(client.Id, client.FinancialYear);
+            var partyRepo = new SqlitePartyLedgerMappingRepository();
+            var build = PartyLedgerConsolidationService.BuildPartyMappingRows(
+                client.Id, client.FinancialYear, GstAccountLedgerModules.Purchase, allMasters,
+                purchaseRows: purRows, partyMappingRepository: partyRepo);
+
+            var metroRow = build.Rows.First(r => r.SourceName == "Metro Cash & Carry");
+            Check(metroRow.ConfirmedEvidence is not null &&
+                  metroRow.ConfirmedEvidence.Address1 == "Plot 5, Industrial Area" &&
+                  metroRow.ConfirmedEvidence.Address2 == "Yeshwanthpur, Bengaluru" &&
+                  metroRow.ConfirmedEvidence.Pincode == "560022",
+                $"Expected BuildPartyMappingRows to collect Address & Pincode from PurchaseImportRecord, got Addr1='{metroRow.ConfirmedEvidence?.Address1}', Pin='{metroRow.ConfirmedEvidence?.Pincode}'.");
+
+            var metroMaster = allMasters.First(m => m.Name == "Metro");
+            // Intentionally send TWO decisions targeting Metro: first has no Address (simulating blank 2B row), second merges Metro Obsolete Local which has Address/Pincode!
+            var summary = PartyLedgerConsolidationService.ApplyAsync(
+                client,
+                GstAccountLedgerModules.Purchase,
+                [
+                    new PartyLedgerMappingDecision("Metro", "", "Metro", metroMaster.TallyMasterId, metroMaster.PersistentId, true,
+                        new PartyConfirmedMetadata("29AACCM4684P1ZN", "AACCM4684P", "Karnataka", "India", "", "", "", "", "Sparse")),
+                    new PartyLedgerMappingDecision("Metro Obsolete Local", "29AACCM4684P1ZN", "Metro", metroMaster.TallyMasterId, metroMaster.PersistentId, true, null),
+                    new PartyLedgerMappingDecision("Metro Cash & Carry", "29AACCM4684P1ZN", "Metro", metroMaster.TallyMasterId, metroMaster.PersistentId, true, metroRow.ConfirmedEvidence)
+                ],
+                new PartyLedgerConsolidationOptions(),
+                masters,
+                purRepo,
+                salesRepository: null,
+                tallyCoordinator: null,
+                partyMappingRepository: partyRepo).GetAwaiter().GetResult();
+
+            var refreshedMetro = masters.Get(client.Id, client.FinancialYear, includeArchived: false)
+                .First(m => m.PersistentId == metroMaster.PersistentId);
+            Check(summary.LocalMetadataUpdated >= 1 &&
+                  refreshedMetro.Gstin == "29AACCM4684P1ZN" &&
+                  refreshedMetro.Pincode == "560022" &&
+                  refreshedMetro.Address1 == "Plot 5, Industrial Area" &&
+                  refreshedMetro.Address2 == "Yeshwanthpur, Bengaluru",
+                $"Expected consolidated Live Tally ledger 'Metro' to receive GSTIN + Address + Pincode despite blank earlier decision, got Gstin={refreshedMetro.Gstin}, Pin={refreshedMetro.Pincode}, Addr1={refreshedMetro.Address1}, MetaUpdated={summary.LocalMetadataUpdated}.");
+
+            var alterXml = TallyHttpService.BuildUpsertAccountingMasterXml(
+                new TallyCompanyInfo { Name = "Balaji Trading Co", StartingFrom = "20260401" },
+                refreshedMetro,
+                "Alter");
+            Check(alterXml.Contains("<ADDRESS.LIST TYPE=\"String\">", StringComparison.Ordinal) &&
+                  alterXml.Contains("<ADDRESS>Plot 5, Industrial Area</ADDRESS>", StringComparison.Ordinal) &&
+                  alterXml.Contains("<PINCODE>560022</PINCODE>", StringComparison.Ordinal),
+                $"Expected Tally.ERP 9 Alter XML to emit typed ADDRESS.LIST and PINCODE, got: {alterXml}");
+
+            // 2. Mobile Link Tally Name field beside Counterparty + Booking & Supplier Memory Zeta fallback
+            var imgPath = Path.Combine(tempDir, "v715_scan.png");
+            File.WriteAllBytes(imgPath, Encoding.UTF8.GetBytes("V715-SCAN"));
+            var imgSha = Sha256Hex(imgPath);
+            var scanPayload = JsonSerializer.Serialize(new
+            {
+                ocrEngine = "AAH-INVOICEVISION-V2",
+                ocrSourceSha256 = imgSha,
+                ocrSourceSha256List = new[] { imgSha },
+                ocrBlockingFlags = Array.Empty<string>(),
+                direction = "Purchase",
+                documentType = "Tax Invoice",
+                invoiceNumber = "INV-715-1",
+                invoiceDate = "2026-11-10",
+                taxableTotal = "1000.00",
+                cgstTotal = "90.00",
+                sgstTotal = "90.00",
+                igstTotal = "0.00",
+                cessTotal = "0.00",
+                roundOff = "0.00",
+                invoiceTotal = "1180.00",
+                seller = new { name = "M/S. ZETA SUPPLIES INDIA", gstin = ZetaGstin, pan = "AAACS1234F", address = "100 Feet Road, Indiranagar, Bengaluru", pincode = "560038" },
+                buyer = new { name = client.ClientName, gstin = client.Gstin, pan = client.Pan },
+                counterparty = new { name = "M/S. ZETA SUPPLIES INDIA", gstin = ZetaGstin, pan = "AAACS1234F", address = "100 Feet Road, Indiranagar, Bengaluru", pincode = "560038" },
+                rows = new[]
+                {
+                    new { description = "Item Z", hsnSac = "8481", quantity = "1", unit = "NOS", rate = "1000.00", taxable = "1000.00", gstRate = "18", cgst = "90.00", sgst = "90.00", igst = "0.00", cess = "0.00", lineTotal = "1180.00" }
+                }
+            });
+
+            using (var server = new SecureLanServerService(prefs))
+            {
+                server.EnsureInitializedForUi();
+                var scan = server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "V715-SCAN-1", [imgPath], scanPayload, "ZETA", "Ready");
+                var ctx = new ActiveClientContext();
+                ctx.SetCurrent(client);
+                using var vm = new MobileLinkViewModel(ctx, server, prefs);
+                vm.Queue.Add(scan);
+                vm.SelectedScan = scan;
+
+                Check(vm.CounterpartyField is not null &&
+                      vm.TallyPartyLedgerField is not null &&
+                      vm.HeaderFields.Any(f => f.Key == "tallyPartyName") &&
+                      !vm.PrimaryHeaderFields.Any(f => f.Key == "tallyPartyName"),
+                    "Expected TallyPartyLedgerField populated in HeaderFields and excluded from PrimaryHeaderFields.");
+                Check(vm.CounterpartyField!.SelectedValue == "M/S. ZETA SUPPLIES INDIA",
+                    $"Expected CounterpartyField to retain invoice party name 'M/S. ZETA SUPPLIES INDIA', got '{vm.CounterpartyField.SelectedValue}'.");
+                Check(vm.TallyPartyLedgerOptions.Any(o => o.Name == "Metro") &&
+                      vm.TallyPartyLedgerOptions.Any(o => o.Name == "Zeta Live"),
+                    "Expected TallyPartyLedgerOptions to list active Live Tally party ledgers for searchable selection.");
+
+                // User picks "Zeta Live" in Tally Name beside Counterparty and confirms
+                vm.TallyPartyLedgerField!.SelectedValue = "Zeta Live";
+                Check(vm.ConfirmAndNextCommand.CanExecute(null),
+                    $"Expected ConfirmAndNextCommand executable, got: {vm.MappingValidationText} | {vm.StatusText}");
+                vm.ConfirmAndNextCommand.Execute(null);
+
+                var postedZeta = purRepo.GetRecords(client.Id, client.FinancialYear)
+                    .First(r => r.DocumentNumber == "INV-715-1");
+                Check(postedZeta.SupplierName == "Zeta Live",
+                    $"Expected Purchase posted under picked Tally Name 'Zeta Live', got '{postedZeta.SupplierName}'.");
+
+                var savedRules = partyRepo.GetRules(client.Id, client.FinancialYear, GstAccountLedgerModules.Purchase);
+                Check(savedRules.Any(r => r.SourceName == "M/S. ZETA SUPPLIES INDIA" && r.TargetLedgerName == "Zeta Live"),
+                    "Expected M/S. ZETA SUPPLIES INDIA -> Zeta Live mapping rule learned on Confirm.");
+                var memAlias = MobileSupplierMemoryStore.LookupMappedName(client.Id, client.FinancialYear, GstAccountLedgerModules.Purchase, "M/S. ZETA SUPPLIES INDIA", ZetaGstin);
+                Check(memAlias == "Zeta Live",
+                    $"Expected MobileSupplierMemoryStore alias 'Zeta Live', got '{memAlias}'.");
+
+                // Also verify second scan for same party auto-populates Tally Name while keeping Counterparty unchanged!
+                var img2 = Path.Combine(tempDir, "v715_scan2.png");
+                File.WriteAllBytes(img2, Encoding.UTF8.GetBytes("V715-SCAN-2"));
+                var sha2 = Sha256Hex(img2);
+                var payload2 = scanPayload.Replace(imgSha, sha2).Replace("INV-715-1", "INV-715-2");
+                var scan2 = server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "V715-SCAN-2", [img2], payload2, "ZETA 2", "Ready");
+                vm.Queue.Add(scan2);
+                vm.SelectedScan = scan2;
+                Check(vm.CounterpartyField!.SelectedValue == "M/S. ZETA SUPPLIES INDIA" &&
+                      vm.TallyPartyLedgerField!.SelectedValue == "Zeta Live",
+                    $"Expected auto-fill on second scan: Counterparty='{vm.CounterpartyField?.SelectedValue}', TallyName='{vm.TallyPartyLedgerField?.SelectedValue}'.");
+            }
+
+            // Confirm BuildPartyMappingRows also enriches from MobileSupplierMemoryStore when supplier_profiles has seller_address
+            var memContact = MobileSupplierMemoryStore.LookupSupplierContactByGstin(ZetaGstin);
+            Check(memContact.Address.Contains("Indiranagar", StringComparison.OrdinalIgnoreCase) &&
+                  memContact.Pan == "AAACS1234F",
+                $"Expected LookupSupplierContactByGstin to return seller_address & PAN from supplier_profiles, got Addr='{memContact.Address}', PAN='{memContact.Pan}'.");
+
+            var buildAfter = PartyLedgerConsolidationService.BuildPartyMappingRows(
+                client.Id, client.FinancialYear, GstAccountLedgerModules.Purchase,
+                masters: [],
+                purchaseRows:
+                [
+                    new PurchaseImportRecord
+                    {
+                        ClientGstin = client.Gstin!,
+                        CompanyName = client.ClientName,
+                        SupplierName = "Memory Fallback Supplier",
+                        SupplierGstin = ZetaGstin,
+                        DocumentNumber = "MEM-101",
+                        DocumentDate = new DateTime(2026, 11, 11),
+                        GstDate = new DateTime(2026, 11, 11),
+                        TaxableValue = 500m,
+                        DocumentValue = 590m,
+                        Destination = "Purchase",
+                        PlaceOfSupply = "Karnataka"
+                    }
+                ],
+                partyMappingRepository: partyRepo);
+            var memFallbackRow = buildAfter.Rows.First(r => r.SourceName == "Memory Fallback Supplier");
+            Check(memFallbackRow.ConfirmedEvidence is not null &&
+                  memFallbackRow.ConfirmedEvidence.Address1.Contains("Indiranagar", StringComparison.OrdinalIgnoreCase) &&
+                  memFallbackRow.ConfirmedEvidence.Pincode == "560038",
+                $"Expected BuildPartyMappingRows to enrich blank Purchase row from supplier memory fallback, got Addr1='{memFallbackRow.ConfirmedEvidence?.Address1}', Pin='{memFallbackRow.ConfirmedEvidence?.Pincode}'.");
+
+            // 3. MainWindow top bar chrome height >= 50 & MobileLinkView XAML STA render check
+            var repoProbe = new DirectoryInfo(AppContext.BaseDirectory);
+            string? mainWindowXamlPath = null;
+            while (repoProbe is not null)
+            {
+                var candidate = Path.Combine(repoProbe.FullName, "AAH", "src", "AccountingAutomationHub.Desktop", "MainWindow.xaml");
+                if (File.Exists(candidate))
+                {
+                    mainWindowXamlPath = candidate;
+                    break;
+                }
+                repoProbe = repoProbe.Parent;
+            }
+            Check(mainWindowXamlPath is not null, "Could not locate MainWindow.xaml from test BaseDirectory.");
+            var xdoc = XDocument.Load(mainWindowXamlPath!);
+            var winChromeEl = xdoc.Descendants().First(e => e.Name.LocalName == "WindowChrome");
+            var captionH = double.Parse(winChromeEl.Attribute("CaptionHeight")!.Value, System.Globalization.CultureInfo.InvariantCulture);
+            var row0El = xdoc.Descendants().First(e => e.Name.LocalName == "RowDefinition");
+            var row0H = double.Parse(row0El.Attribute("Height")!.Value, System.Globalization.CultureInfo.InvariantCulture);
+            var tallyPanelEl = xdoc.Descendants().First(e => (string?)e.Attribute("Name") == "TallyTopPanel" ||
+                e.Attributes().Any(a => a.Name.LocalName == "Name" && a.Value == "TallyTopPanel"));
+            var tallyMargin = tallyPanelEl.Attribute("Margin")!.Value;
+            var tallyPadding = tallyPanelEl.Attribute("Padding")!.Value;
+            Check(captionH >= 50 && row0H >= 50 && tallyMargin == "0,4,6,4" && tallyPadding == "8,2",
+                $"Expected MainWindow top bar Height/CaptionHeight >= 50 with balanced 4px vertical margin & 2px padding, got Caption={captionH}, Row0={row0H}, Margin={tallyMargin}, Padding={tallyPadding}.");
+
+            Exception? staError = null;
+            var sta = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                try
+                {
+                    if (!UriParser.IsKnownScheme("pack"))
+                        _ = System.IO.Packaging.PackUriHelper.UriSchemePack;
+                    var app = System.Windows.Application.Current ?? new System.Windows.Application
+                    {
+                        ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown
+                    };
+                    if (app.Resources.MergedDictionaries.Count == 0)
+                    {
+                        app.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                        {
+                            Source = new Uri("pack://application:,,,/AccountingAutomationHub;component/Themes/Colors.xaml", UriKind.Absolute)
+                        });
+                        app.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                        {
+                            Source = new Uri("pack://application:,,,/AccountingAutomationHub;component/Themes/Controls.xaml", UriKind.Absolute)
+                        });
+                    }
+                    if (!app.Resources.Contains("BooleanToVisibilityConverter"))
+                        app.Resources["BooleanToVisibilityConverter"] = new System.Windows.Controls.BooleanToVisibilityConverter();
+                    var view = new MobileLinkView();
+                    view.Measure(new System.Windows.Size(1200, 800));
+                    view.Arrange(new System.Windows.Rect(0, 0, 1200, 800));
+                    view.UpdateLayout();
+                }
+                catch (Exception ex) { staError = ex; }
+                finally { dispatcher.InvokeShutdown(); }
+            });
+            sta.SetApartmentState(ApartmentState.STA);
+            sta.Start();
+            sta.Join();
+            if (staError is not null)
+                throw new InvalidOperationException("MobileLinkView STA render failed.", staError);
+
+            Console.WriteLine("PASS: v4.0.0.715 regression checks (Merged ledger Address/Pincode carry & Alter XML, MobileLink Tally Name field & learning, MainWindow top bar geometry, MobileLinkView STA).");
         }
         finally
         {

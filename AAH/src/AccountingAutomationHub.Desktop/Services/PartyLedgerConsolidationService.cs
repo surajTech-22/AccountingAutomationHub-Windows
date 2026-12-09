@@ -70,16 +70,33 @@ public static class PartyLedgerConsolidationService
         try { savedRules = partyMappingRepository.GetRules(clientId, financialYear, normalizedModule); }
         catch { savedRules = []; }
 
-        var partyMastersByKey = candidates
-            .GroupBy(c => TallyMasterIdentity.Key(c.Name), StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(
-                g => g.Key,
-                g => g.OrderByDescending(x => x.IsLiveTally).ThenBy(x => x.PersistentId).First(),
-                StringComparer.OrdinalIgnoreCase);
+        var allLedgers = (masters ?? [])
+            .Where(m => m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(m => m.IsArchived)
+            .ThenBy(m => MasterAuthority.IsTallySource(m.Source))
+            .ThenBy(m => m.PersistentId)
+            .ToArray();
+        var ledgersByNameKey = allLedgers
+            .ToLookup(m => TallyMasterIdentity.Key(m.Name), StringComparer.OrdinalIgnoreCase);
+        var ledgersByGstin = allLedgers
+            .Select(m => (Gstin: PartyLedgerMatcher.NormalizeGstin(m.Gstin), Master: m))
+            .Where(x => PartyLedgerMatcher.IsValidGstin(x.Gstin))
+            .ToLookup(x => x.Gstin, x => x.Master, StringComparer.OrdinalIgnoreCase);
 
         var accumulators = new Dictionary<string, PartyRowAccumulator>(StringComparer.OrdinalIgnoreCase);
 
-        void AddEntry(string? rawName, string? rawGstin, string? origin, string? pos)
+        void AddEntry(
+            string? rawName,
+            string? rawGstin,
+            string? origin,
+            string? pos,
+            string? pan = null,
+            string? state = null,
+            string? country = null,
+            string? pincode = null,
+            string? a1 = null,
+            string? a2 = null,
+            string? a3 = null)
         {
             var name = AccountingText.CleanWhitespace(rawName);
             var gstin = PartyLedgerMatcher.NormalizeGstin(rawGstin);
@@ -95,7 +112,9 @@ public static class PartyLedgerConsolidationService
             }
             acc.Count++;
             acc.AddOrigin(origin);
-            acc.AddState(FirstNonEmptyText(PartyLedgerMatcher.StateNameFromGstin(gstin), pos));
+            var resolvedState = FirstNonEmptyText(PartyLedgerMatcher.StateNameFromGstin(gstin), state, pos);
+            acc.AddState(resolvedState);
+            acc.AddMetadata(pan, resolvedState, country, pincode, a1, a2, a3);
             if (name.Length > 0 && acc.DisplayName.Length == 0)
                 acc.DisplayName = name;
         }
@@ -114,7 +133,18 @@ public static class PartyLedgerConsolidationService
                             : !string.IsNullOrWhiteSpace(row.Source2AFile)
                                 ? "GSTR-2A"
                                 : string.IsNullOrWhiteSpace(row.ImportMode) ? "Purchase" : row.ImportMode;
-                AddEntry(row.SupplierName, row.SupplierGstin, origin, row.PlaceOfSupply);
+                AddEntry(
+                    row.SupplierName,
+                    row.SupplierGstin,
+                    origin,
+                    row.PlaceOfSupply,
+                    row.SupplierPan,
+                    row.SupplierState,
+                    "India",
+                    row.SupplierPincode,
+                    row.SupplierAddressLine1,
+                    row.SupplierAddressLine2,
+                    row.SupplierAddressLine3);
             }
         }
         else if (normalizedModule == GstAccountLedgerModules.Sales && salesRows is not null)
@@ -126,7 +156,18 @@ public static class PartyLedgerConsolidationService
                     : !string.IsNullOrWhiteSpace(row.SourceSection)
                         ? row.SourceSection
                         : "Sales";
-                AddEntry(row.CustomerName, row.CustomerGstin, origin, row.PlaceOfSupply);
+                AddEntry(
+                    row.CustomerName,
+                    row.CustomerGstin,
+                    origin,
+                    row.PlaceOfSupply,
+                    row.CustomerPan,
+                    row.PartyState,
+                    row.PartyCountry,
+                    row.PartyPincode,
+                    row.PartyAddressLine1,
+                    row.PartyAddressLine2,
+                    row.PartyAddressLine3);
             }
         }
 
@@ -145,6 +186,7 @@ public static class PartyLedgerConsolidationService
             var acc = new PartyRowAccumulator(cand.Name, cand.Gstin);
             acc.AddOrigin(cand.IsLiveTally ? "Tally Master (0 entries)" : "Local Master (0 entries)");
             acc.AddState(cand.State);
+            acc.AddMetadata(cand.Pan, cand.State, cand.Country, cand.Pincode, cand.Address1, cand.Address2, cand.Address3);
             accumulators[$"{cKey}|{cand.Gstin}"] = acc;
         }
 
@@ -152,46 +194,76 @@ public static class PartyLedgerConsolidationService
         foreach (var acc in accumulators.Values)
         {
             var srcKey = TallyMasterIdentity.Key(acc.DisplayName);
-            MasterRecord? localMaster = null;
-            if (srcKey.Length > 0 && partyMastersByKey.TryGetValue(srcKey, out var candMatch) &&
-                mastersById.TryGetValue(candMatch.PersistentId, out var matchedMaster))
+            var evidenceBag = new List<PartyConfirmedMetadata>();
+
+            if (!string.IsNullOrEmpty(acc.Gstin) ||
+                !string.IsNullOrEmpty(acc.Pan) ||
+                !string.IsNullOrEmpty(acc.State) ||
+                !string.IsNullOrEmpty(acc.Pincode) ||
+                !string.IsNullOrEmpty(acc.Address1) ||
+                !string.IsNullOrEmpty(acc.Address2) ||
+                !string.IsNullOrEmpty(acc.Address3))
             {
-                localMaster = matchedMaster;
+                evidenceBag.Add(new PartyConfirmedMetadata(
+                    Gstin: acc.Gstin,
+                    Pan: acc.Pan,
+                    State: acc.State,
+                    Country: string.IsNullOrWhiteSpace(acc.Country) ? "India" : acc.Country,
+                    Pincode: acc.Pincode,
+                    Address1: acc.Address1,
+                    Address2: acc.Address2,
+                    Address3: acc.Address3,
+                    EvidenceLabel: acc.FormatOriginSummary()));
             }
 
-            var evGstin = PartyLedgerMatcher.IsValidGstin(acc.Gstin)
-                ? acc.Gstin
-                : (localMaster is not null && PartyLedgerMatcher.IsValidGstin(PartyLedgerMatcher.NormalizeGstin(localMaster.Gstin))
-                    ? PartyLedgerMatcher.NormalizeGstin(localMaster.Gstin)
-                    : string.Empty);
-            var evPan = localMaster is not null && PartyLedgerMatcher.IsValidPan(localMaster.Pan)
-                ? localMaster.Pan.Trim().ToUpperInvariant()
-                : (evGstin.Length == 15 ? evGstin.Substring(2, 10) : string.Empty);
-            var evState = FirstNonEmptyText(
-                PartyLedgerMatcher.StateNameFromGstin(evGstin),
-                acc.State,
-                localMaster?.State);
-
-            PartyConfirmedMetadata? confirmed = null;
-            if (evGstin.Length > 0 || evPan.Length > 0 || evState.Length > 0 ||
-                (localMaster is not null && (!string.IsNullOrWhiteSpace(localMaster.Address1) || !string.IsNullOrWhiteSpace(localMaster.Pincode))))
+            if (srcKey.Length > 0)
             {
-                confirmed = new PartyConfirmedMetadata(
-                    Gstin: evGstin,
-                    Pan: evPan,
-                    State: evState,
-                    Country: string.IsNullOrWhiteSpace(localMaster?.Country) ? "India" : localMaster.Country,
-                    Pincode: localMaster?.Pincode ?? string.Empty,
-                    Address1: localMaster?.Address1 ?? string.Empty,
-                    Address2: localMaster?.Address2 ?? string.Empty,
-                    Address3: localMaster?.Address3 ?? string.Empty,
-                    EvidenceLabel: acc.FormatOriginSummary());
+                foreach (var matchedMaster in ledgersByNameKey[srcKey])
+                {
+                    if (HasAnyPartyMetadata(matchedMaster))
+                        evidenceBag.Add(FromMaster(matchedMaster, acc.FormatOriginSummary()));
+                }
             }
 
-            var match = PartyLedgerMatcher.Match(acc.DisplayName, acc.Gstin, savedRules, candidates);
+            var resolvedGstin = acc.Gstin;
+            if (!PartyLedgerMatcher.IsValidGstin(resolvedGstin))
+            {
+                resolvedGstin = evidenceBag
+                    .Select(e => PartyLedgerMatcher.NormalizeGstin(e.Gstin))
+                    .FirstOrDefault(PartyLedgerMatcher.IsValidGstin) ?? string.Empty;
+            }
+
+            if (PartyLedgerMatcher.IsValidGstin(resolvedGstin))
+            {
+                foreach (var gstMaster in ledgersByGstin[resolvedGstin])
+                {
+                    if (HasAnyPartyMetadata(gstMaster))
+                        evidenceBag.Add(FromMaster(gstMaster, acc.FormatOriginSummary()));
+                }
+
+                var (memAddress, memPan) = MobileSupplierMemoryStore.LookupSupplierContactByGstin(resolvedGstin);
+                if (!string.IsNullOrWhiteSpace(memAddress) || PartyLedgerMatcher.IsValidPan(memPan))
+                {
+                    var (mA1, mA2, mA3, mPin) = SecureLanServerService.SplitAddressLines(memAddress, null);
+                    evidenceBag.Add(new PartyConfirmedMetadata(
+                        Gstin: resolvedGstin,
+                        Pan: memPan,
+                        State: PartyLedgerMatcher.StateNameFromGstin(resolvedGstin),
+                        Country: "India",
+                        Pincode: mPin,
+                        Address1: mA1,
+                        Address2: mA2,
+                        Address3: mA3,
+                        EvidenceLabel: "Supplier Memory"));
+                }
+            }
+
+            var confirmed = CombineConfirmedEvidence(evidenceBag, resolvedGstin, acc.State, acc.FormatOriginSummary());
+            var effectiveMatchGstin = !string.IsNullOrWhiteSpace(acc.Gstin) ? acc.Gstin : resolvedGstin;
+            var match = PartyLedgerMatcher.Match(acc.DisplayName, effectiveMatchGstin, savedRules, candidates);
             rows.Add(new PartyLedgerMappingRow(
                 acc.DisplayName,
-                acc.Gstin,
+                effectiveMatchGstin,
                 acc.Count,
                 acc.FormatOriginSummary(),
                 confirmed,
@@ -208,6 +280,108 @@ public static class PartyLedgerConsolidationService
             .ToArray();
 
         return new PartyLedgerBuildResult(ordered, candidates, savedRules);
+    }
+
+    private static bool HasAnyPartyMetadata(MasterRecord m) =>
+        !string.IsNullOrWhiteSpace(m.Gstin) ||
+        !string.IsNullOrWhiteSpace(m.Pan) ||
+        !string.IsNullOrWhiteSpace(m.State) ||
+        !string.IsNullOrWhiteSpace(m.Pincode) ||
+        !string.IsNullOrWhiteSpace(m.Address1) ||
+        !string.IsNullOrWhiteSpace(m.Address2) ||
+        !string.IsNullOrWhiteSpace(m.Address3);
+
+    private static PartyConfirmedMetadata FromMaster(MasterRecord m, string label) =>
+        new(
+            Gstin: m.Gstin ?? string.Empty,
+            Pan: m.Pan ?? string.Empty,
+            State: m.State ?? string.Empty,
+            Country: string.IsNullOrWhiteSpace(m.Country) ? "India" : m.Country,
+            Pincode: m.Pincode ?? string.Empty,
+            Address1: m.Address1 ?? string.Empty,
+            Address2: m.Address2 ?? string.Empty,
+            Address3: m.Address3 ?? string.Empty,
+            EvidenceLabel: label);
+
+    private static PartyConfirmedMetadata? CombineConfirmedEvidence(
+        IReadOnlyList<PartyConfirmedMetadata> items,
+        string? fallbackGstin = null,
+        string? fallbackState = null,
+        string? fallbackLabel = null)
+    {
+        var evGstin = items
+            .Select(i => PartyLedgerMatcher.NormalizeGstin(i.Gstin))
+            .FirstOrDefault(PartyLedgerMatcher.IsValidGstin)
+            ?? (PartyLedgerMatcher.IsValidGstin(fallbackGstin) ? PartyLedgerMatcher.NormalizeGstin(fallbackGstin) : string.Empty);
+
+        var evPan = items
+            .Select(i => PartyLedgerMatcher.NormalizePan(i.Pan))
+            .FirstOrDefault(PartyLedgerMatcher.IsValidPan)
+            ?? (evGstin.Length == 15 ? evGstin.Substring(2, 10) : string.Empty);
+
+        var evState = FirstNonEmptyText(
+            PartyLedgerMatcher.StateNameFromGstin(evGstin),
+            items.Select(i => AccountingText.CleanWhitespace(i.State))
+                .FirstOrDefault(s => !PartyMetadataMerger.IsImproperOrRandomText(s) && s.Any(char.IsLetter)),
+            fallbackState);
+
+        var evCountry = items
+            .Select(i => AccountingText.CleanWhitespace(i.Country))
+            .FirstOrDefault(c => !PartyMetadataMerger.IsImproperOrRandomText(c) && c.Any(char.IsLetter));
+        if (string.IsNullOrWhiteSpace(evCountry))
+            evCountry = "India";
+
+        string[]? bestAddr = null;
+        foreach (var item in items)
+        {
+            var lines = new[]
+            {
+                AccountingText.CleanWhitespace(item.Address1),
+                AccountingText.CleanWhitespace(item.Address2),
+                AccountingText.CleanWhitespace(item.Address3)
+            }.Where(l => !PartyMetadataMerger.IsImproperOrRandomText(l, isAddress: true)).Take(3).ToArray();
+            if (lines.Length > 0)
+            {
+                bestAddr = lines;
+                break;
+            }
+        }
+
+        var evA1 = bestAddr is { Length: > 0 } ? bestAddr[0] : string.Empty;
+        var evA2 = bestAddr is { Length: > 1 } ? bestAddr[1] : string.Empty;
+        var evA3 = bestAddr is { Length: > 2 } ? bestAddr[2] : string.Empty;
+
+        var evPincode = items
+            .Select(i => new string((i.Pincode ?? string.Empty).Where(char.IsDigit).ToArray()))
+            .FirstOrDefault(PartyLedgerMatcher.IsValidPincode) ?? string.Empty;
+        if (evPincode.Length == 0 && (evA1.Length > 0 || evA2.Length > 0 || evA3.Length > 0))
+        {
+            var (_, _, _, derivedPin) = SecureLanServerService.SplitAddressLines($"{evA1} {evA2} {evA3}", null);
+            if (PartyLedgerMatcher.IsValidPincode(derivedPin))
+                evPincode = derivedPin;
+        }
+
+        if (evGstin.Length == 0 && evPan.Length == 0 && evState.Length == 0 &&
+            evPincode.Length == 0 && evA1.Length == 0 && evA2.Length == 0 && evA3.Length == 0)
+        {
+            return null;
+        }
+
+        var label = FirstNonEmptyText(
+            items.Select(i => i.EvidenceLabel).FirstOrDefault(l => !string.IsNullOrWhiteSpace(l)),
+            fallbackLabel,
+            "Confirmed AAH / 2B / InvoiceVision");
+
+        return new PartyConfirmedMetadata(
+            Gstin: evGstin,
+            Pan: evPan,
+            State: evState,
+            Country: evCountry,
+            Pincode: evPincode,
+            Address1: evA1,
+            Address2: evA2,
+            Address3: evA3,
+            EvidenceLabel: label);
     }
 
     private static string FirstNonEmptyText(params string?[] values)
@@ -227,6 +401,12 @@ public static class PartyLedgerConsolidationService
         public string Gstin { get; }
         public int Count { get; set; }
         public string State { get; private set; } = string.Empty;
+        public string Pan { get; private set; } = string.Empty;
+        public string Country { get; private set; } = string.Empty;
+        public string Pincode { get; private set; } = string.Empty;
+        public string Address1 { get; private set; } = string.Empty;
+        public string Address2 { get; private set; } = string.Empty;
+        public string Address3 { get; private set; } = string.Empty;
 
         public PartyRowAccumulator(string displayName, string gstin)
         {
@@ -242,8 +422,55 @@ public static class PartyLedgerConsolidationService
 
         public void AddState(string? state)
         {
-            if (State.Length == 0 && !string.IsNullOrWhiteSpace(state))
-                State = state.Trim();
+            var clean = AccountingText.CleanWhitespace(state);
+            if (State.Length == 0 && !PartyMetadataMerger.IsImproperOrRandomText(clean) && clean.Any(char.IsLetter))
+                State = clean;
+        }
+
+        public void AddMetadata(
+            string? pan,
+            string? state,
+            string? country,
+            string? pincode,
+            string? a1,
+            string? a2,
+            string? a3)
+        {
+            var normPan = PartyLedgerMatcher.NormalizePan(pan);
+            if (Pan.Length == 0 && PartyLedgerMatcher.IsValidPan(normPan))
+                Pan = normPan;
+
+            AddState(state);
+
+            var cleanCountry = AccountingText.CleanWhitespace(country);
+            if (Country.Length == 0 && !PartyMetadataMerger.IsImproperOrRandomText(cleanCountry) && cleanCountry.Any(char.IsLetter))
+                Country = cleanCountry;
+
+            var digitsPin = new string((pincode ?? string.Empty).Where(char.IsDigit).ToArray());
+            if (Pincode.Length == 0 && PartyLedgerMatcher.IsValidPincode(digitsPin))
+                Pincode = digitsPin;
+
+            if (Address1.Length == 0 && Address2.Length == 0 && Address3.Length == 0)
+            {
+                var lines = new[]
+                {
+                    AccountingText.CleanWhitespace(a1),
+                    AccountingText.CleanWhitespace(a2),
+                    AccountingText.CleanWhitespace(a3)
+                }.Where(l => !PartyMetadataMerger.IsImproperOrRandomText(l, isAddress: true)).Take(3).ToArray();
+                if (lines.Length > 0)
+                {
+                    Address1 = lines[0];
+                    Address2 = lines.Length > 1 ? lines[1] : string.Empty;
+                    Address3 = lines.Length > 2 ? lines[2] : string.Empty;
+                    if (Pincode.Length == 0)
+                    {
+                        var (_, _, _, derivedPin) = SecureLanServerService.SplitAddressLines($"{Address1} {Address2} {Address3}", null);
+                        if (PartyLedgerMatcher.IsValidPincode(derivedPin))
+                            Pincode = derivedPin;
+                    }
+                }
+            }
         }
 
         public string FormatOriginSummary() =>
@@ -353,6 +580,7 @@ public static class PartyLedgerConsolidationService
         var mastersMerged = 0;
         var zeroEntryRetired = 0;
         var handledObsoleteIds = new HashSet<long>();
+        var obsoleteEvidenceByTargetKey = new Dictionary<string, List<PartyConfirmedMetadata>>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var d in validDecisions)
         {
@@ -379,6 +607,16 @@ public static class PartyLedgerConsolidationService
 
             foreach (var obsolete in obsoleteMatches)
             {
+                if (HasAnyPartyMetadata(obsolete))
+                {
+                    if (!obsoleteEvidenceByTargetKey.TryGetValue(targetKey, out var obList))
+                    {
+                        obList = [];
+                        obsoleteEvidenceByTargetKey[targetKey] = obList;
+                    }
+                    obList.Add(FromMaster(obsolete, $"Merged ledger '{obsolete.Name}'"));
+                }
+
                 if (!handledObsoleteIds.Add(obsolete.PersistentId))
                     continue;
 
@@ -430,12 +668,12 @@ public static class PartyLedgerConsolidationService
         if (options.UpdateTallyLedgerMetadata)
         {
             var refreshedMasters = masterRepository.Get(client.Id, client.FinancialYear, includeArchived: false);
-            var processedTargetIds = new HashSet<long>();
+            var groupedTargets = new Dictionary<long, (MasterRecord Target, List<PartyConfirmedMetadata> Evidences)>();
 
             foreach (var d in validDecisions)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!d.ApplyMetadataRepair || d.ConfirmedEvidence is null)
+                if (!d.ApplyMetadataRepair)
                     continue;
 
                 var targetKey = TallyMasterIdentity.Key(d.TargetLedgerName);
@@ -450,17 +688,65 @@ public static class PartyLedgerConsolidationService
                     .ThenBy(m => m.PersistentId)
                     .FirstOrDefault();
 
-                if (targetMaster is null || !processedTargetIds.Add(targetMaster.PersistentId))
+                if (targetMaster is null)
                     continue;
 
-                var plan = PartyMetadataMerger.BuildPlan(targetMaster, d.ConfirmedEvidence);
+                if (!groupedTargets.TryGetValue(targetMaster.PersistentId, out var entry))
+                {
+                    entry = (targetMaster, []);
+                    if (obsoleteEvidenceByTargetKey.TryGetValue(targetKey, out var obEvs))
+                        entry.Evidences.AddRange(obEvs);
+                    groupedTargets[targetMaster.PersistentId] = entry;
+                }
+
+                if (d.ConfirmedEvidence is not null)
+                    entry.Evidences.Add(d.ConfirmedEvidence);
+            }
+
+            foreach (var (targetMaster, evidences) in groupedTargets.Values)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var mergedEvidence = CombineConfirmedEvidence(evidences);
+                if (mergedEvidence is null)
+                    continue;
+
+                var preMergeTarget = mastersById.TryGetValue(targetMaster.PersistentId, out var origMaster)
+                    ? origMaster
+                    : targetMaster;
+                var plan = PartyMetadataMerger.BuildPlan(preMergeTarget, mergedEvidence);
                 if (!plan.NeedsUpdate)
                     continue;
+
+                var enrichedForSync = new MasterRecord
+                {
+                    PersistentId = plan.EnrichedMaster.PersistentId,
+                    ClientId = plan.EnrichedMaster.ClientId,
+                    FinancialYear = plan.EnrichedMaster.FinancialYear,
+                    Name = plan.EnrichedMaster.Name,
+                    Parent = plan.EnrichedMaster.Parent,
+                    Type = plan.EnrichedMaster.Type,
+                    Company = plan.EnrichedMaster.Company,
+                    Source = plan.EnrichedMaster.Source,
+                    OpeningBalance = targetMaster.OpeningBalance,
+                    IsArchived = plan.EnrichedMaster.IsArchived,
+                    IsUserEdited = plan.EnrichedMaster.IsUserEdited,
+                    TallyMasterId = plan.EnrichedMaster.TallyMasterId,
+                    TallyGuid = plan.EnrichedMaster.TallyGuid,
+                    TallyAlterId = plan.EnrichedMaster.TallyAlterId,
+                    Gstin = plan.EnrichedMaster.Gstin,
+                    Pan = plan.EnrichedMaster.Pan,
+                    State = plan.EnrichedMaster.State,
+                    Country = plan.EnrichedMaster.Country,
+                    Pincode = plan.EnrichedMaster.Pincode,
+                    Address1 = plan.EnrichedMaster.Address1,
+                    Address2 = plan.EnrichedMaster.Address2,
+                    Address3 = plan.EnrichedMaster.Address3
+                };
 
                 if (MasterAuthority.IsTallySource(targetMaster.Source) && tallyCoordinator is not null)
                 {
                     var res = await tallyCoordinator.ApplyPartyLedgerMetadataUpdateAsync(
-                        client, plan.EnrichedMaster, cancellationToken);
+                        client, enrichedForSync, cancellationToken);
                     if (res.AppliedLive) tallyLiveUpdated++;
                     else if (res.Queued) tallyQueued++;
                     else localMetaUpdated++;
@@ -470,14 +756,14 @@ public static class PartyLedgerConsolidationService
                 else
                 {
                     if (masterRepository.UpdatePartyMetadata(
-                            client.Id, client.FinancialYear, targetMaster.PersistentId, plan.EnrichedMaster))
+                            client.Id, client.FinancialYear, targetMaster.PersistentId, enrichedForSync))
                     {
                         localMetaUpdated++;
                         if (MasterAuthority.IsTallySource(targetMaster.Source) &&
                             partyMappingRepository is SqlitePartyLedgerMappingRepository sqlitePartyRepo)
                         {
                             sqlitePartyRepo.QueuePendingTallyMetadataUpdateIfLinked(
-                                client.Id, client.FinancialYear, plan.EnrichedMaster);
+                                client.Id, client.FinancialYear, enrichedForSync);
                             tallyQueued++;
                         }
                     }

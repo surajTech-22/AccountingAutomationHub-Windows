@@ -316,6 +316,9 @@ internal static class MobileSupplierMemoryStore
             }
 
             var sellerAddress = (mapped.CounterpartyAddress ?? string.Empty).Trim();
+            var sellerPin = new string((mapped.CounterpartyPincode ?? string.Empty).Where(char.IsDigit).ToArray());
+            if (sellerPin.Length == 6 && !sellerAddress.Contains(sellerPin, StringComparison.Ordinal))
+                sellerAddress = sellerAddress.Length > 0 ? $"{sellerAddress}, {sellerPin}" : sellerPin;
             var sellerPan = (mapped.CounterpartyPan ?? string.Empty).Trim().ToUpperInvariant();
             if (sellerPan.Length != 10 && gstin.Length == 15)
                 sellerPan = gstin.Substring(2, 10);
@@ -1107,6 +1110,39 @@ internal static class MobileSupplierMemoryStore
         catch
         {
             return string.Empty;
+        }
+    }
+
+    public static (string Address, string Pan) LookupSupplierContactByGstin(string? gstin)
+    {
+        var norm = MobileInvoicePartyIdentityResolver.NormalizeGstin(gstin ?? string.Empty);
+        if (!MobileInvoicePartyIdentityResolver.ValidGstin(norm) || !File.Exists(DatabasePath))
+            return (string.Empty, string.Empty);
+
+        try
+        {
+            lock (Gate)
+            {
+                using var conn = OpenConnection();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    SELECT COALESCE(seller_address, ''), COALESCE(seller_pan, '')
+                    FROM supplier_profiles
+                    WHERE gstin = $gstin COLLATE NOCASE
+                    LIMIT 1;
+                    """;
+                cmd.Parameters.AddWithValue("$gstin", norm);
+                using var reader = cmd.ExecuteReader();
+                if (!reader.Read())
+                    return (string.Empty, string.Empty);
+                var address = (reader.IsDBNull(0) ? string.Empty : reader.GetString(0)).Trim();
+                var pan = (reader.IsDBNull(1) ? string.Empty : reader.GetString(1)).Trim().ToUpperInvariant();
+                return (address, pan);
+            }
+        }
+        catch
+        {
+            return (string.Empty, string.Empty);
         }
     }
 

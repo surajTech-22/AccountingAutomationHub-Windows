@@ -1283,12 +1283,33 @@ public sealed class SqliteMasterRepository : IMasterRepository
         var sourceUsage = sources.Sum(record => record.UsageCount);
         var targetUsage = target.UsageCount;
         decimal? mergedOpeningBalance = target.OpeningBalance;
+        var enrichedTarget = target;
         if (target.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase))
         {
             var anyOpening = target.OpeningBalance.HasValue || sources.Any(source => source.OpeningBalance.HasValue);
             mergedOpeningBalance = anyOpening
                 ? (target.OpeningBalance ?? 0m) + sources.Sum(source => source.OpeningBalance ?? 0m)
                 : null;
+            foreach (var src in sources)
+            {
+                if (!string.IsNullOrWhiteSpace(src.Gstin) ||
+                    !string.IsNullOrWhiteSpace(src.Pan) ||
+                    !string.IsNullOrWhiteSpace(src.State) ||
+                    !string.IsNullOrWhiteSpace(src.Country) ||
+                    !string.IsNullOrWhiteSpace(src.Pincode) ||
+                    !string.IsNullOrWhiteSpace(src.Address1) ||
+                    !string.IsNullOrWhiteSpace(src.Address2) ||
+                    !string.IsNullOrWhiteSpace(src.Address3))
+                {
+                    var confirmed = new PartyConfirmedMetadata(
+                        src.Gstin, src.Pan, src.State, src.Country,
+                        src.Pincode, src.Address1, src.Address2, src.Address3,
+                        "Merged Master");
+                    var plan = PartyMetadataMerger.BuildPlan(enrichedTarget, confirmed);
+                    if (plan.NeedsUpdate)
+                        enrichedTarget = plan.EnrichedMaster;
+                }
+            }
         }
 
         using var connection = OpenConnection();
@@ -1322,10 +1343,20 @@ public sealed class SqliteMasterRepository : IMasterRepository
         {
             markTarget.Transaction = transaction;
             markTarget.CommandText = target.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase)
-                ? "UPDATE Masters SET OpeningBalance=$OpeningBalance, IsUserEdited=1, UpdatedUtc=$Utc WHERE Id=$Id AND ClientId=$ClientId AND FinancialYear=$Fy;"
+                ? "UPDATE Masters SET OpeningBalance=$OpeningBalance, Gstin=$Gstin, Pan=$Pan, State=$State, Country=$Country, Pincode=$Pincode, Address1=$Address1, Address2=$Address2, Address3=$Address3, IsUserEdited=1, UpdatedUtc=$Utc WHERE Id=$Id AND ClientId=$ClientId AND FinancialYear=$Fy;"
                 : "UPDATE Masters SET IsUserEdited=1, UpdatedUtc=$Utc WHERE Id=$Id AND ClientId=$ClientId AND FinancialYear=$Fy;";
             if (target.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase))
+            {
                 markTarget.Parameters.AddWithValue("$OpeningBalance", mergedOpeningBalance.HasValue ? (object)(double)mergedOpeningBalance.Value : DBNull.Value);
+                markTarget.Parameters.AddWithValue("$Gstin", (enrichedTarget.Gstin ?? string.Empty).Trim().ToUpperInvariant());
+                markTarget.Parameters.AddWithValue("$Pan", (enrichedTarget.Pan ?? string.Empty).Trim().ToUpperInvariant());
+                markTarget.Parameters.AddWithValue("$State", (enrichedTarget.State ?? string.Empty).Trim());
+                markTarget.Parameters.AddWithValue("$Country", (enrichedTarget.Country ?? string.Empty).Trim());
+                markTarget.Parameters.AddWithValue("$Pincode", (enrichedTarget.Pincode ?? string.Empty).Trim());
+                markTarget.Parameters.AddWithValue("$Address1", (enrichedTarget.Address1 ?? string.Empty).Trim());
+                markTarget.Parameters.AddWithValue("$Address2", (enrichedTarget.Address2 ?? string.Empty).Trim());
+                markTarget.Parameters.AddWithValue("$Address3", (enrichedTarget.Address3 ?? string.Empty).Trim());
+            }
             markTarget.Parameters.AddWithValue("$Utc", now); markTarget.Parameters.AddWithValue("$Id", target.PersistentId); markTarget.Parameters.AddWithValue("$ClientId", clientId); markTarget.Parameters.AddWithValue("$Fy", financialYear.Trim()); markTarget.ExecuteNonQuery();
         }
         transaction.Commit();

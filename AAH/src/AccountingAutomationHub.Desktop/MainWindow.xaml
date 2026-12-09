@@ -21,7 +21,7 @@
 
 
     <shell:WindowChrome.WindowChrome>
-        <shell:WindowChrome CaptionHeight="46"
+        <shell:WindowChrome CaptionHeight="50"
                             ResizeBorderThickness="6"
                             GlassFrameThickness="0"
                             CornerRadius="0"
@@ -30,7 +30,7 @@
 
     <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="46" />
+            <RowDefinition Height="50" />
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
@@ -58,8 +58,8 @@
                 </StackPanel>
 
                 <Border Grid.Column="1"
-                        Margin="4,6"
-                        Padding="8,3"
+                        Margin="4,4"
+                        Padding="8,2"
                         CornerRadius="8"
                         Background="{DynamicResource SurfaceAltBrush}"
                         BorderBrush="{DynamicResource BorderBrush}"
@@ -131,8 +131,8 @@
 
                 <Border x:Name="TallyTopPanel"
                         Grid.Column="3"
-                        Margin="0,6,6,6"
-                        Padding="8,3"
+                        Margin="0,4,6,4"
+                        Padding="8,2"
                         CornerRadius="8"
                         Background="{DynamicResource SurfaceAltBrush}"
                         BorderBrush="{DynamicResource BorderBrush}"

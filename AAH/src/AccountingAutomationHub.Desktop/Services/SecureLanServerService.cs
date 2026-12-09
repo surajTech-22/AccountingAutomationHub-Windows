@@ -925,30 +925,48 @@ public sealed class SecureLanServerService : IDisposable
                     : null;
                 var rawCpName = AccountingText.CleanWhitespace(ocrIdentity?.CounterpartyName);
                 var confirmedCpName = AccountingText.DisplayName(mappedResult.CounterpartyName);
+                var explicitTallyName = AccountingText.DisplayName(mappedResult.TallyPartyLedgerName);
+                var effectiveTargetInput = explicitTallyName.Length > 0 ? explicitTallyName : confirmedCpName;
                 var normGstin = PartyLedgerMatcher.NormalizeGstin(mappedResult.CounterpartyGstin);
                 var mod = mappedResult.Direction.Equals("Sales", StringComparison.OrdinalIgnoreCase)
                     ? GstAccountLedgerModules.Sales
                     : GstAccountLedgerModules.Purchase;
-                if (rawCpName.Length > 0 &&
-                    confirmedCpName.Length > 0 &&
-                    !TallyMasterIdentity.Key(rawCpName).Equals(TallyMasterIdentity.Key(confirmedCpName), StringComparison.OrdinalIgnoreCase))
+                if (effectiveTargetInput.Length > 0)
                 {
                     var targetCandidate = PartyLedgerMatcher.FilterPartyCandidates(
                             mod,
                             _invoiceMasterRepository.Get(clientId, financialYear, includeArchived: false))
-                        .FirstOrDefault(c => TallyMasterIdentity.Key(c.Name).Equals(TallyMasterIdentity.Key(confirmedCpName), StringComparison.OrdinalIgnoreCase));
-                    var targetName = targetCandidate?.Name ?? confirmedCpName;
-                    var mappingRepo = SqlitePartyLedgerMappingRepository.FromConnectionString(_invoiceMasterRepository.ConnectionString);
-                    mappingRepo.UpsertRule(clientId, financialYear, mod, new PartyLedgerMappingRule(
-                        0, clientId, financialYear, mod,
-                        rawCpName, TallyMasterIdentity.Key(rawCpName), PartyLedgerMatcher.NormalizeBusinessName(rawCpName),
-                        PartyLedgerMatcher.IsValidGstin(normGstin) ? normGstin : string.Empty,
-                        targetName,
-                        targetCandidate?.TallyMasterId ?? string.Empty,
-                        DateTime.UtcNow));
-                    MobileSupplierMemoryStore.SyncPartyLedgerMapping(
-                        clientId, financialYear, mod,
-                        [(rawCpName, normGstin, targetName)]);
+                        .FirstOrDefault(c => TallyMasterIdentity.Key(c.Name).Equals(TallyMasterIdentity.Key(effectiveTargetInput), StringComparison.OrdinalIgnoreCase));
+                    var targetName = targetCandidate?.Name ?? effectiveTargetInput;
+                    var validGstin = PartyLedgerMatcher.IsValidGstin(normGstin) ? normGstin : string.Empty;
+                    var sourceAliases = new List<string>();
+                    foreach (var candidateAlias in new[] { rawCpName, confirmedCpName })
+                    {
+                        if (string.IsNullOrWhiteSpace(candidateAlias)) continue;
+                        var aliasKey = TallyMasterIdentity.Key(candidateAlias);
+                        var differsFromTarget = !aliasKey.Equals(TallyMasterIdentity.Key(targetName), StringComparison.OrdinalIgnoreCase);
+                        var explicitTallyMapping = explicitTallyName.Length > 0 && validGstin.Length == 15;
+                        if (!differsFromTarget && !explicitTallyMapping) continue;
+                        if (!sourceAliases.Any(s => TallyMasterIdentity.Key(s).Equals(aliasKey, StringComparison.OrdinalIgnoreCase)))
+                            sourceAliases.Add(candidateAlias);
+                    }
+                    if (sourceAliases.Count > 0)
+                    {
+                        var mappingRepo = SqlitePartyLedgerMappingRepository.FromConnectionString(_invoiceMasterRepository.ConnectionString);
+                        var aliasTuples = new List<(string SourceName, string SourceGstin, string TargetLedgerName)>(sourceAliases.Count);
+                        foreach (var srcAlias in sourceAliases)
+                        {
+                            mappingRepo.UpsertRule(clientId, financialYear, mod, new PartyLedgerMappingRule(
+                                0, clientId, financialYear, mod,
+                                srcAlias, TallyMasterIdentity.Key(srcAlias), PartyLedgerMatcher.NormalizeBusinessName(srcAlias),
+                                validGstin,
+                                targetName,
+                                targetCandidate?.TallyMasterId ?? string.Empty,
+                                DateTime.UtcNow));
+                            aliasTuples.Add((srcAlias, normGstin, targetName));
+                        }
+                        MobileSupplierMemoryStore.SyncPartyLedgerMapping(clientId, financialYear, mod, aliasTuples);
+                    }
                 }
             }
             catch { /* Best-effort party mapping learning must never block a confirmed accounting entry. */ }
@@ -1268,15 +1286,19 @@ public sealed class SecureLanServerService : IDisposable
             throw new InvalidOperationException("Mobile invoice direction must be Sales or Purchase before confirmation.");
 
         var module = isPurchase ? GstAccountLedgerModules.Purchase : GstAccountLedgerModules.Sales;
-        var resolvedCounterparty = mapped.CounterpartyName;
-        try
+        var explicitTallyTarget = AccountingText.DisplayName(mapped.TallyPartyLedgerName);
+        var resolvedCounterparty = explicitTallyTarget.Length > 0 ? explicitTallyTarget : mapped.CounterpartyName;
+        if (explicitTallyTarget.Length == 0)
         {
-            var autoResolved = SqlitePartyLedgerMappingRepository.FromConnectionString(_invoiceMasterRepository.ConnectionString)
-                .ResolveAutoPartyLedgerName(clientId, financialYear, module, mapped.CounterpartyName, mapped.CounterpartyGstin);
-            if (!string.IsNullOrWhiteSpace(autoResolved))
-                resolvedCounterparty = autoResolved;
+            try
+            {
+                var autoResolved = SqlitePartyLedgerMappingRepository.FromConnectionString(_invoiceMasterRepository.ConnectionString)
+                    .ResolveAutoPartyLedgerName(clientId, financialYear, module, mapped.CounterpartyName, mapped.CounterpartyGstin);
+                if (!string.IsNullOrWhiteSpace(autoResolved))
+                    resolvedCounterparty = autoResolved;
+            }
+            catch { /* Fallback to confirmed counterparty name. */ }
         }
-        catch { /* Fallback to confirmed counterparty name. */ }
 
         if (isPurchase)
         {
@@ -6917,6 +6939,7 @@ public sealed class MobileInvoiceMappedResult
     public string InvoiceNumber { get; set; } = string.Empty;
     public DateTime? InvoiceDate { get; set; }
     public string CounterpartyName { get; set; } = string.Empty;
+    public string TallyPartyLedgerName { get; set; } = string.Empty;
     public string CounterpartyGstin { get; set; } = string.Empty;
     public string CounterpartyPan { get; set; } = string.Empty;
     public string CounterpartyAddress { get; set; } = string.Empty;
