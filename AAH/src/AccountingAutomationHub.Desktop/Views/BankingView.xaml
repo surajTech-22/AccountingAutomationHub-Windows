@@ -760,7 +760,8 @@
                                 
 <Button Content="Manual Cash Contra" Click="LedgerMappingManualCashContra_Click" Padding="12,6" Margin="0,0,8,0" VerticalAlignment="Center" ToolTip="Use the checked Ledger Mapping rows to open the same Cash Contra review panel." />
                                 
-<Button Content="Rebuild Mapping" Command="{Binding RebuildMappingsCommand}" Padding="12,6" VerticalAlignment="Center" />
+<Button Content="Rebuild Mapping" Command="{Binding RebuildMappingsCommand}" Padding="12,6" Margin="0,0,8,0" VerticalAlignment="Center" />
+<Button Content="Party Ledger Mapping" Command="{Binding OpenPartyLedgerMappingCommand}" Padding="12,6" VerticalAlignment="Center" ToolTip="Open Supplier / Customer Party Ledger Mapping &amp; alias consolidation" />
                             </StackPanel>
                             </ScrollViewer>
                         </Grid>

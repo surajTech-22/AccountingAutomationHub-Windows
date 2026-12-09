@@ -567,7 +567,8 @@ public sealed class MainWindowViewModel :
                 governanceRepository,
                 _tallyCoordinator,
                 new PreviousFinancialYearMasterImportService(_clientRepository, _masterRepository, _stockMasterRepository),
-                _automationService);
+                _automationService,
+                () => _ = OpenPartyLedgerMappingShortcutAsync(GstAccountLedgerModules.Purchase));
 
         _stockMasterViewModel =
             new StockMasterViewModel(
@@ -651,7 +652,8 @@ public sealed class MainWindowViewModel :
                 {
                     var currentClient = _clientContext.CurrentClient;
                     return currentClient is not null && _tallyRepository.GetLinkForClient(currentClient.Id) is not null;
-                });
+                },
+                () => _ = OpenPartyLedgerMappingShortcutAsync(GstAccountLedgerModules.Purchase));
 
         _clientsViewModel =
             new ClientManagementViewModel(
@@ -838,7 +840,12 @@ public sealed class MainWindowViewModel :
                 "Client-specific Tally connection, authority and deleted-voucher re-import",
                 () => { _tallyClientViewModel.RefreshLocal(); return _tallyClientViewModel; });
 
-        _mobileLinkViewModel = new MobileLinkViewModel(_clientContext, _secureLanServerService, _applicationPreferences);
+        _mobileLinkViewModel = new MobileLinkViewModel(
+            _clientContext,
+            _secureLanServerService,
+            _applicationPreferences,
+            _liveChangeHub,
+            module => _ = OpenPartyLedgerMappingShortcutAsync(module));
         _mobileLinkNavigationItem =
             new NavigationItem(
                 "Mobile Link",
@@ -5080,11 +5087,12 @@ public sealed class MainWindowViewModel :
         // Consolidated readback follows actual committed branch/parent module
         // changes, never the 5-second Tally link/status notification.
         var openClient = _clientContext.CurrentClient;
-        // Only the five accounting transaction areas appear in this
+        // Six accounting transaction & statutory areas appear in this
         // consolidated totals view. Master/Stock/Settings/Tally authority
         // notifications must never cause a page readback or visible redraw.
         if ((change.Area is AccountingLiveArea.Banking or AccountingLiveArea.Cash or
-             AccountingLiveArea.Purchase or AccountingLiveArea.Sales or AccountingLiveArea.Journal) &&
+             AccountingLiveArea.Purchase or AccountingLiveArea.Sales or
+             AccountingLiveArea.Journal or AccountingLiveArea.Gst) &&
             CurrentPage is ConsolidatedBranchDashboardViewModel consolidated &&
             openClient is not null && openClient.Id == consolidated.ParentClientId &&
             openClient.FinancialYear.Equals(change.FinancialYear, StringComparison.OrdinalIgnoreCase))
@@ -5103,6 +5111,14 @@ public sealed class MainWindowViewModel :
                             consolidated.RefreshAfterCommittedAccountingChange();
                     }), DispatcherPriority.Background);
             }
+        }
+
+        if (change.Area == AccountingLiveArea.Masters &&
+            openClient is not null && openClient.Id == change.ClientId &&
+            openClient.FinancialYear.Equals(change.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+            !change.Reason.StartsWith("Live Tally party metadata flush", StringComparison.OrdinalIgnoreCase))
+        {
+            _ = FlushPendingPartyMetadataUpdatesForChangeAsync(openClient);
         }
 
         // Fix118: Stock Master edits are live accounting authority. Re-normalize already
@@ -5126,6 +5142,116 @@ public sealed class MainWindowViewModel :
         // This ViewModel only handles presentation and Stock reprojection; it must not
         // duplicate invalidation or make background authority depend on the open page.
 
+    }
+
+    private async Task FlushPendingPartyMetadataUpdatesForChangeAsync(ClientProfile client)
+    {
+        try
+        {
+            var flushed = await _tallyCoordinator.FlushPendingPartyMetadataUpdatesIfConnectedAsync(client);
+            if (flushed > 0)
+                _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Masters,
+                    $"Live Tally party metadata flush completed ({flushed})");
+        }
+        catch
+        {
+            // Pending updates remain queued and will retry on next Tally sync pulse.
+        }
+    }
+
+    private async Task OpenPartyLedgerMappingShortcutAsync(string? defaultModule)
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null) return;
+
+        var normalizedModule = string.Equals(defaultModule, GstAccountLedgerModules.Sales, StringComparison.OrdinalIgnoreCase)
+            ? GstAccountLedgerModules.Sales
+            : GstAccountLedgerModules.Purchase;
+        var fy = client.FinancialYear;
+        var company = !string.IsNullOrWhiteSpace(client.LegalName)
+            ? client.LegalName
+            : (!string.IsNullOrWhiteSpace(client.TradeName) ? client.TradeName : client.ClientName);
+
+        var masters = _masterRepository.Get(client.Id, fy, includeArchived: false).ToArray();
+        var gstRepo = new SqliteGstAccountLedgerMappingRepository();
+        gstRepo.Initialize();
+        var savedProfile = gstRepo.GetProfile(client.Id, fy, normalizedModule);
+        var purchaseRows = normalizedModule == GstAccountLedgerModules.Purchase
+            ? _purchaseRecordRepository.GetRecords(client.Id, fy).ToArray()
+            : null;
+        var salesRows = normalizedModule == GstAccountLedgerModules.Sales
+            ? _salesRecordRepository.GetRecords(client.Id, fy).ToArray()
+            : null;
+        var linkedTallyCompany = _tallyRepository.GetLinkForClient(client.Id)?.CompanyName;
+        var partyRepo = SqlitePartyLedgerMappingRepository.FromConnectionString(_masterRepository.ConnectionString);
+        var partyBuild = PartyLedgerConsolidationService.BuildPartyMappingRows(
+            client.Id,
+            fy,
+            normalizedModule,
+            masters,
+            purchaseRows: purchaseRows,
+            salesRows: salesRows,
+            linkedTallyCompany: linkedTallyCompany,
+            partyMappingRepository: partyRepo);
+
+        var window = new GstAccountLedgerMappingWindow(
+            normalizedModule,
+            company,
+            fy,
+            masters,
+            savedProfile,
+            purchaseRows: purchaseRows,
+            salesRows: salesRows,
+            linkedTallyCompany: linkedTallyCompany,
+            partyRows: partyBuild.Rows,
+            startOnPartyTab: true)
+        {
+            Owner = System.Windows.Application.Current?.MainWindow
+        };
+
+        if (window.ShowDialog() != true) return;
+
+        try
+        {
+            if (window.SaveRulesForFutureImports)
+            {
+                var resultProfile = window.ResultProfile;
+                if (resultProfile.HasRules ||
+                    resultProfile.Settings.SplitLocalInterstate ||
+                    resultProfile.Settings.UseCommonBusinessLedger ||
+                    resultProfile.Settings.UseCommonTaxLedgers)
+                    gstRepo.SaveProfile(client.Id, fy, resultProfile);
+                else
+                    gstRepo.ClearProfile(client.Id, fy, normalizedModule);
+            }
+
+            if (window.HasPartyMappingChanges)
+            {
+                await PartyLedgerConsolidationService.ApplyAsync(
+                    client,
+                    normalizedModule,
+                    window.PartyDecisions,
+                    window.PartyConsolidationOptions,
+                    _masterRepository,
+                    purchaseRepository: normalizedModule == GstAccountLedgerModules.Purchase ? _purchaseRecordRepository : null,
+                    salesRepository: normalizedModule == GstAccountLedgerModules.Sales ? _salesRecordRepository : null,
+                    tallyCoordinator: _tallyCoordinator,
+                    partyMappingRepository: partyRepo);
+                _ledgerTotalService.Invalidate(client.Id, fy);
+                await _refreshCoordinator.RefreshAsync(client);
+                _liveChangeHub.Publish(client.Id, fy, AccountingLiveArea.Masters, $"{normalizedModule} party ledger mapping updated");
+                _liveChangeHub.Publish(
+                    client.Id,
+                    fy,
+                    normalizedModule == GstAccountLedgerModules.Purchase ? AccountingLiveArea.Purchase : AccountingLiveArea.Sales,
+                    $"{normalizedModule} party ledger mapping applied");
+                ApplicationState = $"Applied {normalizedModule} Party Ledger Mapping for {company}.";
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Windows.MessageBox.Show(ex.Message, "Party Ledger Mapping", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+        }
     }
 
 

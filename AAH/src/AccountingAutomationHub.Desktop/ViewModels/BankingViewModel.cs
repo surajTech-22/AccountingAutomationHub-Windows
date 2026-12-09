@@ -74,6 +74,7 @@ public sealed class BankingViewModel : PageViewModel
     private string _ledgerMappingPreferencesFinancialYear = string.Empty;
     private const string LedgerMappingProjectionVersion = "R45-STABLE-LEDGER-MAPPING-V1";
     private readonly Func<bool> _isCurrentClientTallyLinked;
+    private readonly Action? _openPartyLedgerMapping;
     private readonly ConcurrentDictionary<string, byte> _tallyBankReconciliationInFlight = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _bankBalanceEvidenceRepairInFlight = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _advancedClosingCashRepairInFlight = new(StringComparer.OrdinalIgnoreCase);
@@ -238,7 +239,8 @@ public sealed class BankingViewModel : PageViewModel
         TransactionAutomationService? transactionAutomationService = null,
         TallyBankStatementReconciliationService? tallyBankStatementReconciliationService = null,
         Func<bool>? isTallyConnected = null,
-        Func<bool>? isCurrentClientTallyLinked = null)
+        Func<bool>? isCurrentClientTallyLinked = null,
+        Action? openPartyLedgerMapping = null)
         : base("Banking", "Bank Statement, balances, transfers, Ledger Mapping and workbook authority reports")
     {
         _repository = repository;
@@ -266,6 +268,7 @@ public sealed class BankingViewModel : PageViewModel
         _tallyBankStatementReconciliationService = tallyBankStatementReconciliationService;
         _isTallyConnected = isTallyConnected ?? (() => false);
         _isCurrentClientTallyLinked = isCurrentClientTallyLinked ?? (() => false);
+        _openPartyLedgerMapping = openPartyLedgerMapping;
         _governanceRepository = new SqliteGovernanceRepository();
         _governanceRepository.Initialize();
         _advancedReconciliationService = new AdvancedBankReconciliationService(_governanceRepository);
@@ -330,6 +333,7 @@ public sealed class BankingViewModel : PageViewModel
         SaveCashSettingsCommand = new RelayCommand(SaveCashSettings, () => CurrentClientId > 0 && CanEditAccounting);
         RebuildCashMappingsCommand = new RelayCommand(BuildCashEntryMappingRows, () => CurrentClientId > 0 && CanEditAccounting);
         ApplyCashMappingCommand = new RelayCommand(ApplyCashEntryMapping, () => CurrentClientId > 0 && CanEditAccounting);
+        OpenPartyLedgerMappingCommand = new RelayCommand(() => _openPartyLedgerMapping?.Invoke(), () => CurrentClientId > 0 && _openPartyLedgerMapping is not null);
         Refresh();
     }
 
@@ -438,6 +442,7 @@ public sealed class BankingViewModel : PageViewModel
     public AsyncRelayCommand ApplyReadyMappingsCommand { get; }
     public RelayCommand ApplyMappingCommand { get; }
     public RelayCommand ApplyLedgerMappingDetailSelectionCommand { get; }
+    public RelayCommand OpenPartyLedgerMappingCommand { get; }
     public RelayCommand AddCashEntryCommand { get; }
     public RelayCommand SaveCashVoucherCommand { get; }
     public RelayCommand CancelCashVoucherCommand { get; }
@@ -1686,6 +1691,7 @@ public sealed class BankingViewModel : PageViewModel
             ApplyBulkSelectedMappingsCommand.RaiseCanExecuteChanged();
             RemoveBulkSelectedFinalLedgersCommand.RaiseCanExecuteChanged();
             SaveManualCashContraCommand.RaiseCanExecuteChanged();
+            OpenPartyLedgerMappingCommand.RaiseCanExecuteChanged();
         }
     }
 

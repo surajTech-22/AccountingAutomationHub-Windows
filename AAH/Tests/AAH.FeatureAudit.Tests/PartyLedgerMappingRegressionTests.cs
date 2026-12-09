@@ -2,12 +2,16 @@ using System.Text;
 using System.Xml.Linq;
 using AccountingAutomationHub.Application.Purchases;
 using AccountingAutomationHub.Application.Sales;
+using AccountingAutomationHub.Domain.Banking;
 using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Imports;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Domain.Sales;
+using AccountingAutomationHub.Infrastructure.Banking;
 using AccountingAutomationHub.Infrastructure.Clients;
+using AccountingAutomationHub.Infrastructure.Governance;
+using AccountingAutomationHub.Infrastructure.Imports;
 using AccountingAutomationHub.Infrastructure.Masters;
 using AccountingAutomationHub.Infrastructure.Persistence;
 using AccountingAutomationHub.Infrastructure.Purchases;
@@ -38,6 +42,7 @@ internal static class PartyLedgerMappingRegressionTests
             VerifyPendingTallyMetadataUpdateQueue();
             VerifyMasterMergeCarriesPartyMetadata();
             VerifyTallyUpsertApplicableFromXml();
+            VerifyV400716CrossModuleInfraLinks(tempRoot);
             Console.WriteLine("PASS: PartyLedgerMappingRegressionTests (Tally party XML ingestion, Name-first & GSTIN matching, metadata repair, Master merge metadata carry, future Sales/Purchase imports, 0-entry deletion guard, pending Tally queue).");
         }
         finally
@@ -557,5 +562,206 @@ internal static class PartyLedgerMappingRegressionTests
               xml.Contains("<ADDRESS>Bengaluru</ADDRESS>", StringComparison.Ordinal) &&
               topAddrIdx >= 0 && nameIdx > topAddrIdx && mailingAddrIdx > mailingIdx,
             $"Expected Tally Alter XML to include <ADDRESS.LIST TYPE=\"String\"> before <NAME> and inside <LEDMAILINGDETAILS.LIST>, plus PINCODE/GSTIN/STATE, got: {xml}");
+    }
+
+    private static void VerifyV400716CrossModuleInfraLinks(string tempRoot)
+    {
+        // Fix #3: TallyExcelParityXmlWriter emits ADDRESS.LIST TYPE="String".
+        var infraAsm = typeof(TallyHttpService).Assembly;
+        var writerType = infraAsm.GetType("AccountingAutomationHub.Infrastructure.Tally.TallyExcelParityXmlWriter")!;
+        var specType = infraAsm.GetType("AccountingAutomationHub.Infrastructure.Tally.TallyExcelLedgerMaster")!;
+        var spec = Activator.CreateInstance(
+            specType,
+            "Parity Party", "Sundry Creditors", new DateTime(2025, 4, 1), "Create",
+            "29AAACP1234K1Z5", "Karnataka", "India", "560001", "Parity Party",
+            "No 10, Residency Rd", "Bengaluru", "",
+            false, "", "", "", "", "", null, null, "AAACP1234K")!;
+        var parityBuilder = new StringBuilder();
+        writerType.GetMethod("AppendLedgerMaster", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!
+            .Invoke(null, [parityBuilder, spec]);
+        var parityXml = parityBuilder.ToString();
+        Check(parityXml.Contains("<ADDRESS.LIST TYPE=\"String\">", StringComparison.Ordinal),
+            "Expected TallyExcelParityXmlWriter to emit <ADDRESS.LIST TYPE=\"String\">.");
+
+        // Fix #5: RewriteLedgerReferences updates GstAccountLedgerMappings, PartyLedgerMappings, PendingTallyPartyMetadataUpdates.
+        var clients = new SqliteClientRepository();
+        var client = clients.GetAll(includeArchived: false).First();
+        var masters = new SqliteMasterRepository();
+        masters.Upsert(client.Id, "2025-26",
+        [
+            new MasterRecord
+            {
+                ClientId = client.Id, FinancialYear = "2025-26", Name = "Old Vendor Pvt Ltd",
+                Parent = "Sundry Creditors", Type = "Ledger", Source = "Manual"
+            },
+            new MasterRecord
+            {
+                ClientId = client.Id, FinancialYear = "2025-26", Name = "Canonical Vendor Pvt Ltd",
+                Parent = "Sundry Creditors", Type = "Ledger", Source = "Manual"
+            }
+        ], markUserEdited: false);
+
+        var gstRepo = new SqliteGstAccountLedgerMappingRepository();
+        gstRepo.Initialize();
+        gstRepo.SaveProfile(client.Id, "2025-26", new GstAccountLedgerMappingProfile(
+            GstAccountLedgerModules.Purchase,
+            new GstAccountLedgerMappingSettings(),
+            [new GstAccountLedgerMappingRule(GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, "18", "Any", "Normal", "Old Vendor Pvt Ltd")]));
+
+        var partyRepo = SqlitePartyLedgerMappingRepository.FromConnectionString(masters.ConnectionString);
+        partyRepo.UpsertRule(client.Id, "2025-26", GstAccountLedgerModules.Purchase, new PartyLedgerMappingRule(
+            0, client.Id, "2025-26", GstAccountLedgerModules.Purchase,
+            "OLD VENDOR", "OLDVENDOR", "OLDVENDOR", string.Empty, "Old Vendor Pvt Ltd", string.Empty, DateTime.UtcNow));
+
+        var allAfterUpsert = masters.Get(client.Id, "2025-26", includeArchived: false);
+        var oldMaster = allAfterUpsert.First(m => m.Name == "Old Vendor Pvt Ltd");
+        var newMaster = allAfterUpsert.First(m => m.Name == "Canonical Vendor Pvt Ltd");
+        partyRepo.QueuePendingTallyMetadataUpdate(client.Id, "2025-26", "COMP-716", new MasterRecord
+        {
+            PersistentId = oldMaster.PersistentId, ClientId = client.Id, FinancialYear = "2025-26",
+            Name = "Old Vendor Pvt Ltd", Parent = "Sundry Creditors", Type = "Ledger", Gstin = "29AAACO9999K1Z5"
+        });
+
+        masters.MergeLocalDuplicatePair(client.Id, "2025-26", oldMaster.PersistentId, newMaster.PersistentId);
+        var mergedProfile = gstRepo.GetProfile(client.Id, "2025-26", GstAccountLedgerModules.Purchase);
+        Check(mergedProfile.Rules.Any(r => r.TargetLedgerName == "Canonical Vendor Pvt Ltd"),
+            "Expected RewriteLedgerReferences to update GstAccountLedgerMappings.TargetLedgerName.");
+        var mergedPartyRules = partyRepo.GetRules(client.Id, "2025-26", GstAccountLedgerModules.Purchase);
+        Check(mergedPartyRules.Any(r => r.TargetLedgerName == "Canonical Vendor Pvt Ltd"),
+            "Expected RewriteLedgerReferences to update PartyLedgerMappings.TargetLedgerName.");
+        var mergedPending = partyRepo.GetPendingTallyMetadataUpdates(client.Id, "2025-26", "COMP-716");
+        Check(mergedPending.Any(p => p.LedgerName == "Canonical Vendor Pvt Ltd"),
+            "Expected RewriteLedgerReferences to update PendingTallyPartyMetadataUpdates.LedgerName.");
+
+        // Fix #6 (Infra): Banking Suggested Match & Cash Entry consult PartyLedgerMappings without auto-filling Final Ledger.
+        var bankingRepo = new SqliteBankingRepository();
+        bankingRepo.Initialize();
+        var govRepo = new SqliteGovernanceRepository();
+        govRepo.Initialize();
+        var bankMappingSvc = new BankLedgerMappingService(bankingRepo, masters, govRepo);
+        var suggestion = bankMappingSvc.ResolveSuggestionEvidence(client.Id, "2025-26", "OLD VENDOR", string.Empty);
+        Check(suggestion.SuggestedLedger == "Canonical Vendor Pvt Ltd" && suggestion.Source == "PartyMapping",
+            $"Expected Banking ResolveSuggestionEvidence to suggest Canonical Vendor Pvt Ltd via PartyMapping, got {suggestion.SuggestedLedger} ({suggestion.Source}).");
+
+        var cashService = new CashEntryService(bankingRepo, masters);
+        var cashSettings = cashService.EnsureSettings(client.Id, "2025-26");
+        var cashEntry = cashService.ValidateAndSave(new CashEntryRecord
+        {
+            ClientId = client.Id, FinancialYear = "2025-26",
+            EntryDate = new DateTime(2025, 5, 10),
+            EntryLedger = "OLD VENDOR",
+            CommonLedger = cashSettings.DefaultCommonLedger,
+            Credit = 500m,
+            Narration = "Cash payment to old vendor alias"
+        }, cashSettings, save: false);
+        Check(cashEntry.Status == "Ready" && cashEntry.EntryLedger == "Canonical Vendor Pvt Ltd",
+            $"Expected CashEntryService to resolve party alias to Canonical Vendor Pvt Ltd, got Status={cashEntry.Status}, Ledger={cashEntry.EntryLedger}.");
+
+        // Fix #7 (Infra): ImportHeaderMappingCatalog recognizes new Purchase metadata & IRN columns; Sales Tally XML reads Pincode/PAN.
+        var purchaseHeaders = new[] { "Supplier PAN", "Supplier State", "Supplier Pincode", "Supplier Address 1", "Supplier Address 2", "Supplier Address 3", "IRN", "IRN Ack No", "IRN Ack Date" };
+        var mappedPurchase = purchaseHeaders.ToDictionary(
+            h => h,
+            h => ImportHeaderMappingCatalog.ResolveBuiltIn(ImportHeaderMappingCatalog.Purchase, h));
+        Check(mappedPurchase["Supplier PAN"] == "SupplierPan" &&
+              mappedPurchase["Supplier State"] == "SupplierState" &&
+              mappedPurchase["Supplier Pincode"] == "SupplierPincode" &&
+              mappedPurchase["Supplier Address 1"] == "SupplierAddressLine1" &&
+              mappedPurchase["Supplier Address 2"] == "SupplierAddressLine2" &&
+              mappedPurchase["Supplier Address 3"] == "SupplierAddressLine3" &&
+              mappedPurchase["IRN"] == "Irn" &&
+              mappedPurchase["IRN Ack No"] == "IrnAcknowledgementNumber" &&
+              mappedPurchase["IRN Ack Date"] == "IrnAcknowledgementDate",
+            "Expected ImportHeaderMappingCatalog Purchase mapping to recognize all 9 new metadata/IRN fields.");
+
+        var xmlSalesPath = Path.Combine(tempRoot, "tally-sales-pin-pan.xml");
+        File.WriteAllText(xmlSalesPath, """
+            <ENVELOPE>
+              <HEADER>
+                <TALLYREQUEST>Import Data</TALLYREQUEST>
+                <TYPE>Data</TYPE>
+                <ID>Vouchers</ID>
+              </HEADER>
+              <BODY>
+                <IMPORTDATA>
+                  <REQUESTDATA>
+                    <TALLYMESSAGE>
+                      <LEDGER NAME="Omega Customers Pvt Ltd">
+                        <PARENT>Sundry Debtors</PARENT>
+                        <PARTYGSTIN>29AAACO1234F1Z5</PARTYGSTIN>
+                        <INCOMETAXNUMBER>AAACO1234F</INCOMETAXNUMBER>
+                        <STATENAME>Karnataka</STATENAME>
+                        <PINCODE>560042</PINCODE>
+                        <ADDRESS.LIST TYPE="String"><ADDRESS>Suite 9</ADDRESS></ADDRESS.LIST>
+                      </LEDGER>
+                    </TALLYMESSAGE>
+                    <TALLYMESSAGE>
+                      <VOUCHER VCHTYPE="Sales">
+                        <DATE>20250515</DATE>
+                        <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+                        <VOUCHERNUMBER>SL-716</VOUCHERNUMBER>
+                        <ALLLEDGERENTRIES.LIST>
+                          <LEDGERNAME>Omega Customers Pvt Ltd</LEDGERNAME>
+                          <ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE>
+                          <AMOUNT>-1180.00</AMOUNT>
+                        </ALLLEDGERENTRIES.LIST>
+                        <ALLLEDGERENTRIES.LIST>
+                          <LEDGERNAME>Sales @ 18%</LEDGERNAME>
+                          <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+                          <AMOUNT>1000.00</AMOUNT>
+                        </ALLLEDGERENTRIES.LIST>
+                        <ALLLEDGERENTRIES.LIST>
+                          <LEDGERNAME>CGST</LEDGERNAME>
+                          <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+                          <AMOUNT>90.00</AMOUNT>
+                        </ALLLEDGERENTRIES.LIST>
+                        <ALLLEDGERENTRIES.LIST>
+                          <LEDGERNAME>SGST</LEDGERNAME>
+                          <ISDEEMEDPOSITIVE>No</ISDEEMEDPOSITIVE>
+                          <AMOUNT>90.00</AMOUNT>
+                        </ALLLEDGERENTRIES.LIST>
+                      </VOUCHER>
+                    </TALLYMESSAGE>
+                  </REQUESTDATA>
+                </IMPORTDATA>
+              </BODY>
+            </ENVELOPE>
+            """, Encoding.UTF8);
+        var xmlSalesResult = new SalesManualImportService().Import(
+            xmlSalesPath, client.Id, "29AAACF0001A1Z5", "Fixture Co", "2025-26",
+            new Dictionary<string, string>(), "Regular", "Auto");
+        Check(xmlSalesResult.Records.Count == 1 &&
+              xmlSalesResult.Records[0].CustomerPan == "AAACO1234F" &&
+              xmlSalesResult.Records[0].PartyPincode == "560042",
+            $"Expected Sales Tally XML import to preserve CustomerPan and PartyPincode, got PAN={xmlSalesResult.Records.FirstOrDefault()?.CustomerPan}, Pin={xmlSalesResult.Records.FirstOrDefault()?.PartyPincode}.");
+
+        // Fix #11: GstinProfileLookupService.TryGetCachedProfile returns cached profile synchronously.
+        var gstLookup = new GstinProfileLookupService();
+        gstLookup.Initialize();
+        using (var conn = SqliteConnectionPolicy.Open(masters.ConnectionString))
+        using (var ins = conn.CreateCommand())
+        {
+            ins.CommandText = """
+                INSERT OR REPLACE INTO GstinProfileCache(Gstin, LegalName, TradeName, Pan, State, SourceType, UpdatedUtc)
+                VALUES ('29AAACW8888M1Z5', 'Wingate Logistics Ltd', 'Wingate Logistics', 'AAACW8888M', 'Karnataka', 'Cache', $u);
+                """;
+            ins.Parameters.AddWithValue("$u", DateTime.UtcNow.ToString("O"));
+            ins.ExecuteNonQuery();
+        }
+        var cachedProfile = gstLookup.TryGetCachedProfile("29AAACW8888M1Z5");
+        Check(cachedProfile is not null && cachedProfile.Pan == "AAACW8888M" && cachedProfile.State == "Karnataka",
+            "Expected TryGetCachedProfile to return cached GSTIN profile PAN and State synchronously.");
+
+        // Fix #8: ClientYearDataResetService clears all 5 mapping/pending tables.
+        var tallyRepo = new SqliteTallyRepository(masters.ConnectionString);
+        tallyRepo.Initialize();
+        masters.QueuePendingTallyMasterMerge(client.Id, "2025-26", "COMP-716", oldMaster, newMaster, 0m);
+        new ClientYearDataResetService().Clear(client.Id, "2025-26");
+        Check(partyRepo.GetRules(client.Id, "2025-26", GstAccountLedgerModules.Purchase).Count == 0 &&
+              partyRepo.GetPendingTallyMetadataUpdates(client.Id, "2025-26", "COMP-716").Count == 0 &&
+              gstRepo.GetProfile(client.Id, "2025-26", GstAccountLedgerModules.Purchase).Rules.Count == 0 &&
+              masters.GetUnresolvedPendingTallyMasterMerges(client.Id, "2025-26", "COMP-716").Count == 0,
+            "Expected ClientYearDataResetService.Clear to clear PartyLedgerMappings, PendingTallyPartyMetadataUpdates, PendingTallyMasterMerges, and GstAccountLedgerMappings.");
+
+        Console.WriteLine("PASS: v4.0.0.716 Infrastructure cross-module link checks (Fixes #3, #5, #6-Infra, #7, #8, #11-Cache).");
     }
 }

@@ -4097,6 +4097,14 @@ Tally-style report availability
                         Company = company.Name,
                         Source = "AAH Merge Target",
                         OpeningBalance = localTarget?.OpeningBalance ?? item.MergedOpeningBalance,
+                        Gstin = localTarget?.Gstin ?? string.Empty,
+                        Pan = localTarget?.Pan ?? string.Empty,
+                        State = localTarget?.State ?? string.Empty,
+                        Country = localTarget?.Country ?? string.Empty,
+                        Pincode = localTarget?.Pincode ?? string.Empty,
+                        Address1 = localTarget?.Address1 ?? string.Empty,
+                        Address2 = localTarget?.Address2 ?? string.Empty,
+                        Address3 = localTarget?.Address3 ?? string.Empty,
                         IsArchived = false,
                         IsUserEdited = true
                     };
@@ -4162,6 +4170,14 @@ Tally-style report availability
                         Company = company.Name,
                         Source = tallyTarget?.Source ?? "Tally",
                         OpeningBalance = finalTargetOpening,
+                        Gstin = FirstNonEmptyMeta(localTarget?.Gstin, tallyTarget?.Gstin),
+                        Pan = FirstNonEmptyMeta(localTarget?.Pan, tallyTarget?.Pan),
+                        State = FirstNonEmptyMeta(localTarget?.State, tallyTarget?.State),
+                        Country = FirstNonEmptyMeta(localTarget?.Country, tallyTarget?.Country),
+                        Pincode = FirstNonEmptyMeta(localTarget?.Pincode, tallyTarget?.Pincode),
+                        Address1 = FirstNonEmptyMeta(localTarget?.Address1, tallyTarget?.Address1),
+                        Address2 = FirstNonEmptyMeta(localTarget?.Address2, tallyTarget?.Address2),
+                        Address3 = FirstNonEmptyMeta(localTarget?.Address3, tallyTarget?.Address3),
                         IsArchived = false,
                         IsUserEdited = true
                     };
@@ -4308,7 +4324,10 @@ Tally-style report availability
                 {
                     PersistentId = target.PersistentId, ClientId = target.ClientId, FinancialYear = target.FinancialYear,
                     Name = liveTargetName, Parent = target.Parent, Type = target.Type, Company = company.Name, Source = target.Source,
-                    OpeningBalance = target.OpeningBalance, IsArchived = false, IsUserEdited = true
+                    OpeningBalance = target.OpeningBalance,
+                    Gstin = target.Gstin, Pan = target.Pan, State = target.State, Country = target.Country,
+                    Pincode = target.Pincode, Address1 = target.Address1, Address2 = target.Address2, Address3 = target.Address3,
+                    IsArchived = false, IsUserEdited = true
                 };
                 await _httpService.UpsertAccountingMasterAsync(company, tallyTarget, targetExists ? "Alter" : "Create", cancellationToken);
                 if (sourceExists)
@@ -4438,17 +4457,33 @@ Tally-style report availability
         }
     }
 
-    private async Task ProcessPendingTallyPartyMetadataUpdatesAsync(
+    public async Task<int> FlushPendingPartyMetadataUpdatesIfConnectedAsync(
+        ClientProfile client,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        var link = _repository.GetLinkForClient(client.Id);
+        if (link is null) return 0;
+
+        var company = OpenCompanies.FirstOrDefault(item =>
+            item.CompanyKey.Equals(link.CompanyKey, StringComparison.OrdinalIgnoreCase));
+        if (company is null) return 0;
+
+        return await ProcessPendingTallyPartyMetadataUpdatesAsync(client, company, cancellationToken);
+    }
+
+    private async Task<int> ProcessPendingTallyPartyMetadataUpdatesAsync(
         ClientProfile client,
         TallyCompanyInfo company,
         CancellationToken cancellationToken = default)
     {
+        var completed = 0;
         try
         {
             var mappingRepo = SqlitePartyLedgerMappingRepository.FromConnectionString(_masterRepository.ConnectionString);
             var pendingUpdates = mappingRepo.GetPendingTallyMetadataUpdates(
                 client.Id, client.FinancialYear, company.CompanyKey);
-            if (pendingUpdates.Count == 0) return;
+            if (pendingUpdates.Count == 0) return 0;
 
             foreach (var item in pendingUpdates)
             {
@@ -4476,6 +4511,7 @@ Tally-style report availability
                 {
                     await _httpService.UpsertAccountingMasterAsync(company, master, "Alter", cancellationToken);
                     mappingRepo.MarkPendingTallyMetadataUpdateStatus(item.Id, "Completed");
+                    completed++;
                 }
                 catch (OperationCanceledException) { throw; }
                 catch (Exception ex)
@@ -4487,6 +4523,16 @@ Tally-style report availability
         }
         catch (OperationCanceledException) { throw; }
         catch { /* Background Tally metadata queue is best-effort. */ }
+        return completed;
+    }
+
+    private static string FirstNonEmptyMeta(params string?[] values)
+    {
+        foreach (var value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
+        }
+        return string.Empty;
     }
 
     private static string VoucherIdentity(

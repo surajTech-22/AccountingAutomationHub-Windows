@@ -257,16 +257,16 @@ public sealed class ClientWorkspaceStateCache : IDisposable
             AccountingLiveArea.Purchase => new[] { ClientWorkspaceModule.Purchase, ClientWorkspaceModule.Journal, ClientWorkspaceModule.Gst, ClientWorkspaceModule.Statements, ClientWorkspaceModule.TaxCredit, ClientWorkspaceModule.Actions },
             AccountingLiveArea.Sales => new[] { ClientWorkspaceModule.Sales, ClientWorkspaceModule.Journal, ClientWorkspaceModule.Gst, ClientWorkspaceModule.Statements, ClientWorkspaceModule.TaxCredit, ClientWorkspaceModule.Actions },
             AccountingLiveArea.Journal => new[] { ClientWorkspaceModule.Journal, ClientWorkspaceModule.Gst, ClientWorkspaceModule.Statements, ClientWorkspaceModule.TaxCredit, ClientWorkspaceModule.Actions },
-            AccountingLiveArea.Gst => new[] { ClientWorkspaceModule.Gst, ClientWorkspaceModule.Journal, ClientWorkspaceModule.Actions },
-            AccountingLiveArea.Masters => new[] { ClientWorkspaceModule.Masters, ClientWorkspaceModule.LedgerMapping, ClientWorkspaceModule.Journal, ClientWorkspaceModule.Statements, ClientWorkspaceModule.Purchase, ClientWorkspaceModule.Sales, ClientWorkspaceModule.TaxCredit, ClientWorkspaceModule.Actions },
-            AccountingLiveArea.StockMasters => new[] { ClientWorkspaceModule.Stock, ClientWorkspaceModule.Purchase, ClientWorkspaceModule.Sales, ClientWorkspaceModule.Actions },
+            AccountingLiveArea.Gst => new[] { ClientWorkspaceModule.Gst, ClientWorkspaceModule.Journal, ClientWorkspaceModule.Purchase, ClientWorkspaceModule.Sales, ClientWorkspaceModule.Statements, ClientWorkspaceModule.Actions },
+            AccountingLiveArea.Masters => new[] { ClientWorkspaceModule.Masters, ClientWorkspaceModule.LedgerMapping, ClientWorkspaceModule.Banking, ClientWorkspaceModule.Cash, ClientWorkspaceModule.Gst, ClientWorkspaceModule.Journal, ClientWorkspaceModule.Statements, ClientWorkspaceModule.Purchase, ClientWorkspaceModule.Sales, ClientWorkspaceModule.TaxCredit, ClientWorkspaceModule.Actions },
+            AccountingLiveArea.StockMasters => new[] { ClientWorkspaceModule.Stock, ClientWorkspaceModule.Purchase, ClientWorkspaceModule.Sales, ClientWorkspaceModule.Statements, ClientWorkspaceModule.Actions },
             AccountingLiveArea.TaxCredit => new[] { ClientWorkspaceModule.TaxCredit, ClientWorkspaceModule.Journal, ClientWorkspaceModule.Statements, ClientWorkspaceModule.Actions },
             AccountingLiveArea.Actions => new[] { ClientWorkspaceModule.Actions },
             AccountingLiveArea.Statements => new[] { ClientWorkspaceModule.Statements },
             _ => Modules
         };
         if (change.Area is AccountingLiveArea.Banking or AccountingLiveArea.Cash or AccountingLiveArea.Purchase or
-            AccountingLiveArea.Sales or AccountingLiveArea.Journal or AccountingLiveArea.Masters or
+            AccountingLiveArea.Sales or AccountingLiveArea.Journal or AccountingLiveArea.Gst or AccountingLiveArea.Masters or
             AccountingLiveArea.TaxCredit or AccountingLiveArea.Statements)
             _ledgerTotalService.Invalidate(change.ClientId, change.FinancialYear);
         var clientKey = Key(change.ClientId, change.FinancialYear);

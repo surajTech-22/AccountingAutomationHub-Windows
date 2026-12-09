@@ -235,6 +235,12 @@ public static class ImportHeaderMappingCatalog
             [
                 new(Purchase, "GSTIN", "Supplier GSTIN", "gstin", true),
                 new(Purchase, "SupplierName", "Supplier Name"),
+                new(Purchase, "SupplierPan", "Supplier PAN"),
+                new(Purchase, "SupplierState", "Supplier State"),
+                new(Purchase, "SupplierPincode", "Supplier Pincode"),
+                new(Purchase, "SupplierAddressLine1", "Supplier Address Line 1"),
+                new(Purchase, "SupplierAddressLine2", "Supplier Address Line 2"),
+                new(Purchase, "SupplierAddressLine3", "Supplier Address Line 3"),
                 new(Purchase, "InvoiceNo", "Invoice Number", "number", true),
                 new(Purchase, "InvoiceDate", "Invoice Date", "date", true),
                 new(Purchase, "InvoiceValue", "Invoice Value", "amount"),
@@ -262,7 +268,10 @@ public static class ImportHeaderMappingCatalog
                 new(Purchase, "RoundOff", "Round Off"), new(Purchase, "PurchaseLedger", "Purchase Ledger"),
                 new(Purchase, "IgstLedger", "IGST Ledger"), new(Purchase, "CgstLedger", "CGST Ledger"),
                 new(Purchase, "SgstLedger", "SGST Ledger"), new(Purchase, "Narration", "Narration / Remarks"),
-                new(Purchase, "GstDate", "GST Date"), new(Purchase, "CessRate", "Cess Rate %")
+                new(Purchase, "GstDate", "GST Date"), new(Purchase, "CessRate", "Cess Rate %"),
+                new(Purchase, "Irn", "IRN"),
+                new(Purchase, "IrnAcknowledgementNumber", "IRN Acknowledgement Number"),
+                new(Purchase, "IrnAcknowledgementDate", "IRN Acknowledgement Date", "date")
             ],
             [Journal] =
             [
@@ -330,6 +339,15 @@ public static class ImportHeaderMappingCatalog
         result[Purchase] = Map(
             ("GSTIN", ["GSTIN", "Supplier GSTIN", "GSTIN of Supplier", "Vendor GSTIN", "GSTIN/UIN", "Party GSTIN"]),
             ("SupplierName", ["Supplier Name", "Vendor Name", "Vendor", "Party Name", "Trade/Legal Name", "Trade Name"]),
+            ("SupplierPan", ["Supplier PAN", "PAN", "PAN No", "PAN Number", "Income Tax Number", "Party PAN", "Vendor PAN"]),
+            ("SupplierState", ["Supplier State", "State", "Party State", "State Name"]),
+            ("SupplierPincode", ["Supplier Pincode", "Pincode", "PIN", "PIN Code", "Postal Code", "Zip Code"]),
+            ("SupplierAddressLine1", ["Supplier Address", "Supplier Address 1", "Supplier Address Line 1", "Address", "Address 1", "Address Line 1", "Party Address"]),
+            ("SupplierAddressLine2", ["Supplier Address 2", "Supplier Address Line 2", "Address 2", "Address Line 2"]),
+            ("SupplierAddressLine3", ["Supplier Address 3", "Supplier Address Line 3", "Address 3", "Address Line 3"]),
+            ("Irn", ["IRN", "E-Invoice IRN", "Invoice Reference Number"]),
+            ("IrnAcknowledgementNumber", ["IRN Ack No", "IRN Acknowledgement No", "IRN Acknowledgement Number", "Ack No", "Ack Number", "Acknowledgement No", "Acknowledgement Number"]),
+            ("IrnAcknowledgementDate", ["IRN Ack Date", "IRN Acknowledgement Date", "Ack Date", "Acknowledgement Date"]),
             ("InvoiceNo", ["Invoice No", "Invoice No.", "Invoice Number", "Document No", "Bill No", "Bill No.", "Vch No", "Voucher No"]),
             ("InvoiceDate", ["Invoice Date", "Document Date", "Bill Date", "Date", "Voucher Date"]),
             ("InvoiceValue", ["Invoice Value", "Invoice Total", "Document Value", "Net Amount", "Grand Total", "Bill Total"]),

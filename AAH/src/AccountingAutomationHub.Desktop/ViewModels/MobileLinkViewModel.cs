@@ -114,6 +114,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private MobileInvoiceFieldRow? _counterpartyGstinField;
     private MobileInvoiceFieldRow? _counterpartyPanField;
     private bool _userEditedTallyPartyLedger;
+    private readonly AccountingLiveChangeHub? _liveChangeHub;
+    private readonly Action<string>? _openPartyLedgerMapping;
+    private Dictionary<string, string> _stockItemAliasMap = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<(string Item, string Unit), string> _stockUnitAliasMap = new();
     private string _tallyPartyMatchBadgeText = string.Empty;
     private string _tallyPartyMatchTooltip = "Search and select the Live Tally or AAH party ledger to book this invoice under. Leave blank to use the Counterparty name.";
     private static readonly HashSet<string> AdditionalInfoKeys = new(StringComparer.OrdinalIgnoreCase)
@@ -131,12 +135,16 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public MobileLinkViewModel(
         ActiveClientContext clientContext,
         SecureLanServerService? server,
-        ApplicationPreferenceService? preferences = null)
+        ApplicationPreferenceService? preferences = null,
+        AccountingLiveChangeHub? liveChangeHub = null,
+        Action<string>? openPartyLedgerMapping = null)
         : base("Mobile Link", "Client/FY-specific phone link, live presence and invoice verification queue")
     {
         _clientContext = clientContext;
         _server = server;
         _preferences = preferences;
+        _liveChangeHub = liveChangeHub;
+        _openPartyLedgerMapping = openPartyLedgerMapping;
         if (_preferences is not null)
         {
             _scannerAnimationStyle = NormalizeScannerAnimationStyle(
@@ -170,6 +178,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             !scan.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) &&
             !scan.DocumentOcrState.Equals("Processing", StringComparison.OrdinalIgnoreCase));
         ConfirmAndNextCommand = new RelayCommand(() => CompleteCurrent(true), CanConfirmCurrent);
+        PostNoteAdjustmentCommand = new RelayCommand(() => CompleteCurrent(true, allowNoteAdjustmentPosting: true), CanPostNoteAdjustment);
+        OpenPartyLedgerMappingCommand = new RelayCommand(OpenPartyLedgerMapping, () => _clientContext.CurrentClient is not null && _openPartyLedgerMapping is not null);
         RejectAndNextCommand = new RelayCommand(() => CompleteCurrent(false), () => SelectedScan is not null);
         NextInvoiceCommand = new RelayCommand(() => NavigateInvoice(1), () => CanNavigateInvoice(1));
         PrevInvoiceCommand = new RelayCommand(() => NavigateInvoice(-1), () => CanNavigateInvoice(-1));
@@ -193,6 +203,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             _server.MobileLinkChanged += OnMobileLinkChanged;
             _server.MobilePresenceChanged += OnMobilePresenceChanged;
         }
+        if (_liveChangeHub is not null)
+            _liveChangeHub.Changed += OnLiveAccountingChanged;
         _timingTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(1) };
         _timingTimer.Tick += (_, _) => UpdateQueueTimingEstimates();
         _ = RefreshComputeSystemStatusAsync();
@@ -317,6 +329,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public RelayCommand RetryChildStage1Command { get; }
     public RelayCommand RetryOcrCommand { get; }
     public RelayCommand ConfirmAndNextCommand { get; }
+    public RelayCommand PostNoteAdjustmentCommand { get; }
+    public RelayCommand OpenPartyLedgerMappingCommand { get; }
     public RelayCommand RejectAndNextCommand { get; }
     public RelayCommand NextInvoiceCommand { get; }
     public RelayCommand PrevInvoiceCommand { get; }
@@ -538,6 +552,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         : (SelectedScanPageCount == 1 ? "Page 1 of 1" : "No image");
     public Visibility MultiPageViewerToolbarVisibility => SelectedScanPageCount > 1 ? Visibility.Visible : Visibility.Collapsed;
     public Visibility DuplicateBannerVisibility => SelectedScan?.IsDuplicate == true ? Visibility.Visible : Visibility.Collapsed;
+    public bool IsSelectedScanNoteDocument => SelectedScan is not null && IsNoteDocumentType(ReadDocumentType(SelectedScan.PayloadJson));
+    public Visibility NoteAdjustmentVisibility => IsSelectedScanNoteDocument ? Visibility.Visible : Visibility.Collapsed;
     public string DuplicateBannerText => SelectedScan?.IsDuplicate == true
         ? $"{SelectedScan.DuplicateBadgeText}: {SelectedScan.DuplicateDetail}"
         : string.Empty;
@@ -581,7 +597,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             OnPropertyChanged(nameof(InventoryRowsVisibility));
             OnPropertyChanged(nameof(PostingModePreviewText));
             if (!_loading)
+            {
+                if (!IsAccountingInvoice) ApplyStockAliasesToLines();
                 UpdateValidationState();
+            }
         }
     }
     public string PostingModePreviewText => IsAccountingInvoice
@@ -725,7 +744,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             {
                 return;
             }
-            ApplyRefreshSnapshot(snapshot.State, snapshot.Rows, snapshot.StockItems, snapshot.Units);
+            ApplyRefreshSnapshot(snapshot.State, snapshot.Rows, snapshot.StockItems, snapshot.Units, snapshot.StockAliases, snapshot.UnitMappings);
         }
         catch (Exception exception) { StatusText = "Mobile Link refresh failed: " + exception.Message; }
         finally
@@ -753,13 +772,19 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         try
         {
             var snapshot = FetchRefreshSnapshot(_server, client.Id, client.FinancialYear);
-            ApplyRefreshSnapshot(snapshot.State, snapshot.Rows, snapshot.StockItems, snapshot.Units);
+            ApplyRefreshSnapshot(snapshot.State, snapshot.Rows, snapshot.StockItems, snapshot.Units, snapshot.StockAliases, snapshot.UnitMappings);
         }
         catch (Exception exception) { StatusText = "Mobile Link refresh failed: " + exception.Message; }
         finally { _loading = false; }
     }
 
-    private static (MobileLinkClientState State, MobileInvoiceQueueItem[] Rows, IReadOnlyList<string> StockItems, IReadOnlyList<string> Units)
+    private static (
+        MobileLinkClientState State,
+        MobileInvoiceQueueItem[] Rows,
+        IReadOnlyList<string> StockItems,
+        IReadOnlyList<string> Units,
+        IReadOnlyList<StockItemAliasRecord> StockAliases,
+        IReadOnlyList<StockUnitMappingRecord> UnitMappings)
         FetchRefreshSnapshot(SecureLanServerService server, long clientId, string financialYear)
     {
         server.EnsureInitializedForUi();
@@ -771,15 +796,39 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         state.CompletedCount = server.GetMobileConfirmedCount(clientId, financialYear);
         var stockItems = server.GetInvoiceStockItemNames(clientId, financialYear);
         var units = server.GetInvoiceUnitNames(clientId, financialYear);
-        return (state, rows, stockItems, units);
+        var stockAliases = server.GetInvoiceStockItemAliases(clientId, financialYear);
+        var unitMappings = server.GetInvoiceUnitMappings(clientId, financialYear);
+        return (state, rows, stockItems, units, stockAliases, unitMappings);
     }
 
     private void ApplyRefreshSnapshot(
         MobileLinkClientState state,
         MobileInvoiceQueueItem[] rows,
         IReadOnlyList<string> stockItems,
-        IReadOnlyList<string> units)
+        IReadOnlyList<string> units,
+        IReadOnlyList<StockItemAliasRecord> stockAliases,
+        IReadOnlyList<StockUnitMappingRecord> unitMappings)
     {
+        var nextItemAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var alias in stockAliases ?? [])
+        {
+            var aliasKey = AccountingText.CleanWhitespace(alias.ImportedAlias);
+            var itemVal = (alias.StockItemName ?? string.Empty).Trim();
+            if (aliasKey.Length > 0 && itemVal.Length > 0)
+                nextItemAliases[aliasKey] = itemVal;
+        }
+        _stockItemAliasMap = nextItemAliases;
+
+        var nextUnitMappings = new Dictionary<(string Item, string Unit), string>();
+        foreach (var umap in unitMappings ?? [])
+        {
+            var itemKey = AccountingText.CleanWhitespace(umap.StockItemName).ToUpperInvariant();
+            var impUnit = (umap.ImportedUnit ?? string.Empty).Trim().ToUpperInvariant();
+            var finUnit = (umap.FinalUnit ?? string.Empty).Trim();
+            if (impUnit.Length > 0 && finUnit.Length > 0)
+                nextUnitMappings[(itemKey, impUnit)] = finUnit;
+        }
+        _stockUnitAliasMap = nextUnitMappings;
         AutomaticMobileIdentityText = state.LinkedUserId.Length == 0 ? "Waiting for an authenticated Android heartbeat" : $"{state.LinkedUserId} · authenticated";
         ShowMappingHere = state.ShowMappingHere;
         SameClientOnline = state.SameClientOnline;
@@ -867,6 +916,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             OnPropertyChanged(nameof(MultiPageHintText));
             BindHandoffWatcher(nextSelected);
             ConfirmAndNextCommand.RaiseCanExecuteChanged();
+            PostNoteAdjustmentCommand.RaiseCanExecuteChanged();
+            OpenPartyLedgerMappingCommand.RaiseCanExecuteChanged();
+            OnPropertyChanged(nameof(IsSelectedScanNoteDocument));
+            OnPropertyChanged(nameof(NoteAdjustmentVisibility));
             RejectAndNextCommand.RaiseCanExecuteChanged();
             PrevInvoiceCommand.RaiseCanExecuteChanged();
             NextInvoiceCommand.RaiseCanExecuteChanged();
@@ -1315,6 +1368,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
         _summaryLayoutAuthority = false;
         _authoritativeTaxSlabs.Clear();
+        var prevDir = _verifiedDirection;
+        var prevCp = HeaderFields.FirstOrDefault(x => x.Key.Equals("counterparty", StringComparison.OrdinalIgnoreCase))?.SelectedValue ?? string.Empty;
+        var prevGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(
+            HeaderFields.FirstOrDefault(x => x.Key.Equals("counterpartyGstin", StringComparison.OrdinalIgnoreCase))?.SelectedValue ?? string.Empty);
         _reconcilingMapping = true;
         var clearOcrFlags = false;
         try
@@ -1466,6 +1523,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                     };
                     if (TryAmount(line.GstRate, out var gRate) && IsSupportedGstRate(gRate))
                         _recognizedSlabRates.Add(gRate);
+                    ApplyStockAliasesToLine(line);
                     line.PropertyChanged += OnMappingValueChanged;
                     Lines.Add(line);
                 }
@@ -1478,8 +1536,18 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         var activeCp = HeaderFields.FirstOrDefault(x => x.Key.Equals("counterparty", StringComparison.OrdinalIgnoreCase))?.SelectedValue ?? string.Empty;
         var activeGstin = HeaderFields.FirstOrDefault(x => x.Key.Equals("counterpartyGstin", StringComparison.OrdinalIgnoreCase))?.SelectedValue ?? string.Empty;
         var reloadMappedHint = doc["counterparty"]?["mappedTallyLedgerName"]?.ToString().Trim() ?? string.Empty;
-        _userEditedTallyPartyLedger = false;
-        RefreshTallyPartyLedgerBinding(activeCp, activeGstin, reloadMappedHint, forceOverwriteSelected: true);
+        var prevValidGstin = MobileInvoicePartyIdentityResolver.ValidGstin(prevGstin) ? prevGstin : string.Empty;
+        var activeNormGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(activeGstin);
+        var activeValidGstin = MobileInvoicePartyIdentityResolver.ValidGstin(activeNormGstin) ? activeNormGstin : string.Empty;
+        var counterpartyOrDirectionChanged =
+            !string.Equals(prevDir, _verifiedDirection, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(AccountingText.CleanWhitespace(prevCp), AccountingText.CleanWhitespace(activeCp), StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(prevValidGstin, activeValidGstin, StringComparison.OrdinalIgnoreCase);
+        var hasExplicitMappedHint = !string.IsNullOrWhiteSpace(reloadMappedHint);
+        var shouldForceOverwrite = counterpartyOrDirectionChanged || hasExplicitMappedHint || !_userEditedTallyPartyLedger;
+        if (counterpartyOrDirectionChanged || hasExplicitMappedHint)
+            _userEditedTallyPartyLedger = false;
+        RefreshTallyPartyLedgerBinding(activeCp, activeGstin, reloadMappedHint, forceOverwriteSelected: shouldForceOverwrite);
         if (clearOcrFlags && _ocrSourceFlags.Count > 0)
         {
             _ocrSourceFlags.Clear();
@@ -1673,6 +1741,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                         Cgst = Text(node,"cgst"), Sgst = Text(node,"sgst"), Igst = Text(node,"igst"), Cess = Text(node,"cess"), LineTotal = Text(node,"lineTotal"),
                         StockItem = Text(node,"stockItem"), Ledger = Text(node,"ledger")
                     };
+                    ApplyStockAliasesToLine(row);
                     row.PropertyChanged += OnMappingValueChanged;
                     Lines.Add(row);
                 }
@@ -1982,7 +2051,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
     private int _preferredQueueIndex = -1;
 
-    private void CompleteCurrent(bool confirmed)
+    private void CompleteCurrent(bool confirmed, bool allowNoteAdjustmentPosting = false)
     {
         var client = _clientContext.CurrentClient; var scan = SelectedScan; if (client is null || scan is null || _server is null) return;
         try
@@ -1991,7 +2060,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             {
                 ReconcileTaxEvidenceFromLines();
                 RebuildTaxSlabs();
-                var validation = ValidateCurrentMapping();
+                var validation = ValidateCurrentMapping(allowNoteAdjustmentPosting);
                 if (validation.Count > 0)
                 {
                     StatusText = "Cannot confirm this invoice yet: " + string.Join(" · ", validation.Take(8));
@@ -2002,7 +2071,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             var confirmedLabel = !string.IsNullOrWhiteSpace(scan.Counterparty) || !string.IsNullOrWhiteSpace(scan.InvoiceNumber)
                 ? string.Join(" · ", new[] { scan.InvoiceNumber, scan.Counterparty, scan.InvoiceTotal }.Where(s => !string.IsNullOrWhiteSpace(s)))
                 : scan.ScanId;
-            var mapped = confirmed ? BuildMappedResult(scan) : null;
+            var mapped = confirmed ? BuildMappedResult(scan, allowNoteAdjustmentPosting) : null;
             if (confirmed)
             {
                 var scopeKey = $"{client.Id}|{client.FinancialYear}";
@@ -2039,7 +2108,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         catch (Exception exception) { StatusText = "Could not complete mobile invoice review: " + exception.Message; }
     }
 
-    private List<string> ValidateCurrentMapping()
+    private List<string> ValidateCurrentMapping(bool allowNoteAdjustmentPosting = false)
     {
         var issues = new List<string>();
         if (SelectedScan is { IsDuplicate: true } dupScan && !AllowDuplicateOverride)
@@ -2097,7 +2166,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             || documentType.Equals("Payment Voucher", StringComparison.OrdinalIgnoreCase);
         var noteDocument = documentType.Equals("Credit Note", StringComparison.OrdinalIgnoreCase) || documentType.Equals("Debit Note", StringComparison.OrdinalIgnoreCase);
         if (referenceDocument) issues.Add($"{documentType} is a reference/non-invoice document and cannot be posted through normal Sales/Purchase Confirm Mapping");
-        if (noteDocument) issues.Add($"{documentType} requires the dedicated note-adjustment posting workflow and cannot be posted as a normal invoice");
+        if (noteDocument && !allowNoteAdjustmentPosting) issues.Add($"{documentType} requires the dedicated note-adjustment posting workflow and cannot be posted as a normal invoice");
         void RequiredHeader(string key, string name) { if (Header(key).Length == 0) issues.Add(name + " is required"); }
         RequiredHeader("counterparty", "Counterparty");
         RequiredHeader("invoiceNo", "Invoice / Document Number");
@@ -2218,6 +2287,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     }
 
     private bool CanConfirmCurrent() => SelectedScan is not null && HeaderFields.Count > 0 && ValidateCurrentMapping().Count == 0;
+    private bool CanPostNoteAdjustment() => IsSelectedScanNoteDocument && HeaderFields.Count > 0 && ValidateCurrentMapping(allowNoteAdjustmentPosting: true).Count == 0;
 
     private void OnMappingValueChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
@@ -2270,6 +2340,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             ? "✓ GST %, CGST/SGST/IGST, post-discount Taxable, Round Off and Invoice Total reconcile. Mobile discount is review-only and will not be posted to Tally."
             : "Needs Review · " + string.Join(" · ", issues.Take(6));
         ConfirmAndNextCommand.RaiseCanExecuteChanged();
+        PostNoteAdjustmentCommand.RaiseCanExecuteChanged();
+        OpenPartyLedgerMappingCommand.RaiseCanExecuteChanged();
+        OnPropertyChanged(nameof(IsSelectedScanNoteDocument));
+        OnPropertyChanged(nameof(NoteAdjustmentVisibility));
     }
 
     private static bool IsSupportedGstRate(decimal value) => SupportedGstRates.Any(x => Math.Abs(x - value) <= 0.01m);
@@ -2578,7 +2652,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         return decimal.TryParse(normalized, System.Globalization.NumberStyles.AllowDecimalPoint | System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out amount);
     }
 
-    private MobileInvoiceMappedResult BuildMappedResult(MobileInvoiceQueueItem scan)
+    private MobileInvoiceMappedResult BuildMappedResult(MobileInvoiceQueueItem scan, bool allowNoteAdjustmentPosting = false)
     {
         string Header(string key) => HeaderFields.FirstOrDefault(x => x.Key.Equals(key, StringComparison.OrdinalIgnoreCase))?.SelectedValue.Trim() ?? string.Empty;
         var root = JsonNode.Parse(scan.PayloadJson)?.AsObject() ?? new JsonObject();
@@ -2633,6 +2707,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             RoundOff = SignedAmountOrZero(Header("roundOff")),
             SourceDiscrepanciesReviewed = ReviewedOcrDiscrepancies,
             DuplicateOverrideAcknowledged = AllowDuplicateOverride,
+            AllowNoteAdjustmentPosting = allowNoteAdjustmentPosting,
             SourceImageSha256 = root["ocrSourceSha256"]?.ToString() ?? string.Empty,
             SourceImageSha256List = root["ocrSourceSha256List"] is JsonArray shaArr
                 ? shaArr.Select(x => x?.ToString() ?? string.Empty).Where(x => x.Length > 0).ToList()
@@ -3556,6 +3631,79 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             _server.MobileLinkChanged -= OnMobileLinkChanged;
             _server.MobilePresenceChanged -= OnMobilePresenceChanged;
         }
+        if (_liveChangeHub is not null)
+            _liveChangeHub.Changed -= OnLiveAccountingChanged;
+    }
+
+    private void OnLiveAccountingChanged(object? sender, AccountingLiveChange change)
+    {
+        if (_disposed || _clientContext.CurrentClient is not { } client) return;
+        if (change.ClientId != client.Id ||
+            !string.Equals(change.FinancialYear, client.FinancialYear, StringComparison.OrdinalIgnoreCase))
+            return;
+        if (change.Area is not (AccountingLiveArea.Masters or AccountingLiveArea.StockMasters))
+            return;
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess())
+            RefreshFromUi();
+        else
+            _ = dispatcher.BeginInvoke(new Action(RefreshFromUi), DispatcherPriority.Background);
+    }
+
+    private void OpenPartyLedgerMapping()
+    {
+        if (_clientContext.CurrentClient is null || _openPartyLedgerMapping is null) return;
+        var module = VerifiedDirection.Equals("Sales", StringComparison.OrdinalIgnoreCase)
+            ? GstAccountLedgerModules.Sales
+            : GstAccountLedgerModules.Purchase;
+        _openPartyLedgerMapping(module);
+    }
+
+    private void ApplyStockAliasesToLines()
+    {
+        if (IsAccountingInvoice || Lines.Count == 0) return;
+        var prevReconcile = _reconcilingMapping;
+        _reconcilingMapping = true;
+        try
+        {
+            foreach (var line in Lines)
+                ApplyStockAliasesToLine(line);
+        }
+        finally
+        {
+            _reconcilingMapping = prevReconcile;
+        }
+    }
+
+    private void ApplyStockAliasesToLine(MobileInvoiceLineRow line)
+    {
+        if (IsAccountingInvoice) return;
+        var cleanDesc = AccountingText.CleanWhitespace(line.Description);
+        if (string.IsNullOrWhiteSpace(line.StockItem) && cleanDesc.Length > 0 &&
+            _stockItemAliasMap.TryGetValue(cleanDesc, out var mappedItem))
+        {
+            line.StockItem = mappedItem;
+        }
+
+        var rawUnit = (line.Unit ?? string.Empty).Trim();
+        if (rawUnit.Length > 0)
+        {
+            var itemKey = AccountingText.CleanWhitespace(
+                !string.IsNullOrWhiteSpace(line.StockItem) ? line.StockItem : line.Description).ToUpperInvariant();
+            var unitUpper = rawUnit.ToUpperInvariant();
+            if (itemKey.Length > 0 && _stockUnitAliasMap.TryGetValue((itemKey, unitUpper), out var itemUnit))
+                line.Unit = itemUnit;
+            else if (_stockUnitAliasMap.TryGetValue((string.Empty, unitUpper), out var globalUnit))
+                line.Unit = globalUnit;
+        }
+    }
+
+    private static bool IsNoteDocumentType(string? docType)
+    {
+        var clean = (docType ?? string.Empty).Trim();
+        return clean.Equals("Credit Note", StringComparison.OrdinalIgnoreCase) ||
+               clean.Equals("Debit Note", StringComparison.OrdinalIgnoreCase);
     }
 }
 

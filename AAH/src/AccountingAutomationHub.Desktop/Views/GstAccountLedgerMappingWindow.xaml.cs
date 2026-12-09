@@ -13,6 +13,7 @@ using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Domain.Sales;
+using AccountingAutomationHub.Infrastructure.Clients;
 
 namespace AccountingAutomationHub.Desktop.Views;
 
@@ -773,6 +774,56 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
             row.ResetToSource();
         ApplyPartyFilter();
         UpdateFooterSummary();
+    }
+
+    private async void EnrichGstinLookup_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button button) button.IsEnabled = false;
+        try
+        {
+            var lookup = new GstinProfileLookupService();
+            var enriched = 0;
+            var targets = PartyRows
+                .Where(row => PartyLedgerMatcher.IsValidGstin(row.SourceGstin))
+                .ToArray();
+            FooterSummaryText = $"Looking up GSTIN profile metadata for {targets.Length:N0} party row(s)...";
+            foreach (var row in targets)
+            {
+                var profile = await lookup.LookupAsync(row.SourceGstin, string.Empty);
+                var derivedState = !string.IsNullOrWhiteSpace(profile.State)
+                    ? profile.State
+                    : PartyLedgerMatcher.StateNameFromGstin(row.SourceGstin);
+                var derivedPan = PartyLedgerMatcher.IsValidPan(profile.Pan)
+                    ? profile.Pan
+                    : (row.SourceGstin.Length == 15 ? row.SourceGstin.Substring(2, 10) : string.Empty);
+                if (row.EnrichConfirmedEvidence(new PartyConfirmedMetadata(
+                    Gstin: row.SourceGstin,
+                    Pan: derivedPan,
+                    State: derivedState,
+                    Country: "India",
+                    Pincode: string.Empty,
+                    Address1: string.Empty,
+                    Address2: string.Empty,
+                    Address3: string.Empty,
+                    EvidenceLabel: "GSTIN Lookup")))
+                {
+                    enriched++;
+                }
+            }
+            ApplyPartyFilter();
+            UpdateFooterSummary();
+            FooterSummaryText = enriched > 0
+                ? $"Enriched GSTIN profile metadata (PAN / State) for {enriched:N0} party ledger(s)."
+                : "All valid GSTIN party rows already have PAN and State metadata.";
+        }
+        catch (Exception ex)
+        {
+            FooterSummaryText = $"GSTIN lookup enrichment error: {ex.Message}";
+        }
+        finally
+        {
+            if (sender is Button btn) btn.IsEnabled = true;
+        }
     }
 
     private void ApplyPartyFilter()

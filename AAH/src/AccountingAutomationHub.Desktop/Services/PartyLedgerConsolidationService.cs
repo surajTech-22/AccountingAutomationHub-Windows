@@ -12,6 +12,7 @@ using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Domain.Sales;
+using AccountingAutomationHub.Infrastructure.Clients;
 using AccountingAutomationHub.Infrastructure.Masters;
 
 namespace AccountingAutomationHub.Desktop.Services;
@@ -66,6 +67,7 @@ public static class PartyLedgerConsolidationService
         var mastersById = activeMasters.ToDictionary(m => m.PersistentId);
 
         partyMappingRepository ??= new SqlitePartyLedgerMappingRepository();
+        var gstinLookupService = new GstinProfileLookupService();
         IReadOnlyList<PartyLedgerMappingRule> savedRules;
         try { savedRules = partyMappingRepository.GetRules(clientId, financialYear, normalizedModule); }
         catch { savedRules = []; }
@@ -255,6 +257,26 @@ public static class PartyLedgerConsolidationService
                         Address2: mA2,
                         Address3: mA3,
                         EvidenceLabel: "Supplier Memory"));
+                }
+
+                var cachedProfile = gstinLookupService.TryGetCachedProfile(resolvedGstin);
+                if (cachedProfile is not null &&
+                    (!string.IsNullOrWhiteSpace(cachedProfile.Pan) ||
+                     !string.IsNullOrWhiteSpace(cachedProfile.State) ||
+                     cachedProfile.WasFound))
+                {
+                    evidenceBag.Add(new PartyConfirmedMetadata(
+                        Gstin: resolvedGstin,
+                        Pan: cachedProfile.Pan ?? string.Empty,
+                        State: !string.IsNullOrWhiteSpace(cachedProfile.State)
+                            ? cachedProfile.State
+                            : PartyLedgerMatcher.StateNameFromGstin(resolvedGstin),
+                        Country: "India",
+                        Pincode: string.Empty,
+                        Address1: string.Empty,
+                        Address2: string.Empty,
+                        Address3: string.Empty,
+                        EvidenceLabel: "GSTIN Cache"));
                 }
             }
 

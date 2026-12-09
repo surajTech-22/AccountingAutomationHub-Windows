@@ -26,6 +26,7 @@ using AccountingAutomationHub.Infrastructure.Clients;
 using AccountingAutomationHub.Infrastructure.Governance;
 using AccountingAutomationHub.Infrastructure.Masters;
 using AccountingAutomationHub.Infrastructure.Persistence;
+using AccountingAutomationHub.Infrastructure.Tally;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -618,6 +619,18 @@ public sealed class SecureLanServerService : IDisposable
             .Where(x => !x.IsArchived).Select(x => x.Name.Trim()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
     }
 
+    public IReadOnlyList<StockItemAliasRecord> GetInvoiceStockItemAliases(long clientId, string financialYear)
+    {
+        EnsureRepositoriesInitialized();
+        return _invoiceStockRepository.GetItemAliases(clientId, financialYear);
+    }
+
+    public IReadOnlyList<StockUnitMappingRecord> GetInvoiceUnitMappings(long clientId, string financialYear)
+    {
+        EnsureRepositoriesInitialized();
+        return _invoiceStockRepository.GetUnitMappings(clientId, financialYear);
+    }
+
     public string GetMobileInvoiceLearning(long clientId, string financialYear)
     {
         var path = Path.Combine(MobileLinkRoot(clientId, financialYear), "learning.json");
@@ -786,6 +799,11 @@ public sealed class SecureLanServerService : IDisposable
         if (confirmed)
         {
             if (mappedResult is null) throw new InvalidOperationException("Confirmed mobile invoice mapping is missing.");
+            var mappedDocType = (mappedResult.DocumentType ?? string.Empty).Trim();
+            var isNoteDocument = mappedDocType.Equals("Credit Note", StringComparison.OrdinalIgnoreCase) ||
+                               mappedDocType.Equals("Debit Note", StringComparison.OrdinalIgnoreCase);
+            if (isNoteDocument && !mappedResult.AllowNoteAdjustmentPosting)
+                throw new InvalidOperationException($"{mappedDocType} requires the dedicated note-adjustment posting workflow and cannot be posted as a normal invoice.");
             // R90 server-side, not only WPF, source-photo / Client-FY / accounting gates.
             if (!row.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Windows document OCR has not completed; no Phone Link import is permitted.");
@@ -970,6 +988,40 @@ public sealed class SecureLanServerService : IDisposable
                 }
             }
             catch { /* Best-effort party mapping learning must never block a confirmed accounting entry. */ }
+
+            if (mappedResult.IsInventoryInvoiceMode && mappedResult.Lines.Count > 0)
+            {
+                try
+                {
+                    var payloadRows = !string.IsNullOrWhiteSpace(row.PayloadJson)
+                        ? JsonNode.Parse(row.PayloadJson)?["rows"] as JsonArray
+                        : null;
+                    for (var lineIdx = 0; lineIdx < mappedResult.Lines.Count; lineIdx++)
+                    {
+                        var line = mappedResult.Lines[lineIdx];
+                        var rawDesc = AccountingText.CleanWhitespace(line.Description);
+                        var confirmedStock = (line.StockItem ?? string.Empty).Trim();
+                        if (rawDesc.Length > 0 && confirmedStock.Length > 0 &&
+                            !rawDesc.Equals(confirmedStock, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _invoiceStockRepository.SaveItemAlias(clientId, financialYear, rawDesc, confirmedStock, "Mobile Link");
+                        }
+
+                        var payloadRow = payloadRows is not null && lineIdx < payloadRows.Count
+                            ? payloadRows[lineIdx] as JsonObject
+                            : null;
+                        var origUnit = (payloadRow?["sourceUnit"]?.ToString() ?? payloadRow?["unit"]?.ToString() ?? string.Empty).Trim();
+                        var finalUnit = (line.Unit ?? string.Empty).Trim();
+                        var effectiveItem = confirmedStock.Length > 0 ? confirmedStock : rawDesc;
+                        if (origUnit.Length > 0 && finalUnit.Length > 0 && effectiveItem.Length > 0 &&
+                            !origUnit.Equals(finalUnit, StringComparison.OrdinalIgnoreCase))
+                        {
+                            _invoiceStockRepository.SaveUnitMapping(clientId, financialYear, effectiveItem, origUnit, finalUnit);
+                        }
+                    }
+                }
+                catch { /* Best-effort 1-shot Stock Item / Unit learning must never block confirmation. */ }
+            }
         }
 
         _mobileInvoiceQueue.TryRemove(key, out _);
@@ -1300,6 +1352,11 @@ public sealed class SecureLanServerService : IDisposable
             catch { /* Fallback to confirmed counterparty name. */ }
         }
 
+        var docType = (mapped.DocumentType ?? string.Empty).Trim();
+        var isNoteAdjustment = mapped.AllowNoteAdjustmentPosting &&
+                               (docType.Equals("Credit Note", StringComparison.OrdinalIgnoreCase) ||
+                                docType.Equals("Debit Note", StringComparison.OrdinalIgnoreCase));
+
         if (isPurchase)
         {
             var records = BuildMobilePurchaseRecords(mapped, clientGstin, companyName);
@@ -1313,7 +1370,8 @@ public sealed class SecureLanServerService : IDisposable
                 SourcePath = $"MobileLink:{scanId}",
                 HeaderSignature = $"MOBILE:{clientId}:{financialYear}:{mapped.InvoiceNumber}:{mapped.InvoiceDate:yyyyMMdd}",
                 Records = records,
-                PurchaseRows = records.Count
+                PurchaseRows = isNoteAdjustment ? 0 : records.Count,
+                DebitNoteRows = isNoteAdjustment ? records.Count : 0
             };
             _mobilePurchaseRepository.SaveManualImport(clientId, financialYear, result, false);
             UpsertLocalMobilePartyMaster(clientId, financialYear, companyName, mapped, resolvedCounterparty);
@@ -1336,7 +1394,8 @@ public sealed class SecureLanServerService : IDisposable
                 SourcePath = $"MobileLink:{scanId}",
                 HeaderSignature = $"MOBILE:{clientId}:{financialYear}:{mapped.InvoiceNumber}:{mapped.InvoiceDate:yyyyMMdd}",
                 Records = records,
-                SalesRows = records.Count
+                SalesRows = isNoteAdjustment ? 0 : records.Count,
+                CreditNoteRows = isNoteAdjustment ? records.Count : 0
             };
             _mobileSalesRepository.SaveManualImport(clientId, financialYear, result, false);
             UpsertLocalMobilePartyMaster(clientId, financialYear, companyName, mapped, resolvedCounterparty);
@@ -1356,13 +1415,19 @@ public sealed class SecureLanServerService : IDisposable
         var cpState = FirstNonEmptyText(mapped.PlaceOfSupply, StateNameFromGstin(cpGstin));
         var (addr1, addr2, addr3, cpPin) = SplitAddressLines(mapped.CounterpartyAddress, mapped.CounterpartyPincode);
 
+        string purchaseDestination = mapped.AllowNoteAdjustmentPosting &&
+                                     ((mapped.DocumentType ?? string.Empty).Equals("Credit Note", StringComparison.OrdinalIgnoreCase) ||
+                                      (mapped.DocumentType ?? string.Empty).Equals("Debit Note", StringComparison.OrdinalIgnoreCase))
+            ? (PurchaseTreatmentPolicy.DebitNoteDestination ?? "Debit Note")
+            : "Purchase";
+
         if (mapped.Lines.Count == 0)
             return new[]
             {
                 new PurchaseImportRecord
                 {
                     ClientGstin = clientGstin, CompanyName = companyName,
-                    Destination = "Purchase", ReconciliationStatus = "Manual", GstApplicability = PurchaseTreatmentPolicy.ShownInTwoB,
+                    Destination = purchaseDestination, ReconciliationStatus = "Manual", GstApplicability = PurchaseTreatmentPolicy.ShownInTwoB,
                     SupplierName = mapped.CounterpartyName, SupplierGstin = cpGstin,
                     SupplierPan = cpPan, SupplierState = cpState, SupplierPincode = cpPin,
                     SupplierAddressLine1 = addr1, SupplierAddressLine2 = addr2, SupplierAddressLine3 = addr3,
@@ -1394,7 +1459,7 @@ public sealed class SecureLanServerService : IDisposable
             {
                 ClientGstin = clientGstin,
                 CompanyName = companyName,
-                Destination = "Purchase",
+                Destination = purchaseDestination,
                 ReconciliationStatus = "Manual",
                 GstApplicability = PurchaseTreatmentPolicy.ShownInTwoB,
                 SupplierName = mapped.CounterpartyName,
@@ -1444,7 +1509,7 @@ public sealed class SecureLanServerService : IDisposable
             return new PurchaseImportRecord
             {
                 ClientGstin = clientGstin, CompanyName = companyName,
-                Destination = "Purchase", ReconciliationStatus = "Manual", GstApplicability = PurchaseTreatmentPolicy.ShownInTwoB,
+                Destination = purchaseDestination, ReconciliationStatus = "Manual", GstApplicability = PurchaseTreatmentPolicy.ShownInTwoB,
                 SupplierName = mapped.CounterpartyName, SupplierGstin = cpGstin,
                 SupplierPan = cpPan, SupplierState = cpState, SupplierPincode = cpPin,
                 SupplierAddressLine1 = addr1, SupplierAddressLine2 = addr2, SupplierAddressLine3 = addr3,
@@ -1477,13 +1542,19 @@ public sealed class SecureLanServerService : IDisposable
         var cpState = FirstNonEmptyText(mapped.PlaceOfSupply, StateNameFromGstin(cpGstin));
         var (addr1, addr2, addr3, cpPin) = SplitAddressLines(mapped.CounterpartyAddress, mapped.CounterpartyPincode);
 
+        string salesDestination = mapped.AllowNoteAdjustmentPosting &&
+                                  ((mapped.DocumentType ?? string.Empty).Equals("Credit Note", StringComparison.OrdinalIgnoreCase) ||
+                                   (mapped.DocumentType ?? string.Empty).Equals("Debit Note", StringComparison.OrdinalIgnoreCase))
+            ? "Credit Note"
+            : "Sales";
+
         if (mapped.Lines.Count == 0)
             return new[]
             {
                 new SalesImportRecord
                 {
                     ClientGstin = clientGstin, CompanyName = companyName,
-                    Destination = "Sales", CustomerName = mapped.CounterpartyName, OriginalCustomerName = mapped.CounterpartyName,
+                    Destination = salesDestination, CustomerName = mapped.CounterpartyName, OriginalCustomerName = mapped.CounterpartyName,
                     CustomerNameSource = "Mobile Link", CustomerGstin = cpGstin, CustomerPan = cpPan,
                     PartyMailingName = mapped.CounterpartyName, PartyState = cpState, PartyCountry = "India", PartyPincode = cpPin,
                     PartyAddressLine1 = addr1, PartyAddressLine2 = addr2, PartyAddressLine3 = addr3, PlaceOfSupply = mapped.PlaceOfSupply,
@@ -1512,7 +1583,7 @@ public sealed class SecureLanServerService : IDisposable
             {
                 ClientGstin = clientGstin,
                 CompanyName = companyName,
-                Destination = "Sales",
+                Destination = salesDestination,
                 CustomerName = mapped.CounterpartyName,
                 OriginalCustomerName = mapped.CounterpartyName,
                 CustomerNameSource = "Mobile Link",
@@ -1566,7 +1637,7 @@ public sealed class SecureLanServerService : IDisposable
             return new SalesImportRecord
             {
                 ClientGstin = clientGstin, CompanyName = companyName,
-                Destination = "Sales", CustomerName = mapped.CounterpartyName, OriginalCustomerName = mapped.CounterpartyName,
+                Destination = salesDestination, CustomerName = mapped.CounterpartyName, OriginalCustomerName = mapped.CounterpartyName,
                 CustomerNameSource = "Mobile Link", CustomerGstin = cpGstin, CustomerPan = cpPan,
                 PartyMailingName = mapped.CounterpartyName, PartyState = cpState, PartyCountry = "India", PartyPincode = cpPin,
                 PartyAddressLine1 = addr1, PartyAddressLine2 = addr2, PartyAddressLine3 = addr3, PlaceOfSupply = mapped.PlaceOfSupply,
@@ -4155,11 +4226,13 @@ public sealed class SecureLanServerService : IDisposable
 
     private (bool Loaded,
         List<(string Gstin, string NormInv, string RawInv, DateTime? Date, decimal Value)> Purchase,
-        List<(string Gstin, string NormInv, string RawInv, DateTime? Date, decimal Value)> Sales)
+        List<(string Gstin, string NormInv, string RawInv, DateTime? Date, decimal Value)> Sales,
+        List<(string NormRef, string NormVch, string RawInv, DateTime? Date, decimal Value, string VoucherType)> TallyVouchers)
         LoadLiveRegisterSummaries(long clientId, string financialYear)
     {
         var existingPurchase = new List<(string Gstin, string NormInv, string RawInv, DateTime? Date, decimal Value)>();
         var existingSales = new List<(string Gstin, string NormInv, string RawInv, DateTime? Date, decimal Value)>();
+        var existingTallyVouchers = new List<(string NormRef, string NormVch, string RawInv, DateTime? Date, decimal Value, string VoucherType)>();
         try
         {
             EnsureRepositoriesInitialized();
@@ -4179,13 +4252,58 @@ public sealed class SecureLanServerService : IDisposable
                 var first = grp.First();
                 existingSales.Add((grp.Key.Item1, grp.Key.Item2, first.DocumentNumber, first.DocumentDate, first.DocumentValue));
             }
-            return (true, existingPurchase, existingSales);
+            try
+            {
+                var tallyRepo = new SqliteTallyRepository(_invoiceMasterRepository.ConnectionString);
+                var link = tallyRepo.GetLinkForClient(clientId);
+                if (link is not null && !string.IsNullOrWhiteSpace(link.CompanyKey))
+                {
+                    foreach (var v in tallyRepo.GetVoucherIndexRange(
+                        link.CompanyKey, financialYear, new DateTime(1900, 1, 1), new DateTime(2100, 12, 31)))
+                    {
+                        var normRef = NormalizeInvNoForMatch(v.Reference);
+                        var normVch = NormalizeInvNoForMatch(v.VoucherNumber);
+                        if (normRef.Length < 2 && normVch.Length < 2) continue;
+                        var rawInv = !string.IsNullOrWhiteSpace(v.Reference) ? v.Reference.Trim() : v.VoucherNumber.Trim();
+                        existingTallyVouchers.Add((normRef, normVch, rawInv, v.VoucherDate, Math.Abs(v.Amount), v.VoucherType.Trim()));
+                    }
+                }
+            }
+            catch { /* Best-effort TallyVoucherIndex check must never mark live registers unloaded. */ }
+            return (true, existingPurchase, existingSales, existingTallyVouchers);
         }
         catch
         {
             // Empty/uninitialized DB should never block Mobile Link queue display.
-            return (false, existingPurchase, existingSales);
+            return (false, existingPurchase, existingSales, existingTallyVouchers);
         }
+    }
+
+    private static bool IsTallyVoucherMatch(
+        string normInv,
+        decimal total,
+        string scanDirection,
+        string tvNormRef,
+        string tvNormVch,
+        decimal tvAmount,
+        string tvVoucherType)
+    {
+        if (normInv.Length < 2) return false;
+        var invMatch = (tvNormRef.Length >= 2 && string.Equals(tvNormRef, normInv, StringComparison.OrdinalIgnoreCase)) ||
+                       (tvNormVch.Length >= 2 && string.Equals(tvNormVch, normInv, StringComparison.OrdinalIgnoreCase));
+        if (!invMatch) return false;
+
+        var vType = (tvVoucherType ?? string.Empty).ToUpperInvariant();
+        if (scanDirection.Equals("Purchase", StringComparison.OrdinalIgnoreCase) &&
+            (vType.Contains("SALES", StringComparison.Ordinal) || vType.Contains("RECEIPT", StringComparison.Ordinal)))
+            return false;
+        if (scanDirection.Equals("Sales", StringComparison.OrdinalIgnoreCase) &&
+            (vType.Contains("PURCHASE", StringComparison.Ordinal) || vType.Contains("PAYMENT", StringComparison.Ordinal)))
+            return false;
+
+        if (total > 0m && tvAmount > 0m)
+            return Math.Abs(tvAmount - total) <= 1.00m;
+        return true;
     }
 
     private static bool IsRegisterMatch(string normInv, string cpGstin, decimal total, string recGstin, string recNormInv, decimal recVal)
@@ -4223,7 +4341,7 @@ public sealed class SecureLanServerService : IDisposable
     {
         lock (_mobileQueueAnalysisLock)
         {
-            var (registersLoaded, existingPurchase, existingSales) = LoadLiveRegisterSummaries(clientId, financialYear);
+            var (registersLoaded, existingPurchase, existingSales, existingTallyVouchers) = LoadLiveRegisterSummaries(clientId, financialYear);
             var confirmedHistory = LoadMobileConfirmedHistory(clientId, financialYear);
             var activeConfirmedHistory = confirmedHistory;
             if (registersLoaded && confirmedHistory.Count > 0)
@@ -4319,6 +4437,17 @@ public sealed class SecureLanServerService : IDisposable
                     it.DuplicateTargetId = hit.RawInv;
                     var dateText = hit.Date?.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture) ?? it.InvoiceDate;
                     it.DuplicateDetail = $"Already imported in {hit.Register} register (Inv {hit.RawInv}, {dateText}, ₹{hit.Value:N2})";
+                    continue;
+                }
+
+                var tvHit = existingTallyVouchers.FirstOrDefault(tv =>
+                    IsTallyVoucherMatch(m.NormInv, m.Total, it.Direction, tv.NormRef, tv.NormVch, tv.Value, tv.VoucherType));
+                if (!string.IsNullOrEmpty(tvHit.RawInv))
+                {
+                    it.DuplicateKind = "AlreadyInTally";
+                    it.DuplicateTargetId = tvHit.RawInv;
+                    var dateText = tvHit.Date?.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture) ?? it.InvoiceDate;
+                    it.DuplicateDetail = $"Already synced in Tally ({tvHit.VoucherType} {tvHit.RawInv}, {dateText}, ₹{tvHit.Value:N2})";
                     continue;
                 }
 
@@ -6958,6 +7087,7 @@ public sealed class MobileInvoiceMappedResult
     public decimal RoundOff { get; set; }
     public bool SourceDiscrepanciesReviewed { get; set; }
     public bool DuplicateOverrideAcknowledged { get; set; }
+    public bool AllowNoteAdjustmentPosting { get; set; }
     public string SourceImageSha256 { get; set; } = string.Empty;
     public List<string> SourceImageSha256List { get; set; } = new();
     public List<MobileInvoiceMappedLine> Lines { get; set; } = new();
@@ -7069,6 +7199,7 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
         "ExactPhotoInQueue" or "ExactPhotoConfirmed" => "DUPLICATE PHOTO",
         "InvoiceInQueue" => "DUP IN QUEUE",
         "AlreadyImported" => "ALREADY IMPORTED",
+        "AlreadyInTally" => "ALREADY IN TALLY",
         _ => string.Empty
     };
 

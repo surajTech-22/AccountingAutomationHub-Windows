@@ -54,6 +54,8 @@
                             ToolTip="Run offline AI GST diagnostic + local Qwen3-VL-4B explanation on this invoice."/>
                     <Button Content="Teach AI" Command="{Binding TeachAiMemoryCommand}" Padding="9,4" Margin="0,0,6,2"
                             ToolTip="Save verified supplier name, GSTIN, mode &amp; HSN rates into local Self-Learning AI Memory."/>
+                    <Button Content="Party Ledger Mapping" Command="{Binding OpenPartyLedgerMappingCommand}" Padding="9,4" Margin="0,0,6,2"
+                            ToolTip="Open Party Ledger Mapping &amp; alias consolidation for Purchase / Sales."/>
                     <Button Content="ⓘ" Width="22" Height="22" Padding="0" Margin="0,0,0,2" VerticalAlignment="Center"
                             Tag="AAH sends the authenticated Phone Link photo to InvoiceVision Child v2 (LightOnOCR-2-1B + Qwen3-VL-4B hybrid) and uses Offline AI Memory + AI Analyst for 1-shot supplier learning."
                             Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
@@ -899,6 +901,8 @@
                             ToolTip="Next invoice in queue (Alt+N or Ctrl+PgDn)"/>
                     <Button Content="Reject &amp; Next (Alt+R)" Command="{Binding RejectAndNextCommand}" Padding="11,6" Margin="0,2,8,2"
                             ToolTip="Reject selected scan and open next invoice (Alt+R or Ctrl+Shift+R)"/>
+                    <Button Content="Post Credit / Debit Note" Command="{Binding PostNoteAdjustmentCommand}" Visibility="{Binding NoteAdjustmentVisibility}" Padding="11,6" Margin="0,2,8,2" FontWeight="SemiBold"
+                            ToolTip="Post verified Credit Note / Debit Note to Sales Credit Note / Purchase Debit Note register"/>
                     <Button Content="Confirm &amp; Next (Ctrl+Enter)" Command="{Binding ConfirmAndNextCommand}" Style="{StaticResource PrimaryButtonStyle}" behaviors:MotionBehaviors.HoverShimmer="True" Padding="12,6" Margin="0,2,0,2" FontWeight="SemiBold"
                             ToolTip="Verify and import this invoice into Sales/Purchase and open next invoice (Ctrl+Enter)"/>
                 </WrapPanel>

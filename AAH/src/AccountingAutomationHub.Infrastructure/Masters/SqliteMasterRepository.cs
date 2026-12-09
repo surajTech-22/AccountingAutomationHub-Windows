@@ -1888,6 +1888,9 @@ public sealed class SqliteMasterRepository : IMasterRepository
         changed += UpdateScopedReference(connection, transaction, "AdvancedReconciliationMatches", "AdjustmentLedger", clientId, financialYear, oldName, newName);
         changed += UpdateScopedReference(connection, transaction, "RecurringCashFlowTemplates", "LedgerName", clientId, financialYear, oldName, newName);
         changed += UpdateLedgerSuggestionLearningReference(connection, transaction, clientId, financialYear, oldName, newName);
+        changed += UpdateScopedReference(connection, transaction, "GstAccountLedgerMappings", "TargetLedgerName", clientId, financialYear, oldName, newName);
+        changed += UpdateScopedReference(connection, transaction, "PartyLedgerMappings", "TargetLedgerName", clientId, financialYear, oldName, newName);
+        changed += UpdateScopedReference(connection, transaction, "PendingTallyPartyMetadataUpdates", "LedgerName", clientId, financialYear, oldName, newName);
         foreach (var column in new[]
                  {
                      "SingleSettlementLedger", "IgstSettlementLedger", "CgstSettlementLedger", "SgstSettlementLedger",

@@ -11,12 +11,12 @@
         Background="{DynamicResource AppBackgroundBrush}"
         PreviewKeyDown="AuditWindow_PreviewKeyDown">
     <shell:WindowChrome.WindowChrome>
-        <shell:WindowChrome CaptionHeight="42" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
+        <shell:WindowChrome CaptionHeight="48" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False"/>
     </shell:WindowChrome.WindowChrome>
 
     <Grid>
         <Grid.RowDefinitions>
-            <RowDefinition Height="42"/>
+            <RowDefinition Height="48"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
@@ -40,7 +40,7 @@
                 </StackPanel>
                 <TextBlock Grid.Column="1" Text="{Binding Status, Mode=OneWay}" ToolTip="{Binding Status}" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Stretch" TextAlignment="Center" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" Margin="12,0" FontSize="11"/>
 
-                <Grid Grid.Column="2" Margin="8,5,8,5" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True" Visibility="{Binding HasActiveWorkspace, Converter={StaticResource BooleanToVisibilityConverter}}">
+                <Grid Grid.Column="2" Margin="8,4,8,4" VerticalAlignment="Center" shell:WindowChrome.IsHitTestVisibleInChrome="True" Visibility="{Binding HasActiveWorkspace, Converter={StaticResource BooleanToVisibilityConverter}}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="52"/><ColumnDefinition Width="32"/>
                     </Grid.ColumnDefinitions>

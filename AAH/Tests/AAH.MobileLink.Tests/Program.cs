@@ -11,6 +11,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
 using AccountingAutomationHub.Application.Purchases;
+using AccountingAutomationHub.Desktop.Models;
 using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Desktop.ViewModels;
 using AccountingAutomationHub.Desktop.Views;
@@ -1442,6 +1443,7 @@ internal static class Program
             VerifySalesAndPurchaseHeaderMappingWindowsStaTest();
             VerifyPartyLedgerMappingWindowAndInvoiceVisionSyncTest();
             VerifyV400715PartyAddressCarryMobileLinkTallyNameAndTopBarTest();
+            VerifyV400716CrossModuleDesktopLinksTest();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
             return 0;
@@ -3675,6 +3677,315 @@ internal static class Program
                 throw new InvalidOperationException("MobileLinkView STA render failed.", staError);
 
             Console.WriteLine("PASS: v4.0.0.715 regression checks (Merged ledger Address/Pincode carry & Alter XML, MobileLink Tally Name field & learning, MainWindow top bar geometry, MobileLinkView STA).");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400716CrossModuleDesktopLinksTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "AAH-V716-Reg-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        ApplicationDataPaths.ConfigureRootOverride(tempDir);
+        try
+        {
+            ApplicationDataPaths.EnsureFolders();
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            var clients = new SqliteClientRepository();
+            clients.Initialize();
+            var client = clients.Save(new ClientProfile
+            {
+                ClientCode = "V716",
+                ClientName = "V716 Cross-Link Traders",
+                Gstin = "29ABZPB5530G1ZE",
+                Pan = "ABZPB5530G",
+                FinancialYear = "2026-27"
+            });
+
+            var masters = new SqliteMasterRepository();
+            masters.Initialize();
+            masters.Upsert(client.Id, client.FinancialYear,
+            [
+                new MasterRecord
+                {
+                    ClientId = client.Id, FinancialYear = client.FinancialYear,
+                    Name = "Delta Live Vendor", Parent = "Sundry Creditors", Type = "Ledger",
+                    Source = "Live Tally", TallyMasterId = "TM-DELTA-716"
+                },
+                new MasterRecord
+                {
+                    ClientId = client.Id, FinancialYear = client.FinancialYear,
+                    Name = "Manual Chosen Ledger", Parent = "Sundry Creditors", Type = "Ledger",
+                    Source = "Live Tally", TallyMasterId = "TM-MANUAL-716"
+                },
+                new MasterRecord
+                {
+                    ClientId = client.Id, FinancialYear = client.FinancialYear,
+                    Name = "Beta Live Customer", Parent = "Sundry Debtors", Type = "Ledger",
+                    Source = "Live Tally", TallyMasterId = "TM-BETA-716"
+                }
+            ], markUserEdited: false);
+
+            var stockRepo = new SqliteStockMasterRepository();
+            stockRepo.Initialize();
+            stockRepo.UpsertUnits(client.Id, client.FinancialYear,
+            [
+                new StockUnitRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "NOS", FormalName = "Numbers" }
+            ], markUserEdited: false);
+            stockRepo.UpsertStockItems(client.Id, client.FinancialYear,
+            [
+                new StockItemRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Steel Pipe 25mm", BaseUnit = "NOS" }
+            ], markUserEdited: false);
+
+            var tallyRepo = new SqliteTallyRepository(masters.ConnectionString);
+            tallyRepo.Initialize();
+            var link = tallyRepo.ConfirmLink(client.Id, new TallyCompanyInfo
+            {
+                CompanyKey = "COMP-716-KEY",
+                Name = "V716 Cross-Link Co",
+                StartingFrom = "20260401"
+            });
+            tallyRepo.UpsertVoucherIndexRecords(
+                link.CompanyKey,
+                client.FinancialYear,
+                [
+                    new TallyVoucherIndexRecord
+                    {
+                        CompanyKey = link.CompanyKey,
+                        FinancialYear = client.FinancialYear,
+                        MasterId = "TV-716-1",
+                        VoucherDate = new DateTime(2026, 11, 12),
+                        VoucherType = "Purchase",
+                        VoucherNumber = "PUR-TALLY-716",
+                        Reference = "INV-TALLY-716",
+                        PartyLedger = "Delta Live Vendor",
+                        Amount = 1180m
+                    }
+                ]);
+
+            var purRepo = new SqlitePurchaseRecordRepository(ApplicationDataPaths.DatabasePath);
+            purRepo.Initialize();
+            var salesRepo = new SqliteSalesRecordRepository(ApplicationDataPaths.DatabasePath);
+            salesRepo.Initialize();
+            var hub = new AccountingLiveChangeHub();
+
+            var img1 = Path.Combine(tempDir, "v716_item1.png");
+            File.WriteAllBytes(img1, Encoding.UTF8.GetBytes("V716-ITEM-1"));
+            var sha1 = Sha256Hex(img1);
+            var itemPayload1 = JsonSerializer.Serialize(new
+            {
+                ocrEngine = "AAH-INVOICEVISION-V2",
+                ocrSourceSha256 = sha1,
+                ocrSourceSha256List = new[] { sha1 },
+                ocrBlockingFlags = Array.Empty<string>(),
+                direction = "Purchase",
+                recognitionMode = "Item Invoice",
+                documentType = "Tax Invoice",
+                invoiceNumber = "INV-ITEM-716-1",
+                invoiceDate = "2026-11-10",
+                taxableTotal = "1000.00",
+                cgstTotal = "90.00",
+                sgstTotal = "90.00",
+                igstTotal = "0.00",
+                cessTotal = "0.00",
+                roundOff = "0.00",
+                invoiceTotal = "1180.00",
+                seller = new { name = "Delta Live Vendor", gstin = "29AACCM4684P1ZN" },
+                buyer = new { name = client.ClientName, gstin = client.Gstin },
+                counterparty = new { name = "Delta Live Vendor", gstin = "29AACCM4684P1ZN" },
+                rows = new[]
+                {
+                    new { description = "MS PIPE 25MM", hsnSac = "7306", quantity = "10", unit = "PCS", rate = "100.00", taxable = "1000.00", gstRate = "18", cgst = "90.00", sgst = "90.00", igst = "0.00", cess = "0.00", lineTotal = "1180.00", stockItem = "" }
+                }
+            });
+
+            using (var server = new SecureLanServerService(prefs))
+            {
+                server.EnsureInitializedForUi();
+                string? shortcutModule = null;
+                var ctx = new ActiveClientContext();
+                ctx.SetCurrent(client);
+
+                // Fix #9 + Fix #14 + Fix #16 on MobileLinkViewModel
+                var s1 = server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "V716-S1", [img1], itemPayload1, "DELTA", "Ready");
+                using var vm = new MobileLinkViewModel(ctx, server, prefs, hub, mod => shortcutModule = mod);
+                vm.Queue.Add(s1);
+                vm.SelectedScan = s1;
+
+                Check(vm.OpenPartyLedgerMappingCommand.CanExecute(null), "Expected OpenPartyLedgerMappingCommand executable.");
+                vm.OpenPartyLedgerMappingCommand.Execute(null);
+                Check(shortcutModule == GstAccountLedgerModules.Purchase,
+                    $"Expected OpenPartyLedgerMappingCommand to forward Purchase module, got '{shortcutModule}'.");
+
+                // Fix #16: Manual Tally Name survives reload when counterparty/direction unchanged, resets on counterparty change.
+                vm.TallyPartyLedgerField!.SelectedValue = "Manual Chosen Ledger";
+                vm.ApplyVerifiedInvoiceVisionJson(itemPayload1);
+                Check(vm.TallyPartyLedgerField!.SelectedValue == "Manual Chosen Ledger",
+                    $"Expected manual Tally Name 'Manual Chosen Ledger' preserved on same-party reload, got '{vm.TallyPartyLedgerField.SelectedValue}'.");
+
+                var changedCpPayload = itemPayload1.Replace("\"Delta Live Vendor\"", "\"Delta Alternate Vendor\"");
+                vm.ApplyVerifiedInvoiceVisionJson(changedCpPayload);
+                Check(vm.CounterpartyField!.SelectedValue == "Delta Alternate Vendor" &&
+                      vm.TallyPartyLedgerField!.SelectedValue != "Manual Chosen Ledger",
+                    $"Expected Tally Name to update when counterparty changes on reload, got '{vm.TallyPartyLedgerField.SelectedValue}'.");
+
+                // Restore item line selection & learn Stock Item + Unit alias on confirm
+                vm.ApplyVerifiedInvoiceVisionJson(itemPayload1);
+                vm.VerifiedRecognitionMode = "Item Invoice";
+                vm.Lines[0].StockItem = "Steel Pipe 25mm";
+                vm.Lines[0].Unit = "NOS";
+                vm.TallyPartyLedgerField!.SelectedValue = "Delta Live Vendor";
+                Check(vm.ConfirmAndNextCommand.CanExecute(null),
+                    $"Expected Item Invoice confirm executable, got: {vm.MappingValidationText}");
+                vm.ConfirmAndNextCommand.Execute(null);
+
+                var learnedAliases = stockRepo.GetItemAliases(client.Id, client.FinancialYear);
+                var learnedUnits = stockRepo.GetUnitMappings(client.Id, client.FinancialYear);
+                Check(learnedAliases.Any(a => a.ImportedAlias == "MS PIPE 25MM" && a.StockItemName == "Steel Pipe 25mm"),
+                    "Expected 1-shot StockItemAlias 'MS PIPE 25MM' -> 'Steel Pipe 25mm' learned on confirm.");
+                Check(learnedUnits.Any(u => u.StockItemName == "Steel Pipe 25mm" && u.ImportedUnit == "PCS" && u.FinalUnit == "NOS"),
+                    "Expected 1-shot StockUnitMapping 'PCS' -> 'NOS' learned on confirm.");
+
+                // Second scan auto-resolves both StockItem alias and Unit mapping!
+                var img2 = Path.Combine(tempDir, "v716_item2.png");
+                File.WriteAllBytes(img2, Encoding.UTF8.GetBytes("V716-ITEM-2"));
+                var sha2 = Sha256Hex(img2);
+                var itemPayload2 = itemPayload1.Replace(sha1, sha2).Replace("INV-ITEM-716-1", "INV-ITEM-716-2");
+                server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "V716-S2", [img2], itemPayload2, "DELTA 2", "Ready");
+                vm.Refresh();
+                Check(vm.Lines.Count == 1 &&
+                      vm.Lines[0].StockItem == "Steel Pipe 25mm" &&
+                      vm.Lines[0].Unit == "NOS",
+                    $"Expected second Item Invoice scan to auto-resolve StockItem='Steel Pipe 25mm' & Unit='NOS', got Item='{vm.Lines.FirstOrDefault()?.StockItem}', Unit='{vm.Lines.FirstOrDefault()?.Unit}'.");
+
+                // Fix #12: Credit Note & Debit Note stay blocked on ConfirmAndNextCommand, allowed on PostNoteAdjustmentCommand
+                var imgNote = Path.Combine(tempDir, "v716_cn.png");
+                File.WriteAllBytes(imgNote, Encoding.UTF8.GetBytes("V716-CN-1"));
+                var shaNote = Sha256Hex(imgNote);
+                var cnPayload = JsonSerializer.Serialize(new
+                {
+                    ocrEngine = "AAH-INVOICEVISION-V2",
+                    ocrSourceSha256 = shaNote,
+                    ocrSourceSha256List = new[] { shaNote },
+                    ocrBlockingFlags = Array.Empty<string>(),
+                    direction = "Sales",
+                    documentType = "Credit Note",
+                    invoiceNumber = "CN-716-1",
+                    invoiceDate = "2026-11-12",
+                    taxableTotal = "1000.00",
+                    cgstTotal = "90.00",
+                    sgstTotal = "90.00",
+                    igstTotal = "0.00",
+                    cessTotal = "0.00",
+                    roundOff = "0.00",
+                    invoiceTotal = "1180.00",
+                    seller = new { name = client.ClientName, gstin = client.Gstin },
+                    buyer = new { name = "Beta Live Customer", gstin = "29AADCL9999K1ZD" },
+                    counterparty = new { name = "Beta Live Customer", gstin = "29AADCL9999K1ZD" },
+                    rows = new[]
+                    {
+                        new { description = "Goods Return", hsnSac = "7306", taxable = "1000.00", gstRate = "18", cgst = "90.00", sgst = "90.00", igst = "0.00", cess = "0.00", lineTotal = "1180.00" }
+                    }
+                });
+                var sNote = server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "V716-CN", [imgNote], cnPayload, "CN", "Ready");
+                vm.Refresh();
+                vm.SelectedScan = vm.Queue.First(q => q.ScanId == sNote.ScanId);
+
+                Check(vm.IsSelectedScanNoteDocument &&
+                      vm.NoteAdjustmentVisibility == System.Windows.Visibility.Visible &&
+                      !vm.ConfirmAndNextCommand.CanExecute(null) &&
+                      vm.PostNoteAdjustmentCommand.CanExecute(null),
+                    $"Expected Credit Note fail-closed on ConfirmAndNextCommand but executable on PostNoteAdjustmentCommand, NoteDoc={vm.IsSelectedScanNoteDocument}, Validation={vm.MappingValidationText}");
+
+                bool threwOnNormalServerConfirm = false;
+                try
+                {
+                    server.CompleteMobileInvoiceReview(client.Id, client.FinancialYear, sNote.ScanId, true, new MobileInvoiceMappedResult
+                    {
+                        Direction = "Sales", DocumentType = "Credit Note", InvoiceNumber = "CN-716-1",
+                        CounterpartyName = "Beta Live Customer", CounterpartyGstin = "29AADCL9999K1ZD",
+                        SourceImageSha256 = shaNote, SourceImageSha256List = [shaNote], AllowNoteAdjustmentPosting = false,
+                        Lines = [new MobileInvoiceMappedLine { Taxable = 1000m, GstRate = 18m, Cgst = 90m, Sgst = 90m, LineTotal = 1180m }],
+                        TaxableTotal = 1000m, CgstTotal = 90m, SgstTotal = 90m, InvoiceTotal = 1180m
+                    });
+                }
+                catch (InvalidOperationException) { threwOnNormalServerConfirm = true; }
+                Check(threwOnNormalServerConfirm, "Expected server-side CompleteMobileInvoiceReview to block Credit Note without AllowNoteAdjustmentPosting.");
+
+                vm.PostNoteAdjustmentCommand.Execute(null);
+                var postedCn = salesRepo.GetRecords(client.Id, client.FinancialYear)
+                    .FirstOrDefault(r => r.DocumentNumber == "CN-716-1");
+                Check(postedCn is not null && postedCn.Destination == "Credit Note",
+                    $"Expected Credit Note posted with Destination='Credit Note', got '{postedCn?.Destination}'.");
+
+                // Fix #13: TallyVoucherIndex duplicate detection -> AlreadyInTally
+                var imgTally = Path.Combine(tempDir, "v716_tally_dup.png");
+                File.WriteAllBytes(imgTally, Encoding.UTF8.GetBytes("V716-TALLY-DUP"));
+                var shaTally = Sha256Hex(imgTally);
+                var tallyDupPayload = itemPayload1
+                    .Replace(sha1, shaTally)
+                    .Replace("INV-ITEM-716-1", "INV-TALLY-716");
+                var sTally = server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "V716-TALLY", [imgTally], tallyDupPayload, "TALLY DUP", "Ready");
+                server.RecomputeQueueLinkAndDuplicateFlags(client.Id, client.FinancialYear);
+                var checkedTally = server.GetMobileInvoiceQueue(client.Id, client.FinancialYear)
+                    .First(q => q.ScanId == sTally.ScanId);
+                Check(checkedTally.IsDuplicate &&
+                      checkedTally.DuplicateKind == "AlreadyInTally" &&
+                      checkedTally.DuplicateBadgeText == "ALREADY IN TALLY",
+                    $"Expected TallyVoucherIndex duplicate badge 'ALREADY IN TALLY', got Kind={checkedTally.DuplicateKind}, Badge={checkedTally.DuplicateBadgeText}.");
+            }
+
+            // Fix #6 (Desktop): MobileSupplierMemoryStore.RetargetPartyAlias & ClearPartyAliasesForClientYear
+            MobileSupplierMemoryStore.SyncPartyLedgerMapping(client.Id, client.FinancialYear, "Purchase",
+                [("Old Supplier Alias", "29AACCM4684P1ZN", "Old Target")]);
+            MobileSupplierMemoryStore.RetargetPartyAlias(client.Id, client.FinancialYear, "Old Target", "New Retargeted Ledger");
+            var retargeted = MobileSupplierMemoryStore.LookupMappedName(client.Id, client.FinancialYear, "Purchase", "Old Supplier Alias", "29AACCM4684P1ZN");
+            Check(retargeted == "New Retargeted Ledger",
+                $"Expected RetargetPartyAlias to update alias target to 'New Retargeted Ledger', got '{retargeted}'.");
+            MobileSupplierMemoryStore.ClearPartyAliasesForClientYear(client.Id, client.FinancialYear);
+            var cleared = MobileSupplierMemoryStore.LookupMappedName(client.Id, client.FinancialYear, "Purchase", "Old Supplier Alias", "29AACCM4684P1ZN");
+            Check(cleared.Length == 0,
+                $"Expected ClearPartyAliasesForClientYear to clear client-FY party alias, still got '{cleared}'.");
+
+            // Fix #11 (Desktop): PartyLedgerMappingRow.EnrichConfirmedEvidence updates missing PAN/State cleanly
+            var rowModel = new PartyLedgerMappingRow(
+                "Delta Live Vendor", "29AACCM4684P1ZN", 1, "Purchase",
+                new PartyConfirmedMetadata("29AACCM4684P1ZN", "", "", "", "", "10 Road", "", "", "Purchase"),
+                [], new Dictionary<long, MasterRecord>(),
+                new PartyLedgerMatchResult(PartyLedgerMatchKind.Unmatched, null, "", 0.0));
+            var didEnrich = rowModel.EnrichConfirmedEvidence(new PartyConfirmedMetadata("29AACCM4684P1ZN", "AACCM4684P", "Karnataka", "India", "", "", "", "", "GSTIN Cache"));
+            Check(didEnrich &&
+                  rowModel.ConfirmedEvidence!.Pan == "AACCM4684P" &&
+                  rowModel.ConfirmedEvidence.State == "Karnataka" &&
+                  rowModel.ConfirmedEvidence.Address1 == "10 Road",
+                "Expected EnrichConfirmedEvidence to merge PAN and State while preserving existing Address1.");
+
+            // Fix #15: AuditWindow.xaml chrome height 48 & symmetric vertical margin
+            var repoProbe = new DirectoryInfo(AppContext.BaseDirectory);
+            string? auditWindowXamlPath = null;
+            while (repoProbe is not null)
+            {
+                var candidate = Path.Combine(repoProbe.FullName, "AAH", "src", "AccountingAutomationHub.Desktop", "AuditWindow.xaml");
+                if (File.Exists(candidate))
+                {
+                    auditWindowXamlPath = candidate;
+                    break;
+                }
+                repoProbe = repoProbe.Parent;
+            }
+            Check(auditWindowXamlPath is not null, "Could not locate AuditWindow.xaml from test BaseDirectory.");
+            var auditDoc = XDocument.Load(auditWindowXamlPath!);
+            var auditChrome = auditDoc.Descendants().First(e => e.Name.LocalName == "WindowChrome");
+            var auditRow0 = auditDoc.Descendants().First(e => e.Name.LocalName == "RowDefinition");
+            Check(double.Parse(auditChrome.Attribute("CaptionHeight")!.Value, System.Globalization.CultureInfo.InvariantCulture) >= 48 &&
+                  double.Parse(auditRow0.Attribute("Height")!.Value, System.Globalization.CultureInfo.InvariantCulture) >= 48,
+                "Expected AuditWindow.xaml CaptionHeight and Row0 Height >= 48.");
+
+            Console.WriteLine("PASS: v4.0.0.716 Desktop/MobileLink/UI cross-module link checks (Fixes #6-Desktop, #9, #10, #11-UI, #12, #13, #14, #15, #16).");
         }
         finally
         {

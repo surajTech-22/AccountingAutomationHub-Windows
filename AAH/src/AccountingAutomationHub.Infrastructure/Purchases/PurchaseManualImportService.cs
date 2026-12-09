@@ -332,6 +332,12 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
                     GstApplicability = ResolveManualGstTreatment(row.GstTreatment, defaultGstTreatment, isRcm),
                     SupplierGstin = row.SupplierGstin,
                     SupplierName = row.SupplierName.Trim(),
+                    SupplierPan = row.SupplierPan.Trim().ToUpperInvariant(),
+                    SupplierState = row.SupplierState.Trim(),
+                    SupplierPincode = row.SupplierPincode.Trim(),
+                    SupplierAddressLine1 = row.SupplierAddressLine1.Trim(),
+                    SupplierAddressLine2 = row.SupplierAddressLine2.Trim(),
+                    SupplierAddressLine3 = row.SupplierAddressLine3.Trim(),
                     DocumentType = row.DocumentType.Length > 0 ? row.DocumentType.Trim() : destination,
                     DocumentNumber = row.DocumentNumber.Trim(),
                     DocumentDate = row.DocumentDate,
@@ -380,6 +386,9 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
                     ItemDescription = row.ItemDescription.Trim(),
                     CostCentre = row.CostCentre.Trim(),
                     FreeQuantity = row.FreeQuantity,
+                    Irn = row.Irn.Trim(),
+                    IrnAcknowledgementNumber = row.IrnAcknowledgementNumber.Trim(),
+                    IrnAcknowledgementDate = row.IrnAcknowledgementDate,
                     OriginalDocumentNumber = row.OriginalInvoiceNo.Trim(),
                     OriginalDocumentDate = row.OriginalInvoiceDate,
                     OriginalItemName = row.ItemName.Trim(),
@@ -688,6 +697,15 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
             case "ItemDescription": row.ItemDescription = text; break;
             case "CostCentre": row.CostCentre = text; break;
             case "FreeQuantity": row.FreeQuantity = PurchaseImportUtilities.ParseDecimal(text); break;
+            case "SupplierPan": row.SupplierPan = text.Trim().ToUpperInvariant(); break;
+            case "SupplierState": row.SupplierState = text; break;
+            case "SupplierPincode": row.SupplierPincode = text; break;
+            case "SupplierAddressLine1": row.SupplierAddressLine1 = text; break;
+            case "SupplierAddressLine2": row.SupplierAddressLine2 = text; break;
+            case "SupplierAddressLine3": row.SupplierAddressLine3 = text; break;
+            case "Irn": row.Irn = text; break;
+            case "IrnAcknowledgementNumber": row.IrnAcknowledgementNumber = text; break;
+            case "IrnAcknowledgementDate": row.IrnAcknowledgementDate = PurchaseImportUtilities.ParseExcelDate(text, uses1904); break;
         }
     }
 
@@ -823,6 +841,15 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
     {
         public string SupplierGstin = string.Empty;
         public string SupplierName = string.Empty;
+        public string SupplierPan = string.Empty;
+        public string SupplierState = string.Empty;
+        public string SupplierPincode = string.Empty;
+        public string SupplierAddressLine1 = string.Empty;
+        public string SupplierAddressLine2 = string.Empty;
+        public string SupplierAddressLine3 = string.Empty;
+        public string Irn = string.Empty;
+        public string IrnAcknowledgementNumber = string.Empty;
+        public DateTime? IrnAcknowledgementDate;
         public string DocumentType = string.Empty;
         public string InvoiceNumber = string.Empty;
         public DateTime? InvoiceDate;

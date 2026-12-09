@@ -3555,6 +3555,7 @@ public sealed class DashboardViewModel :
         try
         {
             var result = new ClientYearDataResetService().Clear(client.Id, client.FinancialYear);
+            MobileSupplierMemoryStore.ClearPartyAliasesForClientYear(client.Id, client.FinancialYear);
             _workspaceStateCache.Invalidate(client.Id, client.FinancialYear);
             foreach (var area in new[]
                      {

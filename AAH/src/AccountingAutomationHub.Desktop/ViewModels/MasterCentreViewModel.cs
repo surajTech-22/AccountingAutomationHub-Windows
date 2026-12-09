@@ -38,6 +38,7 @@ public sealed class MasterCentreViewModel : PageViewModel
     private readonly SqliteGovernanceRepository _governanceRepository;
     private readonly TallyLiveConnectionCoordinator _tallyCoordinator;
     private readonly PreviousFinancialYearMasterImportService _previousFyImportService;
+    private readonly Action? _openPartyLedgerMapping;
     private readonly List<MasterRecord> _allRecords = [];
     private readonly List<MasterRecord> _gridSelectedRecords = [];
 
@@ -60,7 +61,8 @@ public sealed class MasterCentreViewModel : PageViewModel
         SqliteGovernanceRepository governanceRepository,
         TallyLiveConnectionCoordinator tallyCoordinator,
         PreviousFinancialYearMasterImportService previousFyImportService,
-        BackgroundAutomationService? automationService = null)
+        BackgroundAutomationService? automationService = null,
+        Action? openPartyLedgerMapping = null)
         : base(
             "Ledger Master",
             "Tally-style accounting masters: Groups, Ledgers, Voucher Types and statutory accounting masters")
@@ -74,6 +76,7 @@ public sealed class MasterCentreViewModel : PageViewModel
         _governanceRepository = governanceRepository;
         _tallyCoordinator = tallyCoordinator;
         _previousFyImportService = previousFyImportService;
+        _openPartyLedgerMapping = openPartyLedgerMapping;
         _clientContext.PropertyChanged += OnClientContextPropertyChanged;
         _liveChangeHub.Changed += OnLiveDataChanged;
 
@@ -96,6 +99,7 @@ public sealed class MasterCentreViewModel : PageViewModel
                    record.Type.Equals("Group", StringComparison.OrdinalIgnoreCase)));
         DeleteCommand = new RelayCommand(Delete, () => CanDeleteMaster && SelectedRecord is not null && SelectedRecord.PersistentId > 0 && IsEditableLocalRecord(SelectedRecord));
         SynchronizeCommand = new AsyncRelayCommand(SynchronizeAsync, () => CurrentClientId > 0 && CanImportMasters);
+        OpenPartyLedgerMappingCommand = new RelayCommand(() => _openPartyLedgerMapping?.Invoke(), () => CurrentClientId > 0 && _openPartyLedgerMapping is not null);
         StatusText = "Ledger Master is preparing in the background.";
     }
 
@@ -128,6 +132,7 @@ public sealed class MasterCentreViewModel : PageViewModel
     public RelayCommand MakeActiveCommand { get; }
     public RelayCommand DeleteCommand { get; }
     public AsyncRelayCommand SynchronizeCommand { get; }
+    public RelayCommand OpenPartyLedgerMappingCommand { get; }
 
     public MasterRecord? SelectedRecord
     {
@@ -1010,6 +1015,25 @@ public sealed class MasterCentreViewModel : PageViewModel
         try
         {
             var updateResult = _repository.UpdateLocalRecord(edited, before.Name);
+            if (edited.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
+                !before.Name.Equals(edited.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                MobileSupplierMemoryStore.RetargetPartyAlias(client.Id, client.FinancialYear, before.Name, edited.Name);
+                var inferredModule = ResolvePartyModuleForMaster(edited);
+                if (!string.IsNullOrEmpty(inferredModule))
+                {
+                    var normGstin = PartyLedgerMatcher.NormalizeGstin(edited.Gstin);
+                    if (!PartyLedgerMatcher.IsValidGstin(normGstin)) normGstin = string.Empty;
+                    SqlitePartyLedgerMappingRepository.FromConnectionString(_repository.ConnectionString)
+                        .UpsertRule(client.Id, client.FinancialYear, inferredModule, new PartyLedgerMappingRule(
+                            0, client.Id, client.FinancialYear, inferredModule,
+                            before.Name, TallyMasterIdentity.Key(before.Name),
+                            PartyLedgerMatcher.NormalizeBusinessName(before.Name),
+                            normGstin, edited.Name, edited.TallyMasterId ?? string.Empty, DateTime.UtcNow));
+                    MobileSupplierMemoryStore.SyncPartyLedgerMapping(
+                        client.Id, client.FinancialYear, inferredModule, [(before.Name, normGstin, edited.Name)]);
+                }
+            }
             _governanceRepository.RecordVersion(new EntityVersionRecord
             {
                 ClientId = edited.ClientId,
@@ -1176,6 +1200,33 @@ public sealed class MasterCentreViewModel : PageViewModel
             var result = _repository.MergeLocalDuplicatePair(
                 client.Id, client.FinancialYear, source.PersistentId, target.PersistentId,
                 allowTallySourceArchive: tallyUpdate.AllowTallySourceArchive);
+            string partyMetaNote = string.Empty;
+            if (target.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase))
+            {
+                MobileSupplierMemoryStore.RetargetPartyAlias(client.Id, client.FinancialYear, source.Name, target.Name);
+                var updatedTarget = _repository.Get(client.Id, client.FinancialYear, includeArchived: true, string.Empty)
+                    .FirstOrDefault(m => m.PersistentId == target.PersistentId);
+                var inferredModule = ResolvePartyModuleForMaster(updatedTarget ?? target) ?? ResolvePartyModuleForMaster(source);
+                if (!string.IsNullOrEmpty(inferredModule))
+                {
+                    var normGstin = PartyLedgerMatcher.NormalizeGstin(source.Gstin);
+                    if (!PartyLedgerMatcher.IsValidGstin(normGstin)) normGstin = string.Empty;
+                    SqlitePartyLedgerMappingRepository.FromConnectionString(_repository.ConnectionString)
+                        .UpsertRule(client.Id, client.FinancialYear, inferredModule, new PartyLedgerMappingRule(
+                            0, client.Id, client.FinancialYear, inferredModule,
+                            source.Name, TallyMasterIdentity.Key(source.Name),
+                            PartyLedgerMatcher.NormalizeBusinessName(source.Name),
+                            normGstin, target.Name, target.TallyMasterId ?? string.Empty, DateTime.UtcNow));
+                    MobileSupplierMemoryStore.SyncPartyLedgerMapping(
+                        client.Id, client.FinancialYear, inferredModule, [(source.Name, normGstin, target.Name)]);
+                }
+                if (updatedTarget is not null && HasAnyPartyMetadata(updatedTarget))
+                {
+                    var metaSync = await _tallyCoordinator.ApplyPartyLedgerMetadataUpdateAsync(client, updatedTarget);
+                    if (!string.IsNullOrWhiteSpace(metaSync.Message))
+                        partyMetaNote = " " + metaSync.Message;
+                }
+            }
             _governanceRepository.RecordVersion(new EntityVersionRecord
             {
                 ClientId = client.Id, FinancialYear = client.FinancialYear, Module = "Masters",
@@ -1195,7 +1246,7 @@ public sealed class MasterCentreViewModel : PageViewModel
             var openingText = target.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase)
                 ? $" Merged opening balance: {(result.MergedOpeningBalance ?? 0m):N2} (+Dr / -Cr)."
                 : string.Empty;
-            StatusText = $"Merged FROM '{source.Name}' INTO '{target.Name}'. References updated: {result.ReferencesUpdated:N0}; child Masters updated: {result.ChildMastersUpdated:N0}; source archived: {result.MastersArchived:N0}." + openingText + " " + tallyUpdate.Status;
+            StatusText = $"Merged FROM '{source.Name}' INTO '{target.Name}'. References updated: {result.ReferencesUpdated:N0}; child Masters updated: {result.ChildMastersUpdated:N0}; source archived: {result.MastersArchived:N0}." + openingText + " " + tallyUpdate.Status + partyMetaNote;
         }
         catch (InvalidOperationException exception)
         {
@@ -1640,6 +1691,36 @@ public sealed class MasterCentreViewModel : PageViewModel
         }
     }
 
+    private string? ResolvePartyModuleForMaster(MasterRecord? record)
+    {
+        if (record is null) return null;
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var current = record.Parent?.Trim() ?? string.Empty;
+        while (current.Length > 0 && visited.Add(current))
+        {
+            if (current.Contains("Debtor", StringComparison.OrdinalIgnoreCase))
+                return GstAccountLedgerModules.Sales;
+            if (current.Contains("Creditor", StringComparison.OrdinalIgnoreCase))
+                return GstAccountLedgerModules.Purchase;
+            var group = _allRecords.FirstOrDefault(item =>
+                item.Type.Equals("Group", StringComparison.OrdinalIgnoreCase) &&
+                TallyMasterIdentity.Equivalent(item.Name, current));
+            if (group is null) break;
+            current = group.Parent?.Trim() ?? string.Empty;
+        }
+        return null;
+    }
+
+    private static bool HasAnyPartyMetadata(MasterRecord record) =>
+        !string.IsNullOrWhiteSpace(record.Gstin) ||
+        !string.IsNullOrWhiteSpace(record.Pan) ||
+        !string.IsNullOrWhiteSpace(record.State) ||
+        !string.IsNullOrWhiteSpace(record.Country) ||
+        !string.IsNullOrWhiteSpace(record.Pincode) ||
+        !string.IsNullOrWhiteSpace(record.Address1) ||
+        !string.IsNullOrWhiteSpace(record.Address2) ||
+        !string.IsNullOrWhiteSpace(record.Address3);
+
     private void OnLiveDataChanged(object? sender, AccountingLiveChange change)
     {
         if (change.Area != AccountingLiveArea.Masters ||
@@ -1678,6 +1759,7 @@ public sealed class MasterCentreViewModel : PageViewModel
             MergeUpdateCommand.RaiseCanExecuteChanged();
             DeleteCommand.RaiseCanExecuteChanged();
             SynchronizeCommand.RaiseCanExecuteChanged();
+            OpenPartyLedgerMappingCommand.RaiseCanExecuteChanged();
         }
     }
 

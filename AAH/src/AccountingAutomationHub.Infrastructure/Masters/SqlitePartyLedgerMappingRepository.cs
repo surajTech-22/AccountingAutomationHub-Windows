@@ -69,7 +69,7 @@ public sealed class SqlitePartyLedgerMappingRepository : IPartyLedgerMappingRepo
         return ReadRules(connection, transaction, clientId, financialYear.Trim(), normalizedModule);
     }
 
-    internal static IReadOnlyList<PartyLedgerMappingRule> LoadRulesOrEmptyByConnectionString(
+    public static IReadOnlyList<PartyLedgerMappingRule> LoadRulesOrEmptyByConnectionString(
         string connectionString,
         long clientId,
         string financialYear,
@@ -81,6 +81,53 @@ public sealed class SqlitePartyLedgerMappingRepository : IPartyLedgerMappingRepo
 
         using var connection = SqliteConnectionPolicy.Open(connectionString);
         return LoadRulesOrEmpty(connection, null, clientId, financialYear.Trim(), normalizedModule);
+    }
+
+    public static bool TryResolveSavedTargetName(
+        string connectionString,
+        long clientId,
+        string financialYear,
+        string? rawName,
+        out string targetLedgerName,
+        out string matchedModule)
+    {
+        targetLedgerName = string.Empty;
+        matchedModule = string.Empty;
+        var clean = (rawName ?? string.Empty).Trim();
+        if (clean.Length == 0 || clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || string.IsNullOrWhiteSpace(connectionString))
+            return false;
+
+        var normKey = TallyMasterIdentity.Key(clean);
+        var bizKey = PartyLedgerMatcher.NormalizeBusinessName(clean);
+        if (normKey.Length == 0 && bizKey.Length == 0)
+            return false;
+
+        var candidateTargets = new List<(string Module, string Target)>();
+        foreach (var module in new[] { GstAccountLedgerModules.Purchase, GstAccountLedgerModules.Sales })
+        {
+            var rules = LoadRulesOrEmptyByConnectionString(connectionString, clientId, financialYear, module);
+            foreach (var rule in rules)
+            {
+                if (string.IsNullOrWhiteSpace(rule.TargetLedgerName))
+                    continue;
+                var exactMatch = normKey.Length > 0 && rule.SourceNormalizedKey.Equals(normKey, StringComparison.OrdinalIgnoreCase);
+                var bizMatch = bizKey.Length > 0 && rule.SourceBusinessKey.Equals(bizKey, StringComparison.OrdinalIgnoreCase);
+                if (exactMatch || bizMatch)
+                    candidateTargets.Add((module, rule.TargetLedgerName.Trim()));
+            }
+        }
+
+        var distinctTargets = candidateTargets
+            .Select(item => item.Target)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (distinctTargets.Length != 1)
+            return false;
+
+        var resolvedTarget = distinctTargets[0];
+        targetLedgerName = resolvedTarget;
+        matchedModule = candidateTargets.First(item => item.Target.Equals(resolvedTarget, StringComparison.OrdinalIgnoreCase)).Module;
+        return true;
     }
 
     internal static IReadOnlyList<PartyLedgerCandidate> LoadActivePartyCandidates(

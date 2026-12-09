@@ -1113,6 +1113,119 @@ internal static class MobileSupplierMemoryStore
         }
     }
 
+    public static void RetargetPartyAlias(
+        long clientId,
+        string? financialYear,
+        string? oldTargetName,
+        string? newTargetName)
+    {
+        var oldClean = AccountingText.CleanWhitespace(oldTargetName);
+        var newClean = AccountingText.CleanWhitespace(newTargetName);
+        var oldKey = TallyMasterIdentity.Key(oldClean);
+        if (oldKey.Length == 0 || newClean.Length == 0 || !File.Exists(DatabasePath))
+            return;
+
+        var fy = (financialYear ?? string.Empty).Trim();
+        var nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+        try
+        {
+            lock (Gate)
+            {
+                using var conn = OpenConnection();
+                using var tx = conn.BeginTransaction();
+
+                using (var updateAliases = conn.CreateCommand())
+                {
+                    updateAliases.Transaction = tx;
+                    updateAliases.CommandText = """
+                        UPDATE party_name_aliases
+                        SET target_ledger_name = $newTarget,
+                            updated_utc = $utc
+                        WHERE ($cid <= 0 OR client_id = $cid OR client_id = 0)
+                          AND ($fy = '' OR financial_year = $fy COLLATE NOCASE OR financial_year = '')
+                          AND target_ledger_name = $oldTarget COLLATE NOCASE;
+                        """;
+                    updateAliases.Parameters.AddWithValue("$cid", clientId);
+                    updateAliases.Parameters.AddWithValue("$fy", fy);
+                    updateAliases.Parameters.AddWithValue("$oldTarget", oldClean);
+                    updateAliases.Parameters.AddWithValue("$newTarget", newClean);
+                    updateAliases.Parameters.AddWithValue("$utc", nowUtc);
+                    updateAliases.ExecuteNonQuery();
+                }
+
+                if (!oldClean.Equals(newClean, StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var mod in new[] { "Purchase", "Sales" })
+                    {
+                        using var upsert = conn.CreateCommand();
+                        upsert.Transaction = tx;
+                        upsert.CommandText = """
+                            INSERT INTO party_name_aliases(
+                                client_id, financial_year, module, source_key, source_name, source_gstin, target_ledger_name, updated_utc
+                            ) VALUES ($cid, $fy, $mod, $skey, $sname, '', $target, $utc)
+                            ON CONFLICT(client_id, financial_year, module, source_key, source_gstin) DO UPDATE SET
+                                source_name = excluded.source_name,
+                                target_ledger_name = excluded.target_ledger_name,
+                                updated_utc = excluded.updated_utc;
+                            """;
+                        upsert.Parameters.AddWithValue("$cid", clientId);
+                        upsert.Parameters.AddWithValue("$fy", fy);
+                        upsert.Parameters.AddWithValue("$mod", mod);
+                        upsert.Parameters.AddWithValue("$skey", oldKey);
+                        upsert.Parameters.AddWithValue("$sname", oldClean);
+                        upsert.Parameters.AddWithValue("$target", newClean);
+                        upsert.Parameters.AddWithValue("$utc", nowUtc);
+                        upsert.ExecuteNonQuery();
+                    }
+                }
+
+                using (var updateProfiles = conn.CreateCommand())
+                {
+                    updateProfiles.Transaction = tx;
+                    updateProfiles.CommandText = """
+                        UPDATE supplier_profiles
+                        SET canonical_name = $newTarget
+                        WHERE canonical_name = $oldTarget COLLATE NOCASE;
+                        """;
+                    updateProfiles.Parameters.AddWithValue("$oldTarget", oldClean);
+                    updateProfiles.Parameters.AddWithValue("$newTarget", newClean);
+                    updateProfiles.ExecuteNonQuery();
+                }
+
+                tx.Commit();
+            }
+        }
+        catch { /* Best-effort alias retarget. */ }
+    }
+
+    public static int ClearPartyAliasesForClientYear(long clientId, string? financialYear)
+    {
+        if (clientId <= 0 || !File.Exists(DatabasePath))
+            return 0;
+
+        var fy = (financialYear ?? string.Empty).Trim();
+        try
+        {
+            lock (Gate)
+            {
+                using var conn = OpenConnection();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    DELETE FROM party_name_aliases
+                    WHERE client_id = $cid
+                      AND ($fy = '' OR financial_year = $fy COLLATE NOCASE);
+                    """;
+                cmd.Parameters.AddWithValue("$cid", clientId);
+                cmd.Parameters.AddWithValue("$fy", fy);
+                return cmd.ExecuteNonQuery();
+            }
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
     public static (string Address, string Pan) LookupSupplierContactByGstin(string? gstin)
     {
         var norm = MobileInvoicePartyIdentityResolver.NormalizeGstin(gstin ?? string.Empty);

@@ -3461,7 +3461,7 @@ public sealed class TallyHttpService : IDisposable
                 accountType: "Ledgers",
                 objectType: "Ledger",
                 collectionName: "AAH ERP9 Ledgers",
-                fetchList: "Name,Parent,OpeningBalance,MasterID,GUID,AlterID",
+                fetchList: "Name,Parent,OpeningBalance,MasterID,GUID,AlterID,PartyGSTIN,IncomeTaxNumber,LedStateName,StateName,CountryofResidence,PinCode,MailingName,Address",
                 cancellationToken).ConfigureAwait(false);
             groupResponse = await ReadErp9MasterSliceAsync(
                 companyName,
@@ -3725,6 +3725,27 @@ public sealed class TallyHttpService : IDisposable
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             errors.Add($"native Collection: {exception.Message}");
+        }
+
+        const string minimalLedgerFetchList = "Name,Parent,OpeningBalance,MasterID,GUID,AlterID";
+        if (objectType.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
+            !fetchList.Equals(minimalLedgerFetchList, StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var minimalRequest = BuildCollectionRequest(companyName, collectionName, objectType, minimalLedgerFetchList);
+                var minimalResponse = await PostErp9TraceAsync(
+                    $"Masters-{accountType}-MinimalCollection",
+                    minimalRequest,
+                    cancellationToken).ConfigureAwait(false);
+                var minimalCleaned = CleanXml(minimalResponse);
+                if (ContainsReadableErp9MasterSlice(minimalCleaned, objectType, requireOpeningBalance: true)) return minimalCleaned;
+                errors.Add($"minimal Collection returned no readable {objectType} objects.");
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                errors.Add($"minimal Collection: {exception.Message}");
+            }
         }
 
         // Compatibility fallback: List of Accounts is a built-in Tally report for

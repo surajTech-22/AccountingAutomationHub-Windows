@@ -595,7 +595,7 @@ internal static class TallyExcelParityXmlWriter
                 builder.AppendLine("      <LEDMAILINGDETAILS.LIST>");
                 if (mailingLines.Length > 0)
                 {
-                    builder.AppendLine("        <ADDRESS.LIST>");
+                    builder.AppendLine("        <ADDRESS.LIST TYPE=\"String\">");
                     foreach (var line in mailingLines)
                         AppendTag(builder, "ADDRESS", line, 10);
                     builder.AppendLine("        </ADDRESS.LIST>");

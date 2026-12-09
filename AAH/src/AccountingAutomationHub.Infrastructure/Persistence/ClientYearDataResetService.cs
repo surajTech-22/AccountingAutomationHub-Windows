@@ -40,27 +40,42 @@ public sealed class ClientYearDataResetService
         var companyKeys = ReadCompanyKeys(connection, transaction, clientId);
 
         // Child rows without ClientId/FY columns are removed before their parents.
-        deleted += Execute(connection, transaction,
-            "DELETE FROM BankLedgerMappingMembers WHERE MappingId IN (SELECT Id FROM BankLedgerMappings WHERE ClientId=$c AND FinancialYear=$fy);",
-            clientId, financialYear);
-        deleted += Execute(connection, transaction,
-            "DELETE FROM JournalLines WHERE VoucherId IN (SELECT Id FROM JournalVouchers WHERE ClientId=$c AND FinancialYear=$fy);",
-            clientId, financialYear);
-        deleted += Execute(connection, transaction,
-            "DELETE FROM ImportJobAttempts WHERE JobId IN (SELECT JobId FROM ImportJobs WHERE ClientId=$c AND FinancialYear=$fy);",
-            clientId, financialYear);
-        deleted += Execute(connection, transaction,
-            "DELETE FROM ImportJobEntities WHERE JobId IN (SELECT JobId FROM ImportJobs WHERE ClientId=$c AND FinancialYear=$fy);",
-            clientId, financialYear);
-
-        foreach (var companyKey in companyKeys)
+        if (TableExists(connection, transaction, "BankLedgerMappingMembers") && TableExists(connection, transaction, "BankLedgerMappings"))
         {
-            using var command = connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = "DELETE FROM TallyVoucherIndex WHERE CompanyKey=$company AND FinancialYear=$fy;";
-            command.Parameters.AddWithValue("$company", companyKey);
-            command.Parameters.AddWithValue("$fy", financialYear.Trim());
-            deleted += command.ExecuteNonQuery();
+            deleted += Execute(connection, transaction,
+                "DELETE FROM BankLedgerMappingMembers WHERE MappingId IN (SELECT Id FROM BankLedgerMappings WHERE ClientId=$c AND FinancialYear=$fy);",
+                clientId, financialYear);
+        }
+        if (TableExists(connection, transaction, "JournalLines") && TableExists(connection, transaction, "JournalVouchers"))
+        {
+            deleted += Execute(connection, transaction,
+                "DELETE FROM JournalLines WHERE VoucherId IN (SELECT Id FROM JournalVouchers WHERE ClientId=$c AND FinancialYear=$fy);",
+                clientId, financialYear);
+        }
+        if (TableExists(connection, transaction, "ImportJobAttempts") && TableExists(connection, transaction, "ImportJobs"))
+        {
+            deleted += Execute(connection, transaction,
+                "DELETE FROM ImportJobAttempts WHERE JobId IN (SELECT JobId FROM ImportJobs WHERE ClientId=$c AND FinancialYear=$fy);",
+                clientId, financialYear);
+        }
+        if (TableExists(connection, transaction, "ImportJobEntities") && TableExists(connection, transaction, "ImportJobs"))
+        {
+            deleted += Execute(connection, transaction,
+                "DELETE FROM ImportJobEntities WHERE JobId IN (SELECT JobId FROM ImportJobs WHERE ClientId=$c AND FinancialYear=$fy);",
+                clientId, financialYear);
+        }
+
+        if (TableExists(connection, transaction, "TallyVoucherIndex"))
+        {
+            foreach (var companyKey in companyKeys)
+            {
+                using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = "DELETE FROM TallyVoucherIndex WHERE CompanyKey=$company AND FinancialYear=$fy;";
+                command.Parameters.AddWithValue("$company", companyKey);
+                command.Parameters.AddWithValue("$fy", financialYear.Trim());
+                deleted += command.ExecuteNonQuery();
+            }
         }
 
         // Module/accounting data. Configuration authorities such as AutomationFolders,
@@ -73,6 +88,8 @@ public sealed class ClientYearDataResetService
             "PurchaseRecords", "PurchaseImportBatches",
             "SalesRecords", "SalesImportBatches", "SalesB2BCustomerNameOverrides", "SalesB2CCustomerNameOverrides", "SalesHeaderMappings", "PurchaseHeaderMappings",
             "Gstr3bReturns", "GstLedgerPeriods", "GstPortalSourceState", "GstBootstrapState", "GstReconciliation",
+            "PartyLedgerMappings", "PendingTallyPartyMetadataUpdates", "PendingTallyMasterMerges",
+            "GstAccountLedgerMappings", "GstAccountLedgerMappingSettings",
             "MasterMergeAliases", "Masters",
             "StockItemAliases", "StockUnitMappings", "QuantityConversionRules", "StockItems", "StockUnits", "StockSimpleMasters",
             "ActionRequired", "AutomationFileHistory", "TallyImportFingerprints", "TallyBankStatementLinks", "TallyBankSyncState",

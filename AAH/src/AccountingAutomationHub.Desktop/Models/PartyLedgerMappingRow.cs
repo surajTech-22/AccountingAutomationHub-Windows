@@ -71,7 +71,7 @@ public sealed class PartyLedgerMappingRow : INotifyPropertyChanged
     public string SourceGstin { get; }
     public int VoucherCount { get; }
     public string SourceOriginSummary { get; }
-    public PartyConfirmedMetadata? ConfirmedEvidence { get; }
+    public PartyConfirmedMetadata? ConfirmedEvidence { get; private set; }
     public string SuggestedTargetName { get; }
     public string AutoMatchTargetName { get; }
     public double InitialScore => _initialMatch.Score;
@@ -222,6 +222,47 @@ public sealed class PartyLedgerMappingRow : INotifyPropertyChanged
     }
 
     public void ResetToSource() => TargetLedgerName = SourceName;
+
+    public bool EnrichConfirmedEvidence(PartyConfirmedMetadata? extra)
+    {
+        if (extra is null) return false;
+        var cur = ConfirmedEvidence;
+        static string Pick(string? current, string? fallback) =>
+            !string.IsNullOrWhiteSpace(current) ? current.Trim() : (fallback ?? string.Empty).Trim();
+
+        var nextGstin = PartyLedgerMatcher.IsValidGstin(cur?.Gstin) ? cur!.Gstin : PartyLedgerMatcher.NormalizeGstin(extra.Gstin);
+        if (!PartyLedgerMatcher.IsValidGstin(nextGstin)) nextGstin = cur?.Gstin ?? string.Empty;
+        var nextPan = PartyLedgerMatcher.IsValidPan(cur?.Pan) ? cur!.Pan : PartyLedgerMatcher.NormalizePan(extra.Pan);
+        if (!PartyLedgerMatcher.IsValidPan(nextPan)) nextPan = cur?.Pan ?? string.Empty;
+        var nextState = Pick(cur?.State, extra.State);
+        var nextCountry = Pick(cur?.Country, extra.Country);
+        var nextPin = PartyLedgerMatcher.IsValidPincode(cur?.Pincode) ? cur!.Pincode : (PartyLedgerMatcher.IsValidPincode(extra.Pincode) ? extra.Pincode.Trim() : (cur?.Pincode ?? string.Empty));
+        var nextA1 = Pick(cur?.Address1, extra.Address1);
+        var nextA2 = Pick(cur?.Address2, extra.Address2);
+        var nextA3 = Pick(cur?.Address3, extra.Address3);
+        var label = cur is null
+            ? extra.EvidenceLabel
+            : string.Join(" + ", new[] { cur.EvidenceLabel, extra.EvidenceLabel }
+                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Distinct(StringComparer.OrdinalIgnoreCase));
+
+        var updated = new PartyConfirmedMetadata(nextGstin, nextPan, nextState, nextCountry, nextPin, nextA1, nextA2, nextA3, label);
+        var changed = cur is null ||
+                      !string.Equals(cur.Gstin, updated.Gstin, StringComparison.OrdinalIgnoreCase) ||
+                      !string.Equals(cur.Pan, updated.Pan, StringComparison.OrdinalIgnoreCase) ||
+                      !string.Equals(cur.State, updated.State, StringComparison.OrdinalIgnoreCase) ||
+                      !string.Equals(cur.Country, updated.Country, StringComparison.OrdinalIgnoreCase) ||
+                      !string.Equals(cur.Pincode, updated.Pincode, StringComparison.OrdinalIgnoreCase) ||
+                      !string.Equals(cur.Address1, updated.Address1, StringComparison.OrdinalIgnoreCase) ||
+                      !string.Equals(cur.Address2, updated.Address2, StringComparison.OrdinalIgnoreCase) ||
+                      !string.Equals(cur.Address3, updated.Address3, StringComparison.OrdinalIgnoreCase);
+
+        if (!changed) return false;
+        ConfirmedEvidence = updated;
+        OnPropertyChanged(nameof(ConfirmedEvidence));
+        RefreshTargetState();
+        return true;
+    }
 
     public void RefreshTargetState()
     {

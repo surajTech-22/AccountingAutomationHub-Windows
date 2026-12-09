@@ -99,6 +99,11 @@
                             Padding="14,8"
                             Margin="0,0,8,6"
                             ToolTip="Permanently deletes local/non-Tally Masters only. Tally-origin and system hierarchy Masters are protected." />
+                    <Button Content="Party Ledger Mapping"
+                            Command="{Binding OpenPartyLedgerMappingCommand}"
+                            Padding="14,8"
+                            Margin="0,0,8,6"
+                            ToolTip="Open consolidated Supplier / Customer Party Ledger Mapping, duplicate merge, and Tally info update." />
                     <Button Content="Refresh"
                             Command="{Binding RefreshCommand}"
                             Padding="14,8"

@@ -559,6 +559,9 @@ public sealed class SalesImportViewModel :
             gstin,
             name);
 
+        var sourceHint = FirstNonEmptyName(current?.RecipientName, current?.TradeName, name);
+        SyncSalesPartyMappingOverride(client.Id, client.FinancialYear, sourceHint, gstin, name);
+
         LoadSavedRows(client.Id, client.FinancialYear, issuesBeforeSave);
         SelectedB2BCustomer = B2BCustomers.FirstOrDefault(row =>
             row.Gstin.Equals(gstin, StringComparison.OrdinalIgnoreCase));
@@ -602,7 +605,13 @@ public sealed class SalesImportViewModel :
         var issuesBeforeSave = Issues.ToArray();
         try
         {
-            var updated = await Task.Run(() => _salesRecordRepository.SaveB2BCustomerNameOverride(client.Id, client.FinancialYear, gstin, name));
+            var updated = await Task.Run(() =>
+            {
+                var count = _salesRecordRepository.SaveB2BCustomerNameOverride(client.Id, client.FinancialYear, gstin, name);
+                var sourceHint = FirstNonEmptyName(current?.RecipientName, current?.TradeName, name);
+                SyncSalesPartyMappingOverride(client.Id, client.FinancialYear, sourceHint, gstin, name);
+                return count;
+            });
             // Keep the edited row stable until the editor closes. The durable repository
             // override already updates every matching Sales/CDNR record. A single cache
             // refresh is allowed after the rename session ends instead of rebuilding the
@@ -2755,6 +2764,8 @@ public sealed class SalesImportViewModel :
                 var updated = 0;
                 foreach (var key in row.SourceKeys.DefaultIfEmpty(row.SourceKey).Distinct(StringComparer.OrdinalIgnoreCase))
                     updated += _salesRecordRepository.SaveB2CCustomerNameOverride(client.Id, client.FinancialYear, key, name);
+                var b2cSourceHint = FirstNonEmptyName(row.SourceName, row.SourceKey, name);
+                SyncSalesPartyMappingOverride(client.Id, client.FinancialYear, b2cSourceHint, string.Empty, name);
                 return (Updated: updated, MasterChanged: debtor.MasterChanged, Error: string.Empty);
             });
 
@@ -3074,6 +3085,50 @@ public sealed class SalesImportViewModel :
             current = AccountingText.DisplayName(group.Parent);
         }
         return false;
+    }
+
+    private void SyncSalesPartyMappingOverride(
+        long clientId,
+        string financialYear,
+        string sourceName,
+        string sourceGstin,
+        string targetLedgerName)
+    {
+        var cleanSource = AccountingText.CleanWhitespace(sourceName);
+        var cleanTarget = AccountingText.DisplayName(targetLedgerName);
+        var normGstin = PartyLedgerMatcher.NormalizeGstin(sourceGstin);
+        if (!PartyLedgerMatcher.IsValidGstin(normGstin)) normGstin = string.Empty;
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || cleanTarget.Length == 0 ||
+            (cleanSource.Length == 0 && normGstin.Length == 0))
+            return;
+
+        try
+        {
+            if (_masterRepository is SqliteMasterRepository sqliteMasterRepo)
+            {
+                var effectiveSource = cleanSource.Length > 0 ? cleanSource : normGstin;
+                SqlitePartyLedgerMappingRepository.FromConnectionString(sqliteMasterRepo.ConnectionString)
+                    .UpsertRule(clientId, financialYear, GstAccountLedgerModules.Sales, new PartyLedgerMappingRule(
+                        0, clientId, financialYear, GstAccountLedgerModules.Sales,
+                        effectiveSource, TallyMasterIdentity.Key(effectiveSource),
+                        PartyLedgerMatcher.NormalizeBusinessName(effectiveSource),
+                        normGstin, cleanTarget, string.Empty, DateTime.UtcNow));
+            }
+            MobileSupplierMemoryStore.SyncPartyLedgerMapping(
+                clientId, financialYear, GstAccountLedgerModules.Sales,
+                [(cleanSource.Length > 0 ? cleanSource : normGstin, normGstin, cleanTarget)]);
+        }
+        catch { /* Best-effort cross-module alias sync. */ }
+    }
+
+    private static string FirstNonEmptyName(params string?[] candidates)
+    {
+        foreach (var candidate in candidates)
+        {
+            if (!string.IsNullOrWhiteSpace(candidate))
+                return candidate.Trim();
+        }
+        return string.Empty;
     }
 
     private (bool IsValid, bool MasterChanged, string Error) EnsureB2CDebtorLedger(long clientId, string financialYear, string customerName)

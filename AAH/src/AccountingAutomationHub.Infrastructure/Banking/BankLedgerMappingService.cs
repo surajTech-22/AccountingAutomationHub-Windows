@@ -310,8 +310,10 @@ public sealed class BankLedgerMappingService(IBankingRepository repository, IMas
         // protects a user-rejected Existing Ledger Match from reappearing immediately in the
         // neighboring Suggested column under the same parsed name.
         var displayKey = TallyMasterIdentity.Key(displaySummary);
-        if (displayKey.Length > 0 && masterRepository.Get(clientId, financialYear, false, string.Empty)
-                .Any(x => x.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !x.IsArchived && TallyMasterIdentity.Key(x.Name) == displayKey))
+        var activeLedgers = masterRepository.Get(clientId, financialYear, false, string.Empty)
+            .Where(x => x.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !x.IsArchived)
+            .ToArray();
+        if (displayKey.Length > 0 && activeLedgers.Any(x => TallyMasterIdentity.Key(x.Name) == displayKey))
         {
             return new LedgerSuggestionEvidence
             {
@@ -321,6 +323,31 @@ public sealed class BankLedgerMappingService(IBankingRepository repository, IMas
                 Reason = "Existing Master names are not suggestions",
                 Source = "Master"
             };
+        }
+
+        if (masterRepository is SqliteMasterRepository sqliteMasterRepo &&
+            SqlitePartyLedgerMappingRepository.TryResolveSavedTargetName(
+                sqliteMasterRepo.ConnectionString, clientId, financialYear, displaySummary,
+                out var mappedPartyTarget, out var mappedModule))
+        {
+            var mappedKey = TallyMasterIdentity.Key(mappedPartyTarget);
+            var mappedMasters = activeLedgers
+                .Where(x => TallyMasterIdentity.Key(x.Name) == mappedKey)
+                .Take(2)
+                .ToArray();
+            if (mappedMasters.Length == 1 &&
+                governanceRepository?.IsLedgerSuggestionRejected(clientId, financialYear, summaryKey, mappedMasters[0].Name) != true)
+            {
+                return new LedgerSuggestionEvidence
+                {
+                    SummaryName = displaySummary,
+                    SuggestedLedger = mappedMasters[0].Name.Trim(),
+                    SuggestedGroup = mappedMasters[0].Parent?.Trim() ?? string.Empty,
+                    Confidence = 90d,
+                    Reason = $"Matched from {mappedModule} Party Ledger Mapping",
+                    Source = "PartyMapping"
+                };
+            }
         }
 
         if (governanceRepository?.IsLedgerSuggestionRejected(clientId, financialYear, summaryKey, displaySummary) == true)

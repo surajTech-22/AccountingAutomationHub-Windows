@@ -841,8 +841,10 @@ public sealed class SalesManualImportService : ISalesManualImportService
                 OriginalCustomerName = partyName,
                 CustomerNameSource = "Tally Voucher XML",
                 CustomerGstin = partyEvidence?.Gstin ?? string.Empty,
+                CustomerPan = partyEvidence?.Pan ?? string.Empty,
                 PartyState = partyEvidence?.State ?? string.Empty,
                 PlaceOfSupply = partyEvidence?.State ?? string.Empty,
+                PartyPincode = partyEvidence?.Pincode ?? string.Empty,
                 PartyAddressLine1 = partyEvidence?.Address1 ?? string.Empty,
                 PartyAddressLine2 = partyEvidence?.Address2 ?? string.Empty,
                 PartyAddressLine3 = partyEvidence?.Address3 ?? string.Empty,
@@ -987,12 +989,26 @@ public sealed class SalesManualImportService : ISalesManualImportService
             if (name.Length == 0)
                 name = nameList?.Elements().FirstOrDefault(child => child.Name.LocalName.Equals("NAME", StringComparison.OrdinalIgnoreCase))?.Value.Trim() ?? string.Empty;
             if (name.Length == 0) continue;
-            var addresses = ledger.Elements().FirstOrDefault(child => child.Name.LocalName.Equals("ADDRESS.LIST", StringComparison.OrdinalIgnoreCase))?
+            var addresses = (ledger.Elements().FirstOrDefault(child => child.Name.LocalName.Equals("ADDRESS.LIST", StringComparison.OrdinalIgnoreCase))
+                    ?? ledger.Descendants().FirstOrDefault(child => child.Name.LocalName.Equals("ADDRESS.LIST", StringComparison.OrdinalIgnoreCase)))?
                 .Elements().Where(child => child.Name.LocalName.Equals("ADDRESS", StringComparison.OrdinalIgnoreCase))
                 .Select(child => child.Value.Trim()).Where(text => text.Length > 0).Take(3).ToArray() ?? [];
+            var normGstin = NormalizeGstin(Value(ledger, "PARTYGSTIN"));
+            var rawPan = Value(ledger, "INCOMETAXNUMBER").Trim().ToUpperInvariant();
+            var normPan = rawPan.Length == 10 ? rawPan : (normGstin.Length == 15 ? normGstin.Substring(2, 10) : string.Empty);
+            var pincode = ledger.Descendants()
+                .FirstOrDefault(child => child.Name.LocalName.Equals("PINCODE", StringComparison.OrdinalIgnoreCase))?
+                .Value.Trim() ?? string.Empty;
+            var state = Value(ledger, "STATENAME").Trim();
+            if (state.Length == 0)
+                state = Value(ledger, "LEDSTATENAME").Trim();
+            if (state.Length == 0)
+                state = ledger.Descendants().FirstOrDefault(child => child.Name.LocalName.Equals("STATE", StringComparison.OrdinalIgnoreCase))?.Value.Trim() ?? string.Empty;
             result[TallyLedgerKey(name)] = new TallySalesLedgerEvidence(
-                NormalizeGstin(Value(ledger, "PARTYGSTIN")),
-                Value(ledger, "STATENAME").Trim(),
+                normGstin,
+                normPan,
+                state,
+                pincode,
                 addresses.ElementAtOrDefault(0) ?? string.Empty,
                 addresses.ElementAtOrDefault(1) ?? string.Empty,
                 addresses.ElementAtOrDefault(2) ?? string.Empty);
@@ -1013,7 +1029,7 @@ public sealed class SalesManualImportService : ISalesManualImportService
     }
 
     private sealed record TallySalesLedgerEntry(string Name, decimal Amount, bool IsDeemedPositive);
-    private sealed record TallySalesLedgerEvidence(string Gstin, string State, string Address1, string Address2, string Address3);
+    private sealed record TallySalesLedgerEvidence(string Gstin, string Pan, string State, string Pincode, string Address1, string Address2, string Address3);
 
     private static void NormalizeAmounts(SalesImportRecord record, string gstTreatment, string taxColumnMode)
     {

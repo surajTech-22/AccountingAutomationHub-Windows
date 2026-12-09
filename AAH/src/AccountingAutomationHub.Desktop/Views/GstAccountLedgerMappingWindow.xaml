@@ -400,6 +400,12 @@
                                             Padding="11,6"
                                             Margin="0,0,8,0"
                                             ToolTip="Apply fuzzy name suggestions into the Target column for review before saving." />
+                                    <Button Content="Enrich via GSTIN Lookup"
+                                            Click="EnrichGstinLookup_Click"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Padding="11,6"
+                                            Margin="0,0,8,0"
+                                            ToolTip="Look up cached GSTIN profile PAN and State details for parties with GSTIN." />
                                     <Button Content="Reset Party Mappings"
                                             Click="ResetPartyMappings_Click"
                                             Style="{StaticResource SecondaryButtonStyle}"

@@ -1823,7 +1823,25 @@ public sealed class JournalViewModel : PageViewModel
             .ToArray();
         if (matches.Length > 1)
             throw new InvalidOperationException($"Ledger '{clean}' matches duplicate Masters. Resolve the duplicate Master records first.");
-        return matches.Length == 1 ? matches[0].Name.Trim() : AccountingText.DisplayName(clean);
+        if (matches.Length == 1) return matches[0].Name.Trim();
+
+        if (SqlitePartyLedgerMappingRepository.TryResolveSavedTargetName(
+                _masterRepository.ConnectionString, clientId, financialYear, clean,
+                out var mappedTarget, out _))
+        {
+            var mappedKey = AccountingText.DuplicateKey(mappedTarget);
+            var mappedMatches = _masterRepository.Get(clientId, financialYear, false, string.Empty)
+                .Where(item => item.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !item.IsArchived)
+                .Where(item => AccountingText.DuplicateKey(item.Name) == mappedKey)
+                .GroupBy(item => item.PersistentId)
+                .Select(group => group.First())
+                .Take(2)
+                .ToArray();
+            if (mappedMatches.Length == 1)
+                return mappedMatches[0].Name.Trim();
+        }
+
+        return AccountingText.DisplayName(clean);
     }
 
     private void NormalizeVoucherLedgerNames(long clientId, string financialYear, JournalVoucher voucher)

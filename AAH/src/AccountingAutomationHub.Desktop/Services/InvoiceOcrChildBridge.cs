@@ -12,6 +12,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using AccountingAutomationHub.Domain.Clients;
+using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Infrastructure.Masters;
 using Microsoft.Win32;
@@ -497,6 +498,33 @@ internal static class InvoiceOcrChildBridge
         var rows = new JsonArray();
         if (src.TryGetProperty("rows", out var rowsEl) && rowsEl.ValueKind == JsonValueKind.Array)
         {
+            var itemAliasMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var unitAliasMap = new Dictionary<(string Item, string Unit), string>();
+            if (client.Id > 0 && !string.IsNullOrWhiteSpace(client.FinancialYear))
+            {
+                try
+                {
+                    var stockRepo = new SqliteStockMasterRepository();
+                    stockRepo.Initialize();
+                    foreach (var alias in stockRepo.GetItemAliases(client.Id, client.FinancialYear))
+                    {
+                        var aliasKey = AccountingText.CleanWhitespace(alias.ImportedAlias);
+                        var itemVal = (alias.StockItemName ?? string.Empty).Trim();
+                        if (aliasKey.Length > 0 && itemVal.Length > 0)
+                            itemAliasMap[aliasKey] = itemVal;
+                    }
+                    foreach (var umap in stockRepo.GetUnitMappings(client.Id, client.FinancialYear))
+                    {
+                        var itemKey = AccountingText.CleanWhitespace(umap.StockItemName);
+                        var impUnit = (umap.ImportedUnit ?? string.Empty).Trim();
+                        var finUnit = (umap.FinalUnit ?? string.Empty).Trim();
+                        if (impUnit.Length > 0 && finUnit.Length > 0)
+                            unitAliasMap[(itemKey.ToUpperInvariant(), impUnit.ToUpperInvariant())] = finUnit;
+                    }
+                }
+                catch { /* Best-effort Stock alias auto-resolve must never block extraction. */ }
+            }
+
             foreach (var r in rowsEl.EnumerateArray())
             {
                 var qty = D(r, "quantity");
@@ -509,12 +537,29 @@ internal static class InvoiceOcrChildBridge
                 var ig = D(r, "igst");
                 var cs = D(r, "cess");
                 var lt = D(r, "lineTotal");
+                var rawDesc = S(r, "description");
+                var cleanDesc = AccountingText.CleanWhitespace(rawDesc);
+                var rawUnit = S(r, "unit").Trim();
+                var resolvedStockItem = cleanDesc.Length > 0 && itemAliasMap.TryGetValue(cleanDesc, out var mappedItem)
+                    ? mappedItem
+                    : string.Empty;
+                var effectiveUnitItemKey = AccountingText.CleanWhitespace(resolvedStockItem.Length > 0 ? resolvedStockItem : rawDesc).ToUpperInvariant();
+                var rawUnitUpper = rawUnit.ToUpperInvariant();
+                var resolvedUnit = rawUnit;
+                if (rawUnitUpper.Length > 0)
+                {
+                    if (effectiveUnitItemKey.Length > 0 && unitAliasMap.TryGetValue((effectiveUnitItemKey, rawUnitUpper), out var itemUnit))
+                        resolvedUnit = itemUnit;
+                    else if (unitAliasMap.TryGetValue((string.Empty, rawUnitUpper), out var globalUnit))
+                        resolvedUnit = globalUnit;
+                }
                 rows.Add(new JsonObject
                 {
-                    ["description"] = S(r, "description"),
+                    ["description"] = rawDesc,
                     ["hsnSac"] = S(r, "hsnSac"),
                     ["quantity"] = qty > 0m ? qty.ToString("0.###", CultureInfo.InvariantCulture) : string.Empty,
-                    ["unit"] = S(r, "unit"),
+                    ["unit"] = resolvedUnit,
+                    ["sourceUnit"] = rawUnit,
                     ["rate"] = rate > 0m ? Money(rate) : string.Empty,
                     ["discount"] = disc > 0m ? Money(disc) : string.Empty,
                     ["taxable"] = Money(tx),
@@ -524,9 +569,9 @@ internal static class InvoiceOcrChildBridge
                     ["igst"] = Money(ig),
                     ["cess"] = cs > 0m ? Money(cs) : string.Empty,
                     ["lineTotal"] = Money(lt),
-                    ["stockItem"] = string.Empty,
+                    ["stockItem"] = resolvedStockItem,
                     ["ledger"] = string.Empty,
-                    ["sourceText"] = S(r, "description"),
+                    ["sourceText"] = rawDesc,
                     ["derivation"] = "InvoiceVision v2 (" + engineUsed + ")"
                 });
             }

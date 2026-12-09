@@ -167,6 +167,34 @@ public sealed partial class GstinProfileLookupService :
         }
     }
 
+    public GstinProfileLookupResult? TryGetCachedProfile(string? gstin)
+    {
+        var normalized = NormalizeGstin(gstin ?? string.Empty);
+        if (normalized.Length != 15) return null;
+
+        if (_sessionCache.TryGetValue(normalized, out var sessionResult) &&
+            (sessionResult.WasFound || !string.IsNullOrWhiteSpace(sessionResult.Pan) || !string.IsNullOrWhiteSpace(sessionResult.State)))
+        {
+            return sessionResult;
+        }
+
+        try
+        {
+            Initialize();
+            var derived = BuildDerived(normalized);
+            var cached = ReadCached(normalized);
+            var accountingProfile = ReadAccountingProfile(normalized);
+            var merged = MergeCandidates(derived, cached, accountingProfile);
+            if (merged.WasFound || !string.IsNullOrWhiteSpace(merged.Pan) || !string.IsNullOrWhiteSpace(merged.State))
+            {
+                _sessionCache[normalized] = merged;
+                return merged;
+            }
+        }
+        catch { /* Best-effort synchronous cache lookup. */ }
+        return null;
+    }
+
     public async Task<GstinProfileLookupResult> LookupAsync(
         string gstin,
         string eReturnsRoot,

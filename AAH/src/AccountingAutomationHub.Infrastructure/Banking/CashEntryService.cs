@@ -41,6 +41,16 @@ public sealed class CashEntryService(IBankingRepository repository,SqliteMasterR
         if(entry.CommonLedger.Length==0) errors.Add("Common Ledger required");
         if(entry.EntryLedger.Equals(entry.CommonLedger,StringComparison.OrdinalIgnoreCase)) errors.Add("Entry Ledger and Common Ledger cannot be the same");
         ledgerGroups.TryGetValue(entryKey,out var entryMatches);
+        if (entryMatches is null && entry.EntryLedger.Trim().Length > 0 &&
+            SqlitePartyLedgerMappingRepository.TryResolveSavedTargetName(
+                masterRepository.ConnectionString, entry.ClientId, entry.FinancialYear, entry.EntryLedger,
+                out var mappedEntryTarget, out _))
+        {
+            var mappedEntryKey = AccountingText.DuplicateKey(mappedEntryTarget);
+            ledgerGroups.TryGetValue(mappedEntryKey, out var mappedMatches);
+            if (mappedMatches?.Length == 1)
+                entryMatches = mappedMatches;
+        }
         ledgerGroups.TryGetValue(commonKey,out var commonMatches);
         if(entryMatches is null) errors.Add("Entry Ledger is missing from Master");
         else if(entryMatches.Length>1) errors.Add("Entry Ledger matches duplicate Masters");
