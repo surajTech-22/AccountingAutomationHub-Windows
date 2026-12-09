@@ -166,6 +166,8 @@ public sealed class TallyLiveConnectionCoordinator :
     // the one complete snapshot response. Only one background synchronization may exist.
     private int _backgroundTallySyncScheduled;
     private int _backgroundReportAuthorityScheduled;
+    private int _partyMetadataFlushInFlight;
+    private DateTime _lastErp9IdleXmlProbeUtc = DateTime.MinValue;
     // FIXED41 R8 Repair 4 safety bars: failures in low-priority background XML must not
     // immediately create another expensive timeout. Healthy Tally keeps the normal 5-second
     // authority pulse; only failed background transport/report attempts receive a short retry
@@ -409,6 +411,9 @@ public sealed class TallyLiveConnectionCoordinator :
         var exposeBusy = forceLinkedSynchronization;
         if (exposeBusy) IsBusy = true;
         var wasConnected = IsConnected;
+        var previousConnectionStatus = ConnectionStatus;
+        var previousCompaniesSignature = string.Join("|", OpenCompanies.Select(item => item.CompanyKey));
+        var isUnchangedIdleHeartbeat = false;
         try
         {
             var nowUtc = DateTime.UtcNow;
@@ -585,6 +590,13 @@ public sealed class TallyLiveConnectionCoordinator :
                             _repository.ClearStaleSyncErrorWhenCurrent(
                                 client.Id, linkedCompany.CompanyKey, marker, state.LastAlterId);
                         }
+                        if (isFiveSecondBackgroundPulse && state is not null &&
+                            marker.HasReliableAlterId && marker.LastAlterId == state.LastAlterId &&
+                            string.Equals(previousConnectionStatus, ConnectionStatus, StringComparison.Ordinal) &&
+                            string.Equals(previousCompaniesSignature, string.Join("|", OpenCompanies.Select(item => item.CompanyKey)), StringComparison.Ordinal))
+                        {
+                            isUnchangedIdleHeartbeat = true;
+                        }
                         LastOperationStatus = $"Tally current • ALTERID {state!.LastAlterId:N0} • checked {DateTime.Now:HH:mm:ss}.";
                     }
                 }
@@ -659,7 +671,8 @@ public sealed class TallyLiveConnectionCoordinator :
         {
             if (exposeBusy) IsBusy = false;
             _tallyOperationGate.Release();
-            Changed?.Invoke(this, EventArgs.Empty);
+            if (!isUnchangedIdleHeartbeat)
+                Changed?.Invoke(this, EventArgs.Empty);
         }
     }
 
@@ -3144,6 +3157,18 @@ Tally-style report availability
         // normal Master refresh, reports, statistics, imports, exports or other Tally work.
         if (_httpService.IsLocalErp9Runtime)
         {
+            var nowUtc = DateTime.UtcNow;
+            if (IsConnected &&
+                OpenCompanies.Count > 0 &&
+                _clientContext.CurrentClient is { } erpClient &&
+                _confirmedIdlePulseClientId == erpClient.Id &&
+                _confirmedIdlePulseFy.Equals(erpClient.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+                nowUtc - _confirmedIdlePulseUtc < TimeSpan.FromSeconds(15) &&
+                nowUtc - _lastErp9IdleXmlProbeUtc < TimeSpan.FromSeconds(15))
+            {
+                return;
+            }
+            _lastErp9IdleXmlProbeUtc = nowUtc;
             using var pulseBudget = new CancellationTokenSource(TimeSpan.FromSeconds(4));
             await RefreshNowAsync(
                 forceLinkedSynchronization: false,
@@ -4462,14 +4487,37 @@ Tally-style report availability
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(client);
-        var link = _repository.GetLinkForClient(client.Id);
-        if (link is null) return 0;
+        if (_httpService.IsImportInProgress || _httpService.IsExportInProgress) return 0;
+        if (Interlocked.CompareExchange(ref _partyMetadataFlushInFlight, 1, 0) != 0) return 0;
 
-        var company = OpenCompanies.FirstOrDefault(item =>
-            item.CompanyKey.Equals(link.CompanyKey, StringComparison.OrdinalIgnoreCase));
-        if (company is null) return 0;
+        try
+        {
+            var link = _repository.GetLinkForClient(client.Id);
+            if (link is null) return 0;
 
-        return await ProcessPendingTallyPartyMetadataUpdatesAsync(client, company, cancellationToken);
+            var company = OpenCompanies.FirstOrDefault(item =>
+                item.CompanyKey.Equals(link.CompanyKey, StringComparison.OrdinalIgnoreCase));
+            if (company is null) return 0;
+
+            // Quick SQLite pre-check before acquiring the serialized Tally XML gate.
+            var mappingRepo = SqlitePartyLedgerMappingRepository.FromConnectionString(_masterRepository.ConnectionString);
+            if (mappingRepo.GetPendingTallyMetadataUpdates(client.Id, client.FinancialYear, company.CompanyKey).Count == 0)
+                return 0;
+
+            if (!await _tallyOperationGate.WaitAsync(0, cancellationToken)) return 0;
+            try
+            {
+                return await ProcessPendingTallyPartyMetadataUpdatesAsync(client, company, cancellationToken);
+            }
+            finally
+            {
+                _tallyOperationGate.Release();
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _partyMetadataFlushInFlight, 0);
+        }
     }
 
     private async Task<int> ProcessPendingTallyPartyMetadataUpdatesAsync(

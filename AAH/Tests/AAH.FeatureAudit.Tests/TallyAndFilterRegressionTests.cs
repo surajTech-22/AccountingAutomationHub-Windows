@@ -13,6 +13,7 @@ using AccountingAutomationHub.Domain.Sales;
 using AccountingAutomationHub.Domain.Tally;
 using AccountingAutomationHub.Infrastructure.Banking;
 using AccountingAutomationHub.Infrastructure.Clients;
+using AccountingAutomationHub.Infrastructure.Governance;
 using AccountingAutomationHub.Infrastructure.Gst;
 using AccountingAutomationHub.Infrastructure.Journals;
 using AccountingAutomationHub.Infrastructure.Masters;
@@ -47,6 +48,7 @@ internal static class TallyAndFilterRegressionTests
         TestLeftPanelClientScrambleDustbinAndConsolidatedContracts();
         TestConsolidatedDetailedReportSqliteEndToEnd();
         TestServerReliabilityAndTallyDeltaRepairContracts();
+        TestV400717LagDedupUniversalDumpRemoteGpuAndChatContracts();
         Console.WriteLine("PASS all Tally sync/alter/cleanup/merge, Bank mapping swap, and comma multi-filter regression tests.");
     }
 
@@ -2573,6 +2575,66 @@ internal static class TallyAndFilterRegressionTests
               lanCode.Contains("AutoReplicationMinInterval", StringComparison.Ordinal) &&
               lanCode.Contains("GetRevisionForClients", StringComparison.Ordinal),
             "SecureLanServerService must stream snapshots, coalesce/rate-limit auto backups, and scope revisions per client.");
+    }
+
+    private static void TestV400717LagDedupUniversalDumpRemoteGpuAndChatContracts()
+    {
+        // 1. UniversalPdfContentInspector text classifier must distinguish Tax Invoice vs Bank Statement.
+        var invoiceInspection = UniversalPdfContentInspector.ClassifyText(
+            "TAX INVOICE\nSupplier GSTIN: 29AAACB1234F1Z5\nBuyer: Demo Co\nHSN 8481 Taxable Value 1000.00 CGST 90.00 SGST 90.00 Grand Total 1180.00");
+        Check(invoiceInspection.Kind == UniversalPdfContentInspector.Invoice,
+            $"Expected Tax Invoice text classified as Invoice, got {invoiceInspection.Kind} ({invoiceInspection.Reason}).");
+
+        var bankInspection = UniversalPdfContentInspector.ClassifyText(
+            "STATEMENT OF ACCOUNT\nIFSC: HDFC0000123\nOpening Balance 50000.00\nValue Date Narration Withdrawal Deposit Closing Balance");
+        Check(bankInspection.Kind == UniversalPdfContentInspector.BankStatement,
+            $"Expected Bank Statement text classified as BankStatement, got {bankInspection.Kind} ({bankInspection.Reason}).");
+
+        var root = FindRepoRootForTallyTests();
+        var desktopDir = Path.Combine(root, "AAH", "src", "AccountingAutomationHub.Desktop");
+        var tallyCoord = File.ReadAllText(Path.Combine(desktopDir, "Services", "TallyLiveConnectionCoordinator.cs"));
+        var cacheCode = File.ReadAllText(Path.Combine(desktopDir, "Services", "ClientWorkspaceStateCache.cs"));
+        var mainVm = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "MainWindowViewModel.cs"));
+        var tallyHttp = File.ReadAllText(Path.Combine(root, "AAH", "src", "AccountingAutomationHub.Infrastructure", "Tally", "TallyHttpService.cs"));
+        var bgAuto = File.ReadAllText(Path.Combine(desktopDir, "Services", "BackgroundAutomationService.cs"));
+        var dashVm = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "DashboardViewModel.cs"));
+        var dashXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "DashboardView.xaml"));
+        var dashCs = File.ReadAllText(Path.Combine(desktopDir, "Views", "DashboardView.xaml.cs"));
+        var mainCs = File.ReadAllText(Path.Combine(desktopDir, "MainWindow.xaml.cs"));
+
+        // 2. Lag fix contracts
+        Check(tallyCoord.Contains("_partyMetadataFlushInFlight", StringComparison.Ordinal) &&
+              tallyCoord.Contains("_lastErp9IdleXmlProbeUtc", StringComparison.Ordinal) &&
+              tallyCoord.Contains("isUnchangedIdleHeartbeat", StringComparison.Ordinal),
+            "TallyLiveConnectionCoordinator must guard party metadata flush single-flight, back off ERP 9 idle XML probes, and skip unchanged heartbeat UI broadcasts.");
+        Check(mainVm.Contains("ShouldFlushPartyMetadataForMasterChange", StringComparison.Ordinal),
+            "MainWindowViewModel must ignore inbound Tally sync Master changes before flushing party metadata back to Tally.");
+        Check(cacheCode.Contains("MarkModulesDirtyWithoutRefresh", StringComparison.Ordinal) &&
+              cacheCode.Contains("change.Area == AccountingLiveArea.Masters", StringComparison.Ordinal),
+            "ClientWorkspaceStateCache must mark heavy dependent modules lazily dirty on Masters changes instead of rebuilding all 11 modules eagerly.");
+        Check(tallyHttp.Contains("IsErp9TransportOrTimeoutFailure", StringComparison.Ordinal) &&
+              tallyHttp.Contains("collectionName: \"AAH ERP9 Ledgers\",", StringComparison.Ordinal) &&
+              tallyHttp.Contains("PinCode,MailingName\",", StringComparison.Ordinal),
+            "TallyHttpService ERP 9 Ledger fetch must avoid repeating Address sub-collection and skip fallback cascades on timeout/transport failure.");
+
+        // 3. Auto Import deduplication & busy lock contracts
+        Check(bgAuto.Contains("_manualFolderScansInFlight", StringComparison.Ordinal) &&
+              bgAuto.Contains("GetFileRegistry(folder.FolderId, folder.ClientId)", StringComparison.Ordinal) &&
+              bgAuto.Contains("IsUnchangedRegisteredSource(folder, path, fileRegistry)", StringComparison.Ordinal),
+            "ManualImportClientFolders must enforce in-flight scan guard and file-registry deduplication.");
+        Check(dashVm.Contains("IsAutoImportFolderScanning", StringComparison.Ordinal) &&
+              dashVm.Contains("ManualAutoImportFromFolderAsync", StringComparison.Ordinal),
+            "DashboardViewModel AutoImportFromFolderCommand must be async with busy guard.");
+
+        // 4. Universal Dump dustbin click removal + Chat popup
+        Check(!dashXaml.Contains("UniversalDumpBin_Click", StringComparison.Ordinal) &&
+              !dashCs.Contains("UniversalDumpBin_Click", StringComparison.Ordinal) &&
+              !dashCs.Contains("UniversalDumpTile_Click", StringComparison.Ordinal),
+            "Universal Dump dustbin must accept drops without opening file dialog on tile click.");
+        Check(mainCs.Contains("OpenTeamChatPopup", StringComparison.Ordinal) &&
+              mainCs.Contains("_chatWindow", StringComparison.Ordinal) &&
+              mainCs.Contains("new TeamView", StringComparison.Ordinal),
+            "MainWindow Chat_Click must open/activate floating Team & Chat popup window.");
     }
 
     private static string FindRepoRootForTallyTests()

@@ -239,6 +239,16 @@ public sealed class MainWindowViewModel :
         _automationService =
             automationService ?? new BackgroundAutomationService(_applicationPreferences);
         _secureLanServerService = secureLanServerService;
+        if (_secureLanServerService is not null)
+        {
+            _automationService.AttachInvoiceVisionIngestHandler((clientId, fy, paths) =>
+            {
+                var res = _secureLanServerService.ImportLocalInvoicePhotos(clientId, fy, paths, "Accounting Invoice", triggerOcr: true);
+                return (res.QueuedCount, res.DuplicateCount, res.Summary);
+            });
+            _secureLanServerService.AttachBankOcrHandoffHandler((clientId, fy, paths) =>
+                _automationService.EnqueueBankOcrSourcesFromMobileLink(clientId, fy, paths));
+        }
 
         _clientContext =
             new ActiveClientContext();
@@ -1790,6 +1800,13 @@ public sealed class MainWindowViewModel :
         _clientsViewModel.SaveDashboardGstinRegistrations(
             clientId, financialYear, primary, additional,
             originalPrimary, originalAdditional, out status);
+
+    internal TeamViewModel TeamViewModel => _teamViewModel;
+
+    internal bool CanOpenTeamChat =>
+        NavigationItems.Contains(_teamNavigationItem) ||
+        CanViewModule(GovernancePermissions.MessagesSend) ||
+        CanViewModule(GovernancePermissions.FilesShare);
 
     public bool NavigateTo(
         string title)
@@ -5116,7 +5133,7 @@ public sealed class MainWindowViewModel :
         if (change.Area == AccountingLiveArea.Masters &&
             openClient is not null && openClient.Id == change.ClientId &&
             openClient.FinancialYear.Equals(change.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
-            !change.Reason.StartsWith("Live Tally party metadata flush", StringComparison.OrdinalIgnoreCase))
+            ShouldFlushPartyMetadataForMasterChange(change.Reason))
         {
             _ = FlushPendingPartyMetadataUpdatesForChangeAsync(openClient);
         }
@@ -5142,6 +5159,20 @@ public sealed class MainWindowViewModel :
         // This ViewModel only handles presentation and Stock reprojection; it must not
         // duplicate invalidation or make background authority depend on the open page.
 
+    }
+
+    private static bool ShouldFlushPartyMetadataForMasterChange(string? reason)
+    {
+        if (string.IsNullOrWhiteSpace(reason)) return true;
+        return !reason.StartsWith("Live Tally party metadata flush", StringComparison.OrdinalIgnoreCase) &&
+               !reason.StartsWith("Tally connected", StringComparison.OrdinalIgnoreCase) &&
+               !reason.StartsWith("Manual refresh", StringComparison.OrdinalIgnoreCase) &&
+               !reason.StartsWith("Startup Tally", StringComparison.OrdinalIgnoreCase) &&
+               !reason.StartsWith("Initial authority", StringComparison.OrdinalIgnoreCase) &&
+               !reason.StartsWith("Post-write Tally", StringComparison.OrdinalIgnoreCase) &&
+               !reason.Contains("Tally authority", StringComparison.OrdinalIgnoreCase) &&
+               !reason.Contains("Tally ALTERID", StringComparison.OrdinalIgnoreCase) &&
+               !reason.Contains("master change(s)", StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task FlushPendingPartyMetadataUpdatesForChangeAsync(ClientProfile client)

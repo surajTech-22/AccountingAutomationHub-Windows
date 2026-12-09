@@ -275,6 +275,28 @@ public sealed class ClientWorkspaceStateCache : IDisposable
             MarkModulesDirtyWithoutRefresh(change.ClientId, change.FinancialYear, modules);
             return;
         }
+        if (change.Area == AccountingLiveArea.Masters)
+        {
+            // Eagerly rebuild only Master-centric UI modules; mark heavy transaction/report
+            // modules dirty without triggering an 11-module SQLite + GZip rebuild storm on
+            // every Master pulse. Opening any of those pages rebuilds its module on demand.
+            Invalidate(change.ClientId, change.FinancialYear,
+                ClientWorkspaceModule.Masters,
+                ClientWorkspaceModule.LedgerMapping,
+                ClientWorkspaceModule.Actions);
+            MarkModulesDirtyWithoutRefresh(change.ClientId, change.FinancialYear,
+            [
+                ClientWorkspaceModule.Banking,
+                ClientWorkspaceModule.Cash,
+                ClientWorkspaceModule.Gst,
+                ClientWorkspaceModule.Journal,
+                ClientWorkspaceModule.Statements,
+                ClientWorkspaceModule.Purchase,
+                ClientWorkspaceModule.Sales,
+                ClientWorkspaceModule.TaxCredit
+            ]);
+            return;
+        }
         Invalidate(change.ClientId, change.FinancialYear, modules);
     }
 

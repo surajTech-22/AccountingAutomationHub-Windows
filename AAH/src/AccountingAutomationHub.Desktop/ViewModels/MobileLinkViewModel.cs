@@ -194,6 +194,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         TeachAiMemoryCommand = new RelayCommand(TeachSelectedSupplierMemory, () => SelectedScan is not null && HeaderFields.Count > 0);
         CloseAiAnalysisCommand = new RelayCommand(() => AiAnalysisVisibility = Visibility.Collapsed);
         ImportLocalPhotosCommand = new RelayCommand(ImportLocalPhotos);
+        SendToBankOcrCommand = new RelayCommand(SendCheckedOrSelectedToBankOcr,
+            () => Queue.Any(x => x.IsCheckedForLink && x.ImagePaths.Count > 0) || SelectedScan is { ImagePaths.Count: > 0 });
         ClearQueueSearchCommand = new RelayCommand(() => QueueSearchText = string.Empty, () => !string.IsNullOrEmpty(_queueSearchText));
         BackupRemainingQueueCommand = new RelayCommand(BackupRemainingQueue, () => Queue.Any(q => q.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase)));
         ImportBackupQueueCommand = new RelayCommand(ImportBackupQueue);
@@ -345,6 +347,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public RelayCommand TeachAiMemoryCommand { get; }
     public RelayCommand CloseAiAnalysisCommand { get; }
     public RelayCommand ImportLocalPhotosCommand { get; }
+    public RelayCommand SendToBankOcrCommand { get; }
     public RelayCommand ClearQueueSearchCommand { get; }
     public RelayCommand BackupRemainingQueueCommand { get; }
     public RelayCommand ImportBackupQueueCommand { get; }
@@ -2853,12 +2856,16 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private void OnQueueItemPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(MobileInvoiceQueueItem.IsCheckedForLink))
+        {
             LinkSelectedScansCommand.RaiseCanExecuteChanged();
+            SendToBankOcrCommand.RaiseCanExecuteChanged();
+        }
     }
 
     private void RaiseQueueActionCanExecuteChanged()
     {
         LinkSelectedScansCommand.RaiseCanExecuteChanged();
+        SendToBankOcrCommand.RaiseCanExecuteChanged();
         AutoLinkMultiPageCommand.RaiseCanExecuteChanged();
         LinkSuggestedGroupCommand.RaiseCanExecuteChanged();
         UnlinkSelectedScanCommand.RaiseCanExecuteChanged();
@@ -3342,6 +3349,23 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             Refresh();
         }
         catch (Exception ex) { StatusText = "Could not remove scan: " + ex.Message; }
+    }
+
+    private void SendCheckedOrSelectedToBankOcr()
+    {
+        if (_server is null || _clientContext.CurrentClient is not { } client) return;
+        var checkedIds = Queue.Where(x => x.IsCheckedForLink && x.ImagePaths.Count > 0).Select(x => x.ScanId).ToArray();
+        var scanIds = checkedIds.Length > 0
+            ? checkedIds
+            : (SelectedScan is { ImagePaths.Count: > 0 } ? new[] { SelectedScan.ScanId } : Array.Empty<string>());
+        if (scanIds.Length == 0) return;
+        try
+        {
+            var result = _server.SendScansToBankOcr(client.Id, client.FinancialYear, scanIds);
+            StatusText = result.Message;
+            Refresh();
+        }
+        catch (Exception ex) { StatusText = "Could not send to Bank OCR: " + ex.Message; }
     }
 
     private void RefreshAiMemoryBadge()

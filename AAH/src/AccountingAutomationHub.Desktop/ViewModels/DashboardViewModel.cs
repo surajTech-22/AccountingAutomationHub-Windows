@@ -107,6 +107,7 @@ public sealed class DashboardViewModel :
     private int _autoImportErrorCount;
     private double _autoImportProgressPercent;
     private bool _isAutoImportActive;
+    private bool _isAutoImportFolderScanning;
     private int _autoImportPendingFiles;
     private int _autoImportTransactionCount;
     private int _autoImportSuccessfulFiles;
@@ -518,7 +519,7 @@ public sealed class DashboardViewModel :
         RefreshCommand = new RelayCommand(Refresh);
         SaveTallyAutoLifecycleCommand = new RelayCommand(() => { _ = SaveTallyAutoLifecycle(); });
         ClearAllDataCommand = new RelayCommand(ClearAllData, () => _clientContext.CurrentClient is not null);
-        AutoImportFromFolderCommand = new RelayCommand(ManualAutoImportFromFolder, () => _clientContext.CurrentClient is not null);
+        AutoImportFromFolderCommand = new AsyncRelayCommand(ManualAutoImportFromFolderAsync, () => _clientContext.CurrentClient is not null && !IsAutoImportFolderScanning);
         ExportDiagnosticExcelCommand = new RelayCommand(ExportDiagnosticExcel, () => _clientContext.CurrentClient is not null);
         ExportDiagnosticCsvCommand = new RelayCommand(ExportDiagnosticCsv, () => _clientContext.CurrentClient is not null);
         OpenLinkedFolderCommand = new RelayCommand(OpenLinkedFolder, CanOpenLinkedFolder);
@@ -607,7 +608,16 @@ public sealed class DashboardViewModel :
     public RelayCommand RefreshCommand { get; }
     public RelayCommand SaveTallyAutoLifecycleCommand { get; }
     public RelayCommand ClearAllDataCommand { get; }
-    public RelayCommand AutoImportFromFolderCommand { get; }
+    public AsyncRelayCommand AutoImportFromFolderCommand { get; }
+    public bool IsAutoImportFolderScanning
+    {
+        get => _isAutoImportFolderScanning;
+        private set
+        {
+            if (SetProperty(ref _isAutoImportFolderScanning, value))
+                AutoImportFromFolderCommand.RaiseCanExecuteChanged();
+        }
+    }
     public RelayCommand ExportDiagnosticExcelCommand { get; }
     public RelayCommand ExportDiagnosticCsvCommand { get; }
     public RelayCommand OpenLinkedFolderCommand { get; }
@@ -5882,7 +5892,7 @@ public sealed class DashboardViewModel :
     private static string TallyPreferenceKey(string financialYear, string module, string setting) =>
         $"TallyExport.{financialYear.Trim()}.{module}.{setting}";
 
-    private void ManualAutoImportFromFolder()
+    private async Task ManualAutoImportFromFolderAsync()
     {
         var client = _clientContext.CurrentClient;
         if (client is null)
@@ -5890,9 +5900,23 @@ public sealed class DashboardViewModel :
             AutoImportFolderStatus = "Open a client first.";
             return;
         }
+        if (IsAutoImportFolderScanning) return;
 
-        var result = _automationService.ManualImportClientFolders(client.Id, client.FinancialYear);
-        AutoImportFolderStatus = result.Message;
+        IsAutoImportFolderScanning = true;
+        AutoImportFolderStatus = "Scanning linked Automation Folder for new/changed files...";
+        try
+        {
+            var result = await Task.Run(() => _automationService.ManualImportClientFolders(client.Id, client.FinancialYear));
+            AutoImportFolderStatus = result.Message;
+        }
+        catch (Exception ex)
+        {
+            AutoImportFolderStatus = $"Auto Import scan failed: {ex.Message}";
+        }
+        finally
+        {
+            IsAutoImportFolderScanning = false;
+        }
     }
 
     private void ApplyEmptyClient()

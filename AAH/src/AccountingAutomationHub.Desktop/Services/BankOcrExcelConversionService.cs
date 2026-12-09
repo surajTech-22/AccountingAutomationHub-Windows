@@ -103,6 +103,7 @@ public sealed class BankOcrExcelConversionService
                 Path.Combine(runRoot, "recognition_result.json"));
         }
 
+        var liveSettings = AdvancedBankOcrSettings.Load();
         progress?.Invoke($"Shared Bank OCR • direct on-demand Banking runtime at {runtime.RootFolder}");
         progress?.Invoke("Shared Bank OCR • production raw document recognition starting");
         return await _recognition.RecognizeAsync(
@@ -110,8 +111,9 @@ public sealed class BankOcrExcelConversionService
             runtime,
             runRoot,
             progress,
-            _settings.TimeoutMinutes,
-            cancellationToken).ConfigureAwait(false);
+            liveSettings.TimeoutMinutes,
+            cancellationToken,
+            liveSettings.ToExecutionOptions()).ConfigureAwait(false);
     }
 
     private BankAdvancedOcrRuntimeInfo ResolveRuntimeForJob()
@@ -229,6 +231,7 @@ public sealed class BankOcrExcelConversionService
                 ? "Bank OCR • recognition stage starting"
                 : $"Bank OCR • {sources.Count:N0} source files collected; recognition stage starting");
 
+        var liveSettings = AdvancedBankOcrSettings.Load();
         BankOcrRecognitionBatch recognition;
         try
         {
@@ -237,8 +240,9 @@ public sealed class BankOcrExcelConversionService
                 runtime,
                 runRoot,
                 progress,
-                _settings.TimeoutMinutes,
-                cancellationToken);
+                liveSettings.TimeoutMinutes,
+                cancellationToken,
+                liveSettings.ToExecutionOptions());
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception exception)
@@ -279,13 +283,16 @@ public sealed class BankOcrExcelConversionService
                 recognition.LogPath);
         }
 
+        var rawTextBySource = ExtractRawTextBySourcePath(recognition);
+
         progress?.Invoke("Bank OCR • recognition complete; grouping and ordering pages inside AAH");
         var verified = _verification.Verify(recognition, runRoot, progress, cancellationToken);
         if (!verified.WasSuccessful || verified.Documents.Count == 0)
             return BankOcrBatchConversionResult.Failed(
                 BankImportErrorCode.O005_OcrTableDetectionFailure,
                 verified.FailureMessage.Length > 0 ? verified.FailureMessage : "AAH could not build a verifiable Bank Statement document from the raw OCR pages.",
-                recognition.LogPath);
+                recognition.LogPath,
+                rawTextBySource);
 
         var assignedSources = verified.Documents
             .SelectMany(document => document.SourcePaths)
@@ -297,7 +304,8 @@ public sealed class BankOcrExcelConversionService
             return BankOcrBatchConversionResult.Failed(
                 BankImportErrorCode.O005_OcrTableDetectionFailure,
                 $"AAH document verification did not assign {unassignedSources.Length:N0} of {sources.Count:N0} source file(s) to a statement. No partial statement was imported. Unassigned: {string.Join(", ", unassignedSources.Select(Path.GetFileName))}.",
-                recognition.LogPath);
+                recognition.LogPath,
+                rawTextBySource);
 
         var rasterBurst = sources.Count > 1 && sources.All(IsRasterImage);
         var unverifiedDocuments = verified.Documents.Where(document => !IsVerified(document.Status)).ToArray();
@@ -305,7 +313,8 @@ public sealed class BankOcrExcelConversionService
             return BankOcrBatchConversionResult.Failed(
                 BankImportErrorCode.O005_OcrTableDetectionFailure,
                 $"The image batch produced {unverifiedDocuments.Length:N0} document(s) that did not pass complete AAH verification. The entire raster batch was held; no verified subset was imported.",
-                recognition.LogPath);
+                recognition.LogPath,
+                rawTextBySource);
 
         var documents = new List<BankOcrDocumentConversionResult>();
         var warnings = new List<string>();
@@ -405,8 +414,50 @@ public sealed class BankOcrExcelConversionService
             Documents = documents,
             SourceErrorCount = recognition.SourceErrors.Count + verified.ParseIssues.Count,
             ReviewCount = reviewCount,
-            ConversionWarnings = [.. recognition.SourceErrors, .. verified.ParseIssues, .. warnings]
+            ConversionWarnings = [.. recognition.SourceErrors, .. verified.ParseIssues, .. warnings],
+            RawTextBySourcePath = reviewCount > 0 ? rawTextBySource : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         };
+    }
+
+    private static IReadOnlyDictionary<string, string> ExtractRawTextBySourcePath(BankOcrRecognitionBatch recognition)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var page in recognition.Pages.OrderBy(p => p.SourceIndex).ThenBy(p => p.SourcePage))
+        {
+            if (string.IsNullOrWhiteSpace(page.SourcePath) || string.IsNullOrWhiteSpace(page.JsonPath) || !File.Exists(page.JsonPath))
+                continue;
+            string sourcePath;
+            try { sourcePath = Path.GetFullPath(page.SourcePath); }
+            catch { sourcePath = page.SourcePath; }
+            try
+            {
+                using var document = JsonDocument.Parse(File.ReadAllText(page.JsonPath, Encoding.UTF8));
+                var root = document.RootElement;
+                if (root.TryGetProperty("res", out var inner) && inner.ValueKind == JsonValueKind.Object)
+                    root = inner;
+                if (!root.TryGetProperty("parsing_res_list", out var blocks) || blocks.ValueKind != JsonValueKind.Array)
+                    continue;
+                var pageBuilder = new StringBuilder();
+                foreach (var block in blocks.EnumerateArray())
+                {
+                    if (block.ValueKind != JsonValueKind.Object) continue;
+                    if (block.TryGetProperty("block_content", out var contentEl) && contentEl.ValueKind == JsonValueKind.String)
+                    {
+                        var text = contentEl.GetString();
+                        if (!string.IsNullOrWhiteSpace(text))
+                            pageBuilder.AppendLine(text);
+                    }
+                    if (pageBuilder.Length >= 64_000) break;
+                }
+                if (pageBuilder.Length == 0) continue;
+                var combined = map.TryGetValue(sourcePath, out var existing)
+                    ? existing + Environment.NewLine + pageBuilder
+                    : pageBuilder.ToString();
+                map[sourcePath] = combined.Length <= 65_536 ? combined : combined[..65_536];
+            }
+            catch { }
+        }
+        return map;
     }
 
     public Task<BankStatementImportIssue?> CleanupAsync(BankOcrConversionResult item) =>
@@ -807,6 +858,22 @@ internal sealed class AdvancedBankOcrSettings
     public string ExternalRootFolder { get; set; } = string.Empty;
     public int TimeoutMinutes { get; set; } = 120;
     public bool DeleteGeneratedWorkbook { get; set; } = true;
+    public bool RemoteGpuEnabled { get; set; }
+    public string RemoteGpuUrl { get; set; } = string.Empty;
+    public string RemoteGpuApiKey { get; set; } = string.Empty;
+    public string PerformanceProfile { get; set; } = "Balanced";
+    public int LocalGpuLayers { get; set; }
+    public bool SkipPdfUnwarping { get; set; } = true;
+
+    public BankOcrExecutionOptions ToExecutionOptions() => new()
+    {
+        RemoteGpuEnabled = RemoteGpuEnabled,
+        RemoteGpuUrl = RemoteGpuUrl,
+        RemoteGpuApiKey = RemoteGpuApiKey,
+        PerformanceProfile = PerformanceProfile,
+        LocalGpuLayers = LocalGpuLayers,
+        SkipPdfUnwarping = SkipPdfUnwarping
+    };
 
     public static AdvancedBankOcrSettings Load()
     {
@@ -818,6 +885,13 @@ internal sealed class AdvancedBankOcrSettings
             settings.ExternalRootFolder = preferences.Get(ApplicationSettingKeys.BankOcrExternalRoot).Trim();
             settings.TimeoutMinutes = Math.Clamp(preferences.GetInt(ApplicationSettingKeys.BankOcrTimeoutMinutes, 120), 5, 720);
             settings.DeleteGeneratedWorkbook = preferences.GetBool(ApplicationSettingKeys.PdfDeleteGeneratedWorkbook);
+            settings.RemoteGpuEnabled = preferences.GetBool(ApplicationSettingKeys.BankOcrRemoteGpuEnabled);
+            settings.RemoteGpuUrl = preferences.Get(ApplicationSettingKeys.BankOcrRemoteGpuUrl).Trim();
+            settings.RemoteGpuApiKey = preferences.Get(ApplicationSettingKeys.BankOcrRemoteGpuApiKey).Trim();
+            var profile = preferences.Get(ApplicationSettingKeys.BankOcrPerformanceProfile).Trim();
+            settings.PerformanceProfile = profile.Length > 0 ? profile : "Balanced";
+            settings.LocalGpuLayers = Math.Clamp(preferences.GetInt(ApplicationSettingKeys.BankOcrLocalGpuLayers, 0), 0, 999);
+            settings.SkipPdfUnwarping = preferences.GetBool(ApplicationSettingKeys.BankOcrSkipPdfUnwarping);
         }
         catch { }
         return settings;
@@ -837,13 +911,20 @@ public sealed class BankOcrBatchConversionResult
     public int ReviewCount { get; set; }
     public IReadOnlyList<string> ConversionWarnings { get; set; } = [];
     public BankStatementImportIssue? Issue { get; set; }
+    public IReadOnlyDictionary<string, string> RawTextBySourcePath { get; set; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-    public static BankOcrBatchConversionResult Failed(BankImportErrorCode code, string message, string logPath = "") =>
+    public static BankOcrBatchConversionResult Failed(
+        BankImportErrorCode code,
+        string message,
+        string logPath = "",
+        IReadOnlyDictionary<string, string>? rawTextBySourcePath = null) =>
         new()
         {
             LogPath = logPath,
             Issue = BankStatementImportIssue.Create("Advanced Bank OCR", "PaddleOCR-VL 1.6 production recognition + AAH verification", code, message),
-            WasSuccessful = false
+            WasSuccessful = false,
+            RawTextBySourcePath = rawTextBySourcePath ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         };
 }
 

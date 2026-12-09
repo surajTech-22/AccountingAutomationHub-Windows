@@ -3456,12 +3456,14 @@ public sealed class TallyHttpService : IDisposable
             // Types and other supported Masters are collected normally as independent
             // native collections. This restores the same Stock-Master authority that
             // Prime already feeds into AAH without reintroducing one huge blocking report.
+            // Keep ERP 9 Ledger fetch to fast scalar methods; excluding the repeating Address
+            // sub-collection avoids ERP 9 collection stalls while keeping GSTIN/PAN/State/Country/Pincode.
             ledgerResponse = await ReadErp9MasterSliceAsync(
                 companyName,
                 accountType: "Ledgers",
                 objectType: "Ledger",
                 collectionName: "AAH ERP9 Ledgers",
-                fetchList: "Name,Parent,OpeningBalance,MasterID,GUID,AlterID,PartyGSTIN,IncomeTaxNumber,LedStateName,StateName,CountryofResidence,PinCode,MailingName,Address",
+                fetchList: "Name,Parent,OpeningBalance,MasterID,GUID,AlterID,PartyGSTIN,IncomeTaxNumber,LedStateName,StateName,CountryofResidence,PinCode,MailingName",
                 cancellationToken).ConfigureAwait(false);
             groupResponse = await ReadErp9MasterSliceAsync(
                 companyName,
@@ -3722,7 +3724,7 @@ public sealed class TallyHttpService : IDisposable
             if (ContainsReadableErp9MasterSlice(cleaned, objectType, requireOpeningBalance: objectType.Equals("Ledger", StringComparison.OrdinalIgnoreCase))) return cleaned;
             errors.Add($"native Collection returned no readable {objectType} objects.");
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (exception is not OperationCanceledException && !IsErp9TransportOrTimeoutFailure(exception))
         {
             errors.Add($"native Collection: {exception.Message}");
         }
@@ -3742,7 +3744,7 @@ public sealed class TallyHttpService : IDisposable
                 if (ContainsReadableErp9MasterSlice(minimalCleaned, objectType, requireOpeningBalance: true)) return minimalCleaned;
                 errors.Add($"minimal Collection returned no readable {objectType} objects.");
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception) when (exception is not OperationCanceledException && !IsErp9TransportOrTimeoutFailure(exception))
             {
                 errors.Add($"minimal Collection: {exception.Message}");
             }
@@ -3761,7 +3763,7 @@ public sealed class TallyHttpService : IDisposable
             if (ContainsReadableErp9MasterSlice(cleaned, objectType, requireOpeningBalance: objectType.Equals("Ledger", StringComparison.OrdinalIgnoreCase))) return cleaned;
             errors.Add($"List of Accounts returned no readable {objectType} objects.");
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (exception is not OperationCanceledException && !IsErp9TransportOrTimeoutFailure(exception))
         {
             errors.Add($"List of Accounts: {exception.Message}");
         }
@@ -3769,6 +3771,11 @@ public sealed class TallyHttpService : IDisposable
         throw new InvalidOperationException(
             $"Tally.ERP 9 did not return the required {objectType} authority. " + string.Join(" | ", errors));
     }
+
+    private static bool IsErp9TransportOrTimeoutFailure(Exception exception) =>
+        exception is TimeoutException or System.Net.Http.HttpRequestException ||
+        exception.Message.Contains("timed out", StringComparison.OrdinalIgnoreCase) ||
+        exception.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase);
 
     private static bool ContainsReadableErp9MasterSlice(
         string xml,

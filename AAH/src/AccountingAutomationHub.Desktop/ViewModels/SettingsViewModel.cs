@@ -53,6 +53,13 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     private bool _pdfDeleteGeneratedWorkbook;
     private string _bankOcrExternalRoot = string.Empty;
     private int _bankOcrTimeoutMinutes = 120;
+    private bool _bankOcrRemoteGpuEnabled;
+    private string _bankOcrRemoteGpuUrl = string.Empty;
+    private string _bankOcrRemoteGpuApiKey = string.Empty;
+    private string _bankOcrPerformanceProfile = "Balanced";
+    private string _bankOcrLocalGpuMode = "CPU Only (0 layers)";
+    private bool _bankOcrSkipPdfUnwarping = true;
+    private string _bankOcrRemoteGpuTestStatus = "Local Bank OCR mode is active.";
     private bool _reviewExportOverwriteExisting;
     private bool _bankingAutoApplyExactMappings;
     private bool _bankingShowMappedDefault;
@@ -151,6 +158,8 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         ButtonActionEffectOptions = ["Text Scramble", "Icon Spin", "Pulse Ripple", "None"];
         ScannerAnimationStyleOptions = ["Optic Laser", "Neural Grid", "Minimal Glass", "Batch Rhythm"];
         OpeningBalanceModeOptions = ["Review", "Prompt", "Skip"];
+        BankOcrPerformanceProfileOptions = ["Eco", "Balanced", "Turbo"];
+        BankOcrLocalGpuModeOptions = ["CPU Only (0 layers)", "Hybrid GPU (24 layers)", "Full Local GPU (99 layers)"];
         LanBindAddressOptions = new ObservableCollection<string>(SecurityNetworkPolicy.GetPrivateBindAddresses());
         MappingModuleOptions = new ObservableCollection<string>(ImportHeaderMappingCatalog.Modules);
         MappingHeaderFields = [];
@@ -211,6 +220,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
             }
             OpenPath(root);
         });
+        TestBankOcrRemoteGpuCommand = new AsyncRelayCommand(TestBankOcrRemoteGpuAsync);
 
         RefreshNotificationHistoryCommand = new RelayCommand(LoadNotificationHistory);
         ClearNotificationHistoryCommand = new RelayCommand(ClearNotificationHistory);
@@ -302,6 +312,8 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     public IReadOnlyList<string> ScannerAnimationStyleOptions { get; }
     public string CurrentAppVersion => "v" + (typeof(SettingsViewModel).Assembly.GetName().Version?.ToString(4) ?? "4.0.0.703");
     public IReadOnlyList<string> OpeningBalanceModeOptions { get; }
+    public IReadOnlyList<string> BankOcrPerformanceProfileOptions { get; }
+    public IReadOnlyList<string> BankOcrLocalGpuModeOptions { get; }
     public ObservableCollection<string> LanBindAddressOptions { get; }
     public ObservableCollection<string> MappingModuleOptions { get; }
     public ObservableCollection<SettingsHeaderFieldRow> MappingHeaderFields { get; }
@@ -366,6 +378,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     public RelayCommand OpenPdfPipelineFolderCommand { get; }
     public RelayCommand BrowseBankOcrFolderCommand { get; }
     public RelayCommand OpenBankOcrFolderCommand { get; }
+    public AsyncRelayCommand TestBankOcrRemoteGpuCommand { get; }
     public RelayCommand RefreshNotificationHistoryCommand { get; }
     public RelayCommand ClearNotificationHistoryCommand { get; }
     public RelayCommand AddManualHolidayCommand { get; }
@@ -454,6 +467,13 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         }
     }
     public int BankOcrTimeoutMinutes { get => _bankOcrTimeoutMinutes; set => SetProperty(ref _bankOcrTimeoutMinutes, Math.Clamp(value, 5, 720)); }
+    public bool BankOcrRemoteGpuEnabled { get => _bankOcrRemoteGpuEnabled; set => SetProperty(ref _bankOcrRemoteGpuEnabled, value); }
+    public string BankOcrRemoteGpuUrl { get => _bankOcrRemoteGpuUrl; set => SetProperty(ref _bankOcrRemoteGpuUrl, value); }
+    public string BankOcrRemoteGpuApiKey { get => _bankOcrRemoteGpuApiKey; set => SetProperty(ref _bankOcrRemoteGpuApiKey, value); }
+    public string BankOcrPerformanceProfile { get => _bankOcrPerformanceProfile; set => SetProperty(ref _bankOcrPerformanceProfile, value); }
+    public string BankOcrLocalGpuMode { get => _bankOcrLocalGpuMode; set => SetProperty(ref _bankOcrLocalGpuMode, value); }
+    public bool BankOcrSkipPdfUnwarping { get => _bankOcrSkipPdfUnwarping; set => SetProperty(ref _bankOcrSkipPdfUnwarping, value); }
+    public string BankOcrRemoteGpuTestStatus { get => _bankOcrRemoteGpuTestStatus; private set => SetProperty(ref _bankOcrRemoteGpuTestStatus, value); }
     public bool ReviewExportOverwriteExisting { get => _reviewExportOverwriteExisting; set => SetProperty(ref _reviewExportOverwriteExisting, value); }
     public bool BankingAutoApplyExactMappings { get => _bankingAutoApplyExactMappings; set => SetProperty(ref _bankingAutoApplyExactMappings, value); }
     public bool BankingShowMappedDefault { get => _bankingShowMappedDefault; set => SetProperty(ref _bankingShowMappedDefault, value); }
@@ -725,6 +745,21 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         PdfDeleteGeneratedWorkbook = _settings.GetBool(ApplicationSettingKeys.PdfDeleteGeneratedWorkbook);
         BankOcrExternalRoot = _settings.Get(ApplicationSettingKeys.BankOcrExternalRoot);
         BankOcrTimeoutMinutes = _settings.GetInt(ApplicationSettingKeys.BankOcrTimeoutMinutes, 120);
+        BankOcrRemoteGpuEnabled = _settings.GetBool(ApplicationSettingKeys.BankOcrRemoteGpuEnabled);
+        BankOcrRemoteGpuUrl = _settings.Get(ApplicationSettingKeys.BankOcrRemoteGpuUrl);
+        BankOcrRemoteGpuApiKey = _settings.Get(ApplicationSettingKeys.BankOcrRemoteGpuApiKey);
+        var loadedProfile = _settings.Get(ApplicationSettingKeys.BankOcrPerformanceProfile).Trim();
+        BankOcrPerformanceProfile = BankOcrPerformanceProfileOptions.FirstOrDefault(x => x.Equals(loadedProfile, StringComparison.OrdinalIgnoreCase)) ?? "Balanced";
+        var layers = _settings.GetInt(ApplicationSettingKeys.BankOcrLocalGpuLayers, 0);
+        BankOcrLocalGpuMode = layers >= 80
+            ? "Full Local GPU (99 layers)"
+            : layers >= 1
+                ? "Hybrid GPU (24 layers)"
+                : "CPU Only (0 layers)";
+        BankOcrSkipPdfUnwarping = _settings.GetBool(ApplicationSettingKeys.BankOcrSkipPdfUnwarping);
+        BankOcrRemoteGpuTestStatus = BankOcrRemoteGpuEnabled && !string.IsNullOrWhiteSpace(BankOcrRemoteGpuUrl)
+            ? $"Configured for Remote GPU ({BankImageOcrRecognitionService.NormalizeRemoteGpuV1Url(BankOcrRemoteGpuUrl)}). Click Test Connection to verify."
+            : "Local Bank OCR mode is active (automatic fallback if Remote GPU is unreachable).";
         if (string.IsNullOrWhiteSpace(BankOcrExternalRoot))
         {
             var detected = BankAdvancedOcrRuntimeLocator.Resolve();
@@ -929,6 +964,15 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         _settings.Set(ApplicationSettingKeys.PdfDeleteGeneratedWorkbook, PdfDeleteGeneratedWorkbook);
         _settings.Set(ApplicationSettingKeys.BankOcrExternalRoot, BankOcrExternalRoot.Trim());
         _settings.Set(ApplicationSettingKeys.BankOcrTimeoutMinutes, BankOcrTimeoutMinutes);
+        _settings.Set(ApplicationSettingKeys.BankOcrRemoteGpuEnabled, BankOcrRemoteGpuEnabled);
+        _settings.Set(ApplicationSettingKeys.BankOcrRemoteGpuUrl, BankOcrRemoteGpuUrl.Trim());
+        _settings.Set(ApplicationSettingKeys.BankOcrRemoteGpuApiKey, BankOcrRemoteGpuApiKey.Trim());
+        _settings.Set(ApplicationSettingKeys.BankOcrPerformanceProfile, string.IsNullOrWhiteSpace(BankOcrPerformanceProfile) ? "Balanced" : BankOcrPerformanceProfile.Trim());
+        var gpuLayers = BankOcrLocalGpuMode.Contains("99", StringComparison.Ordinal)
+            ? 99
+            : BankOcrLocalGpuMode.Contains("24", StringComparison.Ordinal) ? 24 : 0;
+        _settings.Set(ApplicationSettingKeys.BankOcrLocalGpuLayers, gpuLayers);
+        _settings.Set(ApplicationSettingKeys.BankOcrSkipPdfUnwarping, BankOcrSkipPdfUnwarping);
         _settings.Set(ApplicationSettingKeys.ReviewExportOverwriteExisting, ReviewExportOverwriteExisting);
         _settings.Set(ApplicationSettingKeys.BankingAutoApplyExactMappings, BankingAutoApplyExactMappings);
         _settings.Set(ApplicationSettingKeys.BankingShowMappedDefault, BankingShowMappedDefault);
@@ -1122,6 +1166,31 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         OnPropertyChanged(nameof(ResolvedBankOcrRoot));
         OnPropertyChanged(nameof(BankOcrRuntimeStatus));
         StatusText = "Advanced Bank OCR engine folder selected. Click Save Settings to keep it.";
+    }
+
+    private async Task TestBankOcrRemoteGpuAsync()
+    {
+        if (string.IsNullOrWhiteSpace(BankOcrRemoteGpuUrl))
+        {
+            BankOcrRemoteGpuTestStatus = "Enter the remote GPU llama-server URL (for example http://192.168.1.50:8082/v1) first.";
+            return;
+        }
+
+        BankOcrRemoteGpuTestStatus = "Probing remote GPU server (3s timeout)...";
+        try
+        {
+            var probe = await BankImageOcrRecognitionService.ProbeRemoteGpuAsync(
+                BankOcrRemoteGpuUrl,
+                BankOcrRemoteGpuApiKey,
+                CancellationToken.None);
+            BankOcrRemoteGpuTestStatus = probe.IsHealthy
+                ? $"Connected: Remote GPU ready at {probe.NormalizedV1Url} ({probe.Detail})."
+                : $"Unreachable ({probe.Detail}). AAH will automatically fall back to local Bank OCR.";
+        }
+        catch (Exception ex)
+        {
+            BankOcrRemoteGpuTestStatus = $"Probe error: {ex.Message}";
+        }
     }
 
     private void LoadNotificationHistory()

@@ -534,13 +534,6 @@ public partial class DashboardView : UserControl
         e.Handled = true;
     }
 
-    private void UniversalDumpBin_Click(object sender, MouseButtonEventArgs e)
-    {
-        if (IsClickInsideButton(e.OriginalSource as DependencyObject)) return;
-        BrowseAndStageUniversalDumpFiles();
-        e.Handled = true;
-    }
-
     private void UniversalDumpBrowseFiles_Click(object sender, RoutedEventArgs e)
     {
         BrowseAndStageUniversalDumpFiles();
@@ -584,12 +577,6 @@ public partial class DashboardView : UserControl
         UniversalDumpStatusBanner.Visibility = Visibility.Collapsed;
         SetDumpBadgeState("AccentSoftBrush", "AccentBrush", "DROP BIN READY");
         e.Handled = true;
-    }
-
-    private void UniversalDumpTile_Click(object sender, MouseButtonEventArgs e)
-    {
-        if (IsClickInsideButton(e.OriginalSource as DependencyObject)) return;
-        BrowseAndStageUniversalDumpFiles();
     }
 
     private void BrowseAndStageUniversalDumpFiles()
@@ -675,7 +662,7 @@ public partial class DashboardView : UserControl
         else
         {
             SetDumpBadgeState("AccentSoftBrush", "AccentBrush", "DROP BIN READY");
-            UniversalDumpPromptText.Text = "Drop files or folders directly into the bin — or click anywhere on the bin to browse";
+            UniversalDumpPromptText.Text = "Drop files or folders directly into the bin — or use Browse Files / Browse Folder";
         }
 
         AnimateDumpBinLid(
@@ -713,22 +700,6 @@ public partial class DashboardView : UserControl
         pop.KeyFrames.Add(new LinearDoubleKeyFrame(1.0, KeyTime.FromPercent(1.0)));
         DumpBinBodyScale.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
         DumpBinBodyScale.BeginAnimation(ScaleTransform.ScaleYProperty, pop.Clone());
-    }
-
-    private static bool IsClickInsideButton(DependencyObject? source)
-    {
-        while (source is not null)
-        {
-            if (source is ButtonBase) return true;
-            source = source switch
-            {
-                Visual visual => VisualTreeHelper.GetParent(visual),
-                System.Windows.Media.Media3D.Visual3D visual3D => VisualTreeHelper.GetParent(visual3D),
-                FrameworkContentElement content => content.Parent,
-                _ => LogicalTreeHelper.GetParent(source)
-            };
-        }
-        return false;
     }
 
     private sealed class Win32Window(nint handle) : System.Windows.Forms.IWin32Window

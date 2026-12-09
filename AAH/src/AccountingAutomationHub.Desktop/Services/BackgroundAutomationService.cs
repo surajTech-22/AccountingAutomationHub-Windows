@@ -56,6 +56,13 @@ public sealed class BackgroundAutomationService : IDisposable
     private readonly SqliteMasterRepository _masterRepository = new();
     private TallyBankStatementReconciliationService? _tallyBankStatementReconciliationService;
     private Func<bool>? _isTallyConnectedProvider;
+    private Func<long, string, IReadOnlyList<string>, (int Imported, int Skipped, string Message)>? _invoiceVisionIngestHandler;
+
+    public void AttachInvoiceVisionIngestHandler(
+        Func<long, string, IReadOnlyList<string>, (int Imported, int Skipped, string Message)> handler)
+    {
+        _invoiceVisionIngestHandler = handler;
+    }
     private readonly SqliteStockMasterRepository _stockMasterRepository = new();
     private readonly SqliteActionRequiredRepository _actionRepository = new();
     private readonly SqliteSalesMappingRepository _salesMappingRepository = new();
@@ -108,6 +115,8 @@ public sealed class BackgroundAutomationService : IDisposable
     private readonly ConcurrentDictionary<string, AutomationActiveStage> _activeStages =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _gstBootstrapInFlight =
+        new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _manualFolderScansInFlight =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, AutomationBatchCounter> _batchProgress =
         new(StringComparer.OrdinalIgnoreCase);
@@ -756,80 +765,204 @@ public sealed class BackgroundAutomationService : IDisposable
                 : "The files were discovered but none could be queued. Review Import Job Center for details.");
     }
 
-    public AutomationManualImportResult ManualImportClientFolders(long clientId, string financialYear)
+    public (bool Queued, int FileCount, string Message) EnqueueBankOcrSourcesFromMobileLink(
+        long clientId,
+        string financialYear,
+        IReadOnlyList<string> sourcePaths)
     {
-        var folders = _automationRepository.GetFolders()
-            .Where(folder => !folder.FolderId.StartsWith("SYSTEM-DUMP-", StringComparison.OrdinalIgnoreCase))
-            .Where(folder => folder.ClientId == clientId && folder.FinancialYear.Equals(financialYear, StringComparison.OrdinalIgnoreCase))
-            .OrderByDescending(folder => folder.UpdatedUtc)
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear))
+            return (false, 0, "Select a valid Client/FY before sending scans to Bank OCR.");
+
+        var validSources = (sourcePaths ?? [])
+            .Where(path => !string.IsNullOrWhiteSpace(path) && File.Exists(path) && IsSupportedFile(path))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
-        if (folders.Length == 0)
-            return new AutomationManualImportResult(false, 0, 0, 0, "No Automation Folder is linked to this client / Financial Year. Link a folder in Settings first.");
-        if (folders.Length > 1)
-            return new AutomationManualImportResult(false, folders.Length, 0, 0, "More than one folder registration exists for this Client/FY. AAH will not guess which one owns Auto Import. Open Settings → Auto Import & Folders → Linked Folders and Link / Relink the correct folder first.");
+        if (validSources.Length == 0)
+            return (false, 0, "No readable image or PDF bank statement pages were found to send.");
 
-        var candidates = 0;
-        var queued = 0;
-        var customerNamesUpdated = 0;
-        var unavailable = 0;
-        var specialRouteSkipped = 0;
-        foreach (var folder in folders)
+        var safeFy = new string(financialYear.Where(char.IsLetterOrDigit).ToArray());
+        var vaultRoot = Path.Combine(ApplicationDataPaths.DocumentVaultFolder, clientId.ToString(), safeFy);
+        var folderId = $"SYSTEM-DUMP-{clientId}-{safeFy}";
+        var registration = _automationRepository.GetByFolderId(folderId)
+            ?? _automationRepository.Register(folderId, clientId, financialYear, vaultRoot, "Universal Dump / Document Vault");
+
+        var batchFolder = Path.Combine(vaultRoot, $"MobileLink-Bank-{Guid.NewGuid().ToString("N")[..8]}");
+        Directory.CreateDirectory(batchFolder);
+
+        var ocrBatchSources = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var digitalQueued = 0;
+
+        for (var i = 0; i < validSources.Length; i++)
         {
-            if (!Directory.Exists(folder.FolderPath))
+            var src = validSources[i];
+            var ext = Path.GetExtension(src).ToLowerInvariant();
+            var stem = Path.GetFileNameWithoutExtension(src);
+            var target = Path.Combine(batchFolder, $"{i + 1:00}_{stem}{ext}");
+            File.Copy(src, target, overwrite: true);
+            var fullTarget = Path.GetFullPath(target);
+            var hash = SafeHash(fullTarget);
+
+            if (ext == ".pdf" && BankPdfDocumentClassifier.Classify(fullTarget) == BankPdfDocumentKind.Digital)
             {
-                unavailable++;
-                continue;
+                if (QueueFile(registration.FolderId, fullTarget, force: true, manualReimport: false, forcedKind: AutomationFileKind.BankPdf, precomputedHash: hash))
+                    digitalQueued++;
             }
-
-            try
+            else
             {
-                ClearBankOcrClaimsForFolder(folder.FolderPath);
-
-                // Force scan is also the explicit Sales Customer Master refresh boundary.
-                // Customer Master evidence stays out of the generic accounting queue, but
-                // recognized GST Master Details must immediately backfill saved B2B/CDNR
-                // fallback names for this exact linked Client/FY.
-                customerNamesUpdated += ProcessDownloadedCustomerMasterAsync(folder, CancellationToken.None).GetAwaiter().GetResult();
-
-                // Preserve the established special GSTR-3B path. The force-scan button
-                // must not select/re-import GSTR-3B through the generic router.
-                ScheduleRegisteredClientGstBootstrap(folder, folder.ClientId);
-                foreach (var path in Directory.EnumerateFiles(folder.FolderPath, "*", SearchOption.AllDirectories))
-                {
-                    if (!IsSupportedFile(path) || Path.GetFileName(path).StartsWith("~$", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (IsManagedEvidencePath(folder, path)) continue;
-                    if (IsGstr3bForceScanSource(path))
-                    {
-                        specialRouteSkipped++;
-                        AutomationDiagnosticLog.Write("FORCE-SCAN-SPECIAL", "GSTR-3B excluded from generic force scan; existing GST special route remains authoritative.", path);
-                        continue;
-                    }
-                    candidates++;
-                    // Auto Import From Folder is ONLY a force scan. It uses the exact same
-                    // unattended recognition, history, cache-handoff and module route as a
-                    // FileSystemWatcher event; it never bypasses identity/settings or forces
-                    // a destructive re-import of already-known source content.
-                    if (QueueFile(folder.FolderId, path, force: true, manualReimport: false)) queued++;
-                }
+                _bankOcrBatchHandled.TryAdd(BuildBankOcrBatchHandledKey(fullTarget, hash), 0);
+                ocrBatchSources[fullTarget] = hash;
             }
-            catch (IOException) { unavailable++; }
-            catch (UnauthorizedAccessException) { unavailable++; }
         }
 
-        var salesRefreshText = customerNamesUpdated > 0
-            ? $" Sales Customer Master refreshed {customerNamesUpdated:N0} saved B2B/CDNR row(s)."
-            : string.Empty;
-        var message = unavailable == folders.Length
-            ? "The linked Automation Folder is currently unavailable."
-            : queued > 0
-                ? $"Force scan queued {queued:N0} file(s) from the linked Client/FY folder. The normal unattended Auto Import route will process only new/changed content. GSTR-3B stays on its existing GST special route.{salesRefreshText}"
-                : candidates == 0
-                    ? specialRouteSkipped > 0
-                        ? $"Force scan completed. No general Auto Import files were found; GSTR-3B remains on its existing GST special route.{salesRefreshText}"
-                        : $"Force scan completed. No supported inbox files were found.{salesRefreshText}"
-                    : $"Force scan completed. Files already queued or already known to Auto Import remain duplicate-protected; GSTR-3B stays on its existing GST special route.{salesRefreshText}";
-        AutomationDiagnosticLog.Write("FORCE-SCAN", $"clientId={clientId} FY={financialYear} folders={folders.Length} candidates={candidates} queued={queued} customerNamesUpdated={customerNamesUpdated} specialRouteSkipped={specialRouteSkipped} unavailable={unavailable}");
-        return new AutomationManualImportResult(unavailable < folders.Length, folders.Length, candidates, queued, message);
+        if (ocrBatchSources.Count > 0)
+        {
+            _ = Task.Run(async () =>
+            {
+                await _bankOcrAutoBatchGate.WaitAsync().ConfigureAwait(false);
+                try
+                {
+                    await ProcessBankOcrBatchCoreAsync(registration, ocrBatchSources, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception exception)
+                {
+                    AutomationDiagnosticLog.Write("MOBILE-BANK-OCR", exception.Message, batchFolder);
+                }
+                finally
+                {
+                    _bankOcrAutoBatchGate.Release();
+                }
+            });
+        }
+
+        var totalQueued = ocrBatchSources.Count + digitalQueued;
+        ProgressChanged?.Invoke(this, EventArgs.Empty);
+        return (totalQueued > 0, totalQueued,
+            totalQueued > 0
+                ? $"Sent {totalQueued:N0} page(s) to Bank Statement OCR & 1-paisa verification ({(ocrBatchSources.Count > 0 ? "PaddleOCR-VL batch" : "Digital PDF")})."
+                : "Could not enqueue any pages for Bank Statement OCR.");
+    }
+
+    public AutomationManualImportResult ManualImportClientFolders(long clientId, string financialYear)
+    {
+        var scanKey = $"{clientId}|{(financialYear ?? string.Empty).Trim().ToUpperInvariant()}";
+        if (!_manualFolderScansInFlight.TryAdd(scanKey, 0))
+        {
+            return new AutomationManualImportResult(true, 0, 0, 0,
+                "Auto Import From Folder is already scanning this Client/FY. Please wait for the active scan to finish.");
+        }
+
+        try
+        {
+            var folders = _automationRepository.GetFolders()
+                .Where(folder => !folder.FolderId.StartsWith("SYSTEM-DUMP-", StringComparison.OrdinalIgnoreCase))
+                .Where(folder => folder.ClientId == clientId && folder.FinancialYear.Equals(financialYear, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(folder => folder.UpdatedUtc)
+                .ToArray();
+            if (folders.Length == 0)
+                return new AutomationManualImportResult(false, 0, 0, 0, "No Automation Folder is linked to this client / Financial Year. Link a folder in Settings first.");
+            if (folders.Length > 1)
+                return new AutomationManualImportResult(false, folders.Length, 0, 0, "More than one folder registration exists for this Client/FY. AAH will not guess which one owns Auto Import. Open Settings → Auto Import & Folders → Linked Folders and Link / Relink the correct folder first.");
+
+            var candidates = 0;
+            var queued = 0;
+            var alreadyQueuedOrActive = 0;
+            var alreadyImportedSkipped = 0;
+            var customerNamesUpdated = 0;
+            var unavailable = 0;
+            var specialRouteSkipped = 0;
+            foreach (var folder in folders)
+            {
+                if (!Directory.Exists(folder.FolderPath))
+                {
+                    unavailable++;
+                    continue;
+                }
+
+                try
+                {
+                    IReadOnlyDictionary<string, AutomationFileHistoryRecord>? fileRegistry = null;
+                    try { fileRegistry = _automationRepository.GetFileRegistry(folder.FolderId, folder.ClientId); }
+                    catch { fileRegistry = null; }
+
+                    // Force scan is also the explicit Sales Customer Master refresh boundary.
+                    // Customer Master evidence stays out of the generic accounting queue, but
+                    // recognized GST Master Details must immediately backfill saved B2B/CDNR
+                    // fallback names for this exact linked Client/FY.
+                    customerNamesUpdated += ProcessDownloadedCustomerMasterAsync(folder, CancellationToken.None).GetAwaiter().GetResult();
+
+                    // Preserve the established special GSTR-3B path. The force-scan button
+                    // must not select/re-import GSTR-3B through the generic router.
+                    ScheduleRegisteredClientGstBootstrap(folder, folder.ClientId);
+                    foreach (var path in Directory.EnumerateFiles(folder.FolderPath, "*", SearchOption.AllDirectories))
+                    {
+                        if (!IsSupportedFile(path) || Path.GetFileName(path).StartsWith("~$", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (IsManagedEvidencePath(folder, path)) continue;
+                        if (IsGstr3bForceScanSource(path))
+                        {
+                            specialRouteSkipped++;
+                            AutomationDiagnosticLog.Write("FORCE-SCAN-SPECIAL", "GSTR-3B excluded from generic force scan; existing GST special route remains authoritative.", path);
+                            continue;
+                        }
+                        candidates++;
+
+                        var queueKey = $"{folder.FolderId}|{path}";
+                        if (_queuedKeys.ContainsKey(queueKey) || _activeFiles.ContainsKey(queueKey))
+                        {
+                            alreadyQueuedOrActive++;
+                            continue;
+                        }
+
+                        if (IsUnchangedRegisteredSource(folder, path, fileRegistry))
+                        {
+                            string normalized;
+                            try { normalized = Path.GetFullPath(path); }
+                            catch { normalized = path; }
+
+                            if (fileRegistry is not null &&
+                                fileRegistry.TryGetValue(normalized, out var record) &&
+                                (record.Status.Equals("Imported", StringComparison.OrdinalIgnoreCase) ||
+                                 record.Status.Equals("Duplicate", StringComparison.OrdinalIgnoreCase)) &&
+                                (!IsProcessedBankHistory(record) || BankStatementSourceStillExists(record)))
+                            {
+                                alreadyImportedSkipped++;
+                                RememberObservedFileState(path);
+                                continue;
+                            }
+                        }
+
+                        // Auto Import From Folder scans only new, modified, or retry-eligible sources
+                        // without flooding the queue on repeated clicks.
+                        if (QueueFile(folder.FolderId, path, force: true, manualReimport: false))
+                        {
+                            if (_bankOcrAutoBatchGate.CurrentCount > 0)
+                                ClearBankOcrClaimsForPath(path);
+                            queued++;
+                        }
+                    }
+                }
+                catch (IOException) { unavailable++; }
+                catch (UnauthorizedAccessException) { unavailable++; }
+            }
+
+            var salesRefreshText = customerNamesUpdated > 0
+                ? $" Sales Customer Master refreshed {customerNamesUpdated:N0} saved B2B/CDNR row(s)."
+                : string.Empty;
+            var message = unavailable == folders.Length
+                ? "The linked Automation Folder is currently unavailable."
+                : queued > 0
+                    ? $"Force scan queued {queued:N0} new/changed file(s) ({alreadyImportedSkipped:N0} already imported skipped, {alreadyQueuedOrActive:N0} already queued). GSTR-3B stays on its existing GST special route.{salesRefreshText}"
+                    : candidates == 0
+                        ? specialRouteSkipped > 0
+                            ? $"Force scan completed. No general Auto Import files were found; GSTR-3B remains on its existing GST special route.{salesRefreshText}"
+                            : $"Force scan completed. No supported inbox files were found.{salesRefreshText}"
+                        : $"Force scan completed: all {candidates:N0} supported file(s) are already imported or already queued (0 re-queued; {alreadyImportedSkipped:N0} already imported, {alreadyQueuedOrActive:N0} in queue). GSTR-3B stays on its existing GST special route.{salesRefreshText}";
+            AutomationDiagnosticLog.Write("FORCE-SCAN", $"clientId={clientId} FY={financialYear} folders={folders.Length} candidates={candidates} queued={queued} alreadyImportedSkipped={alreadyImportedSkipped} alreadyQueuedOrActive={alreadyQueuedOrActive} customerNamesUpdated={customerNamesUpdated} specialRouteSkipped={specialRouteSkipped} unavailable={unavailable}");
+            return new AutomationManualImportResult(unavailable < folders.Length, folders.Length, candidates, queued, message);
+        }
+        finally
+        {
+            _manualFolderScansInFlight.TryRemove(scanKey, out _);
+        }
     }
 
     public void NotifyBankStatementDeleted(long clientId, string financialYear, string sourcePath)
@@ -5177,6 +5310,7 @@ public sealed class BackgroundAutomationService : IDisposable
     {
         AutomationFileKind.BankPdf => "Bank PDF • extracting",
         AutomationFileKind.BankOcrSource => "Bank OCR • preparing document batch",
+        AutomationFileKind.InvoiceDocument => "InvoiceVision • queuing invoice OCR & verification",
         AutomationFileKind.Gstr3bPdf => "GSTR-3B • importing",
         AutomationFileKind.Form26AsPdf => "26AS • importing tax-credit authority",
         AutomationFileKind.BankSpreadsheet => "Bank workbook • validating/importing",
@@ -6294,6 +6428,10 @@ public sealed class BackgroundAutomationService : IDisposable
                 await ProcessForm26AsPdfAsync(folder, item.Path, fileHash, cancellationToken);
                 return;
 
+            case AutomationFileKind.InvoiceDocument:
+                ProcessInvoiceDocument(folder, item.Path, fileHash, classification);
+                return;
+
             case AutomationFileKind.AccountingWorkbook:
                 if (!IsDataFileMonitoringEnabled(folder, item.Path, fileHash, item.ManualReimport)) return;
                 {
@@ -6415,6 +6553,7 @@ public sealed class BackgroundAutomationService : IDisposable
                 AutomationFileKind.BankPdf or AutomationFileKind.BankOcrSource or AutomationFileKind.BankSpreadsheet or AutomationFileKind.BankSuspenseMapping or AutomationFileKind.Mt940 or AutomationFileKind.Camt053 or AutomationFileKind.Ofx or AutomationFileKind.Qif => "Banking",
                 AutomationFileKind.AccountingWorkbook => "Accounting Workbook",
                 AutomationFileKind.Gstr3bPdf => "GST",
+                AutomationFileKind.InvoiceDocument => "Mobile Link",
                 AutomationFileKind.Purchase => "Purchase",
                 AutomationFileKind.Sales => "Sales",
                 AutomationFileKind.Cash => "Cash",
@@ -7172,27 +7311,32 @@ public sealed class BackgroundAutomationService : IDisposable
 
             if (!batch.WasSuccessful || batch.Issue is not null)
             {
+                var reroutedInvoices = TryRerouteUniversalDumpInvoicesToInvoiceVision(folder, batch, orderedSources, batchSources);
+                var remainingSources = orderedSources.Where(src => !reroutedInvoices.Contains(src)).ToArray();
+                if (remainingSources.Length == 0)
+                    return;
+
                 var message = batch.Issue?.FriendlyMessage ??
                               "The scanned Bank Statement batch could not be converted to a verified Excel workbook.";
 
-                foreach (var source in orderedSources)
+                foreach (var source in remainingSources)
                 {
                     var hash = batchSources.TryGetValue(source, out var savedHash) ? savedHash : SafeHash(source);
                     RecordHistory(folder, source, hash, "Bank OCR", "Needs Action", message);
                 }
 
-                var primary = orderedSources[0];
+                var primary = remainingSources[0];
                 var primaryHash = batchSources.TryGetValue(primary, out var firstHash) ? firstHash : SafeHash(primary);
                 AddAction(
                     folder,
                     "Banking",
-                    orderedSources.Length == 1 ? "Bank OCR Review" : "Bank OCR Batch Review",
+                    remainingSources.Length == 1 ? "Bank OCR Review" : "Bank OCR Batch Review",
                     Path.GetFileName(primary),
-                    $"{message}\\nBatch files: {orderedSources.Length:N0}\\nSource: {primary}\\nOCR Log: {batch.LogPath}",
+                    $"{message}\\nBatch files: {remainingSources.Length:N0}\\nSource: {primary}\\nOCR Log: {batch.LogPath}",
                     primaryHash);
 
                 if (_settings.GetBool(ApplicationSettingKeys.NotifyActionRequired))
-                    Notify("Bank OCR needs attention", $"{folder.ClientName}: {orderedSources.Length:N0} scanned page(s)", true);
+                    Notify("Bank OCR needs attention", $"{folder.ClientName}: {remainingSources.Length:N0} scanned page(s)", true);
                 return;
             }
 
@@ -7229,6 +7373,10 @@ public sealed class BackgroundAutomationService : IDisposable
 
                 if (!verified)
                 {
+                    var rerouted = TryRerouteUniversalDumpInvoicesToInvoiceVision(folder, batch, documentSources, batchSources);
+                    if (rerouted.Count == documentSources.Length)
+                        continue;
+
                     var reviewMessage =
                         $"AAH grouped the raw OCR page(s), but document verification is '{document.VerificationStatus}'. " +
                         $"Page status: {document.PageStatus}; summary status: {document.SummaryStatus}. " +
@@ -7503,6 +7651,89 @@ public sealed class BackgroundAutomationService : IDisposable
             transaction.Credit.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture),
             transaction.RunningBalance?.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty);
 
+    private void ProcessInvoiceDocument(
+        AutomationFolderRegistration folder,
+        string sourcePath,
+        string fileHash,
+        AutomationFileClassification classification)
+    {
+        if (_invoiceVisionIngestHandler is null)
+        {
+            const string missingHandler = "InvoiceVision / Mobile Link host is not active; unable to queue invoice automatically.";
+            RecordHistory(folder, sourcePath, fileHash, "Invoice Document", "Needs Action", missingHandler);
+            AddAction(folder, "Mobile Link", "Invoice Queue Unavailable", Path.GetFileName(sourcePath), $"{missingHandler}\nSource: {sourcePath}", fileHash);
+            return;
+        }
+
+        try
+        {
+            var (imported, skipped, message) = _invoiceVisionIngestHandler(folder.ClientId, folder.FinancialYear, [sourcePath]);
+            if (imported > 0)
+            {
+                var detail = $"{message} ({classification.Reason})";
+                RecordHistory(folder, sourcePath, fileHash, "Invoice Document", "Imported", detail, imported);
+                ResolveAutomationAction(folder, "Mobile Link", fileHash);
+                RaiseAccountingDataChanged(folder, "Mobile Link", imported, sourcePath);
+            }
+            else if (skipped > 0)
+            {
+                RecordHistory(folder, sourcePath, fileHash, "Invoice Document", "Duplicate", message);
+                ResolveAutomationAction(folder, "Mobile Link", fileHash);
+            }
+            else
+            {
+                RecordHistory(folder, sourcePath, fileHash, "Invoice Document", "Needs Action", message);
+                AddAction(folder, "Mobile Link", "Invoice Import Review", Path.GetFileName(sourcePath), $"{message}\nSource: {sourcePath}", fileHash);
+            }
+        }
+        catch (Exception exception)
+        {
+            RecordHistory(folder, sourcePath, fileHash, "Invoice Document", "Failed", exception.Message);
+            AddAction(folder, "Mobile Link", "Invoice Import Failed", Path.GetFileName(sourcePath), $"{exception.Message}\nSource: {sourcePath}", fileHash);
+        }
+    }
+
+    private HashSet<string> TryRerouteUniversalDumpInvoicesToInvoiceVision(
+        AutomationFolderRegistration folder,
+        BankOcrBatchConversionResult batch,
+        IReadOnlyList<string> candidateSources,
+        IReadOnlyDictionary<string, string> batchSources)
+    {
+        var rerouted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!folder.FolderId.StartsWith("SYSTEM-DUMP-", StringComparison.OrdinalIgnoreCase) ||
+            _invoiceVisionIngestHandler is null ||
+            batch.RawTextBySourcePath.Count == 0)
+        {
+            return rerouted;
+        }
+
+        foreach (var source in candidateSources)
+        {
+            if (!batch.RawTextBySourcePath.TryGetValue(source, out var rawText) ||
+                string.IsNullOrWhiteSpace(rawText))
+            {
+                continue;
+            }
+
+            var inspected = UniversalPdfContentInspector.ClassifyText(rawText);
+            if (!string.Equals(inspected.Kind, UniversalPdfContentInspector.Invoice, StringComparison.Ordinal))
+                continue;
+
+            var hash = batchSources.TryGetValue(source, out var savedHash) ? savedHash : SafeHash(source);
+            ProcessInvoiceDocument(
+                folder,
+                source,
+                hash,
+                new AutomationFileClassification(
+                    AutomationFileKind.InvoiceDocument,
+                    90,
+                    $"Universal Dump OCR fallback detected invoice text: {inspected.Reason}"));
+            rerouted.Add(source);
+        }
+
+        return rerouted;
+    }
+
     private void ClearBankOcrClaimsForFolder(string folderPath)
     {
         string root;
@@ -7520,6 +7751,21 @@ public sealed class BackgroundAutomationService : IDisposable
             var separator = key.LastIndexOf('|');
             var path = separator > 0 ? key[..separator] : key;
             if (path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+                _bankOcrBatchHandled.TryRemove(key, out _);
+        }
+    }
+
+    private void ClearBankOcrClaimsForPath(string filePath)
+    {
+        string normalized;
+        try { normalized = Path.GetFullPath(filePath); }
+        catch { normalized = filePath; }
+
+        foreach (var key in _bankOcrBatchHandled.Keys.ToArray())
+        {
+            var separator = key.LastIndexOf('|');
+            var path = separator > 0 ? key[..separator] : key;
+            if (path.Equals(normalized, StringComparison.OrdinalIgnoreCase))
                 _bankOcrBatchHandled.TryRemove(key, out _);
         }
     }

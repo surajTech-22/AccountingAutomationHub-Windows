@@ -13,6 +13,7 @@ internal enum AutomationFileKind
 {
     BankPdf,
     BankOcrSource,
+    InvoiceDocument,
     Gstr3bPdf,
     Form26AsPdf,
     BankSpreadsheet,
@@ -67,6 +68,8 @@ internal sealed class AutomationFileClassifier
                 return new(AutomationFileKind.Gstr3bPdf, pdf.Confidence, pdf.Reason);
             if (pdf.Kind.Equals(UniversalPdfContentInspector.Form26As, StringComparison.OrdinalIgnoreCase))
                 return new(AutomationFileKind.Form26AsPdf, pdf.Confidence, pdf.Reason);
+            if (pdf.Kind.Equals(UniversalPdfContentInspector.Invoice, StringComparison.OrdinalIgnoreCase))
+                return new(AutomationFileKind.InvoiceDocument, pdf.Confidence, pdf.Reason);
             if (pageKind is BankPdfDocumentKind.Scanned or BankPdfDocumentKind.Mixed)
                 return new(
                     AutomationFileKind.BankOcrSource,
@@ -109,6 +112,13 @@ internal sealed class AutomationFileClassifier
 
         if (extension is ".png" or ".jpg" or ".jpeg" or ".tif" or ".tiff" or ".bmp" or ".webp")
         {
+            if (HasStrongInvoiceFileName(path))
+            {
+                return new(
+                    AutomationFileKind.InvoiceDocument,
+                    85,
+                    "Invoice/Bill filename detected; routing directly to InvoiceVision (Mobile Link) queue.");
+            }
             return new(
                 AutomationFileKind.BankOcrSource,
                 60,
@@ -706,6 +716,39 @@ internal sealed class AutomationFileClassifier
                compact.Contains("accountstatement", StringComparison.Ordinal) ||
                compact.StartsWith("stmt", StringComparison.Ordinal) ||
                compact.EndsWith("stmt", StringComparison.Ordinal);
+    }
+
+    private static readonly HashSet<string> BankExclusionTokens = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "bank", "statement", "stmt", "passbook", "ledger",
+        "hdfc", "icici", "sbi", "axis", "kotak", "canara", "baroda", "bob", "pnb",
+        "idfc", "yesbank", "union", "indusind", "federal", "karnataka", "karur",
+        "southindian", "rbl", "citi", "hsbc", "standard"
+    };
+
+    private static bool HasStrongInvoiceFileName(string path)
+    {
+        var name = Path.GetFileNameWithoutExtension(path) ?? string.Empty;
+        if (name.Length == 0) return false;
+        var tokens = Regex.Split(name.ToLowerInvariant(), @"[^a-z0-9]+")
+            .Where(t => t.Length > 0)
+            .ToArray();
+        if (tokens.Any(BankExclusionTokens.Contains)) return false;
+
+        var compact = new string(name.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
+        if (compact.Contains("bank", StringComparison.Ordinal) ||
+            compact.Contains("statement", StringComparison.Ordinal) ||
+            compact.Contains("passbook", StringComparison.Ordinal) ||
+            compact.Contains("ledger", StringComparison.Ordinal))
+            return false;
+
+        return compact.Contains("invoice", StringComparison.Ordinal) ||
+               compact.Contains("taxinv", StringComparison.Ordinal) ||
+               compact.Contains("gstbill", StringComparison.Ordinal) ||
+               compact.Contains("purchasebill", StringComparison.Ordinal) ||
+               compact.Contains("salesbill", StringComparison.Ordinal) ||
+               compact.Contains("creditnote", StringComparison.Ordinal) ||
+               compact.Contains("debitnote", StringComparison.Ordinal);
     }
 
     private static string SafeReadText(string path, int maxBytes)

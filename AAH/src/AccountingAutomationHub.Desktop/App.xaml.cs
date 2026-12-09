@@ -456,6 +456,16 @@ public partial class App : System.Windows.Application
             if (AutomationService is not null) return AutomationService;
 
             var automation = new BackgroundAutomationService(Preferences);
+            if (SecureLanServer is not null)
+            {
+                automation.AttachInvoiceVisionIngestHandler((clientId, fy, paths) =>
+                {
+                    var res = SecureLanServer.ImportLocalInvoicePhotos(clientId, fy, paths, "Accounting Invoice", triggerOcr: true);
+                    return (res.QueuedCount, res.DuplicateCount, res.Summary);
+                });
+                SecureLanServer.AttachBankOcrHandoffHandler((clientId, fy, paths) =>
+                    automation.EnqueueBankOcrSourcesFromMobileLink(clientId, fy, paths));
+            }
             automation.FolderRegistrationRequested += OnFolderRegistrationRequested;
             automation.NotificationRequested += OnAutomationNotificationRequested;
             automation.AccountingDataChangedDetailed += OnAutomationAccountingDataChanged;

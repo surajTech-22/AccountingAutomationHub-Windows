@@ -771,6 +771,44 @@
                                                     </Grid>
                                                     <TextBlock Text="{Binding BankOcrRuntimeStatus, Mode=OneWay}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,8,0,0" TextWrapping="Wrap" />
                                                     <Button Content="Open Advanced OCR Folder" Command="{Binding OpenBankOcrFolderCommand}" Padding="10,6" Margin="0,8,0,0" HorizontalAlignment="Left" />
+
+                                                    <Separator Margin="0,12,0,10" />
+                                                    <TextBlock Text="Bank OCR Acceleration &amp; Remote GPU Offload" FontWeight="SemiBold" FontSize="13.5" />
+                                                    <Grid Margin="0,8,0,0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="170" />
+                                                            <ColumnDefinition Width="220" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <Grid.RowDefinitions>
+                                                            <RowDefinition Height="Auto" />
+                                                            <RowDefinition Height="Auto" />
+                                                        </Grid.RowDefinitions>
+                                                        <TextBlock Text="CPU speed profile" VerticalAlignment="Center" Margin="0,4" />
+                                                        <ComboBox Grid.Column="1" ItemsSource="{Binding BankOcrPerformanceProfileOptions}" SelectedItem="{Binding BankOcrPerformanceProfile}" Margin="0,3" ToolTip="Eco: 1-2 threads; Balanced: up to 6 threads + MKL-DNN; Turbo: up to 12 threads + MKL-DNN." />
+                                                        <TextBlock Grid.Row="1" Text="Local GPU offload" VerticalAlignment="Center" Margin="0,4" />
+                                                        <ComboBox Grid.Row="1" Grid.Column="1" ItemsSource="{Binding BankOcrLocalGpuModeOptions}" SelectedItem="{Binding BankOcrLocalGpuMode}" Margin="0,3" ToolTip="Passes -ngl layers to local llama-server.exe when this PC has a CUDA/Vulkan GPU." />
+                                                    </Grid>
+                                                    <CheckBox Content="Skip neural document unwarping on flat PDF scans (faster PDF OCR; keeps full dewarp for camera photos)" IsChecked="{Binding BankOcrSkipPdfUnwarping}" Margin="0,8,0,0" />
+                                                    <CheckBox Content="Use Remote GPU PC for PaddleOCR-VL Vision Model (automatic local fallback if offline)" IsChecked="{Binding BankOcrRemoteGpuEnabled}" Margin="0,10,0,0" FontWeight="SemiBold" />
+                                                    <Grid Margin="0,8,0,0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="170" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="Remote GPU server URL" VerticalAlignment="Center" />
+                                                        <TextBox Grid.Column="1" Text="{Binding BankOcrRemoteGpuUrl, UpdateSourceTrigger=PropertyChanged}" Padding="8,6" ToolTip="e.g. http://192.168.1.50:8082/v1" />
+                                                        <Button Grid.Column="2" Content="Test Connection" Command="{Binding TestBankOcrRemoteGpuCommand}" Padding="10,6" Margin="8,0,0,0" />
+                                                    </Grid>
+                                                    <Grid Margin="0,8,0,0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="170" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="Remote API key (optional)" VerticalAlignment="Center" />
+                                                        <TextBox Grid.Column="1" Text="{Binding BankOcrRemoteGpuApiKey, UpdateSourceTrigger=PropertyChanged}" Padding="8,6" />
+                                                    </Grid>
+                                                    <TextBlock Text="{Binding BankOcrRemoteGpuTestStatus, Mode=OneWay}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,6,0,0" TextWrapping="Wrap" />
                                                 </StackPanel>
                                             </Expander>
                                         </Border>

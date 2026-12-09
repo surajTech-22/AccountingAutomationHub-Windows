@@ -27,6 +27,12 @@ public static class ApplicationSettingKeys
     public const string PdfDeleteGeneratedWorkbook = "Pdf.DeleteGeneratedWorkbook";
     public const string BankOcrExternalRoot = "BankOcr.ExternalRoot";
     public const string BankOcrTimeoutMinutes = "BankOcr.TimeoutMinutes";
+    public const string BankOcrRemoteGpuEnabled = "BankOcr.RemoteGpuEnabled";
+    public const string BankOcrRemoteGpuUrl = "BankOcr.RemoteGpuUrl";
+    public const string BankOcrRemoteGpuApiKey = "BankOcr.RemoteGpuApiKey";
+    public const string BankOcrPerformanceProfile = "BankOcr.PerformanceProfile";
+    public const string BankOcrLocalGpuLayers = "BankOcr.LocalGpuLayers";
+    public const string BankOcrSkipPdfUnwarping = "BankOcr.SkipPdfUnwarping";
     public const string ReviewExportOverwriteExisting = "ReviewExport.OverwriteExisting";
 
     public const string BankingAutoApplyExactMappings = "Banking.AutoApplyExactMappings";
@@ -109,6 +115,12 @@ public static class ApplicationSettingKeys
             [PdfDeleteGeneratedWorkbook] = "True",
             [BankOcrExternalRoot] = string.Empty,
             [BankOcrTimeoutMinutes] = "120",
+            [BankOcrRemoteGpuEnabled] = "False",
+            [BankOcrRemoteGpuUrl] = string.Empty,
+            [BankOcrRemoteGpuApiKey] = string.Empty,
+            [BankOcrPerformanceProfile] = "Balanced",
+            [BankOcrLocalGpuLayers] = "0",
+            [BankOcrSkipPdfUnwarping] = "True",
             [ReviewExportOverwriteExisting] = "False",
             [BankingAutoApplyExactMappings] = "True",
             [BankingShowMappedDefault] = "False",

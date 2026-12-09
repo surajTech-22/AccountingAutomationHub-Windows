@@ -112,8 +112,15 @@ public sealed class SecureLanServerService : IDisposable
     private readonly MobileInvoiceDocumentOcrService _mobileInvoiceDocumentOcr = new();
     private readonly CancellationTokenSource _mobileInvoiceOcrCancellation = new();
     private AccountingLiveChangeHub? _liveChangeHub;
+    private Func<long, string, IReadOnlyList<string>, (bool Queued, int FileCount, string Message)>? _bankOcrHandoffHandler;
     public event EventHandler? MobileLinkChanged;
     public event EventHandler? MobilePresenceChanged;
+
+    public void AttachBankOcrHandoffHandler(
+        Func<long, string, IReadOnlyList<string>, (bool Queued, int FileCount, string Message)> handler)
+    {
+        _bankOcrHandoffHandler = handler;
+    }
 
     public void AttachLiveChangeHub(AccountingLiveChangeHub liveChangeHub)
     {
@@ -3980,6 +3987,9 @@ public sealed class SecureLanServerService : IDisposable
         public string Counterparty { get; set; } = string.Empty;
         public string Direction { get; set; } = string.Empty;
         public string RecognitionMode { get; set; } = string.Empty;
+    public string DetectedDocumentKind { get; set; } = "Invoice";
+    [JsonIgnore] public bool IsDetectedBankStatement => DetectedDocumentKind.Equals("BankStatement", StringComparison.OrdinalIgnoreCase);
+    [JsonIgnore] public string DetectedDocumentBadgeText => IsDetectedBankStatement ? "BANK STATEMENT" : string.Empty;
         public string InvoiceTotal { get; set; } = string.Empty;
         public string PayloadJson { get; set; } = "{}";
         public string RawOcr { get; set; } = string.Empty;
@@ -5252,6 +5262,7 @@ public sealed class SecureLanServerService : IDisposable
                 DocumentOcrAuthority = "InvoiceVision v2 pending"
             };
             EnsurePageSha256List(row);
+            row.DetectedDocumentKind = DetectMobileDocumentKind(row.ImagePaths, row.PhoneRawOcr);
             _mobileInvoiceQueue[MobileQueueKey(clientId, client.FinancialYear, scanId)] = row;
             addedRows.Add(row);
         }
@@ -5259,8 +5270,14 @@ public sealed class SecureLanServerService : IDisposable
         RecomputeQueueLinkAndDuplicateFlags(clientId, financialYear);
         var dupCount = 0;
         var ocrStarted = 0;
+        var routedBankCount = 0;
         foreach (var row in addedRows)
         {
+            if (TryAutoRouteBankStatementPdf(row, client))
+            {
+                routedBankCount++;
+                continue;
+            }
             var exactPhotoDup = string.Equals(row.DuplicateKind, "ExactPhotoInQueue", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(row.DuplicateKind, "ExactPhotoConfirmed", StringComparison.OrdinalIgnoreCase);
             if (exactPhotoDup)
@@ -5279,8 +5296,11 @@ public sealed class SecureLanServerService : IDisposable
             }
         }
         MobileLinkChanged?.Invoke(this, EventArgs.Empty);
-        var msg = $"Queued {addedRows.Count} photo(s) in {normalizedMode} mode ({ocrStarted} extracting" +
-                  (dupCount > 0 ? $", {dupCount} duplicate(s) flagged" : "") + ").";
+        var msg = routedBankCount > 0 && routedBankCount == addedRows.Count
+            ? $"Detected Bank Statement PDF — auto-routed {routedBankCount} file(s) directly to Bank OCR."
+            : $"Queued {addedRows.Count} photo(s) in {normalizedMode} mode ({ocrStarted} extracting" +
+              (routedBankCount > 0 ? $", {routedBankCount} auto-routed to Bank OCR" : "") +
+              (dupCount > 0 ? $", {dupCount} duplicate(s) flagged" : "") + ").";
         return (addedRows.Count, dupCount, msg);
     }
 
@@ -5815,6 +5835,7 @@ public sealed class SecureLanServerService : IDisposable
             };
             EnsurePageSha256List(row);
             row.LinkedScanIds = [scanId];
+            row.DetectedDocumentKind = DetectMobileDocumentKind(row.ImagePaths, row.PhoneRawOcr);
             _mobileInvoiceQueue[MobileQueueKey(clientId, client.FinancialYear, scanId)] = row;
             addedRows.Add(row);
         }
@@ -5851,6 +5872,7 @@ public sealed class SecureLanServerService : IDisposable
                     DocumentOcrAuthority = "InvoiceVision v2 pending"
                 };
                 EnsurePageSha256List(row);
+                row.DetectedDocumentKind = DetectMobileDocumentKind(row.ImagePaths, row.PhoneRawOcr);
                 _mobileInvoiceQueue[MobileQueueKey(clientId, client.FinancialYear, itemScanId)] = row;
                 addedRows.Add(row);
             }
@@ -5860,6 +5882,8 @@ public sealed class SecureLanServerService : IDisposable
         var anyDup = false;
         foreach (var row in addedRows)
         {
+            if (TryAutoRouteBankStatementPdf(row, client))
+                continue;
             var exactPhotoDup = string.Equals(row.DuplicateKind, "ExactPhotoInQueue", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(row.DuplicateKind, "ExactPhotoConfirmed", StringComparison.OrdinalIgnoreCase);
             if (exactPhotoDup)
@@ -6096,10 +6120,118 @@ public sealed class SecureLanServerService : IDisposable
             : (row.DocumentOcrStartedUtc.HasValue
                 ? Math.Max(0.1, (DateTime.UtcNow - row.DocumentOcrStartedUtc.Value).TotalSeconds)
                 : null);
-        row.DocumentOcrAuthority = result.Authority;
-        row.DocumentOcrMessage = result.Authority;
+        row.DetectedDocumentKind = DetectMobileDocumentKind(
+            row.ImagePaths,
+            (result.RawOcrText ?? string.Empty) + "\n" + (row.PhoneRawOcr ?? string.Empty));
+        row.DocumentOcrAuthority = row.IsDetectedBankStatement
+            ? "Detected: Bank Statement — use 'Send to Bank OCR' (check multi-page images together)"
+            : result.Authority;
+        row.DocumentOcrMessage = row.DocumentOcrAuthority;
         row.RaiseTimingChanged();
         row.RaiseUiPropertiesChanged();
+    }
+
+    internal static string DetectMobileDocumentKind(IReadOnlyList<string> imagePaths, string rawOcrText)
+    {
+        if (!string.IsNullOrWhiteSpace(rawOcrText))
+        {
+            var inspectedText = UniversalPdfContentInspector.ClassifyText(rawOcrText);
+            if (string.Equals(inspectedText.Kind, UniversalPdfContentInspector.BankStatement, StringComparison.Ordinal))
+                return "BankStatement";
+        }
+
+        if (imagePaths is not null)
+        {
+            foreach (var path in imagePaths)
+            {
+                if (string.IsNullOrWhiteSpace(path) ||
+                    !Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase) ||
+                    !File.Exists(path))
+                {
+                    continue;
+                }
+
+                var inspectedPdf = UniversalPdfContentInspector.Inspect(path);
+                if (string.Equals(inspectedPdf.Kind, UniversalPdfContentInspector.BankStatement, StringComparison.Ordinal))
+                    return "BankStatement";
+            }
+        }
+
+        return "Invoice";
+    }
+
+    private bool TryAutoRouteBankStatementPdf(
+        MobileInvoiceQueueItem row,
+        AccountingAutomationHub.Domain.Clients.ClientProfile client)
+    {
+        if (_bankOcrHandoffHandler is null ||
+            !row.IsDetectedBankStatement ||
+            row.ImagePaths.Count != 1 ||
+            !Path.GetExtension(row.ImagePaths[0]).Equals(".pdf", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var handoff = _bankOcrHandoffHandler(client.Id, client.FinancialYear, row.ImagePaths);
+        if (!handoff.Queued) return false;
+
+        row.Status = "RoutedToBank";
+        row.CompletedUtc = DateTime.UtcNow;
+        row.DocumentOcrState = "RoutedToBank";
+        row.DocumentOcrMessage = handoff.Message;
+        row.DocumentOcrAuthority = "Auto-routed Bank Statement PDF to Bank OCR";
+        row.RaiseUiPropertiesChanged();
+        return true;
+    }
+
+    public (bool Success, int RoutedCount, string Message) SendScansToBankOcr(
+        long clientId,
+        string financialYear,
+        IReadOnlyList<string> scanIds)
+    {
+        if (_bankOcrHandoffHandler is null)
+            return (false, 0, "Bank Statement OCR runtime is not active yet.");
+        if (scanIds is null || scanIds.Count == 0)
+            return (false, 0, "Select or check at least one scan to send to Bank OCR.");
+
+        var wanted = scanIds.Where(id => !string.IsNullOrWhiteSpace(id)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var items = _mobileInvoiceQueue.Values
+            .Where(x => x.ClientId == clientId &&
+                        x.FinancialYear.Equals(financialYear, StringComparison.OrdinalIgnoreCase) &&
+                        x.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase) &&
+                        wanted.Contains(x.ScanId))
+            .OrderBy(x => x.ReceivedUtc)
+            .ThenBy(x => x.ScanId, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (items.Length == 0)
+            return (false, 0, "No pending queued scans matched your selection.");
+
+        var orderedPaths = items
+            .SelectMany(x => x.ImagePaths)
+            .Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (orderedPaths.Length == 0)
+            return (false, 0, "Selected scan(s) have no readable image or PDF files.");
+
+        var handoff = _bankOcrHandoffHandler(clientId, financialYear, orderedPaths);
+        if (!handoff.Queued)
+            return (false, 0, handoff.Message);
+
+        var nowUtc = DateTime.UtcNow;
+        foreach (var item in items)
+        {
+            item.Status = "RoutedToBank";
+            item.CompletedUtc = nowUtc;
+            item.DocumentOcrState = "RoutedToBank";
+            item.DocumentOcrMessage = handoff.Message;
+            item.DocumentOcrAuthority = "Routed from Mobile Link to Bank OCR";
+            item.RaiseUiPropertiesChanged();
+        }
+
+        RecomputeQueueLinkAndDuplicateFlags(clientId, financialYear);
+        MobileLinkChanged?.Invoke(this, EventArgs.Empty);
+        return (true, items.Length, handoff.Message);
     }
 
     private static string MergeMobileInvoiceCandidateJson(string originalJson, string documentJson)
@@ -7153,6 +7285,9 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
     public string Counterparty { get; set; } = string.Empty;
     public string Direction { get; set; } = string.Empty;
     public string RecognitionMode { get; set; } = string.Empty;
+    public string DetectedDocumentKind { get; set; } = "Invoice";
+    [JsonIgnore] public bool IsDetectedBankStatement => DetectedDocumentKind.Equals("BankStatement", StringComparison.OrdinalIgnoreCase);
+    [JsonIgnore] public string DetectedDocumentBadgeText => IsDetectedBankStatement ? "BANK STATEMENT" : string.Empty;
     public string InvoiceTotal { get; set; } = string.Empty;
     public string PayloadJson { get; set; } = string.Empty;
     public string RawOcr { get; set; } = string.Empty;
@@ -7330,6 +7465,9 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(QueueStateBadgeText)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(QueuePositionBadgeText)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(TimingBadgeText)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DetectedDocumentKind)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsDetectedBankStatement)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DetectedDocumentBadgeText)));
     }
 }
 

@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -651,7 +653,11 @@ try:
     status('LOAD_PADDLE', f'Loading PaddleOCR-VL 1.6 production recognition for {len(sources)} source file(s).')
     from paddleocr import PaddleOCRVL
 
-    pipeline = PaddleOCRVL(
+    enable_mkldnn = os.environ.get('AAH_BANK_OCR_MKLDNN', '0').strip() == '1'
+    skip_pdf_unwarp = os.environ.get('AAH_BANK_OCR_SKIP_PDF_UNWARP', '1').strip() == '1'
+    remote_api_key = os.environ.get('AAH_BANK_OCR_API_KEY', '').strip()
+
+    vl_kwargs = dict(
         pipeline_version='v1.6',
         device='cpu',
         use_doc_orientation_classify=True,
@@ -659,11 +665,18 @@ try:
         use_layout_detection=True,
         format_block_content=True,
         use_queues=False,
-        enable_mkldnn=False,
+        enable_mkldnn=enable_mkldnn,
         cpu_threads=max(1, cpu_threads),
         vl_rec_backend='llama-cpp-server',
         vl_rec_server_url=server_url,
     )
+    if remote_api_key:
+        vl_kwargs['vl_rec_api_key'] = remote_api_key
+    try:
+        pipeline = PaddleOCRVL(**vl_kwargs)
+    except TypeError:
+        vl_kwargs.pop('vl_rec_api_key', None)
+        pipeline = PaddleOCRVL(**vl_kwargs)
 
     records = []
     source_errors = []
@@ -686,10 +699,11 @@ try:
         try:
             page_count = 0
             last_preproc_image = None
+            use_unwarp = not (skip_pdf_unwarp and source.suffix.lower() == '.pdf')
             generator = pipeline.predict_iter(
                 input=str(source),
                 use_doc_orientation_classify=True,
-                use_doc_unwarping=True,
+                use_doc_unwarping=use_unwarp,
                 use_layout_detection=True,
             )
 
@@ -836,13 +850,93 @@ except Exception as exc:
     sys.exit(5)
 """;
 
+    internal static string NormalizeRemoteGpuV1Url(string rawUrl)
+    {
+        var trimmed = (rawUrl ?? string.Empty).Trim().TrimEnd('/');
+        if (trimmed.Length == 0) return string.Empty;
+        if (!trimmed.Contains("://", StringComparison.Ordinal))
+            trimmed = "http://" + trimmed;
+        if (trimmed.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+            return trimmed;
+        return trimmed + "/v1";
+    }
+
+    internal static int ResolveThreadCount(string? performanceProfile, int processorCount)
+    {
+        var cpu = Math.Max(1, processorCount);
+        var normalized = (performanceProfile ?? string.Empty).Trim();
+        if (normalized.Equals("Eco", StringComparison.OrdinalIgnoreCase))
+            return Math.Clamp(cpu / 8, 1, 2);
+        if (normalized.Equals("Turbo", StringComparison.OrdinalIgnoreCase))
+            return Math.Clamp((cpu * 3) / 4, 4, 12);
+        return Math.Clamp(cpu / 2, 2, 6);
+    }
+
+    internal static async Task<(bool IsHealthy, string NormalizedV1Url, string Detail)> ProbeRemoteGpuAsync(
+        string rawUrl,
+        string apiKey,
+        CancellationToken cancellationToken)
+    {
+        var normalizedV1 = NormalizeRemoteGpuV1Url(rawUrl);
+        if (normalizedV1.Length == 0)
+            return (false, string.Empty, "Remote GPU server URL is empty.");
+
+        var baseUrl = normalizedV1[..^3];
+        try
+        {
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
+            if (!string.IsNullOrWhiteSpace(apiKey))
+                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
+
+            foreach (var candidate in new[] { baseUrl + "/health", normalizedV1 + "/models" })
+            {
+                try
+                {
+                    using var response = await http.GetAsync(candidate, linkedCts.Token).ConfigureAwait(false);
+                    if (response.IsSuccessStatusCode)
+                        return (true, normalizedV1, $"HTTP {(int)response.StatusCode} OK");
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch
+                {
+                    // Try the next endpoint probe (/v1/models after /health).
+                }
+            }
+
+            return (false, normalizedV1, "Health and /v1/models endpoints did not respond within 3s.");
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            return (false, normalizedV1, ex.Message);
+        }
+    }
+
+    public Task<BankOcrRecognitionBatch> RecognizeAsync(
+        IReadOnlyList<string> sourcePaths,
+        BankAdvancedOcrRuntimeInfo runtime,
+        string runRoot,
+        Action<string>? progress,
+        int timeoutMinutes,
+        CancellationToken cancellationToken) =>
+        RecognizeAsync(sourcePaths, runtime, runRoot, progress, timeoutMinutes, cancellationToken, null);
+
     public async Task<BankOcrRecognitionBatch> RecognizeAsync(
         IReadOnlyList<string> sourcePaths,
         BankAdvancedOcrRuntimeInfo runtime,
         string runRoot,
         Action<string>? progress,
         int timeoutMinutes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        BankOcrExecutionOptions? options)
     {
         if (GlobalRecognitionGate.CurrentCount == 0)
             progress?.Invoke("Bank OCR • another OCR job is active; waiting without starting a second engine");
@@ -856,7 +950,8 @@ except Exception as exc:
                 runRoot,
                 progress,
                 timeoutMinutes,
-                cancellationToken);
+                cancellationToken,
+                options);
         }
         finally
         {
@@ -870,7 +965,8 @@ except Exception as exc:
         string runRoot,
         Action<string>? progress,
         int timeoutMinutes,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        BankOcrExecutionOptions? options = null)
     {
         Directory.CreateDirectory(runRoot);
         var rawRoot = Path.Combine(runRoot, "RawRecognition");
@@ -889,11 +985,10 @@ except Exception as exc:
             new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
             cancellationToken);
 
-        // Leave most logical processors free for Tally, Excel, browser and the AAH UI.
-        // The model is slower than the old near-100% policy, but the desktop stays usable.
-        var threads = Math.Clamp(Environment.ProcessorCount / 8, 1, 2);
-        var port = GetFreePort();
-        var serverUrl = $"http://127.0.0.1:{port}/v1";
+        var effective = options ?? new BankOcrExecutionOptions();
+        var threads = ResolveThreadCount(effective.PerformanceProfile, Environment.ProcessorCount);
+        var isEcoProfile = effective.PerformanceProfile.Equals("Eco", StringComparison.OrdinalIgnoreCase);
+        var enableMkldnn = !isEcoProfile;
 
         using var overallTimeout = new CancellationTokenSource(TimeSpan.FromMinutes(Math.Clamp(timeoutMinutes, 5, 720)));
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, overallTimeout.Token);
@@ -906,40 +1001,71 @@ except Exception as exc:
 
         try
         {
-            progress?.Invoke("Bank OCR • starting local PaddleOCR-VL 1.6 recognition engine");
-            var serverInfo = new ProcessStartInfo
+            var usingRemoteGpu = false;
+            var serverUrl = string.Empty;
+            if (effective.RemoteGpuEnabled && !string.IsNullOrWhiteSpace(effective.RemoteGpuUrl))
             {
-                FileName = runtime.LlamaServer,
-                WorkingDirectory = Path.GetDirectoryName(runtime.LlamaServer) ?? runtime.RootFolder,
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                CreateNoWindow = true
-            };
-            serverInfo.ArgumentList.Add("-m");
-            serverInfo.ArgumentList.Add(runtime.MainModel);
-            serverInfo.ArgumentList.Add("--mmproj");
-            serverInfo.ArgumentList.Add(runtime.VisionProjector);
-            serverInfo.ArgumentList.Add("--host");
-            serverInfo.ArgumentList.Add("127.0.0.1");
-            serverInfo.ArgumentList.Add("--port");
-            serverInfo.ArgumentList.Add(port.ToString(CultureInfo.InvariantCulture));
-            serverInfo.ArgumentList.Add("--temp");
-            serverInfo.ArgumentList.Add("0");
-            serverInfo.ArgumentList.Add("--threads");
-            serverInfo.ArgumentList.Add(threads.ToString(CultureInfo.InvariantCulture));
+                progress?.Invoke("Bank OCR • checking Remote GPU server availability");
+                var probe = await ProbeRemoteGpuAsync(effective.RemoteGpuUrl, effective.RemoteGpuApiKey, linked.Token);
+                if (probe.IsHealthy)
+                {
+                    usingRemoteGpu = true;
+                    serverUrl = probe.NormalizedV1Url;
+                    progress?.Invoke($"Bank OCR • connected to Remote GPU server ({serverUrl})");
+                }
+                else
+                {
+                    progress?.Invoke($"Bank OCR • Remote GPU unreachable ({probe.Detail}); falling back to local engine");
+                }
+            }
 
-            server = new Process { StartInfo = serverInfo, EnableRaisingEvents = true };
-            if (!server.Start())
-                return BankOcrRecognitionBatch.Failed("llama.cpp could not be started.", logPath, statusPath, resultPath);
-            TrySetBelowNormal(server);
-            var serverJobOwned = processJob?.TryAssign(server) ?? false;
+            var serverJobOwned = false;
+            if (!usingRemoteGpu)
+            {
+                var port = GetFreePort();
+                serverUrl = $"http://127.0.0.1:{port}/v1";
+                progress?.Invoke(effective.LocalGpuLayers > 0
+                    ? $"Bank OCR • starting local PaddleOCR-VL 1.6 engine (GPU offload -ngl {effective.LocalGpuLayers})"
+                    : "Bank OCR • starting local PaddleOCR-VL 1.6 recognition engine");
+                var serverInfo = new ProcessStartInfo
+                {
+                    FileName = runtime.LlamaServer,
+                    WorkingDirectory = Path.GetDirectoryName(runtime.LlamaServer) ?? runtime.RootFolder,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                };
+                serverInfo.ArgumentList.Add("-m");
+                serverInfo.ArgumentList.Add(runtime.MainModel);
+                serverInfo.ArgumentList.Add("--mmproj");
+                serverInfo.ArgumentList.Add(runtime.VisionProjector);
+                serverInfo.ArgumentList.Add("--host");
+                serverInfo.ArgumentList.Add("127.0.0.1");
+                serverInfo.ArgumentList.Add("--port");
+                serverInfo.ArgumentList.Add(port.ToString(CultureInfo.InvariantCulture));
+                serverInfo.ArgumentList.Add("--temp");
+                serverInfo.ArgumentList.Add("0");
+                serverInfo.ArgumentList.Add("--threads");
+                serverInfo.ArgumentList.Add(threads.ToString(CultureInfo.InvariantCulture));
+                if (effective.LocalGpuLayers > 0)
+                {
+                    serverInfo.ArgumentList.Add("-ngl");
+                    serverInfo.ArgumentList.Add(effective.LocalGpuLayers.ToString(CultureInfo.InvariantCulture));
+                }
 
-            serverOutTask = server.StandardOutput.ReadToEndAsync(linked.Token);
-            serverErrTask = server.StandardError.ReadToEndAsync(linked.Token);
-            await WaitForPortAsync(port, server, linked.Token);
+                server = new Process { StartInfo = serverInfo, EnableRaisingEvents = true };
+                if (!server.Start())
+                    return BankOcrRecognitionBatch.Failed("llama.cpp could not be started.", logPath, statusPath, resultPath);
+                if (isEcoProfile) TrySetBelowNormal(server);
+                serverJobOwned = processJob?.TryAssign(server) ?? false;
 
-            progress?.Invoke("Bank OCR • llama.cpp ready; loading PaddleOCR-VL layout/recognition models");
+                serverOutTask = server.StandardOutput.ReadToEndAsync(linked.Token);
+                serverErrTask = server.StandardError.ReadToEndAsync(linked.Token);
+                await WaitForPortAsync(port, server, linked.Token);
+
+                progress?.Invoke("Bank OCR • llama.cpp ready; loading PaddleOCR-VL layout/recognition models");
+            }
 
             var modelProfile = Path.Combine(runtime.RootFolder, "_model_profile");
             // Same behavior as the standalone Bank OCR worker: the cache/profile folder
@@ -956,6 +1082,10 @@ except Exception as exc:
                 RedirectStandardError = true,
                 CreateNoWindow = true
             };
+            pythonInfo.Environment["AAH_BANK_OCR_MKLDNN"] = enableMkldnn ? "1" : "0";
+            pythonInfo.Environment["AAH_BANK_OCR_SKIP_PDF_UNWARP"] = effective.SkipPdfUnwarping ? "1" : "0";
+            if (usingRemoteGpu && !string.IsNullOrWhiteSpace(effective.RemoteGpuApiKey))
+                pythonInfo.Environment["AAH_BANK_OCR_API_KEY"] = effective.RemoteGpuApiKey.Trim();
             pythonInfo.ArgumentList.Add(scriptPath);
             pythonInfo.ArgumentList.Add(manifestPath);
             pythonInfo.ArgumentList.Add(rawRoot);
@@ -968,11 +1098,12 @@ except Exception as exc:
             python = new Process { StartInfo = pythonInfo, EnableRaisingEvents = true };
             if (!python.Start())
                 return BankOcrRecognitionBatch.Failed("The configured Python runtime could not be started.", logPath, statusPath, resultPath);
-            TrySetBelowNormal(python);
+            if (isEcoProfile) TrySetBelowNormal(python);
             var pythonJobOwned = processJob?.TryAssign(python) ?? false;
+            var allOwned = usingRemoteGpu ? pythonJobOwned : (serverJobOwned && pythonJobOwned);
             progress?.Invoke(
-                $"Bank OCR • engine running • Python PID {python.Id} • llama PID {server.Id} • {threads} CPU thread(s)" +
-                (serverJobOwned && pythonJobOwned ? " • Windows job-owned" : " • process-tree fallback"));
+                $"Bank OCR • engine running • Python PID {python.Id} • {(usingRemoteGpu ? "Remote GPU" : $"llama PID {server!.Id}")} • {threads} CPU thread(s) ({effective.PerformanceProfile})" +
+                (allOwned ? " • Windows job-owned" : " • process-tree fallback"));
 
             var ownershipPath = Path.Combine(runRoot, "process_ownership.json");
             await File.WriteAllTextAsync(
@@ -981,11 +1112,14 @@ except Exception as exc:
                 {
                     aah_pid = Environment.ProcessId,
                     python_pid = python.Id,
-                    llama_pid = server.Id,
+                    llama_pid = server?.Id ?? 0,
+                    remote_gpu = usingRemoteGpu,
+                    performance_profile = effective.PerformanceProfile,
+                    local_gpu_layers = effective.LocalGpuLayers,
                     python_path = runtime.PythonExecutable,
                     llama_path = runtime.LlamaServer,
                     cpu_threads = threads,
-                    windows_job_owned = serverJobOwned && pythonJobOwned,
+                    windows_job_owned = allOwned,
                     started_utc = DateTime.UtcNow
                 }, new JsonSerializerOptions { WriteIndented = true }),
                 CancellationToken.None);
@@ -1172,6 +1306,16 @@ except Exception as exc:
         }
         catch { }
     }
+}
+
+internal sealed class BankOcrExecutionOptions
+{
+    public bool RemoteGpuEnabled { get; init; }
+    public string RemoteGpuUrl { get; init; } = string.Empty;
+    public string RemoteGpuApiKey { get; init; } = string.Empty;
+    public string PerformanceProfile { get; init; } = "Balanced";
+    public int LocalGpuLayers { get; init; }
+    public bool SkipPdfUnwarping { get; init; } = true;
 }
 
 internal sealed class BankOcrRecognitionBatch

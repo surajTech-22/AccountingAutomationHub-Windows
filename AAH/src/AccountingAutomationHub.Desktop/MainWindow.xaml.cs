@@ -40,6 +40,7 @@ public partial class MainWindow : Window
     private readonly ApplicationPreferenceService _settings;
     private readonly MainWindowViewModel _viewModel;
     private UniversalCalculatorWindow? _calculatorWindow;
+    private Window? _chatWindow;
     private int _calculatorSelectionUpdateVersion;
     private readonly ConditionalWeakTable<DataGrid, CalculatorSelectionOrderState> _calculatorSelectionOrders = new();
     private System.Windows.Threading.DispatcherTimer? _networkLiveTimer;
@@ -235,6 +236,8 @@ public partial class MainWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         try { _auditWorkspaceView?.CloseOwnedUtilityWindows(); } catch { }
+        try { _chatWindow?.Close(); } catch { }
+        _chatWindow = null;
         if (_windowSource is not null)
         {
             _windowSource.RemoveHook(WindowMessageHook);
@@ -589,10 +592,41 @@ public partial class MainWindow : Window
 
     private void Calculator_Click(object sender, RoutedEventArgs e) => OpenCalculator();
 
-    private void Chat_Click(object sender, RoutedEventArgs e)
+    private void Chat_Click(object sender, RoutedEventArgs e) => OpenTeamChatPopup();
+
+    private void OpenTeamChatPopup()
     {
-        if (ViewModel?.NavigateTo("Team") == true) return;
-        MessageBox.Show(this, "Team & Chat is not available for the current AAH permissions.", "Team & Chat", MessageBoxButton.OK, MessageBoxImage.Information);
+        if (ViewModel is null || !ViewModel.CanOpenTeamChat)
+        {
+            MessageBox.Show(this, "Team & Chat is not available for the current AAH permissions.", "Team & Chat", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        if (_chatWindow is { IsLoaded: true })
+        {
+            if (_chatWindow.WindowState == WindowState.Minimized) _chatWindow.WindowState = WindowState.Normal;
+            _chatWindow.Activate();
+            _ = ViewModel.TeamViewModel.RefreshAsync();
+            return;
+        }
+
+        var teamView = new TeamView { DataContext = ViewModel.TeamViewModel };
+        var window = new Window
+        {
+            Title = "Accounting Automation Hub · Team & Chat",
+            Width = 1080,
+            Height = 720,
+            MinWidth = 860,
+            MinHeight = 560,
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = TryFindResource("AppBackgroundBrush") as Brush ?? Brushes.White,
+            Content = teamView
+        };
+        window.Closed += (_, _) => _chatWindow = null;
+        _chatWindow = window;
+        window.Show();
+        _ = ViewModel.TeamViewModel.RefreshAsync();
     }
 
     internal void OpenSharedCalculator() => OpenCalculator();

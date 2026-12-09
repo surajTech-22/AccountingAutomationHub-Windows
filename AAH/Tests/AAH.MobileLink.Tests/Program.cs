@@ -19,6 +19,7 @@ using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Domain.Tally;
+using AccountingAutomationHub.Infrastructure.Automation;
 using AccountingAutomationHub.Infrastructure.Banking;
 using AccountingAutomationHub.Infrastructure.Clients;
 using AccountingAutomationHub.Infrastructure.Imports;
@@ -1444,6 +1445,7 @@ internal static class Program
             VerifyPartyLedgerMappingWindowAndInvoiceVisionSyncTest();
             VerifyV400715PartyAddressCarryMobileLinkTallyNameAndTopBarTest();
             VerifyV400716CrossModuleDesktopLinksTest();
+            VerifyV400717ReleaseFeaturesAndStaTest();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
             return 0;
@@ -3986,6 +3988,176 @@ internal static class Program
                 "Expected AuditWindow.xaml CaptionHeight and Row0 Height >= 48.");
 
             Console.WriteLine("PASS: v4.0.0.716 Desktop/MobileLink/UI cross-module link checks (Fixes #6-Desktop, #9, #10, #11-UI, #12, #13, #14, #15, #16).");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400717ReleaseFeaturesAndStaTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v717-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempDir);
+            ApplicationDataPaths.EnsureFolders();
+
+            // 1. Bank OCR Remote GPU & CPU Acceleration settings and helpers
+            foreach (var key in new[]
+            {
+                ApplicationSettingKeys.BankOcrRemoteGpuEnabled,
+                ApplicationSettingKeys.BankOcrRemoteGpuUrl,
+                ApplicationSettingKeys.BankOcrRemoteGpuApiKey,
+                ApplicationSettingKeys.BankOcrPerformanceProfile,
+                ApplicationSettingKeys.BankOcrLocalGpuLayers,
+                ApplicationSettingKeys.BankOcrSkipPdfUnwarping
+            })
+            {
+                Check(ApplicationSettingKeys.Defaults.ContainsKey(key), $"Missing default key {key}.");
+            }
+            Check(BankImageOcrRecognitionService.NormalizeRemoteGpuV1Url("192.168.1.50:8082") == "http://192.168.1.50:8082/v1",
+                "Expected bare host:port Remote GPU URL normalized with http:// and /v1.");
+            Check(BankImageOcrRecognitionService.NormalizeRemoteGpuV1Url("https://gpu.lan/v1/") == "https://gpu.lan/v1",
+                "Expected https /v1 Remote GPU URL preserved without duplicate /v1.");
+            Check(BankImageOcrRecognitionService.ResolveThreadCount("Eco", 16) == 2 &&
+                  BankImageOcrRecognitionService.ResolveThreadCount("Balanced", 16) == 6 &&
+                  BankImageOcrRecognitionService.ResolveThreadCount("Turbo", 16) == 12,
+                "Unexpected Bank OCR thread scaling across Eco/Balanced/Turbo profiles.");
+
+            // 2. Universal Dump & AutomationFileClassifier InvoiceDocument routing
+            var sampleDir = Path.Combine(tempDir, "classify");
+            Directory.CreateDirectory(sampleDir);
+            var invImg = Path.Combine(sampleDir, "Tax_Invoice_2026_101.png");
+            var bankImg = Path.Combine(sampleDir, "bank_page_1.png");
+            File.WriteAllBytes(invImg, [0x89, 0x50, 0x4E, 0x47]);
+            File.WriteAllBytes(bankImg, [0x89, 0x50, 0x4E, 0x47]);
+            var classifier = new AutomationFileClassifier();
+            Check(classifier.Classify(invImg).Kind == AutomationFileKind.InvoiceDocument,
+                "Expected strong invoice image filename classified as AutomationFileKind.InvoiceDocument.");
+            Check(classifier.Classify(bankImg).Kind == AutomationFileKind.BankOcrSource,
+                "Expected generic bank image filename preserved as AutomationFileKind.BankOcrSource.");
+
+            // 3. Unified Mobile Link Bank Statement detection + SendScansToBankOcr handoff
+            var bankKind = SecureLanServerService.DetectMobileDocumentKind([],
+                "STATEMENT OF ACCOUNT\nIFSC: HDFC0000123\nOpening Balance 10000.00\nClosing Balance 25000.00");
+            var invKind = SecureLanServerService.DetectMobileDocumentKind([],
+                "TAX INVOICE\nGSTIN: 29AAACB1234F1Z5\nTaxable Value 1000.00 CGST 90.00 SGST 90.00 Grand Total 1180.00");
+            Check(bankKind == "BankStatement" && invKind == "Invoice",
+                $"Expected DetectMobileDocumentKind BankStatement/Invoice, got '{bankKind}' / '{invKind}'.");
+
+            var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "V717U1",
+                ClientName = "UNIFIED SCAN CLIENT",
+                Gstin = "29AACCM4684P1ZN",
+                FinancialYear = "2026-27"
+            });
+
+            var prefRepo = new SqliteApplicationPreferenceRepository();
+            prefRepo.Initialize();
+            var prefs = new ApplicationPreferenceService(prefRepo);
+            using var server = new SecureLanServerService(prefs);
+            server.EnsureInitializedForUi();
+            List<string>? handoffPaths = null;
+            server.AttachBankOcrHandoffHandler((cid, fy, paths) =>
+            {
+                handoffPaths = paths.ToList();
+                return (true, paths.Count, $"Routed {paths.Count} page(s) to Bank OCR.");
+            });
+
+            var p1 = Path.Combine(sampleDir, "stmt_p1.jpg");
+            var p2 = Path.Combine(sampleDir, "stmt_p2.jpg");
+            File.WriteAllBytes(p1, Encoding.UTF8.GetBytes("BANK-PAGE-1"));
+            File.WriteAllBytes(p2, Encoding.UTF8.GetBytes("BANK-PAGE-2"));
+            var s1 = server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "BANK-P1", [p1],
+                "{\"direction\":\"Auto\"}", "STATEMENT OF ACCOUNT\nIFSC HDFC0000123", "Ready", DateTime.UtcNow);
+            s1.DetectedDocumentKind = "BankStatement";
+            var s2 = server.RegisterQueuedMobileScanForTest(client.Id, client.FinancialYear, "BANK-P2", [p2],
+                "{\"direction\":\"Auto\"}", "Closing Balance 50000.00", "Ready", DateTime.UtcNow.AddSeconds(1));
+            s2.DetectedDocumentKind = "BankStatement";
+
+            var routeResult = server.SendScansToBankOcr(client.Id, client.FinancialYear, [s1.ScanId, s2.ScanId]);
+            Check(routeResult.Success && routeResult.RoutedCount == 2 &&
+                  handoffPaths is { Count: 2 } &&
+                  s1.Status == "RoutedToBank" && s2.Status == "RoutedToBank",
+                $"Expected unified SendScansToBankOcr to route 2 pages in order, got Success={routeResult.Success}, Count={routeResult.RoutedCount}, St1={s1.Status}.");
+
+            // 4. Auto Import From Folder deduplication contract
+            var autoFolder = Path.Combine(tempDir, "auto_inbox");
+            Directory.CreateDirectory(autoFolder);
+            var csvFile = Path.Combine(autoFolder, "sales_existing.csv");
+            File.WriteAllText(csvFile, "InvoiceNo,Date,Amount\nINV1,01-04-2026,1000\n", Encoding.UTF8);
+            var autoRepo = new SqliteAutomationRepository();
+            autoRepo.Initialize();
+            var reg = autoRepo.Register("AUTO-V717-1", client.Id, client.FinancialYear, autoFolder, client.ClientName);
+            var info = new FileInfo(csvFile);
+            autoRepo.RecordFile(new AccountingAutomationHub.Domain.Automation.AutomationFileHistoryRecord
+            {
+                FolderId = reg.FolderId,
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                FilePath = Path.GetFullPath(csvFile),
+                FileHash = "HASH-CSV-1",
+                FileType = "Sales",
+                Status = "Imported",
+                Detail = "Already imported",
+                RecordCount = 1,
+                FileSize = info.Length,
+                LastWriteUtc = info.LastWriteTimeUtc,
+                ProcessedUtc = DateTime.UtcNow
+            });
+            using var bgService = new BackgroundAutomationService(prefs);
+            var manualRes = bgService.ManualImportClientFolders(client.Id, client.FinancialYear);
+            Check(manualRes.WasSuccessful && manualRes.CandidateCount == 1 && manualRes.QueuedCount == 0,
+                $"Expected unchanged Imported file skipped (0 queued), got Queued={manualRes.QueuedCount}/{manualRes.CandidateCount}: {manualRes.Message}");
+
+            // 5. Advanced Accounting Calculator pure helpers + STA control smoke test
+            Check(UniversalCalculatorWindow.FormatIndianNumber(1234567.89m) == "12,34,567.89",
+                "Expected Indian grouping 12,34,567.89.");
+            Check(UniversalCalculatorWindow.FormatIndianNumber(100000m, 2) == "1,00,000.00",
+                "Expected 1,00,000.00 with 2 minDecimals.");
+            var words = UniversalCalculatorWindow.AmountToIndianWords(123456.75m);
+            Check(words == "Rupees One Lakh Twenty Three Thousand Four Hundred Fifty Six and Seventy Five Paise Only",
+                $"Unexpected Indian amount words: '{words}'.");
+            var fwd = UniversalCalculatorWindow.ComputeGstForward(1000m, 18m);
+            Check(fwd == (1000m, 90m, 90m, 180m, 1180m),
+                $"Expected forward 18% GST on 1000 => (1000,90,90,180,1180), got {fwd}.");
+            var rev = UniversalCalculatorWindow.ComputeGstReverse(1180m, 18m);
+            Check(rev == (1000m, 90m, 90m, 180m, 1180m),
+                $"Expected reverse 18% GST on 1180 => (1000,90,90,180,1180), got {rev}.");
+            var stats = UniversalCalculatorWindow.ComputeGridStats([100m, 200m, 300m]);
+            Check(stats == (3, 600m, 200m, 100m, 300m),
+                $"Unexpected grid stats: {stats}.");
+
+            Exception? staError = null;
+            var staThread = new Thread(() =>
+            {
+                try
+                {
+                    var calc = new UniversalCalculatorWindow("1000", [100m, 200m, 300m]);
+                    calc.SetLiveSelection([500m, 1500m]);
+                    Check(calc.Title.Contains("Accounting Calculator", StringComparison.Ordinal),
+                        $"Unexpected calculator Title: '{calc.Title}'.");
+                    calc.Close();
+                }
+                catch (Exception ex)
+                {
+                    staError = ex;
+                }
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+            staThread.Join();
+            if (staError is not null)
+                throw new InvalidOperationException("Advanced Calculator STA test failed.", staError);
+
+            Console.WriteLine("PASS: v4.0.0.717 Remote GPU Bank OCR, Universal Dump InvoiceVision routing, Unified Mobile Link Bank/Invoice scanner, Auto Import deduplication, and Advanced Accounting Calculator checks.");
         }
         finally
         {

@@ -201,7 +201,9 @@
                                     ToolTip="Remove the selected duplicate scan from the queue without importing."/>
                         </UniformGrid>
                         <Button Content="Import Photos..." Command="{Binding ImportLocalPhotosCommand}" Padding="6,4" Margin="0,2,0,0" FontSize="11"
-                                ToolTip="Import local invoice photos/PDFs into the Mobile Link queue in Accounting Invoice mode."/>
+                                ToolTip="Import local invoice or bank statement photos/PDFs into the unified Mobile Link scanner."/>
+                        <Button Content="Send to Bank OCR" Command="{Binding SendToBankOcrCommand}" Padding="6,4" Margin="0,2,0,0" FontSize="11"
+                                ToolTip="Route checked (multi-page) or selected scan page(s) to AAH's built-in Bank Statement OCR &amp; 1-paisa verifier."/>
                         <UniformGrid Columns="2" Rows="1" Margin="0,2,0,0">
                             <Button Content="Backup Remaining" Command="{Binding BackupRemainingQueueCommand}" Padding="5,4" Margin="0,0,2,0" FontSize="11"
                                     ToolTip="Export remaining pending queue photos and multi-page manifests to a folder so you can close and resume later."/>
@@ -390,6 +392,11 @@
                                                             </Style>
                                                         </Border.Style>
                                                         <TextBlock Text="{Binding MultiPageHintBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}"/>
+                                                    </Border>
+                                                    <Border Background="{DynamicResource InfoBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2"
+                                                            Visibility="{Binding IsDetectedBankStatement, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                                            ToolTip="Detected as a Bank Statement. Check all pages if multi-page and click 'Send to Bank OCR'.">
+                                                        <TextBlock Text="BANK STATEMENT" FontSize="9.5" FontWeight="Bold" Foreground="White"/>
                                                     </Border>
                                                     <Border Background="{DynamicResource ActionRequiredSoftBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2" ToolTip="{Binding DuplicateDetail}">
                                                         <Border.Style>

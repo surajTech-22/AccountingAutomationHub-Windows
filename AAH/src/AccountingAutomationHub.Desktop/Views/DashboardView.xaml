@@ -335,10 +335,9 @@
                             <ColumnDefinition Width="236"/>
                         </Grid.ColumnDefinitions>
 
-                        <Grid x:Name="UniversalDumpDropBay" Grid.Column="0" Cursor="Hand"
+                        <Grid x:Name="UniversalDumpDropBay" Grid.Column="0"
                               MouseEnter="UniversalDumpBin_MouseEnter" MouseLeave="UniversalDumpBin_MouseLeave"
-                              MouseLeftButtonUp="UniversalDumpBin_Click"
-                              ToolTip="Drop files or folders directly into the dustbin, or click to browse files.">
+                              ToolTip="Drop files or folders directly into the dustbin — or use Browse Files / Browse Folder on the right.">
                             <Border x:Name="UniversalDumpDropSurface" CornerRadius="12"
                                     Background="{DynamicResource SurfaceAltBrush}" Padding="16,12"/>
                             <Rectangle x:Name="UniversalDumpDashedFrame"
@@ -409,7 +408,7 @@
                                         </Border>
                                     </StackPanel>
                                     <TextBlock x:Name="UniversalDumpPromptText"
-                                               Text="Drop files or folders directly into the bin — or click anywhere on the bin to browse"
+                                               Text="Drop files or folders directly into the bin — or use Browse Files / Browse Folder"
                                                FontSize="12.5" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,5,0,0"/>
                                     <WrapPanel Margin="0,7,0,0">
                                         <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6" Padding="7,2" Margin="0,0,6,4">
@@ -425,7 +424,7 @@
                                             <TextBlock Text="GST / JSON / ZIP" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
                                         </Border>
                                     </WrapPanel>
-                                    <TextBlock Text="AAH classifies locally and routes each file to Bank, GST, Purchase, Sales, Cash or Journal automatically."
+                                    <TextBlock Text="AAH classifies locally and routes each file to Bank, GST, Purchase, Sales, Cash, Journal, or InvoiceVision automatically."
                                                FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                 </StackPanel>
                             </Grid>
