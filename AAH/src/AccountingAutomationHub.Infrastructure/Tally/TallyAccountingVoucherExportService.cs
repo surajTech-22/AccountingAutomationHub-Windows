@@ -1220,6 +1220,8 @@ public sealed class TallyAccountingVoucherExportService
         try { records = _purchaseRepository.GetRecords(client.Id, client.FinancialYear); }
         catch { records = []; }
 
+        var purchasePartyResolver = CreatePartyLedgerResolver(client, company.Name, GstAccountLedgerModules.Purchase);
+
         // Excel parity: Purchase and Debit Note use GST Date as voucher date and
         // Invoice/Note Date as reference date. Rows without GST Date are retained
         // in the app but are not silently assigned another voucher date.
@@ -1229,7 +1231,7 @@ public sealed class TallyAccountingVoucherExportService
             .GroupBy(row =>
             {
                 var gstin = NormalizeGstin(row.SupplierGstin);
-                var canonicalParty = ResolveLedgerCanonicalName(client, row.SupplierName);
+                var canonicalParty = ResolveExportPartyCandidate(client, row.SupplierName, gstin, purchasePartyResolver);
                 return new
                 {
                     VoucherType = NormalizePurchaseDestination(row.Destination, row.DocumentType),
@@ -1255,7 +1257,8 @@ public sealed class TallyAccountingVoucherExportService
             var party = ResolveDocumentPartyName(
                 client,
                 rows.Select(row => row.SupplierName),
-                group.Key.Gstin);
+                group.Key.Gstin,
+                purchasePartyResolver);
             if (party.Length == 0 || documentNumber.Length == 0)
             { result.MissingLedgers++; continue; }
             if (group.Key.ReferenceDate is null)
@@ -1305,12 +1308,13 @@ public sealed class TallyAccountingVoucherExportService
         IReadOnlyList<SalesImportRecord> records;
         try { records = _salesRepository.GetRecords(client.Id, client.FinancialYear); }
         catch { records = []; }
+        var salesPartyResolver = CreatePartyLedgerResolver(client, company.Name, GstAccountLedgerModules.Sales);
         var groups = records
             .Where(row => (row.GstDate ?? row.DocumentDate) is DateTime date && ranges.Any(range => range.Contains(date)))
             .GroupBy(row =>
             {
                 var gstin = NormalizeGstin(row.CustomerGstin);
-                var canonicalParty = ResolveLedgerCanonicalName(client, row.CustomerName);
+                var canonicalParty = ResolveExportPartyCandidate(client, row.CustomerName, gstin, salesPartyResolver);
                 return new
                 {
                     VoucherType = NormalizeSalesDestination(row.Destination, row.DocumentType),
@@ -1330,7 +1334,8 @@ public sealed class TallyAccountingVoucherExportService
             var party = ResolveDocumentPartyName(
                 client,
                 rows.Select(row => row.CustomerName),
-                group.Key.Gstin);
+                group.Key.Gstin,
+                salesPartyResolver);
             if (party.Length == 0 || documentNumber.Length == 0)
             { result.MissingLedgers++; continue; }
             if (group.Key.ReferenceDate is null)
@@ -3301,13 +3306,60 @@ public sealed class TallyAccountingVoucherExportService
             "Ledger",
             value ?? string.Empty);
 
+    private PartyLedgerAutoResolver CreatePartyLedgerResolver(
+        ClientProfile client,
+        string companyName,
+        string module)
+    {
+        IReadOnlyList<PartyLedgerMappingRule> rules = [];
+        if (_masterRepository is SqliteMasterRepository sqlMasterRepo)
+        {
+            rules = SqlitePartyLedgerMappingRepository.LoadRulesOrEmptyByConnectionString(
+                sqlMasterRepo.ConnectionString, client.Id, client.FinancialYear, module);
+        }
+
+        IReadOnlyList<MasterRecord> masters;
+        try { masters = _masterRepository.Get(client.Id, client.FinancialYear, includeArchived: false); }
+        catch { masters = []; }
+
+        var candidates = PartyLedgerMatcher.FilterPartyCandidates(module, masters, companyName);
+        return new PartyLedgerAutoResolver(rules, candidates);
+    }
+
+    private string ResolveExportPartyCandidate(
+        ClientProfile client,
+        string? value,
+        string normalizedGstin,
+        PartyLedgerAutoResolver? partyResolver)
+    {
+        var trimmed = (value ?? string.Empty).Trim();
+        if (partyResolver is not null &&
+            partyResolver.HasAnySources &&
+            (trimmed.Length > 0 || normalizedGstin.Length == 15))
+        {
+            var match = PartyLedgerMatcher.Match(
+                trimmed,
+                normalizedGstin,
+                partyResolver.Rules,
+                partyResolver.Candidates);
+            if (PartyLedgerMatcher.IsAutoApplicable(match.Kind) &&
+                !string.IsNullOrWhiteSpace(match.TargetLedgerName))
+            {
+                return match.TargetLedgerName.Trim();
+            }
+        }
+
+        return ResolveLedgerCanonicalName(client, trimmed);
+    }
+
     private string ResolveDocumentPartyName(
         ClientProfile client,
         IEnumerable<string> names,
-        string normalizedGstin)
+        string normalizedGstin,
+        PartyLedgerAutoResolver? partyResolver = null)
     {
         var candidates = names
-            .Select(name => ResolveLedgerCanonicalName(client, name))
+            .Select(name => ResolveExportPartyCandidate(client, name, normalizedGstin, partyResolver))
             .Where(name => name.Length > 0)
             .GroupBy(TallyMasterIdentity.Key, StringComparer.OrdinalIgnoreCase)
             .OrderByDescending(group => group.Count())
@@ -3318,7 +3370,18 @@ public sealed class TallyAccountingVoucherExportService
                 .First())
             .ToArray();
 
-        if (candidates.Length == 0) return string.Empty;
+        if (candidates.Length == 0)
+        {
+            if (normalizedGstin.Length == 15 && partyResolver is not null)
+            {
+                var byGstin = ResolveExportPartyCandidate(client, string.Empty, normalizedGstin, partyResolver);
+                if (byGstin.Length > 0)
+                {
+                    return byGstin;
+                }
+            }
+            return string.Empty;
+        }
 
         // A valid GSTIN is the primary party identity for a GST document. Different
         // capitalization of the displayed party name must not split the document.

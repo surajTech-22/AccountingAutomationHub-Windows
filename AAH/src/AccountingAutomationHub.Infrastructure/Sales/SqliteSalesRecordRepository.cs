@@ -513,7 +513,18 @@ public sealed class SqliteSalesRecordRepository :
         // Match ONE registered customer across sales / credit notes, even if
         // old GSTR-1 files spell the name differently. Explicit manually saved
         // B2B GSTIN names retain priority over automated source names.
-        var overrides = GetB2BCustomerNameOverrides(clientId, financialYear);
+        var overrides = new Dictionary<string, string>(
+            GetB2BCustomerNameOverrides(clientId, financialYear),
+            StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in SqlitePartyLedgerMappingRepository.LoadRulesOrEmpty(
+                     connection, null, clientId, financialYear, GstAccountLedgerModules.Sales))
+        {
+            var g = PartyLedgerMatcher.NormalizeGstin(rule.SourceGstin);
+            if (PartyLedgerMatcher.IsValidGstin(g) && !string.IsNullOrWhiteSpace(rule.TargetLedgerName))
+            {
+                overrides[g] = rule.TargetLedgerName.Trim();
+            }
+        }
         var changed = GstinLatestPartyNameConsistency.NormalizeSales(records, overrides);
         PersistLatestCustomerNames(connection, clientId, financialYear, changed, originalJson);
         return records;
@@ -780,6 +791,8 @@ public sealed class SqliteSalesRecordRepository :
 
         var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmpty(
             connection, transaction, clientId, financialYear, GstAccountLedgerModules.Sales);
+        var partyResolver = SqlitePartyLedgerMappingRepository.CreateAutoResolver(
+            connection, transaction, clientId, financialYear, GstAccountLedgerModules.Sales);
 
         var inserted = 0;
         foreach (var record in result.Records)
@@ -790,6 +803,7 @@ public sealed class SqliteSalesRecordRepository :
             {
                 SalesLedgerPolicy.ApplyLedgerMappings(record, ledgerProfile, forceReplaceCurrent: false);
             }
+            ApplyAutoPartyLedgerMapping(record, partyResolver, savedRulesOnly: record.IsUserEdited);
 
             var key = ManualDuplicateKey(record);
             if (!existingKeys.Add(key)) continue;
@@ -813,6 +827,27 @@ public sealed class SqliteSalesRecordRepository :
         ApplyStoredRateMappingsToTallyXmlRows(connection, transaction, clientId, financialYear.Trim());
         transaction.Commit();
         return inserted;
+    }
+
+    private static void ApplyAutoPartyLedgerMapping(
+        SalesImportRecord record,
+        PartyLedgerAutoResolver resolver,
+        bool savedRulesOnly)
+    {
+        if (!resolver.HasAnySources ||
+            record.SourceOrigin.Equals("Tally Voucher XML", StringComparison.OrdinalIgnoreCase) ||
+            (string.IsNullOrWhiteSpace(record.CustomerName) && string.IsNullOrWhiteSpace(record.CustomerGstin)))
+        {
+            return;
+        }
+
+        var resolved = resolver.ResolveAutoName(record.CustomerName, record.CustomerGstin, savedRulesOnly);
+        if (!string.IsNullOrWhiteSpace(resolved) &&
+            !string.Equals(resolved, record.CustomerName, StringComparison.Ordinal))
+        {
+            record.CustomerName = resolved;
+            record.CustomerNameSource = "Party Ledger Mapping";
+        }
     }
 
     private static IReadOnlyList<long> FindManualSalesBatchIdsForSource(
@@ -1236,6 +1271,8 @@ public sealed class SqliteSalesRecordRepository :
 
         var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmpty(
             connection, transaction, clientId, financialYear, GstAccountLedgerModules.Sales);
+        var partyResolver = SqlitePartyLedgerMappingRepository.CreateAutoResolver(
+            connection, transaction, clientId, financialYear, GstAccountLedgerModules.Sales);
 
         var inserted = 0;
 
@@ -1261,6 +1298,7 @@ public sealed class SqliteSalesRecordRepository :
                 record.CustomerName = manualB2CName.Trim();
                 record.CustomerNameSource = "Manual B2C Panel";
             }
+            ApplyAutoPartyLedgerMapping(record, partyResolver, savedRulesOnly: record.IsUserEdited);
 
             using var insert = connection.CreateCommand();
             insert.Transaction = transaction;
@@ -1470,6 +1508,8 @@ public sealed class SqliteSalesRecordRepository :
 
         var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmpty(
             connection, transaction, clientId, financialYear, GstAccountLedgerModules.Sales);
+        var partyResolver = SqlitePartyLedgerMappingRepository.CreateAutoResolver(
+            connection, transaction, clientId, financialYear, GstAccountLedgerModules.Sales);
 
         var inserted = 0;
         foreach (var record in incomingRecords)
@@ -1497,6 +1537,7 @@ public sealed class SqliteSalesRecordRepository :
                 record.CustomerName = manualB2CName.Trim();
                 record.CustomerNameSource = "Manual B2C Panel";
             }
+            ApplyAutoPartyLedgerMapping(record, partyResolver, savedRulesOnly: record.IsUserEdited);
 
             using var insert = connection.CreateCommand();
             insert.Transaction = transaction;

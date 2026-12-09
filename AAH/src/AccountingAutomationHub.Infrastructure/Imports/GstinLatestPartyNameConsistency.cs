@@ -13,10 +13,11 @@ namespace AccountingAutomationHub.Infrastructure.Imports;
 public static class GstinLatestPartyNameConsistency
 {
     public static IReadOnlyList<PurchaseImportRecord> NormalizePurchase(
-        IReadOnlyList<PurchaseImportRecord> rows) =>
+        IReadOnlyList<PurchaseImportRecord> rows,
+        IReadOnlyDictionary<string, string>? manualOverrides = null) =>
         Normalize(rows, row => row.SupplierGstin, row => row.SupplierName,
             (row, name) => row.SupplierName = name,
-            row => row.DocumentDate ?? row.GstDate, row => row.PersistentId);
+            row => row.DocumentDate ?? row.GstDate, row => row.PersistentId, manualOverrides);
 
     public static IReadOnlyList<SalesImportRecord> NormalizeSales(
         IReadOnlyList<SalesImportRecord> rows,

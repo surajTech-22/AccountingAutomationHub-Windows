@@ -8,6 +8,8 @@ using System.Windows.Input;
 using System.Windows.Media;
 using AccountingAutomationHub.Desktop.Controls;
 using AccountingAutomationHub.Desktop.Models;
+using AccountingAutomationHub.Desktop.Services;
+using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Domain.Sales;
@@ -33,6 +35,11 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
     private bool _saveRulesForFutureImports = true;
     private bool _applyToExistingRows = true;
     private string _footerSummaryText = string.Empty;
+    private int _selectedTabIndex;
+    private string _partySearchText = string.Empty;
+    private string _selectedPartyFilter = "All Parties";
+    private bool _updateTallyLedgerMetadata = true;
+    private bool _archiveAndDeleteZeroEntryLedgers = true;
 
     public GstAccountLedgerMappingWindow(
         string module,
@@ -42,7 +49,9 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
         GstAccountLedgerMappingProfile savedProfile,
         IReadOnlyCollection<PurchaseImportRecord>? purchaseRows = null,
         IReadOnlyCollection<SalesImportRecord>? salesRows = null,
-        string? linkedTallyCompany = null)
+        string? linkedTallyCompany = null,
+        IReadOnlyList<PartyLedgerMappingRow>? partyRows = null,
+        bool startOnPartyTab = false)
     {
         _module = string.Equals(module, GstAccountLedgerModules.Sales, StringComparison.OrdinalIgnoreCase)
             ? GstAccountLedgerModules.Sales
@@ -81,7 +90,15 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
                 ? $"{tallyCount:N0} Tally / Previous FY ledger{(tallyCount == 1 ? string.Empty : "s")} available"
                 : "No Tally ledgers synced yet (using AAH ledgers)";
 
+        foreach (var row in partyRows ?? [])
+            PartyRows.Add(row);
+        OnPropertyChanged(nameof(PartyTabHeader));
+
+        _selectedTabIndex = startOnPartyTab && PartyRows.Count > 0 ? 1 : 0;
+        OnPropertyChanged(nameof(SelectedTabIndex));
+
         RebuildRows();
+        ApplyPartyFilter();
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -97,6 +114,93 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
             : "Single common Sales ledger";
 
     public ObservableCollection<GstLedgerMappingRow> Rows { get; } = [];
+    public ObservableCollection<PartyLedgerMappingRow> PartyRows { get; } = [];
+    public ObservableCollection<PartyLedgerMappingRow> FilteredPartyRows { get; } = [];
+
+    public IReadOnlyList<string> PartyFilterOptions { get; } =
+    [
+        "All Parties",
+        "Unmatched & Fuzzy",
+        "Fuzzy Suggestions",
+        "Matched Only",
+        "Needs Tally Info Repair"
+    ];
+
+    public string PartyTabHeader
+    {
+        get
+        {
+            var noun = _module == GstAccountLedgerModules.Sales ? "Customer" : "Supplier";
+            return PartyRows.Count > 0
+                ? $"{noun} Ledgers ({PartyRows.Count:N0})"
+                : $"{noun} Ledgers";
+        }
+    }
+
+    public int SelectedTabIndex
+    {
+        get => _selectedTabIndex;
+        set
+        {
+            if (_selectedTabIndex == value) return;
+            _selectedTabIndex = value;
+            OnPropertyChanged();
+            UpdateFooterSummary();
+        }
+    }
+
+    public string PartySearchText
+    {
+        get => _partySearchText;
+        set
+        {
+            var next = value ?? string.Empty;
+            if (string.Equals(_partySearchText, next, StringComparison.Ordinal)) return;
+            _partySearchText = next;
+            OnPropertyChanged();
+            ApplyPartyFilter();
+        }
+    }
+
+    public string SelectedPartyFilter
+    {
+        get => _selectedPartyFilter;
+        set
+        {
+            var next = value ?? "All Parties";
+            if (string.Equals(_selectedPartyFilter, next, StringComparison.Ordinal)) return;
+            _selectedPartyFilter = next;
+            OnPropertyChanged();
+            ApplyPartyFilter();
+        }
+    }
+
+    public bool UpdateTallyLedgerMetadata
+    {
+        get => _updateTallyLedgerMetadata;
+        set
+        {
+            if (_updateTallyLedgerMetadata == value) return;
+            _updateTallyLedgerMetadata = value;
+            OnPropertyChanged();
+            UpdateFooterSummary();
+        }
+    }
+
+    public bool ArchiveAndDeleteZeroEntryLedgers
+    {
+        get => _archiveAndDeleteZeroEntryLedgers;
+        set
+        {
+            if (_archiveAndDeleteZeroEntryLedgers == value) return;
+            _archiveAndDeleteZeroEntryLedgers = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public IReadOnlyList<PartyLedgerMappingDecision> PartyDecisions { get; private set; } = [];
+    public PartyLedgerConsolidationOptions PartyConsolidationOptions { get; private set; } = new();
+    public bool HasPartyMappingChanges => PartyDecisions.Count > 0;
 
     public bool SplitLocalInterstate
     {
@@ -603,7 +707,141 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
     {
         var tallyCount = Rows.Count(r => r.TargetIsLiveTally);
         var total = Rows.Count;
-        FooterSummaryText = $"{tallyCount:N0} of {total:N0} slot(s) mapped to Tally ledgers; {total - tallyCount:N0} on AAH / custom names.";
+        if (_selectedTabIndex == 1 && PartyRows.Count > 0)
+        {
+            var matched = PartyRows.Count(r => PartyLedgerMatcher.IsAutoApplicable(r.EffectiveMatchKind));
+            var repair = PartyRows.Count(r => r.NeedsMetadataRepair);
+            FooterSummaryText = $"{matched:N0} of {PartyRows.Count:N0} party ledger(s) matched; {repair:N0} with Tally info repair.";
+            return;
+        }
+
+        var partyNote = PartyRows.Count > 0
+            ? $" · {PartyRows.Count(r => PartyLedgerMatcher.IsAutoApplicable(r.EffectiveMatchKind)):N0}/{PartyRows.Count:N0} party ledgers matched"
+            : string.Empty;
+        FooterSummaryText = $"{tallyCount:N0} of {total:N0} slot(s) mapped to Tally ledgers; {total - tallyCount:N0} on AAH / custom names.{partyNote}";
+    }
+
+    private void PartyTargetCombo_DropDownClosed(object sender, EventArgs e)
+    {
+        if (sender is SearchableComboBox { DataContext: PartyLedgerMappingRow row })
+        {
+            row.RefreshTargetState();
+            UpdateFooterSummary();
+        }
+    }
+
+    private void AutoMatchParty_Click(object sender, RoutedEventArgs e)
+    {
+        var applied = 0;
+        foreach (var row in PartyRows)
+        {
+            if (string.IsNullOrWhiteSpace(row.AutoMatchTargetName))
+                continue;
+            var prev = row.TargetLedgerName;
+            row.ApplyAutoMatch();
+            if (!string.Equals(prev, row.TargetLedgerName, StringComparison.Ordinal))
+                applied++;
+        }
+        ApplyPartyFilter();
+        UpdateFooterSummary();
+        FooterSummaryText = applied > 0
+            ? $"Auto-matched {applied:N0} party ledger(s) by Name / GSTIN / Saved Rule."
+            : "All unambiguous Name / GSTIN / Saved Rule matches are already populated.";
+    }
+
+    private void ApplyPartySuggestions_Click(object sender, RoutedEventArgs e)
+    {
+        var applied = 0;
+        foreach (var row in PartyRows)
+        {
+            if (!row.HasFuzzySuggestion) continue;
+            var prev = row.TargetLedgerName;
+            row.ApplySuggestion();
+            if (!string.Equals(prev, row.TargetLedgerName, StringComparison.Ordinal))
+                applied++;
+        }
+        ApplyPartyFilter();
+        UpdateFooterSummary();
+        FooterSummaryText = applied > 0
+            ? $"Applied {applied:N0} fuzzy name suggestion(s). Verify before clicking Apply & Save."
+            : "No fuzzy party suggestions pending review.";
+    }
+
+    private void ResetPartyMappings_Click(object sender, RoutedEventArgs e)
+    {
+        foreach (var row in PartyRows)
+            row.ResetToSource();
+        ApplyPartyFilter();
+        UpdateFooterSummary();
+    }
+
+    private void ApplyPartyFilter()
+    {
+        FilteredPartyRows.Clear();
+        var query = (_partySearchText ?? string.Empty).Trim();
+        foreach (var row in PartyRows)
+        {
+            var matchesFilter = _selectedPartyFilter switch
+            {
+                "Unmatched & Fuzzy" => !PartyLedgerMatcher.IsAutoApplicable(row.EffectiveMatchKind),
+                "Fuzzy Suggestions" => row.HasFuzzySuggestion,
+                "Matched Only" => PartyLedgerMatcher.IsAutoApplicable(row.EffectiveMatchKind),
+                "Needs Tally Info Repair" => row.NeedsMetadataRepair,
+                _ => true
+            };
+            if (!matchesFilter) continue;
+
+            if (query.Length > 0 &&
+                !row.SourceDisplayName.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                !row.SourceGstinDisplay.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                !row.TargetLedgerName.Contains(query, StringComparison.OrdinalIgnoreCase) &&
+                !row.MetadataRepairSummary.Contains(query, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            FilteredPartyRows.Add(row);
+        }
+    }
+
+    public IReadOnlyList<PartyLedgerMappingDecision> BuildPartyDecisionsSnapshot()
+    {
+        var list = new List<PartyLedgerMappingDecision>();
+        foreach (var row in PartyRows)
+        {
+            var target = (row.TargetLedgerName ?? string.Empty).Trim();
+            if (target.Length == 0)
+                continue;
+
+            var isMatchedLiveRule = row.InitialMatchKind != PartyLedgerMatchKind.Unmatched &&
+                                    PartyLedgerMatcher.IsAutoApplicable(row.InitialMatchKind) &&
+                                    row.TargetIsLiveTally;
+            var needsRepair = _updateTallyLedgerMetadata && row.NeedsMetadataRepair;
+
+            if (!row.IsRenamedOrMapped &&
+                !row.IsChangedFromSourceText &&
+                !needsRepair &&
+                !isMatchedLiveRule)
+            {
+                continue;
+            }
+
+            list.Add(new PartyLedgerMappingDecision(
+                SourceName: row.SourceName,
+                SourceGstin: row.SourceGstin,
+                TargetLedgerName: target,
+                TargetTallyMasterId: row.TargetTallyMasterId,
+                TargetMasterPersistentId: row.TargetMasterPersistentId,
+                TargetIsLiveTally: row.TargetIsLiveTally,
+                ConfirmedEvidence: row.ConfirmedEvidence,
+                ApplyMetadataRepair: _updateTallyLedgerMetadata));
+        }
+
+        PartyDecisions = list;
+        PartyConsolidationOptions = new PartyLedgerConsolidationOptions(
+            _updateTallyLedgerMetadata,
+            _archiveAndDeleteZeroEntryLedgers);
+        return list;
     }
 
     private void Apply_Click(object sender, RoutedEventArgs e)
@@ -642,6 +880,7 @@ public partial class GstAccountLedgerMappingWindow : Window, INotifyPropertyChan
 
         EffectiveApplyProfile = new GstAccountLedgerMappingProfile(_module, settings, applyRules);
         ResultProfile = new GstAccountLedgerMappingProfile(_module, settings, saveRules);
+        BuildPartyDecisionsSnapshot();
         DialogResult = true;
     }
 

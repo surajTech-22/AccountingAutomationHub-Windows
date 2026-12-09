@@ -12,6 +12,8 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using AccountingAutomationHub.Domain.Clients;
+using AccountingAutomationHub.Domain.Masters;
+using AccountingAutomationHub.Infrastructure.Masters;
 using Microsoft.Win32;
 
 namespace AccountingAutomationHub.Desktop.Services;
@@ -565,6 +567,33 @@ internal static class InvoiceOcrChildBridge
             blockingFlags.Add($"CREDIT_NOTE_DEDUCTION_{creditNoteTotal:0.00}_REVIEW_REQUIRED");
 
         MobileSupplierMemoryStore.ApplyClientSupplierRules(root, clientGstin, counterpartyGstin);
+
+        try
+        {
+            var ocrCp = root["counterparty"] as JsonObject;
+            var ocrCpName = ocrCp?["name"]?.ToString().Trim() ?? counterpartyName;
+            var ocrCpGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(ocrCp?["gstin"]?.ToString() ?? counterpartyGstin);
+            var partyModule = (root["direction"]?.ToString() ?? direction).Equals("Sales", StringComparison.OrdinalIgnoreCase)
+                ? GstAccountLedgerModules.Sales
+                : GstAccountLedgerModules.Purchase;
+            var mappedLedger = MobileSupplierMemoryStore.LookupMappedName(
+                client.Id, client.FinancialYear, partyModule, ocrCpName, ocrCpGstin);
+            if (string.IsNullOrWhiteSpace(mappedLedger) && client.Id > 0 && !string.IsNullOrWhiteSpace(client.FinancialYear))
+            {
+                var autoResolved = new SqlitePartyLedgerMappingRepository().ResolveAutoPartyLedgerName(
+                    client.Id, client.FinancialYear, partyModule, ocrCpName, ocrCpGstin);
+                if (!string.IsNullOrWhiteSpace(autoResolved) &&
+                    !string.Equals(autoResolved, ocrCpName, StringComparison.Ordinal))
+                {
+                    mappedLedger = autoResolved;
+                }
+            }
+            if (!string.IsNullOrWhiteSpace(mappedLedger) && ocrCp is not null)
+            {
+                ocrCp["mappedTallyLedgerName"] = mappedLedger;
+            }
+        }
+        catch { /* Best-effort party ledger lookup must never block OCR extraction handoff. */ }
 
         if (src.TryGetProperty("verification", out var verEl))
         {

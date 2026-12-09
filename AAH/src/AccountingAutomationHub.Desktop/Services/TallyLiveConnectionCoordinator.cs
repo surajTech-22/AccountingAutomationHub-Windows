@@ -4195,7 +4195,11 @@ Tally-style report availability
     {
         var pending = _masterRepository.GetUnresolvedPendingTallyMasterMerges(
             client.Id, client.FinancialYear, company.CompanyKey);
-        if (pending.Count == 0) return true;
+        if (pending.Count == 0)
+        {
+            await ProcessPendingTallyPartyMetadataUpdatesAsync(client, company, cancellationToken);
+            return true;
+        }
 
         foreach (var item in pending)
         {
@@ -4306,7 +4310,151 @@ Tally-style report availability
             }
 
         }
+        await ProcessPendingTallyPartyMetadataUpdatesAsync(client, company, cancellationToken);
         return true;
+    }
+
+    public async Task<(bool AppliedLive, bool Queued, string Message)> ApplyPartyLedgerMetadataUpdateAsync(
+        ClientProfile client,
+        MasterRecord enrichedMaster,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(enrichedMaster);
+
+        if (enrichedMaster.PersistentId <= 0)
+            return (false, false, $"Skipped '{enrichedMaster.Name}': missing persistent master ID.");
+
+        _masterRepository.UpdatePartyMetadata(client.Id, client.FinancialYear, enrichedMaster.PersistentId, enrichedMaster);
+
+        var link = _repository.GetLinkForClient(client.Id);
+        var mappingRepo = SqlitePartyLedgerMappingRepository.FromConnectionString(_masterRepository.ConnectionString);
+        if (link is null)
+            return (false, false, $"Updated AAH master metadata for '{enrichedMaster.Name}' (no Tally company linked).");
+
+        var company = OpenCompanies.FirstOrDefault(item =>
+            item.CompanyKey.Equals(link.CompanyKey, StringComparison.OrdinalIgnoreCase));
+        if (company is null)
+        {
+            mappingRepo.QueuePendingTallyMetadataUpdate(client.Id, client.FinancialYear, link.CompanyKey, enrichedMaster);
+            return (false, true, $"Updated AAH metadata for '{enrichedMaster.Name}'; queued Tally update until Tally company opens.");
+        }
+
+        try
+        {
+            await _httpService.UpsertAccountingMasterAsync(company, enrichedMaster, "Alter", cancellationToken);
+            var existingPending = mappingRepo.GetPendingTallyMetadataUpdates(client.Id, client.FinancialYear, link.CompanyKey)
+                .FirstOrDefault(p => p.MasterPersistentId == enrichedMaster.PersistentId);
+            if (existingPending is not null)
+                mappingRepo.MarkPendingTallyMetadataUpdateStatus(existingPending.Id, "Completed");
+
+            return (true, false, $"Updated live Tally ledger '{enrichedMaster.Name}' metadata.");
+        }
+        catch (Exception ex)
+        {
+            mappingRepo.QueuePendingTallyMetadataUpdate(client.Id, client.FinancialYear, link.CompanyKey, enrichedMaster);
+            return (false, true, $"Updated AAH info for '{enrichedMaster.Name}'; queued Tally sync ({ex.Message}).");
+        }
+    }
+
+    public async Task<(bool Retired, bool DeletedInTally, string Message)> RetireZeroEntryPartyLedgerInTallyAsync(
+        ClientProfile client,
+        MasterRecord obsoleteMaster,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(obsoleteMaster);
+
+        var protection = _masterRepository.GetArchiveProtection(obsoleteMaster.PersistentId);
+        if (protection.IsProtected)
+            return (false, false, $"Retained '{obsoleteMaster.Name}': {protection.Reason}.");
+
+        if (!MasterAuthority.IsTallySource(obsoleteMaster.Source))
+        {
+            var localDeleted = _masterRepository.ArchiveAndDeleteZeroEntryLocalMaster(
+                client.Id, client.FinancialYear, obsoleteMaster.PersistentId);
+            return (localDeleted, false, localDeleted
+                ? $"Archived and deleted 0-entry local ledger '{obsoleteMaster.Name}'."
+                : $"Could not delete local ledger '{obsoleteMaster.Name}'.");
+        }
+
+        var link = _repository.GetLinkForClient(client.Id);
+        var company = link is null
+            ? null
+            : OpenCompanies.FirstOrDefault(item =>
+                item.CompanyKey.Equals(link.CompanyKey, StringComparison.OrdinalIgnoreCase));
+
+        if (company is null)
+        {
+            _masterRepository.Archive(obsoleteMaster.PersistentId, archived: true);
+            return (true, false, $"Archived 0-entry Tally ledger '{obsoleteMaster.Name}' locally (Tally offline).");
+        }
+
+        try
+        {
+            await _httpService.DeleteAccountingMasterAsync(company, "Ledger", obsoleteMaster.Name, cancellationToken);
+            var deletedLocal = _masterRepository.DeleteRetiredTallyMaster(
+                client.Id, client.FinancialYear, obsoleteMaster.PersistentId);
+            if (!deletedLocal)
+                _masterRepository.Archive(obsoleteMaster.PersistentId, archived: true);
+            return (true, true, $"Archived & deleted 0-entry ledger '{obsoleteMaster.Name}' in AAH and Tally.");
+        }
+        catch (Exception ex)
+        {
+            _masterRepository.Archive(obsoleteMaster.PersistentId, archived: true);
+            return (true, false, $"Archived '{obsoleteMaster.Name}' locally; Tally delete skipped ({ex.Message}).");
+        }
+    }
+
+    private async Task ProcessPendingTallyPartyMetadataUpdatesAsync(
+        ClientProfile client,
+        TallyCompanyInfo company,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var mappingRepo = SqlitePartyLedgerMappingRepository.FromConnectionString(_masterRepository.ConnectionString);
+            var pendingUpdates = mappingRepo.GetPendingTallyMetadataUpdates(
+                client.Id, client.FinancialYear, company.CompanyKey);
+            if (pendingUpdates.Count == 0) return;
+
+            foreach (var item in pendingUpdates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var master = new MasterRecord
+                {
+                    PersistentId = item.MasterPersistentId,
+                    ClientId = item.ClientId,
+                    FinancialYear = item.FinancialYear,
+                    Name = item.LedgerName,
+                    Parent = item.Parent,
+                    Type = "Ledger",
+                    Company = company.Name,
+                    Gstin = item.Gstin,
+                    Pan = item.Pan,
+                    State = item.State,
+                    Country = item.Country,
+                    Pincode = item.Pincode,
+                    Address1 = item.Address1,
+                    Address2 = item.Address2,
+                    Address3 = item.Address3
+                };
+
+                try
+                {
+                    await _httpService.UpsertAccountingMasterAsync(company, master, "Alter", cancellationToken);
+                    mappingRepo.MarkPendingTallyMetadataUpdateStatus(item.Id, "Completed");
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception ex)
+                {
+                    mappingRepo.MarkPendingTallyMetadataUpdateStatus(item.Id, "Pending", ex.Message);
+                    break;
+                }
+            }
+        }
+        catch (OperationCanceledException) { throw; }
+        catch { /* Background Tally metadata queue is best-effort. */ }
     }
 
     private static string VoucherIdentity(

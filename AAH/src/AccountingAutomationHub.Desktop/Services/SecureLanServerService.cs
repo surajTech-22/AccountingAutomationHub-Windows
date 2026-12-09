@@ -914,6 +914,44 @@ public sealed class SecureLanServerService : IDisposable
                 row.PageSha256List.ToList()));
             try { MobileSupplierMemoryStore.RecordConfirmedInvoice(row, mappedResult, _clients.GetById(clientId)?.Gstin); }
             catch { /* Best-effort self-learning memory must never block a confirmed accounting entry. */ }
+
+            try
+            {
+                var payloadRoot = !string.IsNullOrWhiteSpace(row.PayloadJson)
+                    ? JsonNode.Parse(row.PayloadJson)?.AsObject()
+                    : null;
+                var ocrIdentity = payloadRoot is not null
+                    ? MobileInvoicePartyIdentityResolver.Select(payloadRoot, _clients.GetById(clientId)?.Gstin, mappedResult.Direction)
+                    : null;
+                var rawCpName = AccountingText.CleanWhitespace(ocrIdentity?.CounterpartyName);
+                var confirmedCpName = AccountingText.DisplayName(mappedResult.CounterpartyName);
+                var normGstin = PartyLedgerMatcher.NormalizeGstin(mappedResult.CounterpartyGstin);
+                var mod = mappedResult.Direction.Equals("Sales", StringComparison.OrdinalIgnoreCase)
+                    ? GstAccountLedgerModules.Sales
+                    : GstAccountLedgerModules.Purchase;
+                if (rawCpName.Length > 0 &&
+                    confirmedCpName.Length > 0 &&
+                    !TallyMasterIdentity.Key(rawCpName).Equals(TallyMasterIdentity.Key(confirmedCpName), StringComparison.OrdinalIgnoreCase))
+                {
+                    var targetCandidate = PartyLedgerMatcher.FilterPartyCandidates(
+                            mod,
+                            _invoiceMasterRepository.Get(clientId, financialYear, includeArchived: false))
+                        .FirstOrDefault(c => TallyMasterIdentity.Key(c.Name).Equals(TallyMasterIdentity.Key(confirmedCpName), StringComparison.OrdinalIgnoreCase));
+                    var targetName = targetCandidate?.Name ?? confirmedCpName;
+                    var mappingRepo = SqlitePartyLedgerMappingRepository.FromConnectionString(_invoiceMasterRepository.ConnectionString);
+                    mappingRepo.UpsertRule(clientId, financialYear, mod, new PartyLedgerMappingRule(
+                        0, clientId, financialYear, mod,
+                        rawCpName, TallyMasterIdentity.Key(rawCpName), PartyLedgerMatcher.NormalizeBusinessName(rawCpName),
+                        PartyLedgerMatcher.IsValidGstin(normGstin) ? normGstin : string.Empty,
+                        targetName,
+                        targetCandidate?.TallyMasterId ?? string.Empty,
+                        DateTime.UtcNow));
+                    MobileSupplierMemoryStore.SyncPartyLedgerMapping(
+                        clientId, financialYear, mod,
+                        [(rawCpName, normGstin, targetName)]);
+                }
+            }
+            catch { /* Best-effort party mapping learning must never block a confirmed accounting entry. */ }
         }
 
         _mobileInvoiceQueue.TryRemove(key, out _);
@@ -1112,12 +1150,14 @@ public sealed class SecureLanServerService : IDisposable
         long clientId,
         string financialYear,
         string companyName,
-        MobileInvoiceMappedResult mapped)
+        MobileInvoiceMappedResult mapped,
+        string? partyNameOverride = null)
     {
-        var partyName = AccountingText.DisplayName(mapped.CounterpartyName);
+        var partyName = AccountingText.DisplayName(!string.IsNullOrWhiteSpace(partyNameOverride) ? partyNameOverride : mapped.CounterpartyName);
         if (partyName.Length == 0) return;
 
         var isPurchase = mapped.Direction.Equals("Purchase", StringComparison.OrdinalIgnoreCase);
+        var module = isPurchase ? GstAccountLedgerModules.Purchase : GstAccountLedgerModules.Sales;
         var expectedParent = isPurchase ? "Sundry Creditors" : "Sundry Debtors";
         var cpGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(mapped.CounterpartyGstin);
         var cpPan = !string.IsNullOrWhiteSpace(mapped.CounterpartyPan)
@@ -1129,25 +1169,63 @@ public sealed class SecureLanServerService : IDisposable
         try
         {
             var dupKey = AccountingText.DuplicateKey(partyName);
-            var existing = _invoiceMasterRepository.Get(clientId, financialYear, includeArchived: false)
-                .FirstOrDefault(m =>
-                    m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
-                    AccountingText.DuplicateKey(m.Name).Equals(dupKey, StringComparison.OrdinalIgnoreCase));
+            var identityKey = TallyMasterIdentity.Key(partyName);
+            var activeMasters = _invoiceMasterRepository.Get(clientId, financialYear, includeArchived: false);
+            var ledgerCandidates = activeMasters
+                .Where(m => m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+            var existing = ledgerCandidates
+                .Where(m =>
+                    TallyMasterIdentity.Key(m.Name).Equals(identityKey, StringComparison.OrdinalIgnoreCase) ||
+                    AccountingText.DuplicateKey(m.Name).Equals(dupKey, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(m => MasterAuthority.IsTallySource(m.Source))
+                .ThenBy(m => m.PersistentId)
+                .FirstOrDefault();
+
+            if (existing is null && cpGstin.Length == 15)
+            {
+                var partyLedgers = PartyLedgerMatcher.FilterPartyCandidates(module, activeMasters);
+                var byGstin = partyLedgers.FirstOrDefault(c =>
+                    PartyLedgerMatcher.NormalizeGstin(c.Gstin).Equals(cpGstin, StringComparison.OrdinalIgnoreCase));
+                if (byGstin is not null)
+                {
+                    existing = ledgerCandidates.FirstOrDefault(m => m.PersistentId == byGstin.PersistentId);
+                }
+            }
 
             if (existing is not null)
             {
+                var confirmed = new PartyConfirmedMetadata(
+                    cpGstin,
+                    cpPan,
+                    cpState,
+                    "India",
+                    pin,
+                    a1,
+                    a2,
+                    a3,
+                    "InvoiceVision / Mobile Link");
+                var plan = PartyMetadataMerger.BuildPlan(existing, confirmed);
                 if (!existing.IsLocalEditableSource)
-                    return; // Never overwrite Live Tally Master authority or create duplicate
-                var updated = false;
-                if (string.IsNullOrWhiteSpace(existing.Gstin) && cpGstin.Length == 15) { existing.Gstin = cpGstin; updated = true; }
-                if (string.IsNullOrWhiteSpace(existing.Pan) && cpPan.Length == 10) { existing.Pan = cpPan; updated = true; }
-                if (string.IsNullOrWhiteSpace(existing.State) && cpState.Length > 0) { existing.State = cpState; updated = true; }
-                if (string.IsNullOrWhiteSpace(existing.Country)) { existing.Country = "India"; updated = true; }
-                if (string.IsNullOrWhiteSpace(existing.Pincode) && pin.Length > 0) { existing.Pincode = pin; updated = true; }
-                if (string.IsNullOrWhiteSpace(existing.Address1) && a1.Length > 0) { existing.Address1 = a1; existing.Address2 = a2; existing.Address3 = a3; updated = true; }
-                if (updated)
                 {
-                    _invoiceMasterRepository.Save(existing);
+                    // Never overwrite valid Live Tally fields (e.g., valid Address1/Pincode);
+                    // only enrich missing or clearly improper/placeholder fields and queue Tally Alter.
+                    var substantiveChange = plan.NeedsUpdate &&
+                        plan.Changes.Any(c => !c.Contains("Country", StringComparison.OrdinalIgnoreCase));
+                    if (substantiveChange &&
+                        _invoiceMasterRepository.UpdatePartyMetadata(clientId, financialYear, existing.PersistentId, plan.EnrichedMaster))
+                    {
+                        SqlitePartyLedgerMappingRepository.FromConnectionString(_invoiceMasterRepository.ConnectionString)
+                            .QueuePendingTallyMetadataUpdateIfLinked(clientId, financialYear, plan.EnrichedMaster);
+                        _liveChangeHub?.Publish(clientId, financialYear, AccountingLiveArea.Masters,
+                            $"Queued Tally ledger info repair for {existing.Name}: {plan.Summary}");
+                    }
+                    return;
+                }
+
+                if (plan.NeedsUpdate &&
+                    _invoiceMasterRepository.UpdatePartyMetadata(clientId, financialYear, existing.PersistentId, plan.EnrichedMaster))
+                {
                     _liveChangeHub?.Publish(clientId, financialYear, AccountingLiveArea.Masters, $"Updated party metadata for {partyName}");
                 }
                 return;
@@ -1184,9 +1262,30 @@ public sealed class SecureLanServerService : IDisposable
         var client = _clients.GetById(clientId);
         var clientGstin = (client?.Gstin ?? string.Empty).Trim();
         var companyName = (client?.ClientName ?? string.Empty).Trim();
-        if (mapped.Direction.Equals("Purchase", StringComparison.OrdinalIgnoreCase))
+        var isPurchase = mapped.Direction.Equals("Purchase", StringComparison.OrdinalIgnoreCase);
+        var isSales = mapped.Direction.Equals("Sales", StringComparison.OrdinalIgnoreCase);
+        if (!isPurchase && !isSales)
+            throw new InvalidOperationException("Mobile invoice direction must be Sales or Purchase before confirmation.");
+
+        var module = isPurchase ? GstAccountLedgerModules.Purchase : GstAccountLedgerModules.Sales;
+        var resolvedCounterparty = mapped.CounterpartyName;
+        try
+        {
+            var autoResolved = SqlitePartyLedgerMappingRepository.FromConnectionString(_invoiceMasterRepository.ConnectionString)
+                .ResolveAutoPartyLedgerName(clientId, financialYear, module, mapped.CounterpartyName, mapped.CounterpartyGstin);
+            if (!string.IsNullOrWhiteSpace(autoResolved))
+                resolvedCounterparty = autoResolved;
+        }
+        catch { /* Fallback to confirmed counterparty name. */ }
+
+        if (isPurchase)
         {
             var records = BuildMobilePurchaseRecords(mapped, clientGstin, companyName);
+            if (!string.IsNullOrWhiteSpace(resolvedCounterparty))
+            {
+                foreach (var rec in records)
+                    rec.SupplierName = resolvedCounterparty;
+            }
             var result = new PurchaseManualImportResult
             {
                 SourcePath = $"MobileLink:{scanId}",
@@ -1195,12 +1294,21 @@ public sealed class SecureLanServerService : IDisposable
                 PurchaseRows = records.Count
             };
             _mobilePurchaseRepository.SaveManualImport(clientId, financialYear, result, false);
-            UpsertLocalMobilePartyMaster(clientId, financialYear, companyName, mapped);
+            UpsertLocalMobilePartyMaster(clientId, financialYear, companyName, mapped, resolvedCounterparty);
             _liveChangeHub?.Publish(clientId, financialYear, AccountingLiveArea.Purchase, $"Mobile Link confirmed {mapped.InvoiceNumber}");
         }
-        else if (mapped.Direction.Equals("Sales", StringComparison.OrdinalIgnoreCase))
+        else
         {
             var records = BuildMobileSalesRecords(mapped, clientGstin, companyName);
+            if (!string.IsNullOrWhiteSpace(resolvedCounterparty) &&
+                !string.Equals(resolvedCounterparty, mapped.CounterpartyName, StringComparison.Ordinal))
+            {
+                foreach (var rec in records)
+                {
+                    rec.CustomerName = resolvedCounterparty;
+                    rec.CustomerNameSource = "Party Ledger Mapping";
+                }
+            }
             var result = new SalesManualImportResult
             {
                 SourcePath = $"MobileLink:{scanId}",
@@ -1209,10 +1317,9 @@ public sealed class SecureLanServerService : IDisposable
                 SalesRows = records.Count
             };
             _mobileSalesRepository.SaveManualImport(clientId, financialYear, result, false);
-            UpsertLocalMobilePartyMaster(clientId, financialYear, companyName, mapped);
+            UpsertLocalMobilePartyMaster(clientId, financialYear, companyName, mapped, resolvedCounterparty);
             _liveChangeHub?.Publish(clientId, financialYear, AccountingLiveArea.Sales, $"Mobile Link confirmed {mapped.InvoiceNumber}");
         }
-        else throw new InvalidOperationException("Mobile invoice direction must be Sales or Purchase before confirmation.");
     }
 
     internal static IReadOnlyList<PurchaseImportRecord> BuildMobilePurchaseRecords(

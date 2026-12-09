@@ -60,7 +60,6 @@
     <Grid Margin="18">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
@@ -117,11 +116,23 @@
             </Border>
         </Grid>
 
-        <!-- Toggles & Quick Actions -->
-        <Border Grid.Row="1"
-                Style="{StaticResource CardBorderStyle}"
-                Padding="12,10"
-                Margin="0,0,0,10">
+        <!-- Tabs: Account & GST Ledgers + Supplier / Customer Party Ledgers -->
+        <TabControl x:Name="MappingTabs"
+                    Grid.Row="1"
+                    SelectedIndex="{Binding SelectedTabIndex, Mode=TwoWay}"
+                    Margin="0,0,0,2">
+            <TabItem x:Name="AccountLedgerTab" Header="Account &amp; GST Ledgers">
+                <Grid Margin="4,8,4,2">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Toggles & Quick Actions -->
+                    <Border Grid.Row="0"
+                            Style="{StaticResource CardBorderStyle}"
+                            Padding="12,10"
+                            Margin="0,0,0,10">
             <Grid>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -178,10 +189,10 @@
             </Grid>
         </Border>
 
-        <!-- Mapping Grid -->
-        <Border Grid.Row="2"
-                Style="{StaticResource CardBorderStyle}"
-                Padding="0">
+                    <!-- Mapping Grid -->
+                    <Border Grid.Row="1"
+                            Style="{StaticResource CardBorderStyle}"
+                            Padding="0">
             <DataGrid x:Name="MappingsGrid"
                       ItemsSource="{Binding Rows}"
                       AutoGenerateColumns="False"
@@ -320,9 +331,237 @@
                 </DataGrid.Columns>
             </DataGrid>
         </Border>
+                </Grid>
+            </TabItem>
+
+            <TabItem x:Name="PartyLedgerTab" Header="{Binding PartyTabHeader}">
+                <Grid Margin="4,8,4,2">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+
+                    <Border Grid.Row="0"
+                            Style="{StaticResource CardBorderStyle}"
+                            Padding="12,10"
+                            Margin="0,0,0,10">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <WrapPanel Grid.Row="0" VerticalAlignment="Center">
+                                <TextBox Text="{Binding PartySearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                         Width="210"
+                                         MinHeight="28"
+                                         Margin="0,2,10,2"
+                                         Padding="8,4"
+                                         VerticalContentAlignment="Center"
+                                         ToolTip="Search party name, GSTIN, target ledger, or repair info" />
+                                <ComboBox ItemsSource="{Binding PartyFilterOptions}"
+                                          SelectedItem="{Binding SelectedPartyFilter, Mode=TwoWay}"
+                                          Width="185"
+                                          MinHeight="28"
+                                          Margin="0,2,16,2" />
+                                <CheckBox Content="Update Tally / AAH ledger info from confirmed AAH / 2B / InvoiceVision"
+                                          IsChecked="{Binding UpdateTallyLedgerMetadata, Mode=TwoWay}"
+                                          FontWeight="SemiBold"
+                                          VerticalAlignment="Center"
+                                          Margin="0,2,16,2"
+                                          ToolTip="Replaces missing or improper/random Tally party metadata (GSTIN, PAN, State, Country, Address, Pincode) with confirmed data without overwriting valid existing info." />
+                                <CheckBox Content="Archive &amp; delete replaced ledgers with 0 entries"
+                                          IsChecked="{Binding ArchiveAndDeleteZeroEntryLedgers, Mode=TwoWay}"
+                                          FontWeight="SemiBold"
+                                          VerticalAlignment="Center"
+                                          Margin="0,2,0,2"
+                                          ToolTip="Archives and removes obsolete party ledgers once 0 vouchers/references remain." />
+                            </WrapPanel>
+                            <Grid Grid.Row="1" Margin="0,8,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Text="Matches party names first (for ledgers without GSTIN) and GSTINs when available. Linked bidirectionally with InvoiceVision &amp; Mobile Link."
+                                           FontSize="10.5"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                           VerticalAlignment="Center"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,12,0" />
+                                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                    <Button Content="Auto-Match Party Ledgers"
+                                            Click="AutoMatchParty_Click"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Padding="11,6"
+                                            Margin="0,0,8,0"
+                                            ToolTip="Auto-fill unambiguous Name, GSTIN, and Saved Rule matches." />
+                                    <Button Content="Apply Fuzzy Suggestions"
+                                            Click="ApplyPartySuggestions_Click"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Padding="11,6"
+                                            Margin="0,0,8,0"
+                                            ToolTip="Apply fuzzy name suggestions into the Target column for review before saving." />
+                                    <Button Content="Reset Party Mappings"
+                                            Click="ResetPartyMappings_Click"
+                                            Style="{StaticResource SecondaryButtonStyle}"
+                                            Padding="11,6"
+                                            ToolTip="Reset target party names back to original source names." />
+                                </StackPanel>
+                            </Grid>
+                        </Grid>
+                    </Border>
+
+                    <Border Grid.Row="1"
+                            Style="{StaticResource CardBorderStyle}"
+                            Padding="0">
+                        <DataGrid x:Name="PartyMappingsGrid"
+                                  ItemsSource="{Binding FilteredPartyRows}"
+                                  AutoGenerateColumns="False"
+                                  CanUserAddRows="False"
+                                  CanUserDeleteRows="False"
+                                  CanUserSortColumns="False"
+                                  HeadersVisibility="Column"
+                                  GridLinesVisibility="Horizontal"
+                                  RowHeaderWidth="0"
+                                  SelectionMode="Single"
+                                  BorderThickness="0"
+                                  Background="Transparent"
+                                  RowHeight="42"
+                                  AlternatingRowBackground="{DynamicResource SurfaceAltBrush}">
+                            <DataGrid.Columns>
+                                <DataGridTemplateColumn Header="AAH / Import Party" Width="210" IsReadOnly="True">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <StackPanel VerticalAlignment="Center" Margin="6,2">
+                                                <TextBlock Text="{Binding SourceDisplayName}"
+                                                           FontWeight="SemiBold"
+                                                           FontSize="12"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           ToolTip="{Binding SourceDisplayName}" />
+                                                <TextBlock Text="{Binding SourceOriginSummary}"
+                                                           FontSize="10"
+                                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+
+                                <DataGridTextColumn Header="GSTIN"
+                                                    Binding="{Binding SourceGstinDisplay, Mode=OneWay}"
+                                                    Width="140"
+                                                    IsReadOnly="True" />
+
+                                <DataGridTextColumn Header="Rows"
+                                                    Binding="{Binding VoucherCountText, Mode=OneWay}"
+                                                    Width="78"
+                                                    IsReadOnly="True" />
+
+                                <DataGridTemplateColumn Header="Match Status" Width="136" IsReadOnly="True">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Border x:Name="MatchPill"
+                                                    Margin="4,0"
+                                                    CornerRadius="8"
+                                                    Padding="7,3"
+                                                    BorderThickness="1"
+                                                    Background="{DynamicResource InfoSoftBrush}"
+                                                    BorderBrush="{DynamicResource InfoBrush}"
+                                                    VerticalAlignment="Center"
+                                                    HorizontalAlignment="Left">
+                                                <TextBlock x:Name="MatchPillText"
+                                                           Text="{Binding MatchStatusText}"
+                                                           FontSize="10"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource AccentBrush}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                            </Border>
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding MatchStatusTone}" Value="Success">
+                                                    <Setter TargetName="MatchPill" Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
+                                                    <Setter TargetName="MatchPill" Property="BorderBrush" Value="{DynamicResource SuccessBrush}" />
+                                                    <Setter TargetName="MatchPillText" Property="Foreground" Value="{DynamicResource SuccessTextBrush}" />
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding MatchStatusTone}" Value="Warning">
+                                                    <Setter TargetName="MatchPill" Property="Background" Value="{DynamicResource WarningSoftBrush}" />
+                                                    <Setter TargetName="MatchPill" Property="BorderBrush" Value="{DynamicResource WarningBrush}" />
+                                                    <Setter TargetName="MatchPillText" Property="Foreground" Value="{DynamicResource WarningTextBrush}" />
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+
+                                <DataGridTemplateColumn Header="Target Tally / AAH Ledger" Width="*">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <Grid Margin="2,3" VerticalAlignment="Center">
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+                                                <controls:SearchableComboBox x:Name="PartyTargetCombo"
+                                                                             SourceItems="{Binding TargetOptions}"
+                                                                             ItemTemplate="{StaticResource GstLedgerOptionItemTemplate}"
+                                                                             Text="{Binding TargetLedgerName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                             AllowCustomText="True"
+                                                                             OpenOnFocus="True"
+                                                                             HandleEnterKey="False"
+                                                                             EnableMouseWheelSelection="False"
+                                                                             UpdateSourceWhileTyping="True"
+                                                                             SelectFirstVisibleOnNoMatch="False"
+                                                                             DropDownClosed="PartyTargetCombo_DropDownClosed"
+                                                                             MinHeight="30"
+                                                                             Padding="6,2"
+                                                                             Background="White"
+                                                                             BorderBrush="{DynamicResource BorderBrush}" />
+                                                <Border x:Name="PartyTargetPill"
+                                                        Grid.Column="1"
+                                                        Margin="6,0,2,0"
+                                                        CornerRadius="8"
+                                                        Padding="7,2"
+                                                        BorderThickness="1"
+                                                        Background="{DynamicResource InfoSoftBrush}"
+                                                        BorderBrush="{DynamicResource InfoBrush}"
+                                                        VerticalAlignment="Center">
+                                                    <TextBlock x:Name="PartyTargetPillText"
+                                                               Text="{Binding TargetSourceBadge}"
+                                                               FontSize="9.5"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource AccentBrush}" />
+                                                </Border>
+                                            </Grid>
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding TargetIsLiveTally}" Value="True">
+                                                    <Setter TargetName="PartyTargetPill" Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
+                                                    <Setter TargetName="PartyTargetPill" Property="BorderBrush" Value="{DynamicResource SuccessBrush}" />
+                                                    <Setter TargetName="PartyTargetPillText" Property="Foreground" Value="{DynamicResource SuccessTextBrush}" />
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+
+                                <DataGridTemplateColumn Header="Tally Info Repair" Width="170" IsReadOnly="True">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <TextBlock Text="{Binding MetadataRepairSummary}"
+                                                       Margin="6,0"
+                                                       VerticalAlignment="Center"
+                                                       FontSize="10.5"
+                                                       TextTrimming="CharacterEllipsis"
+                                                       ToolTip="{Binding MetadataRepairSummary}" />
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Border>
+                </Grid>
+            </TabItem>
+        </TabControl>
 
         <!-- Footer -->
-        <Grid Grid.Row="3" Margin="0,12,0,0">
+        <Grid Grid.Row="2" Margin="0,12,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />

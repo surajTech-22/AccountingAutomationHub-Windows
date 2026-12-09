@@ -517,6 +517,7 @@ public sealed class MainWindowViewModel :
             _workspaceStateCache.IsStartupPreparationComplete && _automationService.IsInitialLocalPreparationComplete);
         _tallyCoordinator.Changed += OnTallyCoordinatorChanged;
         _financialStatementsViewModel.AttachTallyCoordinator(_tallyCoordinator);
+        _purchaseViewModel.AttachTallyCoordinator(_tallyCoordinator);
         _automationService.AttachTallyConnectionStateProvider(() => _tallyCoordinator.IsConnected);
 
         var salesStockNormalizationService =
@@ -554,6 +555,7 @@ public sealed class MainWindowViewModel :
                 _applicationPreferences,
                 _automationService);
         _salesViewModel.AttachLinkedTallyCompanyProvider(clientId => _tallyRepository.GetLinkForClient(clientId)?.CompanyName);
+        _salesViewModel.AttachTallyCoordinator(_tallyCoordinator);
 
         _masterViewModel =
             new MasterCentreViewModel(

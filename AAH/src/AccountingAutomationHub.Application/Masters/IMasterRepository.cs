@@ -16,4 +16,6 @@ public interface IMasterRepository
     IReadOnlyDictionary<string, string> GetLedgerMergeAliases(long clientId, string financialYear);
     int RepairMergedSalesCustomerOverrides(long clientId, string financialYear, string oldName, string newName);
     void Archive(long persistentId, bool archived);
+    bool UpdatePartyMetadata(long clientId, string financialYear, long persistentId, MasterRecord enriched);
+    bool ArchiveAndDeleteZeroEntryLocalMaster(long clientId, string financialYear, long persistentId);
 }

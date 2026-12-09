@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using AccountingAutomationHub.Domain.Common;
+using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
 
@@ -119,6 +121,17 @@ internal static class MobileSupplierMemoryStore
             );
             CREATE INDEX IF NOT EXISTS idx_learned_region_labels_lookup
                 ON learned_region_labels(scope, supplier_gstin, agent_name);
+            CREATE TABLE IF NOT EXISTS party_name_aliases (
+                client_id INTEGER NOT NULL DEFAULT 0,
+                financial_year TEXT NOT NULL DEFAULT '',
+                module TEXT NOT NULL DEFAULT 'Purchase' COLLATE NOCASE,
+                source_key TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+                source_name TEXT NOT NULL DEFAULT '',
+                source_gstin TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+                target_ledger_name TEXT NOT NULL,
+                updated_utc TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (client_id, financial_year, module, source_key, source_gstin)
+            );
             """;
         cmd.ExecuteNonQuery();
         foreach (var colSql in new[]
@@ -968,6 +981,132 @@ internal static class MobileSupplierMemoryStore
         catch
         {
             return (0, 0);
+        }
+    }
+
+    public static void SyncPartyLedgerMapping(
+        long clientId,
+        string? financialYear,
+        string module,
+        IEnumerable<(string SourceName, string SourceGstin, string TargetLedgerName)> rules)
+    {
+        if (rules is null) return;
+        var normModule = (module ?? string.Empty).Trim().Equals("Sales", StringComparison.OrdinalIgnoreCase)
+            ? "Sales"
+            : "Purchase";
+        var fy = (financialYear ?? string.Empty).Trim();
+        var nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+
+        try
+        {
+            lock (Gate)
+            {
+                using var conn = OpenConnection();
+                using var tx = conn.BeginTransaction();
+                foreach (var (rawSourceName, rawSourceGstin, rawTargetName) in rules)
+                {
+                    var sourceName = AccountingText.CleanWhitespace(rawSourceName);
+                    var sourceKey = TallyMasterIdentity.Key(sourceName);
+                    var normGstin = PartyLedgerMatcher.NormalizeGstin(rawSourceGstin);
+                    if (!PartyLedgerMatcher.IsValidGstin(normGstin)) normGstin = string.Empty;
+                    var target = (rawTargetName ?? string.Empty).Trim();
+                    if (target.Length == 0 || (sourceKey.Length == 0 && normGstin.Length == 0))
+                        continue;
+
+                    using var cmd = conn.CreateCommand();
+                    cmd.Transaction = tx;
+                    cmd.CommandText = """
+                        INSERT INTO party_name_aliases(
+                            client_id, financial_year, module, source_key, source_name, source_gstin, target_ledger_name, updated_utc
+                        ) VALUES ($cid, $fy, $mod, $skey, $sname, $sgst, $target, $utc)
+                        ON CONFLICT(client_id, financial_year, module, source_key, source_gstin) DO UPDATE SET
+                            source_name = excluded.source_name,
+                            target_ledger_name = excluded.target_ledger_name,
+                            updated_utc = excluded.updated_utc;
+                        """;
+                    cmd.Parameters.AddWithValue("$cid", clientId);
+                    cmd.Parameters.AddWithValue("$fy", fy);
+                    cmd.Parameters.AddWithValue("$mod", normModule);
+                    cmd.Parameters.AddWithValue("$skey", sourceKey);
+                    cmd.Parameters.AddWithValue("$sname", sourceName);
+                    cmd.Parameters.AddWithValue("$sgst", normGstin);
+                    cmd.Parameters.AddWithValue("$target", target);
+                    cmd.Parameters.AddWithValue("$utc", nowUtc);
+                    cmd.ExecuteNonQuery();
+
+                    if (normGstin.Length == 15)
+                    {
+                        using var upProfile = conn.CreateCommand();
+                        upProfile.Transaction = tx;
+                        upProfile.CommandText = "UPDATE supplier_profiles SET canonical_name = $target WHERE gstin = $g;";
+                        upProfile.Parameters.AddWithValue("$target", target);
+                        upProfile.Parameters.AddWithValue("$g", normGstin);
+                        upProfile.ExecuteNonQuery();
+                    }
+                }
+                tx.Commit();
+            }
+        }
+        catch { /* Best-effort alias sync. */ }
+    }
+
+    public static string LookupMappedName(
+        long clientId,
+        string? financialYear,
+        string module,
+        string? sourceName,
+        string? sourceGstin)
+    {
+        if (!File.Exists(DatabasePath))
+            return string.Empty;
+
+        var normModule = (module ?? string.Empty).Trim().Equals("Sales", StringComparison.OrdinalIgnoreCase)
+            ? "Sales"
+            : "Purchase";
+        var fy = (financialYear ?? string.Empty).Trim();
+        var sourceKey = TallyMasterIdentity.Key(sourceName);
+        var normGstin = PartyLedgerMatcher.NormalizeGstin(sourceGstin);
+        if (!PartyLedgerMatcher.IsValidGstin(normGstin)) normGstin = string.Empty;
+        if (sourceKey.Length == 0 && normGstin.Length == 0)
+            return string.Empty;
+
+        try
+        {
+            lock (Gate)
+            {
+                using var conn = OpenConnection();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    SELECT target_ledger_name
+                    FROM party_name_aliases
+                    WHERE (client_id = $cid OR client_id = 0)
+                      AND ($fy = '' OR financial_year = $fy OR financial_year = '')
+                      AND module = $mod COLLATE NOCASE
+                      AND (
+                            ($skey <> '' AND $sgst <> '' AND source_key = $skey COLLATE NOCASE AND source_gstin = $sgst COLLATE NOCASE)
+                         OR ($skey <> '' AND source_key = $skey COLLATE NOCASE AND source_gstin = '')
+                         OR ($sgst <> '' AND source_gstin = $sgst COLLATE NOCASE)
+                      )
+                    ORDER BY
+                      CASE WHEN client_id = $cid THEN 0 ELSE 1 END,
+                      CASE WHEN financial_year = $fy AND $fy <> '' THEN 0 WHEN financial_year = '' THEN 1 ELSE 2 END,
+                      CASE WHEN $skey <> '' AND $sgst <> '' AND source_key = $skey COLLATE NOCASE AND source_gstin = $sgst COLLATE NOCASE THEN 0
+                           WHEN $skey <> '' AND source_key = $skey COLLATE NOCASE THEN 1
+                           ELSE 2 END,
+                      updated_utc DESC
+                    LIMIT 1;
+                    """;
+                cmd.Parameters.AddWithValue("$cid", clientId);
+                cmd.Parameters.AddWithValue("$fy", fy);
+                cmd.Parameters.AddWithValue("$mod", normModule);
+                cmd.Parameters.AddWithValue("$skey", sourceKey);
+                cmd.Parameters.AddWithValue("$sgst", normGstin);
+                return (cmd.ExecuteScalar()?.ToString() ?? string.Empty).Trim();
+            }
+        }
+        catch
+        {
+            return string.Empty;
         }
     }
 

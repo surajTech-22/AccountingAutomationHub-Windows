@@ -204,6 +204,7 @@ public sealed class TallyMasterImportService
 
                 if (name.Length > 0 && type.Length > 0)
                 {
+                    var isLedger = type.Equals("Ledger", StringComparison.OrdinalIgnoreCase);
                     records.Add(new MasterRecord
                     {
                         ClientId = clientId,
@@ -217,7 +218,7 @@ public sealed class TallyMasterImportService
                             ? sourceCompany
                             : company,
                         Source = "Tally JSON",
-                        OpeningBalance = type.Equals("Ledger", StringComparison.OrdinalIgnoreCase)
+                        OpeningBalance = isLedger
                             ? ParseTallyOpeningBalance(FirstText(properties, ["OPENINGBALANCE"]))
                             : null,
                         BaseUnit = FirstText(properties, ["BASEUNITS", "BASEUNIT"]),
@@ -239,7 +240,13 @@ public sealed class TallyMasterImportService
                         Denominator = ParseAmount(FirstText(properties, ["DENOMINATOR"])),
                         TallyMasterId = FirstText(properties, ["MASTERID"]),
                         TallyGuid = FirstText(properties, ["GUID"]),
-                        TallyAlterId = ParseLong(FirstText(properties, ["ALTERID"]))
+                        TallyAlterId = ParseLong(FirstText(properties, ["ALTERID"])),
+                        Gstin = isLedger ? FirstText(properties, ["PARTYGSTIN", "GSTIN", "LEDGERGSTIN"]).ToUpperInvariant() : string.Empty,
+                        Pan = isLedger ? FirstText(properties, ["INCOMETAXNUMBER", "PAN", "ITPAN"]).ToUpperInvariant() : string.Empty,
+                        State = isLedger ? FirstText(properties, ["LEDSTATENAME", "STATENAME", "PRIORSTATENAME"]) : string.Empty,
+                        Country = isLedger ? FirstText(properties, ["COUNTRYOFRESIDENCE", "COUNTRY"]) : string.Empty,
+                        Pincode = isLedger ? FirstText(properties, ["PINCODE"]) : string.Empty,
+                        Address1 = isLedger ? FirstText(properties, ["ADDRESS"]) : string.Empty
                     });
                 }
 
@@ -327,6 +334,37 @@ public sealed class TallyMasterImportService
                 CleanTallyDisplay(element.Elements().FirstOrDefault(child =>
                     Normalize(child.Name.LocalName) is "PARENT" or "UNDER")?.Value);
 
+            var isLedger = type.Equals("Ledger", StringComparison.OrdinalIgnoreCase);
+            var latestGstReg = isLedger ? LatestHistoryElement(element, "LEDGSTREGDETAILS") : null;
+            var latestMailing = isLedger ? LatestHistoryElement(element, "LEDMAILINGDETAILS") : null;
+            var ledgerGstin = isLedger
+                ? FirstNonEmpty(
+                    latestGstReg is null ? string.Empty : ChildText(latestGstReg, "GSTIN", "PARTYGSTIN"),
+                    ChildText(element, "PARTYGSTIN", "GSTIN", "LEDGERGSTIN")).ToUpperInvariant()
+                : string.Empty;
+            var ledgerPan = isLedger
+                ? ChildText(element, "INCOMETAXNUMBER", "PAN", "ITPAN").ToUpperInvariant()
+                : string.Empty;
+            var ledgerState = isLedger
+                ? FirstNonEmpty(
+                    ChildText(element, "LEDSTATENAME", "STATENAME", "PRIORSTATENAME"),
+                    latestGstReg is null ? string.Empty : ChildText(latestGstReg, "STATE", "STATENAME"),
+                    latestMailing is null ? string.Empty : ChildText(latestMailing, "STATE", "STATENAME"))
+                : string.Empty;
+            var ledgerCountry = isLedger
+                ? FirstNonEmpty(
+                    ChildText(element, "COUNTRYOFRESIDENCE", "COUNTRY"),
+                    latestMailing is null ? string.Empty : ChildText(latestMailing, "COUNTRY", "COUNTRYOFRESIDENCE"))
+                : string.Empty;
+            var ledgerPincode = isLedger
+                ? FirstNonEmpty(
+                    ChildText(element, "PINCODE"),
+                    latestMailing is null ? string.Empty : ChildText(latestMailing, "PINCODE"))
+                : string.Empty;
+            var (addr1, addr2, addr3) = isLedger
+                ? ExtractAddressLines(element, latestMailing)
+                : (string.Empty, string.Empty, string.Empty);
+
             records.Add(new MasterRecord
             {
                 ClientId = clientId,
@@ -336,7 +374,7 @@ public sealed class TallyMasterImportService
                 Type = type,
                 Company = company,
                 Source = sourceName,
-                OpeningBalance = type.Equals("Ledger", StringComparison.OrdinalIgnoreCase)
+                OpeningBalance = isLedger
                     ? ParseTallyOpeningBalance(ChildText(element, "OPENINGBALANCE"))
                     : null,
                 BaseUnit = ChildText(element, "BASEUNITS", "BASEUNIT"),
@@ -358,7 +396,15 @@ public sealed class TallyMasterImportService
                 Denominator = ParseAmount(ChildText(element, "DENOMINATOR")),
                 TallyMasterId = AttributeOrChildText(element, "MASTERID"),
                 TallyGuid = AttributeOrChildText(element, "GUID"),
-                TallyAlterId = ParseLong(AttributeOrChildText(element, "ALTERID"))
+                TallyAlterId = ParseLong(AttributeOrChildText(element, "ALTERID")),
+                Gstin = ledgerGstin,
+                Pan = ledgerPan,
+                State = ledgerState,
+                Country = ledgerCountry,
+                Pincode = ledgerPincode,
+                Address1 = addr1,
+                Address2 = addr2,
+                Address3 = addr3
             });
         }
 
@@ -446,6 +492,56 @@ public sealed class TallyMasterImportService
         return SupportedTypes.Contains(cleaned) ? cleaned : string.Empty;
     }
 
+
+    private static XElement? LatestHistoryElement(XElement parent, string baseName)
+    {
+        var target = Normalize(baseName);
+        XElement? best = null;
+        var bestDate = string.Empty;
+        foreach (var child in parent.Elements())
+        {
+            if (Normalize(StripListSuffix(child.Name.LocalName)) != target)
+                continue;
+            var dateDigits = new string(AttributeOrChildText(child, "APPLICABLEFROM").Where(char.IsDigit).ToArray());
+            if (best is null || string.CompareOrdinal(dateDigits, bestDate) >= 0)
+            {
+                best = child;
+                bestDate = dateDigits;
+            }
+        }
+        return best;
+    }
+
+    private static (string Address1, string Address2, string Address3) ExtractAddressLines(XElement ledger, XElement? latestMailing)
+    {
+        static string[] ReadAddresses(XElement container)
+        {
+            var directList = container.Elements()
+                .FirstOrDefault(el => Normalize(StripListSuffix(el.Name.LocalName)) == "ADDRESS");
+            if (directList is null) return [];
+            return directList.Elements()
+                .Where(el => Normalize(el.Name.LocalName) == "ADDRESS")
+                .Select(el => Clean(el.Value))
+                .Where(line => line.Length > 0)
+                .ToArray();
+        }
+
+        var lines = ReadAddresses(ledger);
+        if (lines.Length == 0 && latestMailing is not null)
+            lines = ReadAddresses(latestMailing);
+        if (lines.Length == 0)
+        {
+            var single = ChildText(ledger, "ADDRESS");
+            if (single.Length > 0) lines = [single];
+        }
+        return (
+            lines.Length > 0 ? lines[0] : string.Empty,
+            lines.Length > 1 ? lines[1] : string.Empty,
+            lines.Length > 2 ? lines[2] : string.Empty);
+    }
+
+    private static string FirstNonEmpty(params string[] values) =>
+        values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim() ?? string.Empty;
 
     private static string ChildText(XElement element, params string[] names)
     {

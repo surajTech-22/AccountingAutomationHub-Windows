@@ -16,6 +16,8 @@ using System.Windows.Threading;
 using AccountingAutomationHub.Desktop.Commands;
 using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Domain.Common;
+using AccountingAutomationHub.Domain.Masters;
+using AccountingAutomationHub.Infrastructure.Masters;
 
 namespace AccountingAutomationHub.Desktop.ViewModels;
 
@@ -1686,6 +1688,40 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             // ledger is NOT assumed from a similar name: duplicate names can have
             // different Tally MASTERIDs and this form lacks a verified GSTIN Master link.
             var partyName = identity.CounterpartyName;
+            var module = VerifiedDirection.Equals("Sales", StringComparison.OrdinalIgnoreCase)
+                ? GstAccountLedgerModules.Sales
+                : GstAccountLedgerModules.Purchase;
+            var client = _clientContext.CurrentClient;
+            var memoryMappedName = client is not null
+                ? MobileSupplierMemoryStore.LookupMappedName(client.Id, client.FinancialYear, module, partyName, identity.CounterpartyGstin)
+                : string.Empty;
+            var ocrMappedHint = root["counterparty"]?["mappedTallyLedgerName"]?.ToString().Trim() ?? string.Empty;
+
+            PartyLedgerMatchResult? partyMatch = null;
+            IReadOnlyList<PartyLedgerCandidate> partyCandidates = [];
+            try
+            {
+                if (client is not null && client.Id > 0 && !string.IsNullOrWhiteSpace(client.FinancialYear))
+                {
+                    var rules = new SqlitePartyLedgerMappingRepository().GetRules(client.Id, client.FinancialYear, module);
+                    var masters = new SqliteMasterRepository().Get(client.Id, client.FinancialYear, includeArchived: false);
+                    partyCandidates = PartyLedgerMatcher.FilterPartyCandidates(module, masters);
+                    partyMatch = PartyLedgerMatcher.Match(partyName, identity.CounterpartyGstin, rules, partyCandidates);
+                }
+            }
+            catch { /* Best-effort party mapping lookup must never block verified invoice identity. */ }
+
+            var selectedPartyName = partyName;
+            if (partyMatch is { Kind: PartyLedgerMatchKind.SavedRule or PartyLedgerMatchKind.ExactGstin or PartyLedgerMatchKind.ExactTallyName } &&
+                !string.IsNullOrWhiteSpace(partyMatch.TargetLedgerName))
+            {
+                selectedPartyName = partyMatch.TargetLedgerName.Trim();
+            }
+            else if (!string.IsNullOrWhiteSpace(memoryMappedName))
+            {
+                selectedPartyName = memoryMappedName;
+            }
+
             var cpNode = VerifiedDirection.Equals("Sales", StringComparison.OrdinalIgnoreCase)
                 ? root["buyer"] as JsonObject
                 : root["seller"] as JsonObject;
@@ -1704,7 +1740,39 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             _reconcilingMapping = true;
             try
             {
-                Set("counterparty", partyName);
+                var cpRow = HeaderFields.FirstOrDefault(x => x.Key.Equals("counterparty", StringComparison.OrdinalIgnoreCase));
+                if (cpRow is not null)
+                {
+                    cpRow.AddCandidate(partyName, "Verified invoice party", "Source tax identity", 95);
+                    if (partyMatch is { MatchedCandidate: not null } && !string.IsNullOrWhiteSpace(partyMatch.TargetLedgerName))
+                    {
+                        cpRow.AddCandidate(
+                            partyMatch.TargetLedgerName,
+                            $"Mapped Tally party ledger ({partyMatch.Kind})",
+                            partyMatch.MatchedCandidate.SourceBadge,
+                            100);
+                    }
+                    if (!string.IsNullOrWhiteSpace(memoryMappedName))
+                    {
+                        cpRow.AddCandidate(memoryMappedName, "Mapped Tally party ledger", "Saved Party Mapping", 100);
+                    }
+                    if (!string.IsNullOrWhiteSpace(ocrMappedHint))
+                    {
+                        cpRow.AddCandidate(ocrMappedHint, "Suggested Tally party ledger", "InvoiceVision", 90);
+                    }
+                    foreach (var cand in partyCandidates.Where(c => c.IsLiveTally))
+                    {
+                        var suggestion = PartyLedgerMatcher.Match(partyName, identity.CounterpartyGstin, [], [cand]);
+                        if (suggestion.Score >= 0.74)
+                        {
+                            cpRow.AddCandidate(cand.Name, "Suggested Tally party ledger", cand.SourceBadge, (int)Math.Round(suggestion.Score * 100));
+                        }
+                    }
+                    if (!string.Equals(cpRow.SelectedValue, selectedPartyName, StringComparison.Ordinal))
+                    {
+                        cpRow.SelectedValue = selectedPartyName;
+                    }
+                }
                 Set("counterpartyGstin", identity.CounterpartyGstin);
                 Set("counterpartyPan", resolvedPan);
                 if (!string.IsNullOrWhiteSpace(resolvedAddress))

@@ -129,7 +129,15 @@ public sealed class TallyLiveMasterSynchronizationService
                             OpeningBalance = parsedLedger?.OpeningBalance,
                             TallyMasterId = parsedLedger?.TallyMasterId ?? string.Empty,
                             TallyGuid = parsedLedger?.TallyGuid ?? string.Empty,
-                            TallyAlterId = parsedLedger?.TallyAlterId ?? 0L
+                            TallyAlterId = parsedLedger?.TallyAlterId ?? 0L,
+                            Gstin = parsedLedger?.Gstin ?? string.Empty,
+                            Pan = parsedLedger?.Pan ?? string.Empty,
+                            State = parsedLedger?.State ?? string.Empty,
+                            Country = parsedLedger?.Country ?? string.Empty,
+                            Pincode = parsedLedger?.Pincode ?? string.Empty,
+                            Address1 = parsedLedger?.Address1 ?? string.Empty,
+                            Address2 = parsedLedger?.Address2 ?? string.Empty,
+                            Address3 = parsedLedger?.Address3 ?? string.Empty
                         };
                     })
                     .ToArray();

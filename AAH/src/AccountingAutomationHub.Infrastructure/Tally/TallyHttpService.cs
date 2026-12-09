@@ -650,8 +650,8 @@ public sealed class TallyHttpService : IDisposable
 
         var requests = new[]
         {
-            BuildCollectionRequest(company.Name, "AAH Groups", "Group", "Name,Parent,MasterID,GUID,AlterID,LedgerGSTIN,GSTIN"),
-            BuildCollectionRequest(company.Name, "AAH Ledgers", "Ledger", "Name,Parent,OpeningBalance,MasterID,GUID,AlterID"),
+            BuildCollectionRequest(company.Name, "AAH Groups", "Group", "Name,Parent,MasterID,GUID,AlterID"),
+            BuildCollectionRequest(company.Name, "AAH Ledgers", "Ledger", "Name,Parent,OpeningBalance,MasterID,GUID,AlterID,PartyGSTIN,IncomeTaxNumber,LedStateName,StateName,CountryofResidence,PinCode,MailingName,Address"),
             BuildCollectionRequest(company.Name, "AAH Voucher Types", "VoucherType", "Name,Parent,NumberingMethod,MasterID,GUID,AlterID"),
             BuildCollectionRequest(company.Name, "AAH Units", "Unit", "Name,OriginalName,IsSimpleUnit,DecimalPlaces,BaseUnits,AdditionalUnits,Conversion,Denominator,ReportingUQCName,MasterID,GUID,AlterID"),
             BuildCollectionRequest(company.Name, "AAH States", "State", "Name"),
@@ -2595,11 +2595,10 @@ public sealed class TallyHttpService : IDisposable
         return response;
     }
 
-    public async Task<TallyImportResponse> UpsertAccountingMasterAsync(
+    public static string BuildUpsertAccountingMasterXml(
         TallyCompanyInfo company,
         MasterRecord master,
-        string action,
-        CancellationToken cancellationToken = default)
+        string action)
     {
         ArgumentNullException.ThrowIfNull(company);
         ArgumentNullException.ThrowIfNull(master);
@@ -2629,6 +2628,7 @@ public sealed class TallyHttpService : IDisposable
             var hasPartyMeta = expectedParent.Equals("Sundry Debtors", StringComparison.OrdinalIgnoreCase) ||
                                expectedParent.Equals("Sundry Creditors", StringComparison.OrdinalIgnoreCase) ||
                                normGstin.Length == 15 || normPan.Length == 10 ||
+                               !string.IsNullOrWhiteSpace(master.State) ||
                                !string.IsNullOrWhiteSpace(master.Address1) || !string.IsNullOrWhiteSpace(master.Pincode);
             if (hasPartyMeta)
             {
@@ -2659,7 +2659,11 @@ public sealed class TallyHttpService : IDisposable
                     builder.AppendLine("        <VATDEALERTYPE>Regular</VATDEALERTYPE>");
                     builder.Append("        <PARTYGSTIN>").Append(XmlEscape(normGstin)).AppendLine("</PARTYGSTIN>");
                 }
+                var applicableFromDate = TallyCompanyInfo.ParseTallyDate(company.StartingFrom)
+                    ?? new DateTime(DateTime.Today.Month >= 4 ? DateTime.Today.Year : DateTime.Today.Year - 1, 4, 1);
+                var applicableFromText = applicableFromDate.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
                 builder.AppendLine("        <LEDGSTREGDETAILS.LIST>");
+                builder.Append("          <APPLICABLEFROM>").Append(applicableFromText).AppendLine("</APPLICABLEFROM>");
                 builder.Append("          <GSTREGISTRATIONTYPE>").Append(normGstin.Length == 15 ? "Regular" : "Unregistered/Consumer").AppendLine("</GSTREGISTRATIONTYPE>");
                 if (!string.IsNullOrWhiteSpace(master.State))
                     builder.Append("          <STATE>").Append(XmlEscape(master.State.Trim())).AppendLine("</STATE>");
@@ -2676,6 +2680,7 @@ public sealed class TallyHttpService : IDisposable
                             builder.Append("            <ADDRESS>").Append(XmlEscape(line)).AppendLine("</ADDRESS>");
                         builder.AppendLine("          </ADDRESS.LIST>");
                     }
+                    builder.Append("          <APPLICABLEFROM>").Append(applicableFromText).AppendLine("</APPLICABLEFROM>");
                     if (!string.IsNullOrWhiteSpace(master.Pincode))
                         builder.Append("          <PINCODE>").Append(XmlEscape(master.Pincode.Trim())).AppendLine("</PINCODE>");
                     builder.Append("          <MAILINGNAME>").Append(XmlEscape(master.Name.Trim())).AppendLine("</MAILINGNAME>");
@@ -2705,8 +2710,18 @@ public sealed class TallyHttpService : IDisposable
         builder.AppendLine("    </TALLYMESSAGE>");
         builder.AppendLine("  </REQUESTDATA></IMPORTDATA></BODY>");
         builder.AppendLine("</ENVELOPE>");
+        return builder.ToString();
+    }
 
-        var response = ParseImportResponse(await ImportXmlAsync(builder.ToString(), cancellationToken).ConfigureAwait(false));
+    public async Task<TallyImportResponse> UpsertAccountingMasterAsync(
+        TallyCompanyInfo company,
+        MasterRecord master,
+        string action,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedAction = action.Equals("Alter", StringComparison.OrdinalIgnoreCase) ? "Alter" : "Create";
+        var envelopeXml = BuildUpsertAccountingMasterXml(company, master, action);
+        var response = ParseImportResponse(await ImportXmlAsync(envelopeXml, cancellationToken).ConfigureAwait(false));
         if (response.Errors > 0 || !string.IsNullOrWhiteSpace(response.LineError))
             throw new InvalidOperationException($"Tally rejected Master {normalizedAction}: Created={response.Created}; Altered={response.Altered}; Errors={response.Errors}; {response.LineError}");
 
@@ -5194,7 +5209,7 @@ public sealed class TallyHttpService : IDisposable
         {
             ("AAHCompanies", "Company", ["Name", "CompanyNumber", "GSTRegNumber", "StateName", "BooksFrom", "StartingFrom"]),
             ("AAHGroups", "Group", ["Name", "Parent", "MasterID", "GUID", "AlterID"]),
-            ("AAHLedgers", "Ledger", ["Name", "Parent", "OpeningBalance", "MasterID", "GUID", "AlterID"]),
+            ("AAHLedgers", "Ledger", ["Name", "Parent", "OpeningBalance", "MasterID", "GUID", "AlterID", "PartyGSTIN", "IncomeTaxNumber", "LedStateName", "PinCode"]),
             ("AAHVoucherTypes", "VoucherType", ["Name", "Parent", "MasterID", "GUID", "AlterID"]),
             ("AAHUnits", "Unit", ["Name", "OriginalName", "IsSimpleUnit", "DecimalPlaces", "BaseUnits", "AdditionalUnits", "Conversion", "Denominator", "ReportingUQCName", "MasterID", "GUID", "AlterID"]),
             ("AAHStates", "State", ["Name"]),
@@ -5522,7 +5537,7 @@ public sealed class TallyHttpService : IDisposable
         var collections = new (string Name,string Type,string Methods,bool Voucher)[]
         {
             ("AAHDeltaGroups","Group","Name,Parent,MasterID,GUID,AlterID",false),
-            ("AAHDeltaLedgers","Ledger","Name,Parent,OpeningBalance,MasterID,GUID,AlterID",false),
+            ("AAHDeltaLedgers","Ledger","Name,Parent,OpeningBalance,MasterID,GUID,AlterID,PartyGSTIN,IncomeTaxNumber,LedStateName,PinCode",false),
             ("AAHDeltaVoucherTypes","VoucherType","Name,Parent,MasterID,GUID,AlterID",false),
             ("AAHDeltaUnits","Unit","Name,OriginalName,IsSimpleUnit,DecimalPlaces,BaseUnits,AdditionalUnits,Conversion,Denominator,ReportingUQCName,MasterID,GUID,AlterID",false),
             ("AAHDeltaStockGroups","StockGroup","Name,Parent,MasterID,GUID,AlterID",false),

@@ -509,7 +509,17 @@ public sealed class SqlitePurchaseRecordRepository :
         // GSTIN identifies a supplier. Normalize every saved invoice, 2B,
         // debit-note and RCM line using the newest substantive document name.
         // Persist NAME ONLY; do not change financial data or IsUserEdited.
-        var changed = GstinLatestPartyNameConsistency.NormalizePurchase(records);
+        var partyOverrides = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rule in SqlitePartyLedgerMappingRepository.LoadRulesOrEmpty(
+                     connection, null, clientId, financialYear, GstAccountLedgerModules.Purchase))
+        {
+            var g = PartyLedgerMatcher.NormalizeGstin(rule.SourceGstin);
+            if (PartyLedgerMatcher.IsValidGstin(g) && !string.IsNullOrWhiteSpace(rule.TargetLedgerName))
+            {
+                partyOverrides[g] = rule.TargetLedgerName.Trim();
+            }
+        }
+        var changed = GstinLatestPartyNameConsistency.NormalizePurchase(records, partyOverrides);
         PersistLatestSupplierNames(connection, clientId, financialYear, changed, originalJson);
         return records;
     }
@@ -707,6 +717,8 @@ public sealed class SqlitePurchaseRecordRepository :
 
         var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmpty(
             connection, transaction, clientId, financialYear, GstAccountLedgerModules.Purchase);
+        var partyResolver = SqlitePartyLedgerMappingRepository.CreateAutoResolver(
+            connection, transaction, clientId, financialYear, GstAccountLedgerModules.Purchase);
 
         var inserted = 0;
         foreach (var record in result.Records)
@@ -720,6 +732,7 @@ public sealed class SqlitePurchaseRecordRepository :
             {
                 record.ItemPurchaseLedger = record.PurchaseLedger;
             }
+            ApplyAutoPartyLedgerMapping(record, partyResolver, savedRulesOnly: false);
             var key = ManualDuplicateKey(record);
             if (!existingKeys.Add(key)) continue;
 
@@ -761,6 +774,24 @@ public sealed class SqlitePurchaseRecordRepository :
 
         transaction.Commit();
         return inserted;
+    }
+
+    private static void ApplyAutoPartyLedgerMapping(
+        PurchaseImportRecord record,
+        PartyLedgerAutoResolver resolver,
+        bool savedRulesOnly)
+    {
+        if (!resolver.HasAnySources ||
+            (string.IsNullOrWhiteSpace(record.SupplierName) && string.IsNullOrWhiteSpace(record.SupplierGstin)))
+        {
+            return;
+        }
+
+        var resolved = resolver.ResolveAutoName(record.SupplierName, record.SupplierGstin, savedRulesOnly);
+        if (!string.IsNullOrWhiteSpace(resolved))
+        {
+            record.SupplierName = resolved;
+        }
     }
 
     private static IReadOnlyList<long> FindManualBatchIdsForSource(
@@ -896,6 +927,8 @@ public sealed class SqlitePurchaseRecordRepository :
 
         var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmptyByConnectionString(
             _connectionString, clientId, financialYear, GstAccountLedgerModules.Purchase);
+        var partyResolver = SqlitePartyLedgerMappingRepository.CreateAutoResolverByConnectionString(
+            _connectionString, clientId, financialYear, GstAccountLedgerModules.Purchase);
 
         // GST Treatment is a required accounting classification. A legacy blank
         // user edit must never survive a fresh source rebuild, and no fresh row may
@@ -911,6 +944,7 @@ public sealed class SqlitePurchaseRecordRepository :
             {
                 record.ItemPurchaseLedger = record.PurchaseLedger;
             }
+            ApplyAutoPartyLedgerMapping(record, partyResolver, savedRulesOnly: record.IsUserEdited);
         }
 
         using var connection = OpenConnection();
@@ -1266,6 +1300,8 @@ public sealed class SqlitePurchaseRecordRepository :
 
         var ledgerProfile = SqliteGstAccountLedgerMappingRepository.LoadProfileOrEmptyByConnectionString(
             _connectionString, clientId, financialYear, GstAccountLedgerModules.Purchase);
+        var partyResolver = SqlitePartyLedgerMappingRepository.CreateAutoResolverByConnectionString(
+            _connectionString, clientId, financialYear, GstAccountLedgerModules.Purchase);
 
         foreach (var record in incomingRecords)
         {
@@ -1278,6 +1314,7 @@ public sealed class SqlitePurchaseRecordRepository :
             {
                 record.ItemPurchaseLedger = record.PurchaseLedger;
             }
+            ApplyAutoPartyLedgerMapping(record, partyResolver, savedRulesOnly: record.IsUserEdited);
         }
 
         using var connection = OpenConnection();

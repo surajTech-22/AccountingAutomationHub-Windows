@@ -395,7 +395,7 @@
                             <Button Content="Item Names" Command="{Binding ItemNameMappingCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,2,6,2" ToolTip="Enter/select an Item Name and apply it to all inventory-eligible entries or only selected entries. Blank Item Name rows are included."/>
                             <Button Content="Units" Command="{Binding UnitMappingCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,2,6,2"/>
                             <Button Content="Quantity Conversion" Command="{Binding QuantityConversionCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,2,6,2"/>
-                            <Button Content="Ledger Mapping" Command="{Binding LedgerMappingCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,2,6,2" ToolTip="Map Sales, IGST, CGST and SGST ledgers between AAH defaults and Live Tally ledgers (with Local/Interstate split or single common ledger toggles)."/>
+                            <Button Content="Ledger Mapping" Command="{Binding LedgerMappingCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,2,6,2" ToolTip="Map Sales/GST ledgers AND Customer party ledgers between AAH, InvoiceVision and Live Tally (merge duplicates, delete 0-entry obsolete ledgers, and repair Tally party info)."/>
                             <Button Content="Clear Module" Command="{Binding ClearModuleCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,2,0,2" ToolTip="Clear only this Client + FY Sales/Credit Note transactions from AAH. Masters, mappings, source links and Tally vouchers are preserved."/>
                         </WrapPanel>
                     </Grid>

@@ -51,6 +51,7 @@ public sealed class SalesImportViewModel :
     private readonly SqliteGovernanceRepository _governanceRepository;
     private readonly SqliteAutomationRepository _automationRepository;
     private Func<long, string?>? _linkedTallyCompanyProvider;
+    private TallyLiveConnectionCoordinator? _tallyCoordinator;
 
     private CancellationTokenSource? _cancellationSource;
     private long _automaticImportGeneration;
@@ -2858,6 +2859,17 @@ public sealed class SalesImportViewModel :
         var savedProfile = _gstLedgerMappingRepository.GetProfile(client.Id, fy, GstAccountLedgerModules.Sales);
         var savedRows = _salesRecordRepository.GetRecords(client.Id, fy).ToArray();
         var linkedTallyCompany = _linkedTallyCompanyProvider?.Invoke(client.Id);
+        var partyMappingRepo = _masterRepository is SqliteMasterRepository sqlMasters
+            ? SqlitePartyLedgerMappingRepository.FromConnectionString(sqlMasters.ConnectionString)
+            : new SqlitePartyLedgerMappingRepository();
+        var partyBuild = PartyLedgerConsolidationService.BuildPartyMappingRows(
+            client.Id,
+            fy,
+            GstAccountLedgerModules.Sales,
+            masters,
+            salesRows: savedRows,
+            linkedTallyCompany: linkedTallyCompany,
+            partyMappingRepository: partyMappingRepo);
 
         var window = new GstAccountLedgerMappingWindow(
             GstAccountLedgerModules.Sales,
@@ -2866,7 +2878,8 @@ public sealed class SalesImportViewModel :
             masters,
             savedProfile,
             salesRows: savedRows,
-            linkedTallyCompany: linkedTallyCompany)
+            linkedTallyCompany: linkedTallyCompany,
+            partyRows: partyBuild.Rows)
         {
             Owner = System.Windows.Application.Current?.MainWindow
         };
@@ -2902,6 +2915,7 @@ public sealed class SalesImportViewModel :
                 }
             }
 
+            var gstUpdatedCount = 0;
             if (window.ApplyToExistingRows)
             {
                 var targets = savedRows
@@ -2922,34 +2936,67 @@ public sealed class SalesImportViewModel :
                     }
 
                     NormalizeRowsForSave(client.Id, fy, targets);
-
-                    var updated = _salesRecordRepository.UpdateRecords(client.Id, targets);
-                    await _refreshCoordinator.RefreshAsync(client);
-
-                    if (_clientContext.CurrentClient?.Id == client.Id && FinancialYear == fy)
-                        LoadSavedRows(client.Id, fy, Issues.ToArray());
-                    else
-                        RefreshSalesLedgerOptions();
-
-                    _liveChangeHub.Publish(client.Id, fy, AccountingLiveArea.Masters, "Sales GST ledger mapping updated");
-                    _liveChangeHub.Publish(client.Id, fy, AccountingLiveArea.Sales, "Sales GST ledger mapping applied");
-
-                    EditStatusText = window.SaveRulesForFutureImports
-                        ? $"Applied ledger mapping to {updated:N0} Sales/Credit Note row(s) and saved rule(s) for future imports."
-                        : $"Applied ledger mapping to {updated:N0} Sales/Credit Note row(s); Journal, Masters and GST refreshed.";
-                }
-                else
-                {
-                    RefreshSalesLedgerOptions();
-                    EditStatusText = window.SaveRulesForFutureImports
-                        ? "Saved Sales & GST ledger mapping rule(s) for future imports (no saved Sales rows to update)."
-                        : "No saved Sales or Credit Note rows were available to update.";
+                    gstUpdatedCount = _salesRecordRepository.UpdateRecords(client.Id, targets);
                 }
             }
-            else if (window.SaveRulesForFutureImports)
+
+            PartyLedgerConsolidationSummary? partySummary = null;
+            if (window.HasPartyMappingChanges)
+            {
+                var partyRepo = _masterRepository is SqliteMasterRepository sqlMasters
+                    ? SqlitePartyLedgerMappingRepository.FromConnectionString(sqlMasters.ConnectionString)
+                    : new SqlitePartyLedgerMappingRepository();
+                partySummary = await PartyLedgerConsolidationService.ApplyAsync(
+                    client,
+                    GstAccountLedgerModules.Sales,
+                    window.PartyDecisions,
+                    window.PartyConsolidationOptions,
+                    _masterRepository,
+                    purchaseRepository: null,
+                    salesRepository: window.ApplyToExistingRows ? _salesRecordRepository : null,
+                    tallyCoordinator: _tallyCoordinator,
+                    partyMappingRepository: partyRepo);
+            }
+
+            if (gstUpdatedCount > 0 || (partySummary is not null &&
+                (partySummary.RecordsUpdated > 0 || partySummary.MastersMerged > 0 ||
+                 partySummary.ZeroEntryLedgersRetired > 0 || partySummary.TallyMetadataUpdatedLive > 0 ||
+                 partySummary.LocalMetadataUpdated > 0)))
+            {
+                await _refreshCoordinator.RefreshAsync(client);
+
+                if (_clientContext.CurrentClient?.Id == client.Id && FinancialYear == fy)
+                    LoadSavedRows(client.Id, fy, Issues.ToArray());
+                else
+                    RefreshSalesLedgerOptions();
+
+                _liveChangeHub.Publish(client.Id, fy, AccountingLiveArea.Masters, "Sales GST & party ledger mapping updated");
+                _liveChangeHub.Publish(client.Id, fy, AccountingLiveArea.Sales, "Sales GST & party ledger mapping applied");
+
+                var parts = new List<string>();
+                if (gstUpdatedCount > 0) parts.Add($"{gstUpdatedCount:N0} Sales row(s) GST-mapped");
+                if (partySummary is not null)
+                {
+                    if (partySummary.RulesSaved > 0) parts.Add($"{partySummary.RulesSaved:N0} customer rule(s)");
+                    if (partySummary.RecordsUpdated > 0) parts.Add($"{partySummary.RecordsUpdated:N0} party row(s) updated");
+                    if (partySummary.ZeroEntryLedgersRetired > 0) parts.Add($"{partySummary.ZeroEntryLedgersRetired:N0} 0-entry ledger(s) archived & deleted");
+                    if (partySummary.TallyMetadataUpdatedLive > 0) parts.Add($"{partySummary.TallyMetadataUpdatedLive:N0} Tally info updated live");
+                    else if (partySummary.TallyMetadataQueued > 0) parts.Add($"{partySummary.TallyMetadataQueued:N0} Tally info queued");
+                }
+                EditStatusText = "Applied Ledger Mapping: " + string.Join("; ", parts) + ".";
+            }
+            else if (window.SaveRulesForFutureImports || (partySummary is not null && partySummary.RulesSaved > 0))
             {
                 RefreshSalesLedgerOptions();
-                EditStatusText = "Saved Sales & GST ledger mapping rule(s) for future imports.";
+                var partyRuleCount = partySummary?.RulesSaved ?? 0;
+                EditStatusText = partyRuleCount > 0
+                    ? $"Saved Sales & GST rules plus {partyRuleCount:N0} customer party mapping rule(s) for future imports & InvoiceVision."
+                    : "Saved Sales & GST ledger mapping rule(s) for future imports (no saved Sales rows to update).";
+            }
+            else
+            {
+                RefreshSalesLedgerOptions();
+                EditStatusText = "No saved Sales or Credit Note rows required updates.";
             }
         }
         catch (Exception exception)
@@ -2965,6 +3012,9 @@ public sealed class SalesImportViewModel :
 
     public void AttachLinkedTallyCompanyProvider(Func<long, string?> provider) =>
         _linkedTallyCompanyProvider = provider ?? throw new ArgumentNullException(nameof(provider));
+
+    public void AttachTallyCoordinator(TallyLiveConnectionCoordinator coordinator) =>
+        _tallyCoordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
 
     private void RefreshSalesLedgerOptions(
         IReadOnlyList<MasterRecord>? preloadedMasters = null,

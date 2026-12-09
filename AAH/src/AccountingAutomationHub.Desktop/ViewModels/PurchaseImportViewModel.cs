@@ -58,6 +58,7 @@ public sealed class PurchaseImportViewModel :
     private AccountingLiveChangeHub? _liveChangeHub;
     private BackgroundAutomationService? _automationService;
     private Func<long, string?>? _linkedTallyCompanyProvider;
+    private TallyLiveConnectionCoordinator? _tallyCoordinator;
     private CancellationTokenSource? _cancellationSource;
     private long _automaticImportGeneration;
     private bool _rootPromptAttempted;
@@ -227,6 +228,9 @@ public sealed class PurchaseImportViewModel :
 
     public void AttachLinkedTallyCompanyProvider(Func<long, string?> provider) =>
         _linkedTallyCompanyProvider = provider ?? throw new ArgumentNullException(nameof(provider));
+
+    public void AttachTallyCoordinator(TallyLiveConnectionCoordinator coordinator) =>
+        _tallyCoordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
 
     public string Gstr2AFilePath
     {
@@ -3168,6 +3172,17 @@ public sealed class PurchaseImportViewModel :
         var savedProfile = _gstLedgerMappingRepository.GetProfile(clientId, fy, GstAccountLedgerModules.Purchase);
         var savedRows = _purchaseRecordRepository.GetRecords(clientId, fy).ToArray();
         var linkedTallyCompany = _linkedTallyCompanyProvider?.Invoke(clientId);
+        var partyMappingRepo = _masterRepository is SqliteMasterRepository sqlMasters
+            ? SqlitePartyLedgerMappingRepository.FromConnectionString(sqlMasters.ConnectionString)
+            : new SqlitePartyLedgerMappingRepository();
+        var partyBuild = PartyLedgerConsolidationService.BuildPartyMappingRows(
+            clientId,
+            fy,
+            GstAccountLedgerModules.Purchase,
+            masters,
+            purchaseRows: savedRows,
+            linkedTallyCompany: linkedTallyCompany,
+            partyMappingRepository: partyMappingRepo);
 
         var window = new GstAccountLedgerMappingWindow(
             GstAccountLedgerModules.Purchase,
@@ -3176,7 +3191,8 @@ public sealed class PurchaseImportViewModel :
             masters,
             savedProfile,
             purchaseRows: savedRows,
-            linkedTallyCompany: linkedTallyCompany)
+            linkedTallyCompany: linkedTallyCompany,
+            partyRows: partyBuild.Rows)
         {
             Owner = System.Windows.Application.Current?.MainWindow
         };
@@ -3212,6 +3228,7 @@ public sealed class PurchaseImportViewModel :
                 }
             }
 
+            var gstUpdatedCount = 0;
             if (window.ApplyToExistingRows)
             {
                 var targets = savedRows
@@ -3235,37 +3252,70 @@ public sealed class PurchaseImportViewModel :
                     // exclude GST-included-in-cost rows; MasterSynchronizationService creates
                     // any custom ledgers under Purchase Accounts / Duties & Taxes on refresh.
                     NormalizeRowsForSave(client.Id, fy, targets);
-
-                    var updated = _purchaseRecordRepository.UpdateRecords(client.Id, targets);
-                    _ledgerTotalService?.Invalidate(client.Id, fy);
-                    if (_refreshCoordinator is not null)
-                        await _refreshCoordinator.RefreshAsync(client);
-
-                    if (_clientContext.CurrentClient?.Id == client.Id && FinancialYear == fy)
-                    {
-                        LoadSavedAutomaticRows(client.Id, fy, Issues.ToArray());
-                        RefreshIndirectExpenseLedgerOptions();
-                    }
-
-                    _liveChangeHub?.Publish(client.Id, fy, AccountingLiveArea.Masters, "Purchase GST ledger mapping updated");
-                    _liveChangeHub?.Publish(client.Id, fy, AccountingLiveArea.Purchase, "Purchase GST ledger mapping applied");
-
-                    EditStatusText = window.SaveRulesForFutureImports
-                        ? $"Applied ledger mapping to {updated:N0} Purchase/RCM/Debit Note row(s) and saved rule(s) for future imports."
-                        : $"Applied ledger mapping to {updated:N0} Purchase/RCM/Debit Note row(s); Journal, Masters and GST refreshed.";
-                }
-                else
-                {
-                    RefreshIndirectExpenseLedgerOptions();
-                    EditStatusText = window.SaveRulesForFutureImports
-                        ? "Saved Purchase & GST ledger mapping rule(s) for future imports (no eligible saved Purchase rows to update)."
-                        : "No eligible saved Purchase/RCM/Debit Note rows were available to update.";
+                    gstUpdatedCount = _purchaseRecordRepository.UpdateRecords(client.Id, targets);
                 }
             }
-            else if (window.SaveRulesForFutureImports)
+
+            PartyLedgerConsolidationSummary? partySummary = null;
+            if (window.HasPartyMappingChanges && _masterRepository is not null)
+            {
+                var partyRepo = _masterRepository is SqliteMasterRepository sqlMasters
+                    ? SqlitePartyLedgerMappingRepository.FromConnectionString(sqlMasters.ConnectionString)
+                    : new SqlitePartyLedgerMappingRepository();
+                partySummary = await PartyLedgerConsolidationService.ApplyAsync(
+                    client,
+                    GstAccountLedgerModules.Purchase,
+                    window.PartyDecisions,
+                    window.PartyConsolidationOptions,
+                    _masterRepository,
+                    window.ApplyToExistingRows ? _purchaseRecordRepository : null,
+                    salesRepository: null,
+                    tallyCoordinator: _tallyCoordinator,
+                    partyMappingRepository: partyRepo);
+            }
+
+            if (gstUpdatedCount > 0 || (partySummary is not null &&
+                (partySummary.RecordsUpdated > 0 || partySummary.MastersMerged > 0 ||
+                 partySummary.ZeroEntryLedgersRetired > 0 || partySummary.TallyMetadataUpdatedLive > 0 ||
+                 partySummary.LocalMetadataUpdated > 0)))
+            {
+                _ledgerTotalService?.Invalidate(client.Id, fy);
+                if (_refreshCoordinator is not null)
+                    await _refreshCoordinator.RefreshAsync(client);
+
+                if (_clientContext.CurrentClient?.Id == client.Id && FinancialYear == fy)
+                {
+                    LoadSavedAutomaticRows(client.Id, fy, Issues.ToArray());
+                    RefreshIndirectExpenseLedgerOptions();
+                }
+
+                _liveChangeHub?.Publish(client.Id, fy, AccountingLiveArea.Masters, "Purchase GST & party ledger mapping updated");
+                _liveChangeHub?.Publish(client.Id, fy, AccountingLiveArea.Purchase, "Purchase GST & party ledger mapping applied");
+
+                var parts = new List<string>();
+                if (gstUpdatedCount > 0) parts.Add($"{gstUpdatedCount:N0} Purchase row(s) GST-mapped");
+                if (partySummary is not null)
+                {
+                    if (partySummary.RulesSaved > 0) parts.Add($"{partySummary.RulesSaved:N0} supplier rule(s)");
+                    if (partySummary.RecordsUpdated > 0) parts.Add($"{partySummary.RecordsUpdated:N0} party row(s) updated");
+                    if (partySummary.ZeroEntryLedgersRetired > 0) parts.Add($"{partySummary.ZeroEntryLedgersRetired:N0} 0-entry ledger(s) archived & deleted");
+                    if (partySummary.TallyMetadataUpdatedLive > 0) parts.Add($"{partySummary.TallyMetadataUpdatedLive:N0} Tally info updated live");
+                    else if (partySummary.TallyMetadataQueued > 0) parts.Add($"{partySummary.TallyMetadataQueued:N0} Tally info queued");
+                }
+                EditStatusText = "Applied Ledger Mapping: " + string.Join("; ", parts) + ".";
+            }
+            else if (window.SaveRulesForFutureImports || (partySummary is not null && partySummary.RulesSaved > 0))
             {
                 RefreshIndirectExpenseLedgerOptions();
-                EditStatusText = "Saved Purchase & GST ledger mapping rule(s) for future imports.";
+                var partyRuleCount = partySummary?.RulesSaved ?? 0;
+                EditStatusText = partyRuleCount > 0
+                    ? $"Saved Purchase & GST rules plus {partyRuleCount:N0} supplier party mapping rule(s) for future imports & InvoiceVision."
+                    : "Saved Purchase & GST ledger mapping rule(s) for future imports (no eligible saved Purchase rows to update).";
+            }
+            else
+            {
+                RefreshIndirectExpenseLedgerOptions();
+                EditStatusText = "No eligible saved Purchase/RCM/Debit Note rows required updates.";
             }
         }
         catch (Exception exception)

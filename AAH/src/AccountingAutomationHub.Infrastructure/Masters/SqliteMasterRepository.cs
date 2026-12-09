@@ -57,6 +57,8 @@ public sealed class SqliteMasterRepository : IMasterRepository
 {
     private readonly string _connectionString;
 
+    public string ConnectionString => _connectionString;
+
     public SqliteMasterRepository(string connectionString)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
@@ -3342,6 +3344,94 @@ public sealed class SqliteMasterRepository : IMasterRepository
 
     public bool DeleteManualRecord(long persistentId) =>
         DeleteLocalRecord(persistentId);
+
+    public bool UpdatePartyMetadata(long clientId, string financialYear, long persistentId, MasterRecord enriched)
+    {
+        ArgumentNullException.ThrowIfNull(enriched);
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || persistentId <= 0)
+            return false;
+
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            UPDATE Masters
+            SET Gstin = $Gstin,
+                Pan = $Pan,
+                State = $State,
+                Country = $Country,
+                Pincode = $Pincode,
+                Address1 = $Address1,
+                Address2 = $Address2,
+                Address3 = $Address3,
+                UpdatedUtc = $UpdatedUtc
+            WHERE Id = $Id AND ClientId = $ClientId AND FinancialYear = $Fy;
+            """;
+        command.Parameters.AddWithValue("$Id", persistentId);
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$Fy", financialYear.Trim());
+        command.Parameters.AddWithValue("$Gstin", (enriched.Gstin ?? string.Empty).Trim().ToUpperInvariant());
+        command.Parameters.AddWithValue("$Pan", (enriched.Pan ?? string.Empty).Trim().ToUpperInvariant());
+        command.Parameters.AddWithValue("$State", (enriched.State ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Country", (enriched.Country ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Pincode", (enriched.Pincode ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Address1", (enriched.Address1 ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Address2", (enriched.Address2 ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Address3", (enriched.Address3 ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$UpdatedUtc", DateTime.UtcNow.ToString("O"));
+        return command.ExecuteNonQuery() > 0;
+    }
+
+    public bool ArchiveAndDeleteZeroEntryLocalMaster(long clientId, string financialYear, long persistentId)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || persistentId <= 0)
+            return false;
+
+        var existing = GetAllByPersistentId(persistentId);
+        if (existing is null ||
+            existing.ClientId != clientId ||
+            !existing.FinancialYear.Equals(financialYear.Trim(), StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (MasterAuthority.IsTallySource(existing.Source) ||
+            MasterAuthority.IsSystemProtectedSource(existing.Source))
+            return false;
+
+        var protection = GetArchiveProtection(persistentId);
+        if (protection.IsProtected)
+            return false;
+
+        TryArchive(persistentId, true);
+        return DeleteLocalRecord(persistentId);
+    }
+
+    public bool DeleteRetiredTallyMaster(long clientId, string financialYear, long persistentId)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || persistentId <= 0)
+            return false;
+
+        var existing = GetByPersistentId(persistentId);
+        if (existing is null ||
+            existing.ClientId != clientId ||
+            !existing.FinancialYear.Equals(financialYear.Trim(), StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (MasterAuthority.IsSystemProtectedSource(existing.Source))
+            return false;
+
+        var protection = GetArchiveProtection(persistentId);
+        if (protection.IsProtected)
+            return false;
+
+        TryArchive(persistentId, true);
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM Masters WHERE Id = $Id AND ClientId = $ClientId AND FinancialYear = $Fy;";
+        command.Parameters.AddWithValue("$Id", persistentId);
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$Fy", financialYear.Trim());
+        return command.ExecuteNonQuery() > 0;
+    }
 
     public bool DeleteLocalRecord(long persistentId)
     {

@@ -10,6 +10,7 @@ using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
+using AccountingAutomationHub.Application.Purchases;
 using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Desktop.ViewModels;
 using AccountingAutomationHub.Desktop.Views;
@@ -1439,6 +1440,7 @@ internal static class Program
             VerifyNetworkReadOnlySnapshotBuildToFileAndCacheTest(clientRepo, client.Id);
             VerifyMobileLinkLoadBitmapDecodeCapTest(sampleDir);
             VerifySalesAndPurchaseHeaderMappingWindowsStaTest();
+            VerifyPartyLedgerMappingWindowAndInvoiceVisionSyncTest();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
             return 0;
@@ -3079,6 +3081,210 @@ internal static class Program
         }
         finally
         {
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyPartyLedgerMappingWindowAndInvoiceVisionSyncTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "AAH-PartyWindowSta-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        ApplicationDataPaths.ConfigureRootOverride(tempDir);
+        try
+        {
+            var clients = new SqliteClientRepository();
+            clients.Initialize();
+            var client = clients.Save(new ClientProfile
+            {
+                ClientCode = "PARTY-STA",
+                ClientName = "Party Window Test Co",
+                Gstin = "29ZZZZZ9999Z1Z5",
+                Pan = "ZZZZZ9999Z",
+                FinancialYear = "2025-26"
+            });
+
+            var masters = new SqliteMasterRepository();
+            masters.Initialize();
+            masters.Upsert(client.Id, client.FinancialYear,
+            [
+                new MasterRecord
+                {
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Name = "M/s. SHREE GANESH TRADERS PVT LTD",
+                    Parent = "Sundry Creditors",
+                    Type = "Ledger",
+                    Source = "Manual",
+                    Gstin = "29AABCS1234F1Z5",
+                    Pan = "AABCS1234F",
+                    State = "Karnataka",
+                    Address1 = "45 Bazaar Street"
+                }
+            ], markUserEdited: false);
+
+            var purchaseRepo = new SqlitePurchaseRecordRepository(ApplicationDataPaths.DatabasePath);
+            purchaseRepo.Initialize();
+            purchaseRepo.SaveManualImport(client.Id, client.FinancialYear, new PurchaseManualImportResult
+            {
+                SourcePath = "party-sta.xlsx",
+                PurchaseRows = 1,
+                Records =
+                [
+                    new PurchaseImportRecord
+                    {
+                        ClientGstin = client.Gstin!,
+                        CompanyName = client.ClientName,
+                        SupplierName = "M/s. SHREE GANESH TRADERS PVT LTD",
+                        SupplierGstin = "29AABCS1234F1Z5",
+                        DocumentNumber = "PUR-STA-1",
+                        DocumentDate = new DateTime(2025, 5, 10),
+                        GstDate = new DateTime(2025, 5, 10),
+                        TaxableValue = 1000m,
+                        DocumentValue = 1180m,
+                        Destination = "Purchase",
+                        PlaceOfSupply = "Karnataka"
+                    }
+                ]
+            }, false);
+
+            // Now sync the Live Tally ledger (missing GSTIN & junk 'NA' address) after the Purchase row was already saved.
+            masters.Upsert(client.Id, client.FinancialYear,
+            [
+                new MasterRecord
+                {
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Name = "Shree Ganesh Traders Private Limited",
+                    Parent = "Sundry Creditors",
+                    Type = "Ledger",
+                    Source = "Live Tally",
+                    TallyMasterId = "TM-GANESH-1",
+                    Gstin = "",
+                    Address1 = "NA"
+                }
+            ], markUserEdited: false);
+
+            Exception? threadError = null;
+            var thread = new Thread(() =>
+            {
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                GstAccountLedgerMappingWindow? window = null;
+                try
+                {
+                    if (!UriParser.IsKnownScheme("pack"))
+                        _ = System.IO.Packaging.PackUriHelper.UriSchemePack;
+
+                    var app = System.Windows.Application.Current ?? new System.Windows.Application
+                    {
+                        ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown
+                    };
+                    if (app.Resources.MergedDictionaries.Count == 0)
+                    {
+                        app.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                        {
+                            Source = new Uri("pack://application:,,,/AccountingAutomationHub;component/Themes/Colors.xaml", UriKind.Absolute)
+                        });
+                        app.Resources.MergedDictionaries.Add(new System.Windows.ResourceDictionary
+                        {
+                            Source = new Uri("pack://application:,,,/AccountingAutomationHub;component/Themes/Controls.xaml", UriKind.Absolute)
+                        });
+                    }
+
+                    var allMasters = masters.Get(client.Id, client.FinancialYear, includeArchived: false);
+                    var rows = purchaseRepo.GetRecords(client.Id, client.FinancialYear);
+                    var partyRepo = new SqlitePartyLedgerMappingRepository();
+                    var partyBuild = PartyLedgerConsolidationService.BuildPartyMappingRows(
+                        client.Id,
+                        client.FinancialYear,
+                        GstAccountLedgerModules.Purchase,
+                        allMasters,
+                        purchaseRows: rows,
+                        partyMappingRepository: partyRepo);
+
+                    window = new GstAccountLedgerMappingWindow(
+                        GstAccountLedgerModules.Purchase,
+                        client.ClientName,
+                        client.FinancialYear,
+                        allMasters,
+                        GstAccountLedgerMappingProfile.Empty(GstAccountLedgerModules.Purchase),
+                        purchaseRows: rows,
+                        partyRows: partyBuild.Rows,
+                        startOnPartyTab: true);
+
+                    Check(window.Rows.Count > 0, "Expected Tab 1 GST/Account slots present.");
+                    Check(window.PartyRows.Count >= 1 && window.SelectedTabIndex == 1,
+                        $"Expected Tab 2 Party rows and SelectedTabIndex=1, got PartyRows={window.PartyRows.Count}, Tab={window.SelectedTabIndex}.");
+
+                    var partyRow = window.PartyRows.FirstOrDefault(r =>
+                        r.SourceName.Contains("SHREE GANESH", StringComparison.OrdinalIgnoreCase));
+                    Check(partyRow is not null &&
+                          partyRow.TargetLedgerName == "Shree Ganesh Traders Private Limited" &&
+                          partyRow.NeedsMetadataRepair,
+                        $"Expected matched Tally target + metadata repair badge, got Target='{partyRow?.TargetLedgerName}', Repair='{partyRow?.MetadataRepairSummary}'.");
+
+                    var decisions = window.BuildPartyDecisionsSnapshot();
+                    var summary = PartyLedgerConsolidationService.ApplyAsync(
+                        client,
+                        GstAccountLedgerModules.Purchase,
+                        decisions,
+                        window.PartyConsolidationOptions,
+                        masters,
+                        purchaseRepo,
+                        salesRepository: null,
+                        tallyCoordinator: null,
+                        partyMappingRepository: partyRepo).GetAwaiter().GetResult();
+
+                    Check(summary.RulesSaved >= 1 &&
+                          summary.RecordsUpdated >= 1 &&
+                          summary.ZeroEntryLedgersRetired >= 1 &&
+                          summary.LocalMetadataUpdated >= 1,
+                        $"Unexpected consolidation summary: Rules={summary.RulesSaved}, Rows={summary.RecordsUpdated}, Retired={summary.ZeroEntryLedgersRetired}, Meta={summary.LocalMetadataUpdated}.");
+
+                    var updatedPurchases = purchaseRepo.GetRecords(client.Id, client.FinancialYear);
+                    Check(updatedPurchases.All(r => r.SupplierName == "Shree Ganesh Traders Private Limited"),
+                        $"Expected existing Purchase row rewritten to Tally ledger, got [{string.Join(", ", updatedPurchases.Select(r => r.SupplierName))}].");
+
+                    var remainingMasters = masters.Get(client.Id, client.FinancialYear, includeArchived: true);
+                    Check(remainingMasters.All(m => !m.Name.Equals("M/s. SHREE GANESH TRADERS PVT LTD", StringComparison.OrdinalIgnoreCase)),
+                        "Expected 0-entry obsolete local ledger to be archived & deleted after merge.");
+
+                    var enrichedTarget = remainingMasters.First(m => m.Name == "Shree Ganesh Traders Private Limited");
+                    Check(enrichedTarget.Gstin == "29AABCS1234F1Z5" &&
+                          enrichedTarget.State == "Karnataka" &&
+                          enrichedTarget.Address1 != "NA",
+                        $"Expected Tally ledger missing/placeholder info repaired from confirmed 2B/AAH data, got GSTIN='{enrichedTarget.Gstin}', State='{enrichedTarget.State}', Addr1='{enrichedTarget.Address1}'.");
+
+                    var memAlias = MobileSupplierMemoryStore.LookupMappedName(
+                        client.Id,
+                        client.FinancialYear,
+                        GstAccountLedgerModules.Purchase,
+                        "M/s. SHREE GANESH TRADERS PVT LTD",
+                        "29AABCS1234F1Z5");
+                    Check(memAlias == "Shree Ganesh Traders Private Limited",
+                        $"Expected InvoiceVision/MobileLink alias synced, got '{memAlias}'.");
+                }
+                catch (Exception ex)
+                {
+                    threadError = ex;
+                }
+                finally
+                {
+                    try { window?.Close(); } catch { }
+                    dispatcher.InvokeShutdown();
+                }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            thread.Join();
+
+            if (threadError is not null)
+                throw new InvalidOperationException("VerifyPartyLedgerMappingWindowAndInvoiceVisionSyncTest failed.", threadError);
+            Console.WriteLine("PASS: GstAccountLedgerMappingWindow Tab 2 Party Ledgers, 0-entry archive+delete, metadata repair & InvoiceVision sync verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
             try { Directory.Delete(tempDir, true); } catch { }
         }
     }
