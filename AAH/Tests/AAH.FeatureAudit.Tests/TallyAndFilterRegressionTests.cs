@@ -1343,7 +1343,7 @@ internal static class TallyAndFilterRegressionTests
 
         Check(serverStorageCode.Contains("CompareAndroidPackageVersions", StringComparison.Ordinal) &&
               serverStorageCode.Contains("sourceSidecarVersion", StringComparison.Ordinal) &&
-              serverStorageCode.Contains("4.0.0.702-mobile47", StringComparison.Ordinal),
+              serverStorageCode.Contains("4.0.0.719-mobile48", StringComparison.Ordinal),
             "ServerStorageService must prefer matching/newer bundled signed AAHMobile.apk + .version sidecar.");
 
         var bundleDir = Path.Combine(root, "source-bundle", "components");
@@ -1386,8 +1386,8 @@ internal static class TallyAndFilterRegressionTests
               overlayKt.Contains("BATCH_RHYTHM", StringComparison.Ordinal) &&
               scannerKt.Contains("ShutterProgressRingView", StringComparison.Ordinal) &&
               rendererKt.Contains("Scanner Animation", StringComparison.Ordinal) &&
-              gradleKts.Contains("4.0.0.702-mobile47", StringComparison.Ordinal),
-            "Android source bundle must include all 4 animated scanner styles, ShutterProgressRingView, Settings switcher, and version 4.0.0.702-mobile47.");
+              gradleKts.Contains("4.0.0.719-mobile48", StringComparison.Ordinal),
+            "Android source bundle must include all 4 animated scanner styles, ShutterProgressRingView, Settings switcher, and version 4.0.0.719-mobile48.");
     }
 
     private static void TestPurchaseSalesGstLedgerMappingAndViceVersa()

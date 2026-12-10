@@ -5277,7 +5277,7 @@ public sealed class SecureLanServerService : IDisposable
                 DocumentOcrAuthority = "InvoiceVision v2 pending"
             };
             EnsurePageSha256List(row);
-            row.DetectedDocumentKind = DetectMobileDocumentKind(row.ImagePaths, row.PhoneRawOcr);
+            row.DetectedDocumentKind = DetectMobileDocumentKind(row.ImagePaths, row.PhoneRawOcr, row.RecognitionMode);
             _mobileInvoiceQueue[MobileQueueKey(clientId, client.FinancialYear, scanId)] = row;
             addedRows.Add(row);
         }
@@ -5291,6 +5291,15 @@ public sealed class SecureLanServerService : IDisposable
             if (TryAutoRouteBankStatementPdf(row, client))
             {
                 routedBankCount++;
+                continue;
+            }
+            if (row.IsDetectedBankStatement &&
+                row.RecognitionMode.Contains("Bank", StringComparison.OrdinalIgnoreCase))
+            {
+                row.DocumentOcrState = "Ready";
+                row.DocumentOcrAuthority = "Bank Statement tagged — ready for 'Send to Bank OCR'";
+                row.DocumentOcrMessage = "Select/check pages and click 'Send to Bank OCR' (supports page reorder & cover-page drop)";
+                row.RaiseUiPropertiesChanged();
                 continue;
             }
             var exactPhotoDup = string.Equals(row.DuplicateKind, "ExactPhotoInQueue", StringComparison.OrdinalIgnoreCase)
@@ -5850,7 +5859,7 @@ public sealed class SecureLanServerService : IDisposable
             };
             EnsurePageSha256List(row);
             row.LinkedScanIds = [scanId];
-            row.DetectedDocumentKind = DetectMobileDocumentKind(row.ImagePaths, row.PhoneRawOcr);
+            row.DetectedDocumentKind = DetectMobileDocumentKind(row.ImagePaths, row.PhoneRawOcr, row.RecognitionMode);
             _mobileInvoiceQueue[MobileQueueKey(clientId, client.FinancialYear, scanId)] = row;
             addedRows.Add(row);
         }
@@ -5887,7 +5896,7 @@ public sealed class SecureLanServerService : IDisposable
                     DocumentOcrAuthority = "InvoiceVision v2 pending"
                 };
                 EnsurePageSha256List(row);
-                row.DetectedDocumentKind = DetectMobileDocumentKind(row.ImagePaths, row.PhoneRawOcr);
+                row.DetectedDocumentKind = DetectMobileDocumentKind(row.ImagePaths, row.PhoneRawOcr, row.RecognitionMode);
                 _mobileInvoiceQueue[MobileQueueKey(clientId, client.FinancialYear, itemScanId)] = row;
                 addedRows.Add(row);
             }
@@ -5899,6 +5908,15 @@ public sealed class SecureLanServerService : IDisposable
         {
             if (TryAutoRouteBankStatementPdf(row, client))
                 continue;
+            if (row.IsDetectedBankStatement &&
+                row.RecognitionMode.Contains("Bank", StringComparison.OrdinalIgnoreCase))
+            {
+                row.DocumentOcrState = "Ready";
+                row.DocumentOcrAuthority = "Bank Statement tagged by AAHMobile — ready for 'Send to Bank OCR'";
+                row.DocumentOcrMessage = "Select/check pages and click 'Send to Bank OCR' (supports page reorder & cover-page drop)";
+                row.RaiseUiPropertiesChanged();
+                continue;
+            }
             var exactPhotoDup = string.Equals(row.DuplicateKind, "ExactPhotoInQueue", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(row.DuplicateKind, "ExactPhotoConfirmed", StringComparison.OrdinalIgnoreCase);
             if (exactPhotoDup)
@@ -6137,7 +6155,8 @@ public sealed class SecureLanServerService : IDisposable
                 : null);
         row.DetectedDocumentKind = DetectMobileDocumentKind(
             row.ImagePaths,
-            (result.RawOcrText ?? string.Empty) + "\n" + (row.PhoneRawOcr ?? string.Empty));
+            (result.RawOcrText ?? string.Empty) + "\n" + (row.PhoneRawOcr ?? string.Empty),
+            row.RecognitionMode);
         row.DocumentOcrAuthority = row.IsDetectedBankStatement
             ? "Detected: Bank Statement — use 'Send to Bank OCR' (check multi-page images together)"
             : result.Authority;
@@ -6146,8 +6165,15 @@ public sealed class SecureLanServerService : IDisposable
         row.RaiseUiPropertiesChanged();
     }
 
-    internal static string DetectMobileDocumentKind(IReadOnlyList<string> imagePaths, string rawOcrText)
+    internal static string DetectMobileDocumentKind(
+        IReadOnlyList<string> imagePaths,
+        string rawOcrText,
+        string? recognitionMode = null)
     {
+        if (!string.IsNullOrWhiteSpace(recognitionMode) &&
+            recognitionMode.Contains("Bank", StringComparison.OrdinalIgnoreCase))
+            return "BankStatement";
+
         if (!string.IsNullOrWhiteSpace(rawOcrText))
         {
             var inspectedText = UniversalPdfContentInspector.ClassifyText(rawOcrText);

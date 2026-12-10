@@ -1447,6 +1447,7 @@ internal static class Program
             VerifyV400716CrossModuleDesktopLinksTest();
             VerifyV400717ReleaseFeaturesAndStaTest();
             VerifyV400718ReleaseFeaturesAndStaTest();
+            VerifyV400719MobileAndLanParityTest();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
             return 0;
@@ -4365,5 +4366,133 @@ internal static class Program
             SqliteConnection.ClearAllPools();
             try { Directory.Delete(tempDir, true); } catch { }
         }
+    }
+
+    private static void VerifyV400719MobileAndLanParityTest()
+    {
+        // 1. Main Server instant recognitionMode -> BankStatement tagging
+        Check(SecureLanServerService.DetectMobileDocumentKind([], "", "Bank Statement") == "BankStatement",
+            "Expected explicit 'Bank Statement' phone recognitionMode to tag scan as BankStatement.");
+        Check(SecureLanServerService.DetectMobileDocumentKind([], "", "Accounting Invoice") == "Invoice",
+            "Expected explicit 'Accounting Invoice' phone recognitionMode without bank text to stay Invoice.");
+
+        // 2. Verify SHA256-pinned Android source bundle integrity and v4.0.0.719-mobile48 upgrades
+        string? repoRoot = null;
+        var probe = new DirectoryInfo(AppContext.BaseDirectory);
+        while (probe is not null)
+        {
+            if (File.Exists(Path.Combine(probe.FullName, "source-bundle", "components", "MANIFEST.json")))
+            {
+                repoRoot = probe.FullName;
+                break;
+            }
+            probe = probe.Parent;
+        }
+        Check(repoRoot is not null, "Could not locate source-bundle/components/MANIFEST.json from test BaseDirectory.");
+
+        var compDir = Path.Combine(repoRoot!, "source-bundle", "components");
+        var manifestNode = JsonNode.Parse(File.ReadAllText(Path.Combine(compDir, "MANIFEST.json")))!;
+        var expectedParts = manifestNode["parts"]!.GetValue<int>();
+        var expectedFiles = manifestNode["file_count"]!.GetValue<int>();
+        var expectedBytes = manifestNode["byte_length"]!.GetValue<long>();
+        var expectedSha = manifestNode["sha256"]!.GetValue<string>();
+
+        var partFiles = Directory.GetFiles(compDir, "part*.b64").OrderBy(Path.GetFileName, StringComparer.Ordinal).ToArray();
+        Check(partFiles.Length == expectedParts, $"Expected {expectedParts} bundle parts, found {partFiles.Length}.");
+
+        var b64Joined = new StringBuilder();
+        foreach (var pf in partFiles)
+            b64Joined.Append(File.ReadAllText(pf).Trim());
+        var zipBytes = Convert.FromBase64String(b64Joined.ToString());
+        Check(zipBytes.LongLength == expectedBytes, $"Bundle byte length mismatch: {zipBytes.LongLength} != {expectedBytes}.");
+        var actualSha = Convert.ToHexString(SHA256.HashData(zipBytes)).ToLowerInvariant();
+        Check(actualSha == expectedSha.ToLowerInvariant(), $"Bundle SHA256 mismatch: {actualSha} != {expectedSha}.");
+
+        using var ms = new MemoryStream(zipBytes);
+        using var zip = new System.IO.Compression.ZipArchive(ms, System.IO.Compression.ZipArchiveMode.Read);
+        var entries = zip.Entries.Where(e => !string.IsNullOrEmpty(e.Name)).ToList();
+        Check(entries.Count == expectedFiles, $"Bundle entry count mismatch: {entries.Count} != {expectedFiles}.");
+
+        static string ReadZipEntry(System.IO.Compression.ZipArchive archive, string relPath)
+        {
+            var entry = archive.GetEntry(relPath)
+                ?? throw new InvalidOperationException($"Missing ZIP entry: {relPath}");
+            using var s = entry.Open();
+            using var r = new StreamReader(s, Encoding.UTF8);
+            return r.ReadToEnd();
+        }
+
+        const string androidRoot = "AAH/AndroidSource/AccountingAutomationHubAndroid/";
+        const string pkg = androidRoot + "app/src/main/java/com/accountingautomationhub/android/";
+        var gradle = ReadZipEntry(zip, androidRoot + "app/build.gradle.kts");
+        Check(gradle.Contains("versionName = \"4.0.0.719-mobile48\"", StringComparison.Ordinal) &&
+              gradle.Contains("versionCode = 40071948", StringComparison.Ordinal),
+            "Expected Android build.gradle.kts version bumped to 4.0.0.719-mobile48 (40071948).");
+
+        var recEngine = ReadZipEntry(zip, pkg + "InvoiceRecognitionEngine.kt");
+        Check(recEngine.Contains("const val BANK_STATEMENT = \"Bank Statement\"", StringComparison.Ordinal),
+            "Expected BANK_STATEMENT mode in InvoiceRecognitionEngine.kt.");
+
+        var queueKt = ReadZipEntry(zip, pkg + "ContinuousInvoiceUploadQueue.kt");
+        Check(queueKt.Contains("InvoiceRecognitionEngine.BANK_STATEMENT", StringComparison.Ordinal) &&
+              queueKt.Contains("documentKind", StringComparison.Ordinal),
+            "Expected BankStatement normalization & payload tag in ContinuousInvoiceUploadQueue.kt.");
+
+        var camKt = ReadZipEntry(zip, pkg + "SmartAutoScannerActivity.kt");
+        Check(camKt.Contains("applyModeAppearance", StringComparison.Ordinal) &&
+              camKt.Contains("Bank Stmt", StringComparison.Ordinal),
+            "Expected quick-cycle Bank Stmt mode button in SmartAutoScannerActivity.kt.");
+
+        var rendererKt = ReadZipEntry(zip, pkg + "AahSectionRenderer.kt");
+        Check(rendererKt.Contains("Scan Bank Statement Photos", StringComparison.Ordinal),
+            "Expected Scan Bank Statement Photos action tile in AahSectionRenderer.kt.");
+
+        var mainKt = ReadZipEntry(zip, pkg + "MainActivity.kt");
+        Check(mainKt.Contains("startBankStatementCamera", StringComparison.Ordinal),
+            "Expected startBankStatementCamera launcher in MainActivity.kt.");
+
+        var calcKt = ReadZipEntry(zip, pkg + "AahCalculator.kt");
+        Check(calcKt.Contains("fun tds(", StringComparison.Ordinal) &&
+              calcKt.Contains("fun gstLateInterest(", StringComparison.Ordinal) &&
+              calcKt.Contains("fun tallyNarration(", StringComparison.Ordinal) &&
+              calcKt.Contains("fun amountInIndianWords(", StringComparison.Ordinal),
+            "Expected TDS, GST Late Interest, Tally Narration & Indian Words helpers in AahCalculator.kt.");
+
+        var calcSheetKt = ReadZipEntry(zip, pkg + "AahCalculatorSheet.kt");
+        Check(calcSheetKt.Contains("Copy Tally", StringComparison.Ordinal) &&
+              calcSheetKt.Contains("\"0.25\"", StringComparison.Ordinal) &&
+              calcSheetKt.Contains("applyTdsTool", StringComparison.Ordinal) &&
+              calcSheetKt.Contains("applyGstInterestTool", StringComparison.Ordinal),
+            "Expected 0.25%/3% slabs, Copy Tally, TDS & GST Int chips in AahCalculatorSheet.kt.");
+
+        // 3. LAN Read-Only snapshot SQLite readiness query verification
+        var lanSnapDb = Path.Combine(Path.GetTempPath(), $"aah-lan-readiness-{Guid.NewGuid():N}.db");
+        try
+        {
+            using (var conn = new SqliteConnection($"Data Source={lanSnapDb};Mode=ReadWriteCreate"))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText =
+                    """
+                    CREATE TABLE BankTransactions(Id INTEGER PRIMARY KEY, ClientId INTEGER, FinancialYear TEXT, LedgerName TEXT, MappingStatus TEXT, RecordStatus TEXT);
+                    CREATE TABLE PurchaseRecords(Id INTEGER PRIMARY KEY, ClientId INTEGER, FinancialYear TEXT, ReconciliationStatus TEXT);
+                    INSERT INTO BankTransactions VALUES (1, 77, '2026-27', '', 'Mapping Required', 'Active');
+                    INSERT INTO PurchaseRecords VALUES (1, 77, '2026-27', 'Mismatch');
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+            var counts = SqliteClientReadinessQuery.LoadAll(lanSnapDb);
+            Check(counts.TryGetValue((77L, "2026-27"), out var row77) &&
+                  row77.UnmappedBankRows == 1 && row77.TwoBMismatches == 1,
+                $"Expected LAN snapshot readiness query counts (Bank=1, 2B=1), got Bank={row77?.UnmappedBankRows}, 2B={row77?.TwoBMismatches}.");
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            try { if (File.Exists(lanSnapDb)) File.Delete(lanSnapDb); } catch { }
+        }
+
+        Console.WriteLine("PASS: v4.0.0.719 Android AAHMobile (4.0.0.719-mobile48) bundle, Main Server bank-tag fast path, and LAN Client Directory readiness verified.");
     }
 }

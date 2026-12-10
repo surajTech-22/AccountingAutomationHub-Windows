@@ -2209,9 +2209,7 @@ public sealed partial class ClientManagementViewModel :
             _repository.GetAll(includeArchived: true)
                 .Where(client => _governanceRepository.HasClientAccess(Environment.UserName, client.Id, client.FinancialYear)));
 
-        var readinessByClientFy = NetworkClientRuntime.IsNetworkClient
-            ? new Dictionary<(long ClientId, string FinancialYear), ClientReadinessCounts>()
-            : SqliteClientReadinessQuery.LoadAll();
+        var readinessByClientFy = SqliteClientReadinessQuery.LoadAll();
         var pendingScansByClientFy = _secureLanServerService?.GetPendingMobileScanCountsByClientFy()
             ?? new Dictionary<(long ClientId, string FinancialYear), int>();
 

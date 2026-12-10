@@ -15,7 +15,7 @@ namespace AccountingAutomationHub.Desktop.Services;
 /// </summary>
 public sealed class ServerStorageService
 {
-    public const string CurrentAndroidReleaseVersion = "4.0.0.702-mobile47";
+    public const string CurrentAndroidReleaseVersion = "4.0.0.719-mobile48";
     private static readonly object _packageSyncGate = new();
     private static readonly Dictionary<string, string> _androidPackageFastCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly ApplicationPreferenceService _settings;
