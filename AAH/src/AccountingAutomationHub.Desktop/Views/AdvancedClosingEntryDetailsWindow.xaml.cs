@@ -4,6 +4,7 @@ using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using AccountingAutomationHub.Desktop.Behaviors;
 using AccountingAutomationHub.Desktop.Models;
 
 namespace AccountingAutomationHub.Desktop.Views;
@@ -33,6 +34,10 @@ public partial class AdvancedClosingEntryDetailsWindow : Window
         OppositeLedgerBox.Text = row.OppositeLedger;
         _loadingOpposite = false;
         if (row.Buckets.Count > 0) BucketGrid.SelectedIndex = 0;
+        BucketGrid.SelectedCellsChanged += (_, _) =>
+        {
+            EntryGrid.ItemsSource = DataGridCellSelectionBehavior.GetActiveItem<AdvancedClosingVoucherBucket>(BucketGrid)?.Entries;
+        };
         RefreshSourcePlanSummary();
     }
 
@@ -58,8 +63,7 @@ public partial class AdvancedClosingEntryDetailsWindow : Window
     private void SourceGrid_KeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key != Key.Space) return;
-        var selected = SourceGrid.SelectedItems.Cast<AdvancedClosingSourceSelection>().ToArray();
-        if (selected.Length == 0 && SourceGrid.CurrentItem is AdvancedClosingSourceSelection current) selected = [current];
+        var selected = DataGridCellSelectionBehavior.GetSelectedOrCellItems<AdvancedClosingSourceSelection>(SourceGrid);
         if (selected.Length == 0) return;
         var include = selected.Any(item => !item.IsIncluded);
         foreach (var source in selected) source.IsIncluded = include;
@@ -104,7 +108,7 @@ public partial class AdvancedClosingEntryDetailsWindow : Window
 
     private void BucketGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        EntryGrid.ItemsSource = BucketGrid.SelectedItem is AdvancedClosingVoucherBucket bucket ? bucket.Entries : null;
+        EntryGrid.ItemsSource = DataGridCellSelectionBehavior.GetActiveItem<AdvancedClosingVoucherBucket>(BucketGrid)?.Entries;
     }
 
     private void AutoSplit_Click(object sender, RoutedEventArgs e)

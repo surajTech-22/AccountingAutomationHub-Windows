@@ -82,7 +82,7 @@
         </Grid>
 
         <DataGrid x:Name="LedgerGrid" Grid.Row="3" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
-                  IsReadOnly="True" RowHeaderWidth="0" SelectionMode="Extended" SelectionUnit="FullRow" GridLinesVisibility="Horizontal"
+                  IsReadOnly="True" RowHeaderWidth="0" SelectionMode="Extended" GridLinesVisibility="Horizontal"
                   PreviewKeyDown="LedgerGrid_PreviewKeyDown" ToolTip="Ctrl/Shift selects rows; Space toggles the Closure checkbox for all highlighted rows.">
             <DataGrid.Columns>
                 <DataGridTemplateColumn Header="Select" SortMemberPath="IsSelected" Width="65">

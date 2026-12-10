@@ -919,7 +919,7 @@ public partial class BankingView : UserControl
 
     private void ManualCashContra_Click(object sender, RoutedEventArgs e)
     {
-        var rows = BankStatementGrid.SelectedItems.OfType<BankTransactionRecord>().ToArray();
+        var rows = DataGridCellSelectionBehavior.GetSelectedOrCellItems<BankTransactionRecord>(BankStatementGrid);
         if (rows.Length == 0 && ViewModel?.SelectedTransaction is BankTransactionRecord selected) rows = [selected];
         ViewModel?.OpenManualCashContra(rows, "Bank Statement");
     }
@@ -931,7 +931,7 @@ public partial class BankingView : UserControl
 
     private void ManualInterbankLink_Click(object sender, RoutedEventArgs e)
     {
-        var rows = BankStatementGrid.SelectedItems.OfType<BankTransactionRecord>().ToArray();
+        var rows = DataGridCellSelectionBehavior.GetSelectedOrCellItems<BankTransactionRecord>(BankStatementGrid);
         ViewModel?.ManualLinkInterbank(rows);
     }
 
@@ -939,7 +939,7 @@ public partial class BankingView : UserControl
     {
         var viewModel = ViewModel;
         if (viewModel is null) return;
-        var rows = BankStatementGrid.SelectedItems.OfType<BankTransactionRecord>().ToArray();
+        var rows = DataGridCellSelectionBehavior.GetSelectedOrCellItems<BankTransactionRecord>(BankStatementGrid);
         if (rows.Length == 0)
         {
             MessageBox.Show("Select one or more Bank Statement rows first.", "Advanced Reconciliation", MessageBoxButton.OK, MessageBoxImage.Information);

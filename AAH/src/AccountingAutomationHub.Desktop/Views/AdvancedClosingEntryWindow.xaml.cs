@@ -370,8 +370,7 @@ public partial class AdvancedClosingEntryWindow : Window
     private void LedgerGrid_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
         if (e.Key != System.Windows.Input.Key.Space || sender is not DataGrid grid) return;
-        var highlighted = grid.SelectedItems.Cast<object>().OfType<AdvancedClosingLedgerRow>().ToArray();
-        if (highlighted.Length == 0 && grid.CurrentItem is AdvancedClosingLedgerRow current) highlighted = [current];
+        var highlighted = AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetSelectedOrCellItems<AdvancedClosingLedgerRow>(grid);
         if (highlighted.Length == 0) return;
         var select = highlighted.Any(row => !row.IsSelected);
         foreach (var row in highlighted) row.IsSelected = select;

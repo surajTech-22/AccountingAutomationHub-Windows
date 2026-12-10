@@ -381,7 +381,6 @@
                       CanUserSortColumns="False"
                       IsReadOnly="True"
                       SelectionMode="Single"
-                      SelectionUnit="FullRow"
                       HeadersVisibility="Column"
                       GridLinesVisibility="Horizontal"
                       BorderThickness="0"

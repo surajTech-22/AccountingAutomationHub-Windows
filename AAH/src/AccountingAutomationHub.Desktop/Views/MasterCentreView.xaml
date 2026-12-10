@@ -189,7 +189,6 @@
                           CanUserDeleteRows="False"
                           IsReadOnly="True"
                           SelectionMode="Extended"
-                          SelectionUnit="FullRow"
                           SelectionChanged="MasterGrid_SelectionChanged"
                           GridLinesVisibility="Horizontal"
                           RowHeaderWidth="0">

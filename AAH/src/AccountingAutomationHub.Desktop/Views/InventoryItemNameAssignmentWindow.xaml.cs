@@ -121,7 +121,7 @@ public partial class InventoryItemNameAssignmentWindow : Window, INotifyProperty
     private void ApplySelected_Click(object sender, RoutedEventArgs e)
     {
         if (!ValidateItemName()) return;
-        var selected = EntriesGrid.SelectedItems.OfType<InventoryItemNameAssignmentRow>().ToArray();
+        var selected = AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetSelectedOrCellItems<InventoryItemNameAssignmentRow>(EntriesGrid);
         if (selected.Length == 0)
         {
             ValidationText = "Select one or more entries first, then choose Apply Selected.";

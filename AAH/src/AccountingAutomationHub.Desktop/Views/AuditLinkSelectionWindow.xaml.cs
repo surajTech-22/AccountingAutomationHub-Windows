@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using AccountingAutomationHub.Desktop.Behaviors;
 
 namespace AccountingAutomationHub.Desktop.Views;
 
@@ -32,7 +33,7 @@ public partial class AuditLinkSelectionWindow : Window
 
     private void Link_Click(object sender, RoutedEventArgs e)
     {
-        if (OptionsGrid.SelectedItem is not AuditLinkSelectionItem selected)
+        if (DataGridCellSelectionBehavior.GetActiveItem<AuditLinkSelectionItem>(OptionsGrid) is not { } selected)
         {
             MessageBox.Show(this, "Select one row to link.", "Audit Link", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
@@ -43,7 +44,7 @@ public partial class AuditLinkSelectionWindow : Window
 
     private void OptionsGrid_MouseDoubleClick(object sender, System.Windows.Input.MouseButtonEventArgs e)
     {
-        if (OptionsGrid.SelectedItem is AuditLinkSelectionItem) Link_Click(sender, e);
+        if (DataGridCellSelectionBehavior.GetActiveItem<AuditLinkSelectionItem>(OptionsGrid) is not null) Link_Click(sender, e);
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e) => DialogResult = false;

@@ -75,7 +75,7 @@ public partial class CashEntryView : UserControl
         var vm = ViewModel;
         if (vm is null) return;
         var grid = vm.IsDebitCreditLayout ? CashDebitCreditGrid : CashSingleAmountGrid;
-        var selected = grid.SelectedItems.Cast<object>().OfType<CashEntryRecord>().ToArray();
+        var selected = AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetSelectedOrCellItems<CashEntryRecord>(grid);
         vm.DeleteSelectedCashEntries(selected);
     }
 

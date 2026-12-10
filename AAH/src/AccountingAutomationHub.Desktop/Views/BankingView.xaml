@@ -328,7 +328,6 @@
                               AutoGenerateColumns="False"
                               CanUserAddRows="False"
                               IsReadOnly="False"
-                              SelectionUnit="FullRow"
                               SelectionMode="Extended"
                               ColumnHeaderStyle="{StaticResource FilterableDataGridColumnHeaderStyle}"
                               FrozenColumnCount="1"
@@ -414,7 +413,7 @@
                                            Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
                             </Border>
                             <DataGrid Grid.Row="1" ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
-                                      AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" SelectionUnit="FullRow" Margin="8,0,8,8">
+                                      AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" Margin="8,0,8,8">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Bank" Binding="{Binding BankName, Mode=OneWay}" Width="*" MinWidth="150"/>
                                     <DataGridTextColumn Header="Type" Binding="{Binding AccountType, Mode=OneWay}" Width="70"/>
@@ -471,7 +470,7 @@
                                 </Border>
 
                                 <DataGrid Grid.Row="1" ItemsSource="{Binding ReconciliationRows}" SelectedItem="{Binding SelectedReconciliationRow, Mode=TwoWay}"
-                                          AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" SelectionUnit="FullRow">
+                                          AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False">
                                     <DataGrid.Columns>
                                         <DataGridTextColumn Header="Account" Binding="{Binding AccountName, Mode=OneWay}" Width="*" MinWidth="220"/>
                                         <DataGridTextColumn Header="Period" Binding="{Binding PeriodLabel, Mode=OneWay}" Width="190"/>
@@ -573,7 +572,7 @@
                                         <TextBlock Text="{Binding TallyInterbankVerificationStatus, Mode=OneWay}" Margin="0,5,0,0" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
                                     </StackPanel>
                                 </Border>
-                                <DataGrid Grid.Row="1" ItemsSource="{Binding TallyInterbankVerificationRows}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" SelectionUnit="FullRow">
+                                <DataGrid Grid.Row="1" ItemsSource="{Binding TallyInterbankVerificationRows}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False">
                                     <DataGrid.Columns>
                                         <DataGridTextColumn Header="Status" Binding="{Binding Status, Mode=OneWay}" Width="210"/>
                                         <DataGridTextColumn Header="Date" Binding="{Binding TransactionDate, Mode=OneWay, StringFormat=dd.MM.yyyy}" Width="95"/>
@@ -1195,7 +1194,7 @@
                                 <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="0.9*" MinWidth="300"/><ColumnDefinition Width="16"/><ColumnDefinition Width="1.5*" MinWidth="520"/></Grid.ColumnDefinitions>
                                 <DataGrid ItemsSource="{Binding Accounts}" SelectedItem="{Binding SelectedAccount, Mode=TwoWay}"
-                                          AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False" SelectionUnit="FullRow">
+                                          AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False">
                                     <DataGrid.Columns>
                                         <DataGridTextColumn Header="Bank Ledger" Binding="{Binding BankAccountListName, Mode=OneWay}" Width="*" MinWidth="220">
                                             <DataGridTextColumn.ElementStyle>
@@ -1356,7 +1355,7 @@
                         </TextBlock>
                     </Grid>
                     <DataGrid Grid.Row="2" ItemsSource="{Binding ManualCashContraPreviewRows}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False"
-                              SelectionMode="Extended" SelectionUnit="FullRow" EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling">
+                              SelectionMode="Extended" EnableRowVirtualization="True" VirtualizingPanel.VirtualizationMode="Recycling">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Date" Binding="{Binding TransactionDate, StringFormat=dd.MM.yyyy}" Width="105"/>
                             <DataGridTextColumn Header="Bank" Binding="{Binding BankAccountName}" Width="180"/>

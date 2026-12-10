@@ -1,4 +1,4 @@
-﻿<UserControl x:Class="AccountingAutomationHub.Desktop.Views.AuditClientManagementView"
+<UserControl x:Class="AccountingAutomationHub.Desktop.Views.AuditClientManagementView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" PreviewKeyDown="AuditClientManagementView_PreviewKeyDown">
     <Grid Background="{DynamicResource AppBackgroundBrush}">
@@ -100,7 +100,7 @@
         <Border Grid.Row="4" Margin="20,14,20,0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12">
             <DataGrid x:Name="ClientGrid" ItemsSource="{Binding Clients}" SelectedItem="{Binding SelectedClient, Mode=TwoWay}" AutoGenerateColumns="False"
                       CanUserAddRows="False" CanUserDeleteRows="False" CanUserReorderColumns="True" CanUserResizeColumns="True" CanUserSortColumns="False"
-                      IsReadOnly="True" SelectionMode="Single" SelectionUnit="FullRow" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0"
+                      IsReadOnly="True" SelectionMode="Single" HeadersVisibility="Column" GridLinesVisibility="Horizontal" BorderThickness="0"
                       RowHeaderWidth="0" HorizontalScrollBarVisibility="Auto" EnableRowVirtualization="True" EnableColumnVirtualization="True"
                       VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling" FrozenColumnCount="2" MinColumnWidth="70"
                       MouseDoubleClick="ClientGrid_MouseDoubleClick">

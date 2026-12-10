@@ -1,13 +1,21 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using AccountingAutomationHub.Desktop.Behaviors;
 using AccountingAutomationHub.Desktop.ViewModels;
 
 namespace AccountingAutomationHub.Desktop.Views;
 
 public partial class TaxCreditReconciliationView : UserControl
 {
-    public TaxCreditReconciliationView() => InitializeComponent();
+    public TaxCreditReconciliationView()
+    {
+        InitializeComponent();
+        PartyStatementGrid.SelectedCellsChanged += (_, _) => UpdatePartySelectionCounts();
+        PartyBooksGrid.SelectedCellsChanged += (_, _) => UpdatePartySelectionCounts();
+        EntryStatementGrid.SelectedCellsChanged += (_, _) => UpdateEntrySelectionCounts();
+        EntryBooksGrid.SelectedCellsChanged += (_, _) => UpdateEntrySelectionCounts();
+    }
 
     private void TracesPasswordBox_PasswordChanged(object sender, RoutedEventArgs e)
     {
@@ -69,12 +77,16 @@ public partial class TaxCreditReconciliationView : UserControl
     private void UpdatePartySelectionCounts()
     {
         if (DataContext is TaxCreditReconciliationViewModel viewModel)
-            viewModel.UpdatePartySelectionCounts(PartyStatementGrid.SelectedItems.Count, PartyBooksGrid.SelectedItems.Count);
+            viewModel.UpdatePartySelectionCounts(
+                DataGridCellSelectionBehavior.GetSelectedOrCellItems<TaxCreditPartyUiRow>(PartyStatementGrid).Length,
+                DataGridCellSelectionBehavior.GetSelectedOrCellItems<TaxCreditBooksPartySuggestionUiRow>(PartyBooksGrid).Length);
     }
 
     private void UpdateEntrySelectionCounts()
     {
         if (DataContext is TaxCreditReconciliationViewModel viewModel)
-            viewModel.UpdateEntrySelectionCounts(EntryStatementGrid.SelectedItems.Count, EntryBooksGrid.SelectedItems.Count);
+            viewModel.UpdateEntrySelectionCounts(
+                DataGridCellSelectionBehavior.GetSelectedOrCellItems<object>(EntryStatementGrid).Length,
+                DataGridCellSelectionBehavior.GetSelectedOrCellItems<object>(EntryBooksGrid).Length);
     }
 }

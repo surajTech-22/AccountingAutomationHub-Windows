@@ -576,7 +576,7 @@
                                                     <ComboBox Grid.Column="1" ItemsSource="{Binding MappingModuleOptions}" SelectedItem="{Binding SelectedMappingModule}" Padding="6,4" />
                                                 </Grid>
                                                 <TextBox Grid.Row="1" Text="{Binding MappingHeaderSearch, UpdateSourceTrigger=PropertyChanged}" Padding="8,6" Margin="0,0,0,8" ToolTip="Search AAH canonical headers" />
-                                                <DataGrid x:Name="MappingHeaderFieldsGrid" Grid.Row="2" ItemsSource="{Binding MappingHeaderFields}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" RowHeaderWidth="0" SelectionMode="Extended" SelectionUnit="FullRow" SelectionChanged="MappingHeaderFields_SelectionChanged">
+                                                <DataGrid x:Name="MappingHeaderFieldsGrid" Grid.Row="2" ItemsSource="{Binding MappingHeaderFields}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" RowHeaderWidth="0" SelectionMode="Extended" SelectionChanged="MappingHeaderFields_SelectionChanged">
                                                     <DataGrid.Columns>
                                                         <DataGridTextColumn Header="AAH Original Header" Binding="{Binding DisplayName}" Width="*" />
                                                         <DataGridTextColumn Header="Need" Binding="{Binding Requirement}" Width="90" />

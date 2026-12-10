@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
+using AccountingAutomationHub.Desktop.Behaviors;
 using AccountingAutomationHub.Desktop.Models;
 
 namespace AccountingAutomationHub.Desktop.Views;
@@ -28,5 +29,5 @@ public partial class AccountingGroupBrowserWindow : Window
     private void GroupsGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e) => Accept();
     private void OpenGroup_Click(object sender, RoutedEventArgs e) => Accept();
     private void AllGroups_Click(object sender, RoutedEventArgs e) { SelectedGroup = string.Empty; DialogResult = true; }
-    private void Accept() { if (GroupsGrid.SelectedItem is not AccountingStatementLine row) return; SelectedGroup = row.Label; DialogResult = true; }
+    private void Accept() { if (DataGridCellSelectionBehavior.GetActiveItem<AccountingStatementLine>(GroupsGrid) is not { } row) return; SelectedGroup = row.Label; DialogResult = true; }
 }

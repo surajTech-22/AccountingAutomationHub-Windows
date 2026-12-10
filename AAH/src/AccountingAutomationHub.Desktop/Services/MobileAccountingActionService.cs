@@ -4,6 +4,7 @@ using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Journals;
 using AccountingAutomationHub.Infrastructure.Banking;
 using AccountingAutomationHub.Infrastructure.Journals;
+using AccountingAutomationHub.Infrastructure.Masters;
 
 namespace AccountingAutomationHub.Desktop.Services;
 
@@ -15,6 +16,7 @@ public sealed class MobileAccountingActionService
 {
     private readonly SqliteBankingRepository _banking = new();
     private readonly SqliteJournalRepository _journal = new();
+    private readonly SqliteMasterRepository _masters = new();
 
     public MobileAccountingActionService()
     {
@@ -25,6 +27,7 @@ public sealed class MobileAccountingActionService
     {
         _banking.Initialize();
         _journal.Initialize();
+        _masters.Initialize();
     }
 
     public IReadOnlyList<BankLedgerMapping> GetLedgerMappings(long clientId, string financialYear, bool pendingOnly) =>
@@ -145,7 +148,10 @@ public sealed class MobileAccountingActionService
                 return (fileName, File.ReadAllBytes(temp), "application/pdf");
             }
 
-            BankingViewModel.WriteSuspenseWorkbook(temp, client, rows, accounts);
+            var masterLedgerNames = _masters.Get(client.Id, client.FinancialYear, includeArchived: false, string.Empty)
+                .Where(m => m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !m.IsArchived)
+                .Select(m => m.Name);
+            BankingViewModel.WriteSuspenseWorkbook(temp, client, rows, accounts, masterLedgerNames);
             return (fileName, File.ReadAllBytes(temp), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
         }
         finally { try { if (File.Exists(temp)) File.Delete(temp); } catch { } }

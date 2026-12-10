@@ -45,7 +45,7 @@
         <Grid Grid.Row="2">
             <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="10"/><ColumnDefinition Width="3*"/></Grid.ColumnDefinitions>
             <DataGrid Grid.Column="0" ItemsSource="{Binding Actions}" SelectedItem="{Binding SelectedAction}" AutoGenerateColumns="False" IsReadOnly="True"
-                      SelectionMode="Single" SelectionUnit="FullRow">
+                      SelectionMode="Single">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Created" Binding="{Binding CreatedUtc, StringFormat={}{0:dd.MM.yyyy HH:mm}}" Width="125" />
                     <DataGridTextColumn Header="Module" Binding="{Binding Module}" Width="95" />

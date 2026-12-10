@@ -828,10 +828,10 @@ public partial class MainWindow : Window
         var order = _calculatorSelectionOrders.GetValue(grid, static _ => new CalculatorSelectionOrderState());
         order.Prune(grid);
 
-        // Full-row selection uses the numeric current column but preserves the order in
-        // which rows were selected (A, C, B stays A, C, B rather than grid row order).
-        if (grid.SelectionUnit == DataGridSelectionUnit.FullRow &&
-            grid.SelectedItems.Count >= 2 &&
+        // When whole rows are selected via row headers/Shift+Space, sum the active numeric
+        // column in the order rows were selected. Otherwise fall through to SelectedCells
+        // so individual/multi-cell selection sums only the exact highlighted cells.
+        if (grid.SelectedItems.Count >= 2 &&
             grid.CurrentCell.Column is { } currentColumn)
         {
             var currentPath = GetCalculatorColumnPath(currentColumn);

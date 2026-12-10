@@ -23,7 +23,7 @@
             <TextBlock Text="Independent Audit accounting mode: select one or many vouchers, then open the Advanced Voucher Workbench. The selected module/drill-down is already applied. Linked Accounting client transaction data is never loaded. Source evidence stays immutable; Audit edits are working overrides/revisions." TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}"/>
         </Border>
         <DataGrid x:Name="RowsGrid" Grid.Row="2" ItemsSource="{Binding Rows}" SelectedItem="{Binding SelectedRow, Mode=TwoWay}"
-                  AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended" SelectionUnit="FullRow"
+                  AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Extended"
                   EnableRowVirtualization="True" EnableColumnVirtualization="True" CanUserSortColumns="True">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="Date" Binding="{Binding DateText}" Width="100"/>

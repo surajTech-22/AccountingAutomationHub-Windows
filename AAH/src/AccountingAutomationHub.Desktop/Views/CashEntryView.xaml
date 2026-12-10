@@ -64,7 +64,7 @@
                               ItemsSource="{Binding CashEntries}"
                               SelectedItem="{Binding SelectedCashEntry}"
                               Visibility="{Binding IsDebitCreditLayout, Converter={StaticResource BooleanToVisibilityConverter}}"
-                              SelectionMode="Extended" SelectionUnit="FullRow"
+                              SelectionMode="Extended"
                               AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="{Binding IsAccountingReadOnly}" RowEditEnding="CashEntryGrid_RowEditEnding"
                               PreviewKeyDown="CashSelectorGrid_PreviewKeyDown" PreviewTextInput="CashSelectorGrid_PreviewTextInput">
                         <DataGrid.Columns>
@@ -118,7 +118,7 @@
                               ItemsSource="{Binding CashEntries}"
                               SelectedItem="{Binding SelectedCashEntry}"
                               Visibility="{Binding IsSingleAmountLayout, Converter={StaticResource BooleanToVisibilityConverter}}"
-                              SelectionMode="Extended" SelectionUnit="FullRow"
+                              SelectionMode="Extended"
                               AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="{Binding IsAccountingReadOnly}" RowEditEnding="CashEntryGrid_RowEditEnding"
                               PreviewKeyDown="CashSelectorGrid_PreviewKeyDown" PreviewTextInput="CashSelectorGrid_PreviewTextInput">
                         <DataGrid.Columns>

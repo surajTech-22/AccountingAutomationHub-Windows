@@ -40,7 +40,7 @@ public partial class RecurringDateEditorWindow : Window
 
     private void DeleteDate_Click(object sender, RoutedEventArgs e)
     {
-        if (DatesGrid.SelectedItem is DateTime date) Dates.Remove(date);
+        if (AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetActiveRawItem(DatesGrid) is DateTime date) Dates.Remove(date);
     }
 
     private void UseDates_Click(object sender, RoutedEventArgs e)

@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
+using AccountingAutomationHub.Desktop.Behaviors;
 using AccountingAutomationHub.Desktop.Models;
 using AccountingAutomationHub.Desktop.ViewModels;
 using AccountingAutomationHub.Domain.Audit;
@@ -124,16 +125,16 @@ public partial class AuditAdvancedVoucherWorkbenchWindow : Window
     }
 
     private void AddLedgerLine_Click(object sender, RoutedEventArgs e) => Model.AddLedgerLine(Model.CurrentVoucher);
-    private void DeleteLedgerLine_Click(object sender, RoutedEventArgs e) => Model.DeleteLedgerLine(Model.CurrentVoucher, LedgerLinesGrid.SelectedItem as AuditVoucherLedgerLineDraft);
-    private void DuplicateLedgerLine_Click(object sender, RoutedEventArgs e) => Model.DuplicateLedgerLine(Model.CurrentVoucher, LedgerLinesGrid.SelectedItem as AuditVoucherLedgerLineDraft);
+    private void DeleteLedgerLine_Click(object sender, RoutedEventArgs e) => Model.DeleteLedgerLine(Model.CurrentVoucher, DataGridCellSelectionBehavior.GetActiveItem<AuditVoucherLedgerLineDraft>(LedgerLinesGrid));
+    private void DuplicateLedgerLine_Click(object sender, RoutedEventArgs e) => Model.DuplicateLedgerLine(Model.CurrentVoucher, DataGridCellSelectionBehavior.GetActiveItem<AuditVoucherLedgerLineDraft>(LedgerLinesGrid));
     private void AddInventoryLine_Click(object sender, RoutedEventArgs e) => Model.AddInventoryLine(Model.CurrentVoucher);
-    private void DeleteInventoryLine_Click(object sender, RoutedEventArgs e) => Model.DeleteInventoryLine(Model.CurrentVoucher, InventoryGrid.SelectedItem as AuditInventoryLineDraft);
+    private void DeleteInventoryLine_Click(object sender, RoutedEventArgs e) => Model.DeleteInventoryLine(Model.CurrentVoucher, DataGridCellSelectionBehavior.GetActiveItem<AuditInventoryLineDraft>(InventoryGrid));
     private void AddBill_Click(object sender, RoutedEventArgs e) => Model.AddBillAllocation(Model.CurrentVoucher);
-    private void DeleteBill_Click(object sender, RoutedEventArgs e) => Model.DeleteBillAllocation(Model.CurrentVoucher, BillGrid.SelectedItem as AuditBillAllocationDraft);
+    private void DeleteBill_Click(object sender, RoutedEventArgs e) => Model.DeleteBillAllocation(Model.CurrentVoucher, DataGridCellSelectionBehavior.GetActiveItem<AuditBillAllocationDraft>(BillGrid));
     private void AddCostCentre_Click(object sender, RoutedEventArgs e) => Model.AddCostCentreAllocation(Model.CurrentVoucher);
-    private void DeleteCostCentre_Click(object sender, RoutedEventArgs e) => Model.DeleteCostCentreAllocation(Model.CurrentVoucher, CostCentreGrid.SelectedItem as AuditCostCentreAllocationDraft);
+    private void DeleteCostCentre_Click(object sender, RoutedEventArgs e) => Model.DeleteCostCentreAllocation(Model.CurrentVoucher, DataGridCellSelectionBehavior.GetActiveItem<AuditCostCentreAllocationDraft>(CostCentreGrid));
     private void AddBank_Click(object sender, RoutedEventArgs e) => Model.AddBankAllocation(Model.CurrentVoucher);
-    private void DeleteBank_Click(object sender, RoutedEventArgs e) => Model.DeleteBankAllocation(Model.CurrentVoucher, BankGrid.SelectedItem as AuditBankAllocationDraft);
+    private void DeleteBank_Click(object sender, RoutedEventArgs e) => Model.DeleteBankAllocation(Model.CurrentVoucher, DataGridCellSelectionBehavior.GetActiveItem<AuditBankAllocationDraft>(BankGrid));
 
     private void RestoreRevision_Click(object sender, RoutedEventArgs e)
     {

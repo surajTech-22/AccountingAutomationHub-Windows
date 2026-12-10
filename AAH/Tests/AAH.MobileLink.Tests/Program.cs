@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -15,6 +16,7 @@ using AccountingAutomationHub.Desktop.Models;
 using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Desktop.ViewModels;
 using AccountingAutomationHub.Desktop.Views;
+using AccountingAutomationHub.Domain.Banking;
 using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
@@ -22,6 +24,7 @@ using AccountingAutomationHub.Domain.Tally;
 using AccountingAutomationHub.Infrastructure.Automation;
 using AccountingAutomationHub.Infrastructure.Banking;
 using AccountingAutomationHub.Infrastructure.Clients;
+using AccountingAutomationHub.Infrastructure.Governance;
 using AccountingAutomationHub.Infrastructure.Imports;
 using AccountingAutomationHub.Infrastructure.Journals;
 using AccountingAutomationHub.Infrastructure.Masters;
@@ -29,6 +32,7 @@ using AccountingAutomationHub.Infrastructure.Persistence;
 using AccountingAutomationHub.Infrastructure.Purchases;
 using AccountingAutomationHub.Infrastructure.Sales;
 using AccountingAutomationHub.Infrastructure.Settings;
+using AccountingAutomationHub.Infrastructure.Spreadsheets;
 using AccountingAutomationHub.Infrastructure.Tally;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
@@ -1448,6 +1452,7 @@ internal static class Program
             VerifyV400717ReleaseFeaturesAndStaTest();
             VerifyV400718ReleaseFeaturesAndStaTest();
             VerifyV400719MobileAndLanParityTest();
+            VerifyV400720DataGridAndSuspenseLedgerMasterTest();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
             return 0;
@@ -4494,5 +4499,240 @@ internal static class Program
         }
 
         Console.WriteLine("PASS: v4.0.0.719 Android AAHMobile (4.0.0.719-mobile48) bundle, Main Server bank-tag fast path, and LAN Client Directory readiness verified.");
+    }
+
+    private static void VerifyV400720DataGridAndSuspenseLedgerMasterTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v720-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempDir);
+            ApplicationDataPaths.EnsureFolders();
+
+            var clientRepo = new SqliteClientRepository();
+            var masterRepo = new SqliteMasterRepository();
+            var bankingRepo = new SqliteBankingRepository();
+            var govRepo = new SqliteGovernanceRepository();
+            var partyRepo = new SqlitePartyLedgerMappingRepository();
+            clientRepo.Initialize();
+            masterRepo.Initialize();
+            bankingRepo.Initialize();
+            govRepo.Initialize();
+            partyRepo.Initialize();
+
+            const string fy = "2026-27";
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "SUSP720",
+                ClientName = "SUSPENSE TEST ENTERPRISES",
+                Gstin = "29ABCDS1234E1Z5",
+                FinancialYear = fy
+            });
+
+            masterRepo.Upsert(client.Id, fy, MasterSynchronizationService.StandardStructure(client.ClientName), markUserEdited: false);
+            masterRepo.Save(new MasterRecord { ClientId = client.Id, FinancialYear = fy, Name = "HDFC Bank", Parent = "Bank Accounts", Type = "Ledger", Company = client.ClientName, Source = "Test" });
+            masterRepo.Save(new MasterRecord { ClientId = client.Id, FinancialYear = fy, Name = "Rent", Parent = "Indirect Expenses", Type = "Ledger", Company = client.ClientName, Source = "Test" });
+            masterRepo.Save(new MasterRecord { ClientId = client.Id, FinancialYear = fy, Name = "Ramesh Trading Co", Parent = "Sundry Creditors", Type = "Ledger", Company = client.ClientName, Source = "Test" });
+            masterRepo.Save(new MasterRecord { ClientId = client.Id, FinancialYear = fy, Name = "Staff Welfare Expenses", Parent = "Indirect Expenses", Type = "Ledger", Company = client.ClientName, Source = "Test" });
+
+            var account = bankingRepo.UpsertAccount(new BankAccountRecord
+            {
+                ClientId = client.Id,
+                FinancialYear = fy,
+                BankName = "HDFC Bank",
+                AccountNumber = "112233445566",
+                LedgerName = "HDFC Bank"
+            });
+
+            var statementId = bankingRepo.SaveStatement(new BankStatementRecord
+            {
+                ClientId = client.Id,
+                FinancialYear = fy,
+                BankAccountId = account.Id,
+                SourceFile = "stmt.xlsx",
+                SourcePath = Path.Combine(tempDir, "stmt.xlsx"),
+                SourceSheet = "Sheet1",
+                FileHash = "HASH720",
+                PeriodFrom = new DateTime(2026, 4, 1),
+                PeriodTo = new DateTime(2026, 4, 30),
+                OpeningBalance = 100000m,
+                ClosingBalance = 94000m,
+                ImportedUtc = DateTime.UtcNow
+            });
+
+            bankingRepo.InsertTransactions(
+            [
+                new BankTransactionRecord
+                {
+                    ClientId = client.Id, FinancialYear = fy, StatementId = statementId, BankAccountId = account.Id, BankAccountName = account.AuthorityName,
+                    TransactionDate = new DateTime(2026, 4, 2), Narration = "NEFT/SHOP RENT APRIL", Mode = "Payment", Debit = 2000m,
+                    TransactionId = "TX-720-1", Fingerprint = "FP-720-1", ImportedUtc = DateTime.UtcNow
+                },
+                new BankTransactionRecord
+                {
+                    ClientId = client.Id, FinancialYear = fy, StatementId = statementId, BankAccountId = account.Id, BankAccountName = account.AuthorityName,
+                    TransactionDate = new DateTime(2026, 4, 5), Narration = "UPI/RAMESH HARDWARE/INV88", Mode = "Payment", Debit = 1500m,
+                    TransactionId = "TX-720-2", Fingerprint = "FP-720-2", ImportedUtc = DateTime.UtcNow
+                },
+                new BankTransactionRecord
+                {
+                    ClientId = client.Id, FinancialYear = fy, StatementId = statementId, BankAccountId = account.Id, BankAccountName = account.AuthorityName,
+                    TransactionDate = new DateTime(2026, 4, 8), Narration = "UPI/CHAI SNACKS/STALL", Mode = "Payment", Debit = 500m,
+                    TransactionId = "TX-720-3", Fingerprint = "FP-720-3", ImportedUtc = DateTime.UtcNow
+                },
+                new BankTransactionRecord
+                {
+                    ClientId = client.Id, FinancialYear = fy, StatementId = statementId, BankAccountId = account.Id, BankAccountName = account.AuthorityName,
+                    TransactionDate = new DateTime(2026, 4, 12), Narration = "NEFT/RAMESH HARDWARE/INV99", Mode = "Payment", Debit = 2000m,
+                    TransactionId = "TX-720-4", Fingerprint = "FP-720-4", ImportedUtc = DateTime.UtcNow
+                }
+            ]);
+
+            var seeded = bankingRepo.GetTransactions(client.Id, fy, includeArchived: false)
+                .OrderBy(t => t.TransactionDate)
+                .ToArray();
+            Check(seeded.Length == 4, $"Expected 4 seeded bank transactions, got {seeded.Length}.");
+
+            var mappingService = new BankLedgerMappingService(bankingRepo, masterRepo, govRepo);
+            var suspenseService = new BankSuspenseWorkbookService(bankingRepo, masterRepo, mappingService, govRepo, partyRepo);
+            var ledgerNames = masterRepo.Get(client.Id, fy, false, string.Empty)
+                .Where(m => m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase))
+                .Select(m => m.Name)
+                .ToArray();
+
+            static void SetXlsxCell(string xlsxPath, string sheetName, int rowIndex, int colIndex, string textValue)
+            {
+                string ColName(int col)
+                {
+                    var name = string.Empty;
+                    while (col > 0) { col--; name = (char)('A' + col % 26) + name; col /= 26; }
+                    return name;
+                }
+                XNamespace ss = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+                XNamespace rNs = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+                using var zip = ZipFile.Open(xlsxPath, ZipArchiveMode.Update);
+                var wbDoc = XDocument.Load(zip.GetEntry("xl/workbook.xml")!.Open());
+                var relDoc = XDocument.Load(zip.GetEntry("xl/_rels/workbook.xml.rels")!.Open());
+                var rid = wbDoc.Root!.Element(ss + "sheets")!.Elements(ss + "sheet")
+                    .First(s => string.Equals((string?)s.Attribute("name"), sheetName, StringComparison.OrdinalIgnoreCase))
+                    .Attribute(rNs + "id")!.Value;
+                var target = relDoc.Root!.Elements().First(e => (string?)e.Attribute("Id") == rid).Attribute("Target")!.Value;
+                var entryPath = target.StartsWith("xl/", StringComparison.OrdinalIgnoreCase) ? target : "xl/" + target.TrimStart('/');
+                var entry = zip.GetEntry(entryPath)!;
+                XDocument wsDoc;
+                using (var s = entry.Open()) wsDoc = XDocument.Load(s);
+                var sheetData = wsDoc.Root!.Element(ss + "sheetData")!;
+                var rowEl = sheetData.Elements(ss + "row").First(r => (int?)r.Attribute("r") == rowIndex);
+                var cellRef = $"{ColName(colIndex)}{rowIndex}";
+                var existing = rowEl.Elements(ss + "c").FirstOrDefault(c => string.Equals((string?)c.Attribute("r"), cellRef, StringComparison.OrdinalIgnoreCase));
+                var newCell = new XElement(ss + "c",
+                    new XAttribute("r", cellRef),
+                    new XAttribute("t", "inlineStr"),
+                    new XAttribute("s", existing?.Attribute("s")?.Value ?? "2"),
+                    new XElement(ss + "is", new XElement(ss + "t", new XAttribute(XNamespace.Xml + "space", "preserve"), textValue)));
+                if (existing is not null) existing.ReplaceWith(newCell);
+                else rowEl.Add(newCell);
+                entry.Delete();
+                var recreated = zip.CreateEntry(entryPath, CompressionLevel.Fastest);
+                using var outStream = recreated.Open();
+                wsDoc.Save(outStream);
+            }
+
+            static string ReadEntryText(ZipArchive zip, string entryName)
+            {
+                var entry = zip.GetEntry(entryName) ?? throw new InvalidOperationException($"Missing ZIP entry '{entryName}'.");
+                using var sr = new StreamReader(entry.Open());
+                return sr.ReadToEnd();
+            }
+
+            // Pass 1: Export T1..T3, fill 1 known ledger ("Rent") and 2 unknown ledgers ("Ramesh Hardware", "Chai Snacks")
+            var suspense1 = Path.Combine(tempDir, "suspense1.xlsx");
+            BankSuspenseWorkbookWriter.WriteExportWorkbook(suspense1, client.Id, client.ClientCode, client.ClientName, fy, seeded[..3], [account], ledgerNames);
+            using (var zip = ZipFile.OpenRead(suspense1))
+            {
+                var sheet1Xml = ReadEntryText(zip, "xl/worksheets/sheet1.xml");
+                Check(zip.GetEntry("xl/worksheets/sheet3.xml") is not null && sheet1Xml.Contains("dataValidations", StringComparison.Ordinal) && sheet1Xml.Contains(BankSuspenseWorkbookService.LedgerListSheetName, StringComparison.Ordinal),
+                    "Exported Suspense workbook must include __AAH_LEDGER_LIST and dataValidations dropdown.");
+            }
+            SetXlsxCell(suspense1, "Suspense Mapping", 2, 6, "Rent");
+            SetXlsxCell(suspense1, "Suspense Mapping", 3, 6, "Ramesh Hardware");
+            SetXlsxCell(suspense1, "Suspense Mapping", 4, 6, "Chai Snacks");
+
+            var p1 = suspenseService.Import(suspense1, client.Id, fy, syncLedgerMasterSheetInWorkbook: true);
+            Check(p1.Updated == 1 && p1.UnknownLedgerList.Count == 2 && p1.RoutedToLedgerMapping == 2 && p1.WorkbookUpdatedWithLedgerMaster,
+                $"Expected Pass 1 Updated=1 Unknown=2 Routed=2 WorkbookUpdated=True, got {p1.Summary} updatedWb={p1.WorkbookUpdatedWithLedgerMaster}");
+
+            var afterP1 = bankingRepo.GetTransactions(client.Id, fy, includeArchived: false).ToDictionary(t => t.TransactionId);
+            Check(afterP1["TX-720-1"].LedgerName == "Rent" &&
+                  string.IsNullOrWhiteSpace(afterP1["TX-720-2"].LedgerName) &&
+                  string.IsNullOrWhiteSpace(afterP1["TX-720-3"].LedgerName),
+                "Known ledger must map immediately while unknown ledgers stay blank on BankTransactionRecord.");
+
+            var mappingsP1 = bankingRepo.GetLedgerMappings(client.Id, fy);
+            Check(!BankLedgerMappingService.HasCoverageIntegrityIssue(mappingsP1, seeded.Select(t => t.Id)),
+                "Staging unknown Suspense ledgers must preserve 100% Ledger Mapping coverage integrity.");
+            Check(mappingsP1.Any(m => m.LedgerName == "Ramesh Hardware" && m.Status == "Suggested") &&
+                  mappingsP1.Any(m => m.LedgerName == "Chai Snacks" && m.Status == "Suggested"),
+                "Unknown Suspense ledgers must be staged in Banking -> Ledger Mapping as Suggested.");
+
+            var wbAfterP1 = new FlexibleWorkbookReader().Read(suspense1, CancellationToken.None);
+            Check(wbAfterP1.TryGetWorksheet("Ledger Master", out var lmSheet) &&
+                  wbAfterP1.TryGetWorksheet(BankSuspenseWorkbookService.LedgerListSheetName, out _) &&
+                  wbAfterP1.TryGetWorksheet(BankSuspenseWorkbookService.GroupListSheetName, out _),
+                "Expected visible 'Ledger Master' + hidden ledger/group lookup sheets after Pass 1.");
+            var lmRows = Enumerable.Range(2, Math.Max(0, lmSheet.MaxRow - 1))
+                .ToDictionary(r => lmSheet.GetCell(r, 1).Trim(), r => r, StringComparer.OrdinalIgnoreCase);
+            Check(lmRows.ContainsKey("Ramesh Hardware") && lmRows.ContainsKey("Chai Snacks") && !lmRows.ContainsKey("Rent"),
+                "Option 1a: 'Ledger Master' must list only the 2 unknown ledgers, excluding already-matched 'Rent'.");
+            using (var zip = ZipFile.OpenRead(suspense1))
+            {
+                var lmXml = ReadEntryText(zip, "xl/worksheets/sheet2.xml");
+                Check(lmXml.Contains("dataValidations", StringComparison.Ordinal) &&
+                      lmXml.Contains(BankSuspenseWorkbookService.LedgerListSheetName, StringComparison.Ordinal) &&
+                      lmXml.Contains(BankSuspenseWorkbookService.GroupListSheetName, StringComparison.Ordinal),
+                    "Ledger Master worksheet must carry both AAH Ledger and Tally Group Excel dropdowns.");
+            }
+
+            // Pass 2: Edit Ledger Master (remap Ramesh Hardware -> Ramesh Trading Co; create Chai Snacks under Indirect Expenses)
+            SetXlsxCell(suspense1, "Ledger Master", lmRows["Ramesh Hardware"], 4, "Ramesh Trading Co");
+            SetXlsxCell(suspense1, "Ledger Master", lmRows["Chai Snacks"], 5, "Indirect Expenses");
+            var p2 = suspenseService.Import(suspense1, client.Id, fy, syncLedgerMasterSheetInWorkbook: true);
+            Check(p2.Updated == 2 && p2.Unchanged == 1 && p2.Conflicts == 0 && p2.Errors.Count == 0 &&
+                  p2.CreatedMasters == 1 && p2.AliasesLearned >= 1 && p2.UnknownLedgerList.Count == 0,
+                $"Unexpected Pass 2 result: {p2.Summary} errors={string.Join("; ", p2.Errors)}");
+
+            var afterP2 = bankingRepo.GetTransactions(client.Id, fy, includeArchived: false).ToDictionary(t => t.TransactionId);
+            Check(afterP2["TX-720-2"].LedgerName == "Ramesh Trading Co" &&
+                  afterP2["TX-720-3"].LedgerName == "Chai Snacks",
+                "Pass 2 Ledger Master edits must directly map Ramesh Trading Co and Chai Snacks in AAH.");
+            var createdMaster = masterRepo.Get(client.Id, fy, false, "Chai Snacks")
+                .FirstOrDefault(m => m.Name.Equals("Chai Snacks", StringComparison.OrdinalIgnoreCase));
+            Check(createdMaster is not null && createdMaster.Parent == "Indirect Expenses",
+                "Pass 2 Group selection in Ledger Master must create the new Ledger under Indirect Expenses.");
+            var partyRules = partyRepo.GetRules(client.Id, fy, GstAccountLedgerModules.Purchase);
+            Check(partyRules.Any(r => r.SourceName.Equals("Ramesh Hardware", StringComparison.OrdinalIgnoreCase) &&
+                                      r.TargetLedgerName.Equals("Ramesh Trading Co", StringComparison.OrdinalIgnoreCase)),
+                "Option 2: Remapping Sundry Creditors party in Ledger Master must persist a PartyLedgerMapping rule.");
+
+            // Pass 3: Option 2 automatic alias resolution in a brand-new Suspense export for T4
+            var suspense2 = Path.Combine(tempDir, "suspense2.xlsx");
+            BankSuspenseWorkbookWriter.WriteExportWorkbook(suspense2, client.Id, client.ClientCode, client.ClientName, fy, [seeded[3]], [account], ledgerNames);
+            SetXlsxCell(suspense2, "Suspense Mapping", 2, 6, "Ramesh Hardware");
+            var p3 = suspenseService.Import(suspense2, client.Id, fy, syncLedgerMasterSheetInWorkbook: true);
+            Check(p3.Updated == 1 && p3.UnknownLedgerList.Count == 0 && p3.Errors.Count == 0,
+                $"Expected Pass 3 auto-alias resolve (Updated=1 Unknown=0), got {p3.Summary}");
+            var afterP3 = bankingRepo.GetTransactions(client.Id, fy, includeArchived: false).ToDictionary(t => t.TransactionId);
+            Check(afterP3["TX-720-4"].LedgerName == "Ramesh Trading Co",
+                "Saved alias must automatically resolve 'Ramesh Hardware' -> 'Ramesh Trading Co' on future Suspense imports.");
+
+            Console.WriteLine("PASS: v4.0.0.720 Suspense Ledger Master sheet (option 1a), Ledger Mapping staging, Master creation, and alias auto-resolve (option 2) verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
     }
 }

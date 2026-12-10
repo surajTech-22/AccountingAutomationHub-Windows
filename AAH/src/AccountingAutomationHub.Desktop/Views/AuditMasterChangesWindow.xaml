@@ -16,7 +16,7 @@
             <Button Grid.Column="1" Content="Refresh" Margin="8,0,0,0" Padding="10,5" Click="Refresh_Click"/>
         </Grid>
 
-        <DataGrid x:Name="UsageGrid" Grid.Row="2" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single" SelectionUnit="FullRow">
+        <DataGrid x:Name="UsageGrid" Grid.Row="2" AutoGenerateColumns="False" CanUserAddRows="False" SelectionMode="Single">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="Existing Ledger" Binding="{Binding ExistingMaster}" Width="2*" MinWidth="220" IsReadOnly="True"/>
                 <DataGridTextColumn Header="Group" Binding="{Binding Group}" Width="1.35*" MinWidth="150" IsReadOnly="True"/>

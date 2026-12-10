@@ -84,6 +84,7 @@ public sealed class BackgroundAutomationService : IDisposable
     private readonly SqliteImportActivityRepository _activityRepository = new();
     private readonly SqliteFinanceControlRepository _financeRepository = new();
     private readonly SqliteGovernanceRepository _governanceRepository = new();
+    private readonly SqlitePartyLedgerMappingRepository _partyLedgerMappingRepository = new();
     private readonly UniversalCashJournalImportService _universalCashJournalImporter;
     private readonly BankSuspenseWorkbookService _bankSuspenseWorkbookService;
 
@@ -223,11 +224,14 @@ public sealed class BackgroundAutomationService : IDisposable
         _activityRepository.Initialize();
         _financeRepository.Initialize();
         _governanceRepository.Initialize();
+        _partyLedgerMappingRepository.Initialize();
         _universalCashJournalImporter = new UniversalCashJournalImportService(_bankingRepository, _masterRepository, _journalRepository);
         _bankSuspenseWorkbookService = new BankSuspenseWorkbookService(
             _bankingRepository,
             _masterRepository,
-            new BankLedgerMappingService(_bankingRepository, _masterRepository, _governanceRepository));
+            new BankLedgerMappingService(_bankingRepository, _masterRepository, _governanceRepository),
+            _governanceRepository,
+            _partyLedgerMappingRepository);
         AutomationDiagnosticLog.Write("SERVICE", "Background Automation Service constructed and repositories initialized.");
     }
 
@@ -6620,21 +6624,52 @@ public sealed class BackgroundAutomationService : IDisposable
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var result = _bankSuspenseWorkbookService.Import(path, folder.ClientId, folder.FinancialYear);
-                var detail = result.Summary;
-                if (result.Errors.Count > 0) detail += $" First error: {result.Errors[0]}";
+                var result = _bankSuspenseWorkbookService.Import(
+                    path,
+                    folder.ClientId,
+                    folder.FinancialYear,
+                    syncLedgerMasterSheetInWorkbook: true);
+                var parts = new List<string> { result.Summary };
+                if (result.UnknownLedgerList.Count > 0)
+                    parts.Add("Unknown -> Ledger Mapping: " + string.Join(", ", result.UnknownLedgerList.Take(10)) + (result.UnknownLedgerList.Count > 10 ? $" (+{result.UnknownLedgerList.Count - 10} more)" : string.Empty) + ".");
+                if (result.WorkbookUpdatedWithLedgerMaster)
+                    parts.Add("'Ledger Master' sheet updated in workbook.");
+                if (result.Errors.Count > 0)
+                    parts.Add($"First error: {result.Errors[0]}");
+                var detail = string.Join(" ", parts);
 
+                var status = result.HasReview ? "Imported with Review" : "Imported";
                 RecordHistory(
                     folder,
                     path,
                     fileHash,
                     "Bank Suspense Mapping",
-                    result.HasReview ? "Imported with Review" : "Imported",
+                    status,
                     detail,
                     result.Updated);
 
-                if (result.Updated > 0)
-                    RaiseAccountingDataChanged(folder, "Banking", result.Updated, path);
+                if (result.WorkbookUpdatedWithLedgerMaster)
+                {
+                    var postWriteHash = SafeHash(path);
+                    if (postWriteHash.Length > 0 && !postWriteHash.Equals(fileHash, StringComparison.OrdinalIgnoreCase))
+                    {
+                        RecordHistory(
+                            folder,
+                            path,
+                            postWriteHash,
+                            "Bank Suspense Mapping",
+                            status,
+                            detail,
+                            result.Updated);
+                    }
+                    RememberObservedFileState(path);
+                }
+
+                if (result.CreatedMasters > 0)
+                    RaiseAccountingDataChanged(folder, "Masters", result.CreatedMasters, path);
+
+                if (result.Updated > 0 || result.CreatedMasters > 0 || result.RoutedToLedgerMapping > 0)
+                    RaiseAccountingDataChanged(folder, "Banking", Math.Max(1, result.Updated + result.RoutedToLedgerMapping), path);
 
                 // Conflicts/errors are normal mapping review unless the workbook itself
                 // was invalid. They remain visible in Auto Import history rather than

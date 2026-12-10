@@ -192,7 +192,7 @@ public partial class AuditAccountingWorkbenchWindow : Window, INotifyPropertyCha
 
     private AuditRecordRow[] SelectedRows()
     {
-        var rows = RowsGrid.SelectedItems.Cast<AuditRecordRow>().ToArray();
+        var rows = AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetSelectedOrCellItems<AuditRecordRow>(RowsGrid);
         if (rows.Length == 0 && SelectedRow is not null) rows = new[] { SelectedRow };
         return rows;
     }

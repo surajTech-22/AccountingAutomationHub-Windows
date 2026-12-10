@@ -139,25 +139,25 @@ public partial class AuditModulePresentationView : UserControl
 
     private void PaymentGroupGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (DataContext is not AuditWorkspaceViewModel viewModel || PaymentGroupGrid.SelectedItem is not AuditGroupMovementSummary summary) return;
+        if (DataContext is not AuditWorkspaceViewModel viewModel || AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetActiveItem<AuditGroupMovementSummary>(PaymentGroupGrid) is not { } summary) return;
         if (viewModel.OpenPaymentGroupCommand.CanExecute(summary)) viewModel.OpenPaymentGroupCommand.Execute(summary);
     }
 
     private void ReceiptGroupGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (DataContext is not AuditWorkspaceViewModel viewModel || ReceiptGroupGrid.SelectedItem is not AuditGroupMovementSummary summary) return;
+        if (DataContext is not AuditWorkspaceViewModel viewModel || AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetActiveItem<AuditGroupMovementSummary>(ReceiptGroupGrid) is not { } summary) return;
         if (viewModel.OpenReceiptGroupCommand.CanExecute(summary)) viewModel.OpenReceiptGroupCommand.Execute(summary);
     }
 
     private void FinanceGroupPartyGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (DataContext is not AuditWorkspaceViewModel viewModel || FinanceGroupPartyGrid.SelectedItem is not AuditPartyMovementSummary summary) return;
+        if (DataContext is not AuditWorkspaceViewModel viewModel || AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetActiveItem<AuditPartyMovementSummary>(FinanceGroupPartyGrid) is not { } summary) return;
         if (viewModel.OpenPartyTransactionsCommand.CanExecute(summary)) viewModel.OpenPartyTransactionsCommand.Execute(summary);
     }
 
     private void CashBankMovementGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (DataContext is not AuditWorkspaceViewModel viewModel || CashBankMovementGrid.SelectedItem is not AuditBankCashMovementSummary summary) return;
+        if (DataContext is not AuditWorkspaceViewModel viewModel || AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetActiveItem<AuditBankCashMovementSummary>(CashBankMovementGrid) is not { } summary) return;
         if (viewModel.OpenCashMovementCommand.CanExecute(summary)) viewModel.OpenCashMovementCommand.Execute(summary);
     }
 

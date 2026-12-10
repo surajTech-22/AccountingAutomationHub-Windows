@@ -52,7 +52,7 @@
         </Grid>
 
         <DataGrid x:Name="ReportGrid" Grid.Row="3" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" CanUserDeleteRows="False"
-                  SelectionMode="Extended" SelectionUnit="FullRow" GridLinesVisibility="Horizontal" RowHeaderWidth="0">
+                  SelectionMode="Extended" GridLinesVisibility="Horizontal" RowHeaderWidth="0">
             <DataGrid.Columns>
                 <DataGridTextColumn x:Name="DateColumn" Header="Date" Binding="{Binding Date, StringFormat={}{0:dd.MM.yyyy}}" SortMemberPath="Date" Width="100"/>
                 <DataGridTextColumn x:Name="VoucherTypeColumn" Header="Voucher Type" Binding="{Binding VoucherType}" Width="115"/>

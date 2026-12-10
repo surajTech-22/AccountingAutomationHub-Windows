@@ -202,7 +202,7 @@ public partial class RecurringDirectWindow : Window
     private void AddLine_Click(object sender,RoutedEventArgs e){var line=AddLine();Changed();LinesGrid.SelectedItem=line;LinesGrid.ScrollIntoView(line);}
     private void DeleteLine_Click(object sender,RoutedEventArgs e)
     {
-        if(LinesGrid.SelectedItem is not RecurringDirectLineEditor line)return;
+        if(AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetActiveItem<RecurringDirectLineEditor>(LinesGrid) is not { } line)return;
         if(Lines.Count<=(IsCash?1:2)){StatusText.Text="Keep at least the required number of lines.";return;}
         line.PropertyChanged-=LineChanged;Lines.Remove(line);Changed();
     }
@@ -415,7 +415,7 @@ public partial class RecurringDirectWindow : Window
         var balance=Lines.FirstOrDefault(x=>x.IsBalanceLine);
         if(balance is null)
         {
-            balance=LinesGrid.SelectedItem as RecurringDirectLineEditor;
+            balance=AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetActiveItem<RecurringDirectLineEditor>(LinesGrid);
             if(balance is null||balance==Lines[0])balance=Lines.Last();
             if(Lines.Count<2)return;
             balance.IsBalanceLine=true;
@@ -434,7 +434,7 @@ public partial class RecurringDirectWindow : Window
         {
             if(!LinesGrid.CommitEdit(DataGridEditingUnit.Cell,true)||!LinesGrid.CommitEdit(DataGridEditingUnit.Row,true))
                 throw new InvalidOperationException("Complete the current accounting line before creating a ledger.");
-            var targetLine=LinesGrid.SelectedItem as RecurringDirectLineEditor??Lines.Last();
+            var targetLine=AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetActiveItem<RecurringDirectLineEditor>(LinesGrid)??Lines.Last();
             var targetCommon=IsCash&&LinesGrid.CurrentColumn==CommonColumn;
             var dialog=new Window{Title="Create Ledger",Width=500,Height=260,MinWidth=420,WindowStartupLocation=WindowStartupLocation.CenterOwner,Owner=this,Background=Background};
             var panel=new StackPanel{Margin=new Thickness(16)};
@@ -570,7 +570,7 @@ public partial class RecurringDirectWindow : Window
 
     private void DeleteManualAllocation_Click(object sender,RoutedEventArgs e)
     {
-        if(AllocationGrid.SelectedItem is not RecurringDirectAllocationPreviewRow row||!row.IsManual){StatusText.Text="Select a Manual allocation row first.";return;}
+        if(AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetActiveItem<RecurringDirectAllocationPreviewRow>(AllocationGrid) is not { } row||!row.IsManual){StatusText.Text="Select a Manual allocation row first.";return;}
         var index=_manualAllocations.FindIndex(x=>x.IsManual&&x.Date.Date==row.Date.Date&&x.Amount==row.Amount);
         if(index<0)return;
         _manualAllocations.RemoveAt(index);Changed();

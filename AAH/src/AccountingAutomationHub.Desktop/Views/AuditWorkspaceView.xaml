@@ -169,7 +169,7 @@
                                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                     <TextBlock Text="Master Statistics" FontSize="16" FontWeight="SemiBold"/>
                                     <TextBlock Grid.Row="1" Text="Tally-style Audit statistics from the Audit-owned Master authority." FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,9"/>
-                                    <DataGrid x:Name="AuditMasterStatisticsGrid" Grid.Row="2" ItemsSource="{Binding AuditMasterStatistics}" IsReadOnly="True" AutoGenerateColumns="False" HeadersVisibility="Column" CanUserSortColumns="True" MaxHeight="330" SelectionMode="Single" SelectionUnit="FullRow" MouseDoubleClick="AuditStatisticGrid_MouseDoubleClick" Cursor="Hand">
+                                    <DataGrid x:Name="AuditMasterStatisticsGrid" Grid.Row="2" ItemsSource="{Binding AuditMasterStatistics}" IsReadOnly="True" AutoGenerateColumns="False" HeadersVisibility="Column" CanUserSortColumns="True" MaxHeight="330" SelectionMode="Single" MouseDoubleClick="AuditStatisticGrid_MouseDoubleClick" Cursor="Hand">
                                         <DataGrid.Columns>
                                             <DataGridTextColumn Header="Particulars" Binding="{Binding Name}" Width="1.7*"/>
                                             <DataGridTextColumn Header="Count" Binding="{Binding CountText}" Width="80"/>
@@ -183,7 +183,7 @@
                                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                                     <TextBlock Text="Voucher Statistics" FontSize="16" FontWeight="SemiBold"/>
                                     <TextBlock Grid.Row="1" Text="Full-FY voucher counts from the explicitly linked Audit Tally authority." FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,9"/>
-                                    <DataGrid x:Name="AuditVoucherStatisticsGrid" Grid.Row="2" ItemsSource="{Binding AuditVoucherStatistics}" IsReadOnly="True" AutoGenerateColumns="False" HeadersVisibility="Column" CanUserSortColumns="True" MaxHeight="330" SelectionMode="Single" SelectionUnit="FullRow" MouseDoubleClick="AuditStatisticGrid_MouseDoubleClick" Cursor="Hand">
+                                    <DataGrid x:Name="AuditVoucherStatisticsGrid" Grid.Row="2" ItemsSource="{Binding AuditVoucherStatistics}" IsReadOnly="True" AutoGenerateColumns="False" HeadersVisibility="Column" CanUserSortColumns="True" MaxHeight="330" SelectionMode="Single" MouseDoubleClick="AuditStatisticGrid_MouseDoubleClick" Cursor="Hand">
                                         <DataGrid.Columns>
                                             <DataGridTextColumn Header="Voucher Type" Binding="{Binding Name}" Width="1.5*"/>
                                             <DataGridTextColumn Header="Count" Binding="{Binding CountText}" Width="80"/>

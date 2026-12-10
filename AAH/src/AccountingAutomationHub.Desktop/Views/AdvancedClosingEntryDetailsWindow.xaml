@@ -37,7 +37,7 @@
                         <TextBlock Text="Choose exactly which Sales/Purchase source vouchers may be used for this Closure run. Unchecked vouchers are ignored only for this session; source accounting data is not changed." TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,16,0"/>
                     </DockPanel>
                     <DataGrid x:Name="SourceGrid" Grid.Row="1" ItemsSource="{Binding SourceSelections}" AutoGenerateColumns="False" IsReadOnly="False"
-                              CanUserAddRows="False" CanUserDeleteRows="False" RowHeaderWidth="0" SelectionMode="Extended" SelectionUnit="FullRow" KeyDown="SourceGrid_KeyDown">
+                              CanUserAddRows="False" CanUserDeleteRows="False" RowHeaderWidth="0" SelectionMode="Extended" KeyDown="SourceGrid_KeyDown">
                         <DataGrid.Columns>
                             <DataGridTemplateColumn Header="Use" Width="55">
                                 <DataGridTemplateColumn.CellTemplate>

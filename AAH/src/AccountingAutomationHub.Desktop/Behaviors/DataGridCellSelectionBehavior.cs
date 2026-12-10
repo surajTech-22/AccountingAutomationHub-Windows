@@ -1,0 +1,465 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Data;
+using System.Windows.Input;
+using System.Windows.Media;
+
+namespace AccountingAutomationHub.Desktop.Behaviors;
+
+/// <summary>
+/// Application-wide DataGrid cell-and-row selection bridge for SelectionUnit="CellOrRowHeader".
+/// Keeps cell clicks focused on single/multi cells (with clean single-cell Ctrl+C copy),
+/// keeps row-header clicks and Shift+Space on full-row selection with Up/Down row navigation,
+/// and migrates existing Selector.SelectedItem bindings to DataGrid.CurrentItem so ViewModel
+/// active-row tracking never forces full-row highlight on cell clicks.
+/// </summary>
+public static class DataGridCellSelectionBehavior
+{
+    public static readonly DependencyProperty IsEnabledProperty = DependencyProperty.RegisterAttached(
+        "IsEnabled",
+        typeof(bool),
+        typeof(DataGridCellSelectionBehavior),
+        new PropertyMetadata(false, OnIsEnabledChanged));
+
+    private static readonly ConditionalWeakTable<DataGrid, SelectionState> States = new();
+
+    public static void SetIsEnabled(DependencyObject element, bool value) => element.SetValue(IsEnabledProperty, value);
+    public static bool GetIsEnabled(DependencyObject element) => (bool)element.GetValue(IsEnabledProperty);
+
+    public static bool IsRowSelectionActive(DataGrid? grid) =>
+        grid is not null && grid.SelectedItems.Count > 0;
+
+    public static object? GetActiveRawItem(DataGrid? grid)
+    {
+        if (grid is null) return null;
+        if (grid.SelectedItem is { } selected && !ReferenceEquals(selected, CollectionView.NewItemPlaceholder))
+            return selected;
+        if (grid.CurrentItem is { } current && !ReferenceEquals(current, CollectionView.NewItemPlaceholder))
+            return current;
+        foreach (var cell in grid.SelectedCells)
+        {
+            if (cell.Item is not null && !ReferenceEquals(cell.Item, CollectionView.NewItemPlaceholder))
+                return cell.Item;
+        }
+        return null;
+    }
+
+    public static T? GetActiveItem<T>(DataGrid? grid) where T : class =>
+        GetActiveRawItem(grid) as T;
+
+    public static T[] GetSelectedOrCellItems<T>(DataGrid? grid) where T : class
+    {
+        if (grid is null) return [];
+        if (grid.SelectedItems.Count > 0)
+        {
+            var rows = grid.SelectedItems.OfType<T>().Distinct().ToArray();
+            if (rows.Length > 0) return rows;
+        }
+        if (grid.SelectedCells.Count > 0)
+        {
+            var fromCells = grid.SelectedCells
+                .Select(cell => cell.Item)
+                .OfType<T>()
+                .Distinct()
+                .ToArray();
+            if (fromCells.Length > 0) return fromCells;
+        }
+        return grid.CurrentItem is T current ? [current] : [];
+    }
+
+    private static void OnIsEnabledChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not DataGrid grid) return;
+        if ((bool)e.NewValue) Attach(grid);
+        else Detach(grid);
+    }
+
+    private static void Attach(DataGrid grid)
+    {
+        if (States.TryGetValue(grid, out _)) return;
+        States.Add(grid, new SelectionState());
+        grid.Loaded += Grid_Loaded;
+        grid.PreviewKeyDown += Grid_PreviewKeyDown;
+        grid.PreviewMouseLeftButtonDown += Grid_PreviewMouseLeftButtonDown;
+    }
+
+    private static void Detach(DataGrid grid)
+    {
+        if (!States.TryGetValue(grid, out _)) return;
+        grid.Loaded -= Grid_Loaded;
+        grid.PreviewKeyDown -= Grid_PreviewKeyDown;
+        grid.PreviewMouseLeftButtonDown -= Grid_PreviewMouseLeftButtonDown;
+        States.Remove(grid);
+    }
+
+    private static void Grid_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is not DataGrid grid || !States.TryGetValue(grid, out var state)) return;
+        if (state.Configured) return;
+        state.Configured = true;
+
+        if (grid.SelectionUnit != DataGridSelectionUnit.CellOrRowHeader)
+            return;
+
+        if (grid.HeadersVisibility == DataGridHeadersVisibility.Column)
+            grid.HeadersVisibility = DataGridHeadersVisibility.All;
+
+        if (grid.HeadersVisibility.HasFlag(DataGridHeadersVisibility.Row) &&
+            (grid.RowHeaderWidth == 0d || double.IsNaN(grid.RowHeaderWidth)))
+        {
+            grid.RowHeaderWidth = 16d;
+        }
+
+        // Migrate SelectedItem binding -> CurrentItem binding so clicking a single cell updates
+        // ViewModels cleanly without telling WPF Selector to select the entire DataGridRow.
+        var existingSelectedItemBinding = BindingOperations.GetBinding(grid, Selector.SelectedItemProperty);
+        var existingCurrentItemBinding = BindingOperations.GetBinding(grid, DataGrid.CurrentItemProperty);
+        if (existingSelectedItemBinding is not null && existingCurrentItemBinding is null)
+        {
+            var cloned = CloneBindingForCurrentItem(existingSelectedItemBinding);
+            BindingOperations.ClearBinding(grid, Selector.SelectedItemProperty);
+            BindingOperations.SetBinding(grid, DataGrid.CurrentItemProperty, cloned);
+        }
+    }
+
+    private static Binding CloneBindingForCurrentItem(Binding original)
+    {
+        var cloned = new Binding
+        {
+            Path = original.Path,
+            Mode = original.Mode == BindingMode.Default ? BindingMode.TwoWay : original.Mode,
+            UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged,
+            Converter = original.Converter,
+            ConverterParameter = original.ConverterParameter,
+            ConverterCulture = original.ConverterCulture,
+            TargetNullValue = original.TargetNullValue,
+            FallbackValue = original.FallbackValue,
+            StringFormat = original.StringFormat,
+            ValidatesOnDataErrors = original.ValidatesOnDataErrors,
+            ValidatesOnExceptions = original.ValidatesOnExceptions,
+            NotifyOnValidationError = original.NotifyOnValidationError,
+            IsAsync = original.IsAsync
+        };
+        if (original.Source is not null) cloned.Source = original.Source;
+        else if (original.RelativeSource is not null) cloned.RelativeSource = original.RelativeSource;
+        else if (!string.IsNullOrEmpty(original.ElementName)) cloned.ElementName = original.ElementName;
+        return cloned;
+    }
+
+    private static void Grid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (sender is not DataGrid grid || !States.TryGetValue(grid, out var state)) return;
+        if (e.OriginalSource is not DependencyObject source) return;
+
+        var rowHeader = FindVisualParent<DataGridRowHeader>(source);
+        if (rowHeader is not null)
+        {
+            var row = FindVisualParent<DataGridRow>(rowHeader);
+            if (row is not null)
+            {
+                var idx = row.GetIndex();
+                if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) || state.RowSelectionAnchorIndex < 0)
+                    state.RowSelectionAnchorIndex = idx;
+            }
+        }
+        else if (FindVisualParent<DataGridCell>(source) is not null)
+        {
+            state.RowSelectionAnchorIndex = -1;
+        }
+    }
+
+    private static void Grid_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not DataGrid grid || !States.TryGetValue(grid, out var state)) return;
+
+        if (Keyboard.FocusedElement is DependencyObject focused)
+        {
+            if (FindVisualParent<TextBoxBase>(focused) is { } textBoxBase)
+            {
+                if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control && !textBoxBase.IsReadOnly)
+                    return;
+                if (e.Key == Key.C && Keyboard.Modifiers == ModifierKeys.Control &&
+                    textBoxBase is TextBox tb && tb.SelectedText.Length > 0)
+                    return;
+                if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down or Key.Home or Key.End or Key.Space)
+                    return;
+            }
+            if (focused is PasswordBox || FindVisualParent<PasswordBox>(focused) is not null)
+                return;
+        }
+
+        // Shift+Space explicitly selects the full current row (matching Excel).
+        if (e.Key == Key.Space &&
+            Keyboard.Modifiers == ModifierKeys.Shift &&
+            grid.SelectionUnit == DataGridSelectionUnit.CellOrRowHeader &&
+            grid.CurrentItem is { } current &&
+            !ReferenceEquals(current, CollectionView.NewItemPlaceholder))
+        {
+            var rowIndex = grid.Items.IndexOf(current);
+            state.RowSelectionAnchorIndex = rowIndex;
+            SelectSingleFullRow(grid, current, grid.CurrentColumn);
+            e.Handled = true;
+            return;
+        }
+
+        // Navigation depends on active selection:
+        //  - If whole row(s) are selected, Up/Down (and Shift+Up/Down) continue full-row selection.
+        //  - If cell(s) are selected, native WPF CellOrRowHeader moves cell-by-cell.
+        if ((e.Key == Key.Up || e.Key == Key.Down) &&
+            grid.SelectionUnit == DataGridSelectionUnit.CellOrRowHeader &&
+            IsRowSelectionActive(grid) &&
+            !Keyboard.Modifiers.HasFlag(ModifierKeys.Control) &&
+            !Keyboard.Modifiers.HasFlag(ModifierKeys.Alt))
+        {
+            if (HandleRowSelectionUpDown(grid, state, e.Key == Key.Up ? -1 : 1, Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)))
+                e.Handled = true;
+            return;
+        }
+
+        // Switching from full-row selection into Left/Right arrow moves to cell selection cleanly.
+        if ((e.Key == Key.Left || e.Key == Key.Right) &&
+            grid.SelectionUnit == DataGridSelectionUnit.CellOrRowHeader &&
+            IsRowSelectionActive(grid) &&
+            !Keyboard.Modifiers.HasFlag(ModifierKeys.Alt))
+        {
+            grid.SelectedItems.Clear();
+            state.RowSelectionAnchorIndex = -1;
+            return;
+        }
+
+        // Ctrl+C when individual cell(s) are selected (no full rows selected) copies ONLY the selected cells.
+        if (e.Key == Key.C &&
+            Keyboard.Modifiers == ModifierKeys.Control &&
+            grid.SelectedItems.Count == 0 &&
+            grid.SelectedCells.Count > 0)
+        {
+            var copied = BuildSelectedCellsClipboardText(grid);
+            if (copied is not null)
+            {
+                TrySetClipboardText(copied);
+                e.Handled = true;
+            }
+        }
+    }
+
+    private static bool HandleRowSelectionUpDown(DataGrid grid, SelectionState state, int delta, bool extend)
+    {
+        var count = grid.Items.Count;
+        if (count == 0) return false;
+
+        var currentIndex = grid.CurrentItem is { } current && !ReferenceEquals(current, CollectionView.NewItemPlaceholder)
+            ? grid.Items.IndexOf(current)
+            : -1;
+        if (currentIndex < 0 && grid.SelectedItems.Count > 0)
+            currentIndex = grid.Items.IndexOf(grid.SelectedItems[grid.SelectedItems.Count - 1]);
+        if (currentIndex < 0) currentIndex = 0;
+
+        var targetIndex = currentIndex + delta;
+        while (targetIndex >= 0 && targetIndex < count &&
+               ReferenceEquals(grid.Items[targetIndex], CollectionView.NewItemPlaceholder))
+        {
+            targetIndex += delta;
+        }
+        if (targetIndex < 0 || targetIndex >= count) return true;
+
+        var targetItem = grid.Items[targetIndex];
+        var targetCol = grid.CurrentColumn ?? grid.Columns.FirstOrDefault(c => c.Visibility == Visibility.Visible);
+
+        if (extend && grid.SelectionMode == DataGridSelectionMode.Extended)
+        {
+            if (state.RowSelectionAnchorIndex < 0 || state.RowSelectionAnchorIndex >= count)
+                state.RowSelectionAnchorIndex = currentIndex;
+
+            var from = Math.Min(state.RowSelectionAnchorIndex, targetIndex);
+            var to = Math.Max(state.RowSelectionAnchorIndex, targetIndex);
+            grid.SelectedCells.Clear();
+            grid.SelectedItems.Clear();
+            for (var i = from; i <= to && i < count; i++)
+            {
+                var item = grid.Items[i];
+                if (!ReferenceEquals(item, CollectionView.NewItemPlaceholder))
+                    grid.SelectedItems.Add(item);
+            }
+            if (targetCol is not null)
+                grid.CurrentCell = new DataGridCellInfo(targetItem, targetCol);
+            else
+                grid.CurrentItem = targetItem;
+            grid.ScrollIntoView(targetItem, targetCol);
+            return true;
+        }
+
+        state.RowSelectionAnchorIndex = targetIndex;
+        SelectSingleFullRow(grid, targetItem, targetCol);
+        return true;
+    }
+
+    private static void SelectSingleFullRow(DataGrid grid, object item, DataGridColumn? preferredColumn)
+    {
+        var col = preferredColumn ?? grid.Columns.FirstOrDefault(c => c.Visibility == Visibility.Visible);
+        grid.SelectedCells.Clear();
+        grid.SelectedItems.Clear();
+        grid.SelectedItems.Add(item);
+        if (col is not null)
+            grid.CurrentCell = new DataGridCellInfo(item, col);
+        else
+            grid.CurrentItem = item;
+        grid.ScrollIntoView(item, col);
+    }
+
+    private static string? BuildSelectedCellsClipboardText(DataGrid grid)
+    {
+        var validCells = grid.SelectedCells
+            .Where(cell => cell.Item is not null &&
+                           !ReferenceEquals(cell.Item, CollectionView.NewItemPlaceholder) &&
+                           cell.Column is not null)
+            .ToArray();
+        if (validCells.Length == 0) return null;
+
+        var byRow = validCells
+            .GroupBy(cell => grid.Items.IndexOf(cell.Item))
+            .Where(group => group.Key >= 0)
+            .OrderBy(group => group.Key);
+
+        var rowLines = new List<string>();
+        foreach (var rowGroup in byRow)
+        {
+            var cols = rowGroup
+                .OrderBy(cell => cell.Column.DisplayIndex)
+                .DistinctBy(cell => cell.Column)
+                .Select(cell => ExtractCellText(grid, cell));
+            rowLines.Add(string.Join("\t", cols));
+        }
+        return rowLines.Count > 0 ? string.Join("\r\n", rowLines) : null;
+    }
+
+    private static string ExtractCellText(DataGrid grid, DataGridCellInfo cell)
+    {
+        if (cell.Column is DataGridBoundColumn or DataGridComboBoxColumn or DataGridCheckBoxColumn)
+        {
+            var clipboardValue = cell.Column.OnCopyingCellClipboardContent(cell.Item);
+            if (clipboardValue is not null)
+                return Convert.ToString(clipboardValue, System.Globalization.CultureInfo.CurrentCulture) ?? string.Empty;
+        }
+
+        // Template columns or complex cells: inspect realized cell visuals when available.
+        if (grid.ItemContainerGenerator.ContainerFromItem(cell.Item) is DataGridRow row)
+        {
+            var cellContainer = GetVisualCell(row, cell.Column);
+            if (cellContainer is not null)
+            {
+                var visualText = CollectVisualText(cellContainer);
+                if (!string.IsNullOrWhiteSpace(visualText))
+                    return visualText.Trim();
+            }
+        }
+
+        // Virtualized fallback via SortMemberPath / Binding path.
+        var path = cell.Column.SortMemberPath?.Trim();
+        if (string.IsNullOrWhiteSpace(path) &&
+            cell.Column is DataGridBoundColumn bound &&
+            bound.Binding is Binding binding)
+        {
+            path = binding.Path?.Path;
+        }
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            object? value = cell.Item;
+            foreach (var segment in path.Split('.'))
+            {
+                if (value is null) break;
+                value = value.GetType()
+                    .GetProperty(segment, BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase)
+                    ?.GetValue(value);
+            }
+            if (value is not null)
+                return Convert.ToString(value, System.Globalization.CultureInfo.CurrentCulture) ?? string.Empty;
+        }
+
+        return string.Empty;
+    }
+
+    private static DataGridCell? GetVisualCell(DataGridRow row, DataGridColumn column)
+    {
+        var cells = new List<DataGridCell>();
+        FindVisualChildren(row, cells);
+        return cells.FirstOrDefault(c => ReferenceEquals(c.Column, column));
+    }
+
+    private static string CollectVisualText(DependencyObject root)
+    {
+        if (root is TextBlock tb && tb.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(tb.Text))
+            return tb.Text;
+        if (root is TextBox edit && !string.IsNullOrWhiteSpace(edit.Text))
+            return edit.Text;
+        if (root is ComboBox combo && !string.IsNullOrWhiteSpace(combo.Text))
+            return combo.Text;
+        if (root is CheckBox check)
+            return check.IsChecked == true ? "True" : "False";
+
+        var parts = new List<string>();
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is Button) continue;
+            var text = CollectVisualText(child);
+            if (!string.IsNullOrWhiteSpace(text))
+                parts.Add(text.Trim());
+        }
+        return string.Join(" ", parts.Distinct(StringComparer.Ordinal));
+    }
+
+    private static void TrySetClipboardText(string text)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                Clipboard.SetDataObject(text, true);
+                return;
+            }
+            catch
+            {
+                if (attempt == 2) return;
+                System.Threading.Thread.Sleep(25);
+            }
+        }
+    }
+
+    private static T? FindVisualParent<T>(DependencyObject? child) where T : DependencyObject
+    {
+        while (child is not null)
+        {
+            if (child is T match) return match;
+            if (child is Visual or System.Windows.Media.Media3D.Visual3D)
+                child = VisualTreeHelper.GetParent(child);
+            else
+                child = LogicalTreeHelper.GetParent(child);
+        }
+        return null;
+    }
+
+    private static void FindVisualChildren<T>(DependencyObject parent, ICollection<T> results) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(parent);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is T match) results.Add(match);
+            FindVisualChildren(child, results);
+        }
+    }
+
+    private sealed class SelectionState
+    {
+        public bool Configured { get; set; }
+        public int RowSelectionAnchorIndex { get; set; } = -1;
+    }
+}

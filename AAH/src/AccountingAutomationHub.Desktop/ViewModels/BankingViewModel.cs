@@ -85,6 +85,7 @@ public sealed class BankingViewModel : PageViewModel
     private readonly ConcurrentDictionary<string, DateTime> _tallyBankReconciliationLastAttemptUtc = new(StringComparer.OrdinalIgnoreCase);
     private readonly AdvancedBankReconciliationService _advancedReconciliationService;
     private readonly SqliteGovernanceRepository _governanceRepository;
+    private readonly SqlitePartyLedgerMappingRepository _partyLedgerMappingRepository;
     private bool _loadingLedgerMappingPreferences;
 
     private long _loadedClientId;
@@ -271,6 +272,8 @@ public sealed class BankingViewModel : PageViewModel
         _openPartyLedgerMapping = openPartyLedgerMapping;
         _governanceRepository = new SqliteGovernanceRepository();
         _governanceRepository.Initialize();
+        _partyLedgerMappingRepository = new SqlitePartyLedgerMappingRepository();
+        _partyLedgerMappingRepository.Initialize();
         _advancedReconciliationService = new AdvancedBankReconciliationService(_governanceRepository);
         _ledgerMappingShowMapped = showMappedByDefault ? "YES" : "NO";
         _clientContext.PropertyChanged += OnClientContextPropertyChanged;
@@ -6519,10 +6522,14 @@ public sealed class BankingViewModel : PageViewModel
                 string.IsNullOrWhiteSpace(client.ClientName) ? client.ClientCode : client.ClientName);
             var path = Path.Combine(folder, $"{clientName}.xlsx");
 
-            WriteSuspenseWorkbook(path, client, rows, Accounts);
+            var masterLedgerNames = _masterRepository.Get(client.Id, client.FinancialYear, includeArchived: false, string.Empty)
+                .Where(m => m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !m.IsArchived)
+                .Select(m => m.Name);
+
+            WriteSuspenseWorkbook(path, client, rows, Accounts, masterLedgerNames);
             StatusText =
                 $"Exported {rows.Length:N0} Suspense / empty-ledger Bank Statement row(s) automatically: {path}. " +
-                "Fill only the yellow Ledger column and save; Auto Import recognizes this AAH Suspense workbook directly.";
+                "Fill the yellow Ledger column (dropdown or new name) and save; Auto Import recognizes this AAH Suspense workbook directly.";
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
         }
         catch (Exception exception)
@@ -6549,10 +6556,26 @@ public sealed class BankingViewModel : PageViewModel
 
         try
         {
-            var service = new BankSuspenseWorkbookService(_repository, _masterRepository, _mappingService);
-            var result = service.Import(dialog.FileName, client.Id, client.FinancialYear);
+            var service = new BankSuspenseWorkbookService(
+                _repository,
+                _masterRepository,
+                _mappingService,
+                _governanceRepository,
+                _partyLedgerMappingRepository);
+            var result = service.Import(dialog.FileName, client.Id, client.FinancialYear, syncLedgerMasterSheetInWorkbook: true);
 
-            if (result.Updated > 0)
+            if (result.CreatedMasters > 0)
+            {
+                _activeMasterRecords = _masterRepository.Get(client.Id, client.FinancialYear, false, string.Empty);
+                MasterLedgerNames.Clear();
+                MasterGroupNames.Clear();
+                CashInHandLedgerNames.Clear();
+                BankLedgerRenameOptions.Clear();
+                LoadMasterLists(client.Id, client.FinancialYear, _activeMasterRecords);
+                _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Masters, "Suspense Ledger Master created");
+            }
+
+            if (result.Updated > 0 || result.CreatedMasters > 0 || result.RoutedToLedgerMapping > 0)
             {
                 LedgerMappings.ReplaceRange(_repository.GetLedgerMappings(client.Id, client.FinancialYear));
                 _ledgerMappingsLoaded = true;
@@ -6561,7 +6584,7 @@ public sealed class BankingViewModel : PageViewModel
                 RefreshBankBalanceSnapshot();
                 if (_automationService is not null)
                     _automationService.PublishCommittedAccountingImport(
-                        client.Id, client.FinancialYear, "Banking", result.Updated, dialog.FileName, "Manual Import");
+                        client.Id, client.FinancialYear, "Banking", Math.Max(1, result.Updated + result.RoutedToLedgerMapping), dialog.FileName, "Manual Import");
                 else
                 {
                     QueueWorkspaceCacheRefresh();
@@ -6579,8 +6602,26 @@ public sealed class BankingViewModel : PageViewModel
             StatusText = result.Summary;
             if (result.HasReview)
             {
-                var detail = result.Errors.Count > 0 ? $" First error: {result.Errors[0]}" : string.Empty;
-                MessageBox.Show(StatusText + detail, "Import Suspense", MessageBoxButton.OK, MessageBoxImage.Warning);
+                var detailLines = new List<string> { result.Summary };
+                if (result.UnknownLedgerList.Count > 0)
+                {
+                    detailLines.Add(string.Empty);
+                    detailLines.Add("Unknown ledgers routed to Ledger Mapping (and added to workbook 'Ledger Master' sheet):");
+                    foreach (var u in result.UnknownLedgerList.Take(20))
+                        detailLines.Add($"• {u}");
+                    if (result.UnknownLedgerList.Count > 20)
+                        detailLines.Add($"• ...and {result.UnknownLedgerList.Count - 20} more");
+                }
+                if (result.Errors.Count > 0)
+                {
+                    detailLines.Add(string.Empty);
+                    detailLines.Add("Review errors:");
+                    foreach (var err in result.Errors.Take(20))
+                        detailLines.Add($"• {err}");
+                    if (result.Errors.Count > 20)
+                        detailLines.Add($"• ...and {result.Errors.Count - 20} more");
+                }
+                MessageBox.Show(string.Join(Environment.NewLine, detailLines), "Import Suspense", MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             else
             {
@@ -6607,92 +6648,19 @@ public sealed class BankingViewModel : PageViewModel
         string path,
         AccountingAutomationHub.Domain.Clients.ClientProfile client,
         IReadOnlyList<BankTransactionRecord> rows,
-        IEnumerable<BankAccountRecord> accounts)
+        IEnumerable<BankAccountRecord> accounts,
+        IEnumerable<string>? masterLedgerNames = null)
     {
-        var accountNames = accounts.ToDictionary(account => account.Id, account => account.AuthorityName);
-        if (File.Exists(path)) File.Delete(path);
-        using var archive = ZipFile.Open(path, ZipArchiveMode.Create);
-        WriteCashXlsxEntry(archive, "[Content_Types].xml",
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/><Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/><Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/><Override PartName=\"/xl/worksheets/sheet2.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/></Types>");
-        WriteCashXlsxEntry(archive, "_rels/.rels",
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>");
-        WriteCashXlsxEntry(archive, "xl/workbook.xml",
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"Suspense Mapping\" sheetId=\"1\" r:id=\"rId1\"/><sheet name=\"__AAH_SUSPENSE_META\" sheetId=\"2\" r:id=\"rId2\" state=\"hidden\"/></sheets></workbook>");
-        WriteCashXlsxEntry(archive, "xl/_rels/workbook.xml.rels",
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet2.xml\"/><Relationship Id=\"rId3\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>");
-        WriteCashXlsxEntry(archive, "xl/styles.xml",
-            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><numFmts count=\"2\"><numFmt numFmtId=\"164\" formatCode=\"dd.mm.yyyy\"/><numFmt numFmtId=\"165\" formatCode=\"#,##0.00\"/></numFmts><fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><color rgb=\"FFFFFFFF\"/><sz val=\"11\"/><name val=\"Calibri\"/></font></fonts><fills count=\"4\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill><fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF1F4E78\"/><bgColor indexed=\"64\"/></patternFill></fill><fill><patternFill patternType=\"solid\"><fgColor rgb=\"FFFFF2CC\"/><bgColor indexed=\"64\"/></patternFill></fill></fills><borders count=\"2\"><border/><border><left style=\"thin\"><color rgb=\"FFD9E2F3\"/></left><right style=\"thin\"><color rgb=\"FFD9E2F3\"/></right><top style=\"thin\"><color rgb=\"FFD9E2F3\"/></top><bottom style=\"thin\"><color rgb=\"FFD9E2F3\"/></bottom><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf/></cellStyleXfs><cellXfs count=\"6\"><xf xfId=\"0\"/><xf xfId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\" applyFont=\"1\" applyFill=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\" vertical=\"center\"/></xf><xf xfId=\"0\" fillId=\"3\" borderId=\"1\" applyFill=\"1\" applyBorder=\"1\"/><xf xfId=\"0\" numFmtId=\"164\" borderId=\"1\" applyNumberFormat=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"center\"/></xf><xf xfId=\"0\" numFmtId=\"165\" borderId=\"1\" applyNumberFormat=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment horizontal=\"right\"/></xf><xf xfId=\"0\" borderId=\"1\" applyBorder=\"1\" applyAlignment=\"1\"><alignment wrapText=\"1\" vertical=\"top\"/></xf></cellXfs></styleSheet>");
-
-        // User-facing format follows the Bank Statement grid. Only Ledger is editable/imported.
-        // Permanent database identities remain in hidden trailing columns for safe round-trip matching.
-        var headers = new[] { "Date", "Narration", "Debit", "Credit", "Mode", "Ledger", "Bank", "Reference", "Remarks", "Transaction ID", "Transaction DB ID" };
-        var lastRow = Math.Max(1, rows.Count + 1);
-        var sb = new StringBuilder($"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><dimension ref=\"A1:K{lastRow}\"/><sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight=\"15\"/><cols><col min=\"1\" max=\"1\" width=\"13\" customWidth=\"1\"/><col min=\"2\" max=\"2\" width=\"60\" customWidth=\"1\"/><col min=\"3\" max=\"4\" width=\"15\" customWidth=\"1\"/><col min=\"5\" max=\"5\" width=\"12\" customWidth=\"1\"/><col min=\"6\" max=\"6\" width=\"34\" customWidth=\"1\"/><col min=\"7\" max=\"7\" width=\"34\" customWidth=\"1\"/><col min=\"8\" max=\"8\" width=\"24\" customWidth=\"1\"/><col min=\"9\" max=\"9\" width=\"30\" customWidth=\"1\"/><col min=\"10\" max=\"10\" width=\"2\" hidden=\"1\" customWidth=\"1\"/><col min=\"11\" max=\"11\" width=\"2\" hidden=\"1\" customWidth=\"1\"/></cols><sheetData>");
-        sb.Append("<row r=\"1\" ht=\"24\" customHeight=\"1\">");
-        for (var c = 0; c < headers.Length; c++) sb.Append(CashCell(c + 1, 1, headers[c], 1));
-        sb.Append("</row>");
-        for (var i = 0; i < rows.Count; i++)
-        {
-            var transaction = rows[i];
-            var r = i + 2;
-            var bank = accountNames.TryGetValue(transaction.BankAccountId, out var accountName) ? accountName : transaction.BankAccountName;
-            sb.Append($"<row r=\"{r}\">");
-            sb.Append(SuspenseNumberCell(1, r, transaction.TransactionDate.Date.ToOADate(), 3));
-            sb.Append(CashCell(2, r, transaction.Narration, 5));
-            sb.Append(transaction.Debit > 0m ? SuspenseDecimalCell(3, r, transaction.Debit, 4) : SuspenseBlankCell(3, r, 4));
-            sb.Append(transaction.Credit > 0m ? SuspenseDecimalCell(4, r, transaction.Credit, 4) : SuspenseBlankCell(4, r, 4));
-            sb.Append(CashCell(5, r, transaction.Mode, 0));
-            sb.Append(CashCell(6, r, string.Empty, 2));
-            sb.Append(CashCell(7, r, bank, 0));
-            sb.Append(CashCell(8, r, transaction.ReferenceNumber, 0));
-            sb.Append(CashCell(9, r, string.Empty, 0));
-            sb.Append(CashCell(10, r, transaction.TransactionId, 0));
-            sb.Append(CashCell(11, r, transaction.Id.ToString(CultureInfo.InvariantCulture), 0));
-            sb.Append("</row>");
-        }
-        sb.Append($"</sheetData><autoFilter ref=\"A1:I{lastRow}\"/></worksheet>");
-        WriteCashXlsxEntry(archive, "xl/worksheets/sheet1.xml", sb.ToString());
-
-        var meta = new[]
-        {
-            ("Kind", "Accounting Automation Hub Bank Suspense Mapping"),
-            ("SchemaVersion", "2"),
-            ("ClientId", client.Id.ToString(CultureInfo.InvariantCulture)),
-            ("ClientCode", client.ClientCode),
-            ("ClientName", client.ClientName),
-            ("FinancialYear", client.FinancialYear),
-            ("ExportedRows", rows.Count.ToString(CultureInfo.InvariantCulture)),
-            ("ExportedUtc", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)),
-            ("EditRule", "Fill only the yellow Ledger column. Date/Narration/Debit/Credit/Mode/Bank/Reference are read-only authority fields."),
-            ("IdentityRule", "Transaction ID and Transaction DB ID are hidden authority columns and must not be edited.")
-        };
-        var metaSb = new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>");
-        for (var i = 0; i < meta.Length; i++)
-        {
-            var r = i + 1;
-            metaSb.Append($"<row r=\"{r}\">{CashCell(1, r, meta[i].Item1, 1)}{CashCell(2, r, meta[i].Item2, 0)}</row>");
-        }
-        metaSb.Append("</sheetData></worksheet>");
-        WriteCashXlsxEntry(archive, "xl/worksheets/sheet2.xml", metaSb.ToString());
+        BankSuspenseWorkbookWriter.WriteExportWorkbook(
+            path,
+            client.Id,
+            client.ClientCode,
+            client.ClientName,
+            client.FinancialYear,
+            rows,
+            accounts,
+            masterLedgerNames);
     }
-
-    private static string SuspenseNumberCell(int column, int row, double value, int style)
-    {
-        var number = value.ToString("0.###############", CultureInfo.InvariantCulture);
-        return $"<c r=\"{CashColumnName(column)}{row}\" s=\"{style}\" t=\"n\"><v>{number}</v></c>";
-    }
-
-    private static string SuspenseDecimalCell(int column, int row, decimal value, int style)
-    {
-        // Money stays decimal all the way to the XLSX text representation. Do not
-        // introduce a binary-double round trip merely to write a visible 2-decimal value.
-        var number = decimal.Round(value, 2, MidpointRounding.AwayFromZero)
-            .ToString("0.00", CultureInfo.InvariantCulture);
-        return $"<c r=\"{CashColumnName(column)}{row}\" s=\"{style}\" t=\"n\"><v>{number}</v></c>";
-    }
-
-    private static string SuspenseBlankCell(int column, int row, int style) =>
-        $"<c r=\"{CashColumnName(column)}{row}\" s=\"{style}\"/>";
 
     private void ExportCashExcelFormat()
     {

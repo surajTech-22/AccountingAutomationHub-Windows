@@ -95,7 +95,7 @@
                 <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,10">
                     <StackPanel>
                         <TextBlock Text="Accounting lines" FontWeight="SemiBold" Margin="0,0,0,7"/>
-                        <DataGrid x:Name="LinesGrid" ItemsSource="{Binding Lines}" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" RowHeaderWidth="0" Height="210" SelectionMode="Single" SelectionUnit="FullRow" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                        <DataGrid x:Name="LinesGrid" ItemsSource="{Binding Lines}" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" RowHeaderWidth="0" Height="210" SelectionMode="Single" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
                             <DataGrid.Columns>
                                 <DataGridTemplateColumn Header="Ledger" Width="260" MinWidth="190">
                                     <DataGridTemplateColumn.CellTemplate>

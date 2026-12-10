@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using AccountingAutomationHub.Desktop.Behaviors;
 using AccountingAutomationHub.Desktop.ViewModels;
 using AccountingAutomationHub.Domain.Masters;
 
@@ -9,7 +10,11 @@ namespace AccountingAutomationHub.Desktop.Views;
 
 public partial class MasterCentreView : UserControl
 {
-    public MasterCentreView() => InitializeComponent();
+    public MasterCentreView()
+    {
+        InitializeComponent();
+        MasterGrid.SelectedCellsChanged += (_, _) => SyncMasterGridSelection();
+    }
 
     private void MetricTile_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
@@ -23,10 +28,12 @@ public partial class MasterCentreView : UserControl
     }
 
 
-    private void MasterGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void MasterGrid_SelectionChanged(object sender, SelectionChangedEventArgs e) => SyncMasterGridSelection();
+
+    private void SyncMasterGridSelection()
     {
-        if (sender is DataGrid grid && DataContext is MasterCentreViewModel viewModel)
-            viewModel.SetGridSelection(grid.SelectedItems.OfType<MasterRecord>());
+        if (DataContext is MasterCentreViewModel viewModel)
+            viewModel.SetGridSelection(DataGridCellSelectionBehavior.GetSelectedOrCellItems<MasterRecord>(MasterGrid));
     }
 
     private void MasterTree_SelectedItemChanged(

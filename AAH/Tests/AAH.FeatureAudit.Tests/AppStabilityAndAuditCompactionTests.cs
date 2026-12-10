@@ -741,6 +741,30 @@ internal static class AppStabilityAndAuditCompactionTests
             "PulseBeaconAdorner must initialize _visuals before setting IsHitTestVisible=false so WPF force-inherit invalidation cannot NullRef.");
         Check(!Directory.Exists(Path.Combine(desktopDir, "Assets", "Characters")),
             "No character illustration assets should be bundled in Desktop.");
+
+        var purchaseGridXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "PurchaseRecordsGrid.xaml"));
+        var salesGridXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "SalesRecordsGrid.xaml"));
+        var mainWindowCs = File.ReadAllText(Path.Combine(desktopDir, "MainWindow.xaml.cs"));
+        var cellSelectionBehaviorCs = File.ReadAllText(Path.Combine(desktopDir, "Behaviors", "DataGridCellSelectionBehavior.cs"));
+        var anyFullRowView = Directory.GetFiles(Path.Combine(desktopDir, "Views"), "*.xaml", SearchOption.AllDirectories)
+            .FirstOrDefault(p => File.ReadAllText(p).Contains("SelectionUnit=\"FullRow\"", StringComparison.OrdinalIgnoreCase));
+        Check(anyFullRowView is null,
+            $"Views must not hardcode SelectionUnit=\"FullRow\" ({anyFullRowView}).");
+        Check(appXaml.Contains("Property=\"SelectionUnit\" Value=\"CellOrRowHeader\"", StringComparison.Ordinal) &&
+              appXaml.Contains("Property=\"ClipboardCopyMode\" Value=\"ExcludeHeader\"", StringComparison.Ordinal) &&
+              appXaml.Contains("behaviors:DataGridCellSelectionBehavior.IsEnabled\" Value=\"True\"", StringComparison.Ordinal) &&
+              appXaml.Contains("TargetType=\"{x:Type DataGridRowHeader}\"", StringComparison.Ordinal) &&
+              appXaml.Contains("CellFocusBorder", StringComparison.Ordinal),
+            "App.xaml must enable global CellOrRowHeader selection, DataGridRowHeader grip, and cell focus borders.");
+        Check(purchaseGridXaml.Contains("BasedOn=\"{StaticResource {x:Type DataGridCell}}\"", StringComparison.Ordinal) &&
+              salesGridXaml.Contains("BasedOn=\"{StaticResource {x:Type DataGridCell}}\"", StringComparison.Ordinal),
+            "PurchaseRecordsGrid and SalesRecordsGrid must inherit App.xaml DataGridCell selection styling.");
+        Check(!mainWindowCs.Contains("grid.SelectionUnit == DataGridSelectionUnit.FullRow", StringComparison.Ordinal),
+            "Calculator grid selection must inspect active SelectedItems vs SelectedCells regardless of SelectionUnit.");
+        Check(cellSelectionBehaviorCs.Contains("CloneBindingForCurrentItem", StringComparison.Ordinal) &&
+              cellSelectionBehaviorCs.Contains("BuildSelectedCellsClipboardText", StringComparison.Ordinal) &&
+              cellSelectionBehaviorCs.Contains("HandleRowSelectionUpDown", StringComparison.Ordinal),
+            "DataGridCellSelectionBehavior must bridge SelectedItem -> CurrentItem, copy selected cells cleanly, and keep selection-dependent Up/Down navigation.");
     }
 
     private static long CountAuditEvents(string dbPath) =>

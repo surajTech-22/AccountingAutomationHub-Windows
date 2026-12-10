@@ -149,7 +149,7 @@
                   CanUserDeleteRows="False"
                   IsReadOnly="False"
                   EnableRowVirtualization="True"
-                  SelectionUnit="FullRow">
+>
             <DataGrid.Columns>
                 <DataGridTemplateColumn Header="Select" Width="65" IsReadOnly="True" CanUserSort="False" CanUserReorder="False">
                     <DataGridTemplateColumn.HeaderTemplate>

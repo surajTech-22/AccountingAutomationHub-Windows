@@ -1,8 +1,10 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
+using AccountingAutomationHub.Desktop.Behaviors;
 using AccountingAutomationHub.Desktop.Models;
 using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Desktop.ViewModels;
@@ -17,7 +19,14 @@ public partial class AccountingStatementView : UserControl
     private Point _dragSelectionStart;
     private bool _dragSelectionActive;
 
-    public AccountingStatementView() => InitializeComponent();
+    public AccountingStatementView()
+    {
+        InitializeComponent();
+        LeftStatementGrid.SelectedCellsChanged += StatementGrid_SelectedCellsChanged;
+        RightStatementGrid.SelectedCellsChanged += StatementGrid_SelectedCellsChanged;
+        ScheduleStatementGrid.SelectedCellsChanged += StatementGrid_SelectedCellsChanged;
+        DrilldownGrid.SelectedCellsChanged += DrilldownGrid_SelectedCellsChanged;
+    }
 
     private AccountingStatementViewModel? ViewModel => DataContext as AccountingStatementViewModel;
     private MainWindowViewModel? MainViewModel => Window.GetWindow(this)?.DataContext as MainWindowViewModel;
@@ -25,6 +34,14 @@ public partial class AccountingStatementView : UserControl
     private void StatementGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is not DataGrid grid) return;
+        // Start full-row drag selection only from the row-header strip so cell clicks/drags remain cell-scoped.
+        if (FindVisualParent<DataGridRowHeader>(e.OriginalSource as DependencyObject) is null)
+        {
+            _dragSelectionGrid = null;
+            _dragSelectionAnchor = -1;
+            _dragSelectionActive = false;
+            return;
+        }
         var row = FindVisualParent<DataGridRow>(e.OriginalSource as DependencyObject);
         if (row is null) return;
         _dragSelectionGrid = grid;
@@ -80,18 +97,24 @@ public partial class AccountingStatementView : UserControl
     private void StatementGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (sender is not DataGrid grid) return;
-        _selectedLedger = grid.SelectedItem as AccountingStatementLine is { RowType: "Ledger" } line ? line : null;
+        _selectedLedger = DataGridCellSelectionBehavior.GetActiveItem<AccountingStatementLine>(grid) is { RowType: "Ledger" } line ? line : null;
+    }
+
+    private void StatementGrid_SelectedCellsChanged(object sender, SelectedCellsChangedEventArgs e)
+    {
+        if (sender is not DataGrid grid) return;
+        _selectedLedger = DataGridCellSelectionBehavior.GetActiveItem<AccountingStatementLine>(grid) is { RowType: "Ledger" } line ? line : null;
     }
 
     private void StatementGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (sender is not DataGrid grid || grid.SelectedItem is not AccountingStatementLine line) return;
+        if (sender is not DataGrid grid || DataGridCellSelectionBehavior.GetActiveItem<AccountingStatementLine>(grid) is not { } line) return;
         OpenStatementLine(line);
     }
 
     private void StatementGrid_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter || sender is not DataGrid grid || grid.SelectedItem is not AccountingStatementLine line) return;
+        if (e.Key != Key.Enter || sender is not DataGrid grid || DataGridCellSelectionBehavior.GetActiveItem<AccountingStatementLine>(grid) is not { } line) return;
         OpenStatementLine(line);
         e.Handled = true;
     }
@@ -111,29 +134,34 @@ public partial class AccountingStatementView : UserControl
 
     private void GroupsGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (GroupsGrid.SelectedItem is AccountingStatementLine line) ViewModel?.SetGroupFilter(line.Label);
+        if (DataGridCellSelectionBehavior.GetActiveItem<AccountingStatementLine>(GroupsGrid) is { } line) ViewModel?.SetGroupFilter(line.Label);
     }
 
     private void GroupsGrid_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter || GroupsGrid.SelectedItem is not AccountingStatementLine line) return;
+        if (e.Key != Key.Enter || DataGridCellSelectionBehavior.GetActiveItem<AccountingStatementLine>(GroupsGrid) is not { } line) return;
         ViewModel?.SetGroupFilter(line.Label);
         e.Handled = true;
     }
 
     private void DrilldownGrid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        _selectedLedger = DrilldownGrid.SelectedItem as AccountingStatementLine is { RowType: "Ledger" } line ? line : null;
+        _selectedLedger = DataGridCellSelectionBehavior.GetActiveItem<AccountingStatementLine>(DrilldownGrid) is { RowType: "Ledger" } line ? line : null;
+    }
+
+    private void DrilldownGrid_SelectedCellsChanged(object sender, SelectedCellsChangedEventArgs e)
+    {
+        _selectedLedger = DataGridCellSelectionBehavior.GetActiveItem<AccountingStatementLine>(DrilldownGrid) is { RowType: "Ledger" } line ? line : null;
     }
 
     private void DrilldownGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (DrilldownGrid.SelectedItem is AccountingStatementLine line) OpenDrilldownLine(line);
+        if (DataGridCellSelectionBehavior.GetActiveItem<AccountingStatementLine>(DrilldownGrid) is { } line) OpenDrilldownLine(line);
     }
 
     private void DrilldownGrid_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Enter || DrilldownGrid.SelectedItem is not AccountingStatementLine line) return;
+        if (e.Key != Key.Enter || DataGridCellSelectionBehavior.GetActiveItem<AccountingStatementLine>(DrilldownGrid) is not { } line) return;
         OpenDrilldownLine(line);
         e.Handled = true;
     }
@@ -152,10 +180,7 @@ public partial class AccountingStatementView : UserControl
     private void DeleteLedgerEntries_Click(object sender, RoutedEventArgs e)
     {
         if (ViewModel is null) return;
-        var selected = LedgerTransactionsGrid.SelectedItems
-            .Cast<object>()
-            .OfType<AccountingAutomationHub.Domain.Accounting.LedgerMovementDetail>()
-            .ToArray();
+        var selected = DataGridCellSelectionBehavior.GetSelectedOrCellItems<AccountingAutomationHub.Domain.Accounting.LedgerMovementDetail>(LedgerTransactionsGrid);
         ViewModel.DeleteSelectedLedgerTransactions(selected);
     }
 
@@ -288,7 +313,7 @@ public partial class AccountingStatementView : UserControl
         foreach (var grid in new[] { LeftStatementGrid, RightStatementGrid, ScheduleStatementGrid, DrilldownGrid })
         {
             if (grid is null) continue;
-            foreach (var item in grid.SelectedItems.Cast<object>().OfType<AccountingStatementLine>())
+            foreach (var item in DataGridCellSelectionBehavior.GetSelectedOrCellItems<AccountingStatementLine>(grid))
             {
                 if (!string.Equals(item.RowType, "Ledger", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(item.Label)) continue;
                 names.Add(item.Label.Trim());

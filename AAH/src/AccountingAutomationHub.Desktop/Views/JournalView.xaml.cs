@@ -21,7 +21,7 @@ public partial class JournalView : UserControl
 
     private void SummaryGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
-        if (SummaryGrid.SelectedItem is JournalSummaryRow row)
+        if (AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetActiveItem<JournalSummaryRow>(SummaryGrid) is { } row)
         {
             OpenSummaryRow(row);
             e.Handled = true;
@@ -30,7 +30,7 @@ public partial class JournalView : UserControl
 
     private void SummaryGrid_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter && SummaryGrid.SelectedItem is JournalSummaryRow row)
+        if (e.Key == Key.Enter && AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetActiveItem<JournalSummaryRow>(SummaryGrid) is { } row)
         {
             OpenSummaryRow(row);
             e.Handled = true;

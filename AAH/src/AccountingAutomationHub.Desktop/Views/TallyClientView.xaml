@@ -74,7 +74,7 @@
             </Grid.RowDefinitions>
 
             <DataGrid Grid.Row="0" ItemsSource="{Binding RecoveryModules}" SelectedItem="{Binding SelectedRecoveryModule}"
-                      AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" SelectionUnit="FullRow"
+                      AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single"
                       CanUserAddRows="False" MaxHeight="220" MinHeight="110">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Module" Binding="{Binding Module}" Width="180"/>
@@ -99,7 +99,7 @@
             </Grid>
 
             <DataGrid Grid.Row="3" ItemsSource="{Binding SelectedModuleTransactions}" SelectedItem="{Binding SelectedRecoveryItem}"
-                      AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" SelectionUnit="FullRow" CanUserAddRows="False">
+                      AutoGenerateColumns="False" IsReadOnly="True" SelectionMode="Single" CanUserAddRows="False">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" Width="185"/>
                     <DataGridTextColumn Header="Date" Binding="{Binding VoucherDate, StringFormat={}{0:dd.MM.yyyy}}" Width="100"/>

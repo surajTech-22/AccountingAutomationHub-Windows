@@ -42,7 +42,7 @@
             <DataGrid x:Name="EntriesGrid" Grid.Row="3" ItemsSource="{Binding Entries}" AutoGenerateColumns="False"
                       CanUserAddRows="False" CanUserDeleteRows="False" IsReadOnly="True"
                       HeadersVisibility="Column" GridLinesVisibility="Horizontal" RowHeaderWidth="0"
-                      AlternatingRowBackground="#F8FAFC" SelectionMode="Extended" SelectionUnit="FullRow"
+                      AlternatingRowBackground="#F8FAFC" SelectionMode="Extended"
                       EnableRowVirtualization="True" EnableColumnVirtualization="True">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Date" Binding="{Binding DateText}" Width="95"/>

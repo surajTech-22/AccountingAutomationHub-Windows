@@ -32,7 +32,6 @@
                   CanUserAddRows="False"
                   CanUserDeleteRows="False"
                   IsReadOnly="False"
-                  SelectionUnit="FullRow"
                   HeadersVisibility="Column">
             <DataGrid.Columns>
                 <DataGridTextColumn Header="B2C Source Name"

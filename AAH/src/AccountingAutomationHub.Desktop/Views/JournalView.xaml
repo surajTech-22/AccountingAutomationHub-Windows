@@ -228,7 +228,6 @@
                                       CanUserDeleteRows="False"
                                       IsReadOnly="True"
                                       SelectionMode="Single"
-                                      SelectionUnit="FullRow"
                                       RowHeaderWidth="0"
                                       BorderThickness="0"
                                       PreviewKeyDown="VoucherGrid_PreviewKeyDown">
