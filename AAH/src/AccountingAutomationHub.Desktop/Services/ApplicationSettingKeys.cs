@@ -30,9 +30,11 @@ public static class ApplicationSettingKeys
     public const string BankOcrRemoteGpuEnabled = "BankOcr.RemoteGpuEnabled";
     public const string BankOcrRemoteGpuUrl = "BankOcr.RemoteGpuUrl";
     public const string BankOcrRemoteGpuApiKey = "BankOcr.RemoteGpuApiKey";
+    public const string BankOcrShareRemoteGpuWithInvoiceVision = "BankOcr.ShareRemoteGpuWithInvoiceVision";
     public const string BankOcrPerformanceProfile = "BankOcr.PerformanceProfile";
     public const string BankOcrLocalGpuLayers = "BankOcr.LocalGpuLayers";
     public const string BankOcrSkipPdfUnwarping = "BankOcr.SkipPdfUnwarping";
+    public const string BankOcrKeepWarmMinutes = "BankOcr.KeepWarmMinutes";
     public const string ReviewExportOverwriteExisting = "ReviewExport.OverwriteExisting";
 
     public const string BankingAutoApplyExactMappings = "Banking.AutoApplyExactMappings";
@@ -118,9 +120,11 @@ public static class ApplicationSettingKeys
             [BankOcrRemoteGpuEnabled] = "False",
             [BankOcrRemoteGpuUrl] = string.Empty,
             [BankOcrRemoteGpuApiKey] = string.Empty,
+            [BankOcrShareRemoteGpuWithInvoiceVision] = "False",
             [BankOcrPerformanceProfile] = "Balanced",
             [BankOcrLocalGpuLayers] = "0",
             [BankOcrSkipPdfUnwarping] = "True",
+            [BankOcrKeepWarmMinutes] = "0",
             [ReviewExportOverwriteExisting] = "False",
             [BankingAutoApplyExactMappings] = "True",
             [BankingShowMappedDefault] = "False",

@@ -1700,6 +1700,7 @@ public partial class App : System.Windows.Application
             catch (Exception exception) { System.Diagnostics.Trace.WriteLine("AAH automation shutdown: " + exception); }
             AutomationService = null;
         }
+        try { BankImageOcrRecognitionService.ShutdownWarmServer(); } catch { }
         if (RemoteAahAgent is not null)
         {
             try { RemoteAahAgent.Dispose(); } catch { }

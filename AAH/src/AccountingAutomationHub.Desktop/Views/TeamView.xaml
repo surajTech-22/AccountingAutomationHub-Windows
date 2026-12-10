@@ -12,15 +12,27 @@
         <Grid>
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <StackPanel>
-                <TextBlock Text="Team &amp; Chat" FontSize="28" FontWeight="Bold"/>
+                <TextBlock Text="Team &amp; Chat" FontWeight="Bold">
+                    <TextBlock.Style>
+                        <Style TargetType="TextBlock">
+                            <Setter Property="FontSize" Value="28"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsCompactMiniMode}" Value="True">
+                                    <Setter Property="FontSize" Value="18"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </TextBlock.Style>
+                </TextBlock>
                 <TextBlock Text="Private chat, Global chat, Client/FY discussions, user presence, announcements and Main Server shared files"
-                           Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
+                           Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"
+                           Visibility="{Binding FullModeColumnVisibility}"/>
                 <TextBlock Text="{Binding ContextText}" FontWeight="SemiBold" Margin="0,4,0,0"/>
             </StackPanel>
             <WrapPanel Grid.Column="1" VerticalAlignment="Top">
-                <Border Padding="10,5" Margin="0,0,6,0" Background="{DynamicResource SuccessSoftBrush}" CornerRadius="12"><TextBlock><Run Text="Online "/><Run Text="{Binding OnlineCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
-                <Border Padding="10,5" Margin="0,0,6,0" Background="{DynamicResource WarningSoftBrush}" CornerRadius="12"><TextBlock><Run Text="Away "/><Run Text="{Binding AwayCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
-                <Border Padding="10,5" Margin="0,0,6,0" Background="{DynamicResource NeutralTileBrush}" CornerRadius="12"><TextBlock><Run Text="Offline "/><Run Text="{Binding OfflineCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
+                <Border Padding="10,5" Margin="0,0,6,0" Background="{DynamicResource SuccessSoftBrush}" CornerRadius="12" Visibility="{Binding FullModeColumnVisibility}"><TextBlock><Run Text="Online "/><Run Text="{Binding OnlineCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
+                <Border Padding="10,5" Margin="0,0,6,0" Background="{DynamicResource WarningSoftBrush}" CornerRadius="12" Visibility="{Binding FullModeColumnVisibility}"><TextBlock><Run Text="Away "/><Run Text="{Binding AwayCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
+                <Border Padding="10,5" Margin="0,0,6,0" Background="{DynamicResource NeutralTileBrush}" CornerRadius="12" Visibility="{Binding FullModeColumnVisibility}"><TextBlock><Run Text="Offline "/><Run Text="{Binding OfflineCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
                 <Border Padding="10,5" Margin="0,0,8,0" Background="{DynamicResource AccentSoftBrush}" CornerRadius="12"><TextBlock><Run Text="Unread "/><Run Text="{Binding UnreadCount, Mode=OneWay}" FontWeight="Bold"/></TextBlock></Border>
                 <Button Content="Refresh" Command="{Binding RefreshCommand}" Style="{StaticResource SecondaryButtonStyle}" Width="92"/>
             </WrapPanel>
@@ -28,15 +40,59 @@
 
         <Grid Grid.Row="2">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="270"/>
-                <ColumnDefinition Width="10"/>
+                <ColumnDefinition>
+                    <ColumnDefinition.Style>
+                        <Style TargetType="ColumnDefinition">
+                            <Setter Property="Width" Value="270"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsCompactMiniMode}" Value="True">
+                                    <Setter Property="Width" Value="0"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ColumnDefinition.Style>
+                </ColumnDefinition>
+                <ColumnDefinition>
+                    <ColumnDefinition.Style>
+                        <Style TargetType="ColumnDefinition">
+                            <Setter Property="Width" Value="10"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsCompactMiniMode}" Value="True">
+                                    <Setter Property="Width" Value="0"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ColumnDefinition.Style>
+                </ColumnDefinition>
                 <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="10"/>
-                <ColumnDefinition Width="310"/>
+                <ColumnDefinition>
+                    <ColumnDefinition.Style>
+                        <Style TargetType="ColumnDefinition">
+                            <Setter Property="Width" Value="10"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsCompactMiniMode}" Value="True">
+                                    <Setter Property="Width" Value="0"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ColumnDefinition.Style>
+                </ColumnDefinition>
+                <ColumnDefinition>
+                    <ColumnDefinition.Style>
+                        <Style TargetType="ColumnDefinition">
+                            <Setter Property="Width" Value="310"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsCompactMiniMode}" Value="True">
+                                    <Setter Property="Width" Value="0"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </ColumnDefinition.Style>
+                </ColumnDefinition>
             </Grid.ColumnDefinitions>
 
             <!-- Conversations -->
-            <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Padding="10">
+            <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Padding="10" Visibility="{Binding FullModeColumnVisibility}">
                 <Grid>
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                     <StackPanel>
@@ -134,19 +190,20 @@
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                         <TextBox x:Name="MessageComposer" Text="{Binding MessageText, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" MinHeight="72" MaxHeight="150" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" Padding="8" PreviewKeyDown="MessageComposer_PreviewKeyDown" ToolTip="Enter sends · Shift+Enter adds a new line"/>
                         <DockPanel Grid.Row="1" Margin="0,7,0,0">
-                            <StackPanel Orientation="Horizontal">
+                            <WrapPanel>
                                 <TextBlock Text="Priority" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                <ComboBox ItemsSource="{Binding Priorities}" SelectedItem="{Binding Priority}" Width="100"/>
-                                <Button Content="Share File" Command="{Binding AttachFileCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="8,0,0,0"/>
-                            </StackPanel>
-                            <Button DockPanel.Dock="Right" Content="Send" Command="{Binding SendCommand}" Style="{StaticResource PrimaryButtonStyle}" MinWidth="90"/>
+                                <ComboBox ItemsSource="{Binding Priorities}" SelectedItem="{Binding Priority}" Width="92"/>
+                                <Button Content="Share File" Command="{Binding AttachFileCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="6,0,0,0"/>
+                                <Button Content="Tag Client/FY" Command="{Binding InsertClientContextCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="6,0,0,0" ToolTip="Insert current active Client Code, Name &amp; FY tag into message"/>
+                            </WrapPanel>
+                            <Button DockPanel.Dock="Right" Content="Send" Command="{Binding SendCommand}" Style="{StaticResource PrimaryButtonStyle}" MinWidth="82"/>
                         </DockPanel>
                     </Grid>
                 </Grid>
             </Border>
 
             <!-- People + files -->
-            <Border Grid.Column="4" Style="{StaticResource CardBorderStyle}" Padding="10">
+            <Border Grid.Column="4" Style="{StaticResource CardBorderStyle}" Padding="10" Visibility="{Binding FullModeColumnVisibility}">
                 <TabControl>
                     <TabItem Header="People">
                         <Grid Margin="6">

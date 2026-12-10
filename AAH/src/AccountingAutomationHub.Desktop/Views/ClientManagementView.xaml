@@ -608,6 +608,38 @@
                         </DataGridTemplateColumn.CellTemplate>
                     </DataGridTemplateColumn>
 
+                    <DataGridTemplateColumn Header="Actionable" Width="195" MinWidth="160">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <WrapPanel VerticalAlignment="Center" ToolTip="{Binding ActionableToolTip}">
+                                    <Border Background="{DynamicResource WarningSoftBrush}"
+                                            BorderBrush="{DynamicResource WarningBrush}" BorderThickness="1"
+                                            CornerRadius="8" Padding="6,1" Margin="0,1,4,1"
+                                            Visibility="{Binding HasUnmappedBank, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                        <TextBlock Text="{Binding UnmappedBankBadgeText}" Foreground="{DynamicResource WarningTextBrush}" FontSize="10" FontWeight="SemiBold"/>
+                                    </Border>
+                                    <Border Background="{DynamicResource ActionRequiredSoftBrush}"
+                                            BorderBrush="{DynamicResource ActionRequiredBrush}" BorderThickness="1"
+                                            CornerRadius="8" Padding="6,1" Margin="0,1,4,1"
+                                            Visibility="{Binding HasTwoBMismatch, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                        <TextBlock Text="{Binding TwoBMismatchBadgeText}" Foreground="{DynamicResource ActionRequiredTextBrush}" FontSize="10" FontWeight="SemiBold"/>
+                                    </Border>
+                                    <Border Background="{DynamicResource InfoSoftBrush}"
+                                            BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1"
+                                            CornerRadius="8" Padding="6,1" Margin="0,1,4,1"
+                                            Visibility="{Binding HasPendingScans, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                        <TextBlock Text="{Binding PendingScanBadgeText}" Foreground="{DynamicResource AccentBrush}" FontSize="10" FontWeight="SemiBold"/>
+                                    </Border>
+                                    <Border Background="{DynamicResource SuccessSoftBrush}"
+                                            CornerRadius="8" Padding="6,1" Margin="0,1,0,1"
+                                            Visibility="{Binding IsActionableAllClear, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                        <TextBlock Text="All Clear" Foreground="{DynamicResource SuccessTextBrush}" FontSize="10" FontWeight="SemiBold"/>
+                                    </Border>
+                                </WrapPanel>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+
                     <DataGridTemplateColumn Header="GST Profile" Width="135" MinWidth="120">
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>

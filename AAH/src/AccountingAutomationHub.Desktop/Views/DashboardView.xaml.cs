@@ -572,6 +572,13 @@ public partial class DashboardView : UserControl
         e.Handled = true;
     }
 
+    private void UniversalDumpRouteChip_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { Tag: string target } && !string.IsNullOrWhiteSpace(target))
+            Navigate(target);
+        e.Handled = true;
+    }
+
     private void UniversalDumpDismissStatus_Click(object sender, RoutedEventArgs e)
     {
         UniversalDumpStatusBanner.Visibility = Visibility.Collapsed;
@@ -614,6 +621,7 @@ public partial class DashboardView : UserControl
         try
         {
             var result = viewModel.StageUniversalDump(sources);
+            viewModel.RefreshRecentUniversalDumpRoutes();
             if (result.WasSuccessful)
             {
                 PlayDumpBinAcceptPop();

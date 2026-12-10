@@ -1446,6 +1446,7 @@ internal static class Program
             VerifyV400715PartyAddressCarryMobileLinkTallyNameAndTopBarTest();
             VerifyV400716CrossModuleDesktopLinksTest();
             VerifyV400717ReleaseFeaturesAndStaTest();
+            VerifyV400718ReleaseFeaturesAndStaTest();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
             return 0;
@@ -4142,8 +4143,9 @@ internal static class Program
                 {
                     var calc = new UniversalCalculatorWindow("1000", [100m, 200m, 300m]);
                     calc.SetLiveSelection([500m, 1500m]);
-                    Check(calc.Title.Contains("Accounting Calculator", StringComparison.Ordinal),
-                        $"Unexpected calculator Title: '{calc.Title}'.");
+                    Check(calc.Title.Contains("Accounting Calculator", StringComparison.Ordinal) &&
+                          calc.Width <= 400d && calc.Height <= 500d,
+                        $"Unexpected calculator compact dimensions/title: '{calc.Title}' ({calc.Width}x{calc.Height}).");
                     calc.Close();
                 }
                 catch (Exception ex)
@@ -4161,6 +4163,204 @@ internal static class Program
         }
         finally
         {
+            UniversalCalculatorWindow.ClearSessionTape();
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400718ReleaseFeaturesAndStaTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v718-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempDir);
+            ApplicationDataPaths.EnsureFolders();
+            UniversalCalculatorWindow.ClearSessionTape();
+
+            // 1. Calculator TDS, GST Interest, Jewellery/Custom Slabs & Tally Narration helpers
+            var tds = UniversalCalculatorWindow.ComputeTds(10000m, 10m);
+            Check(tds == (10000m, 1000m, 9000m), $"Unexpected TDS calculation: {tds}.");
+
+            var interest = UniversalCalculatorWindow.ComputeGstInterest(10000m, 30, 18m);
+            Check(interest == (10000m, 30, 18m, 147.95m, 10147.95m), $"Unexpected GST interest: {interest}.");
+
+            var diamond = UniversalCalculatorWindow.ComputeGstForward(100000m, 0.25m);
+            Check(diamond == (100000m, 125m, 125m, 250m, 100250m), $"Unexpected 0.25% GST: {diamond}.");
+            var gold = UniversalCalculatorWindow.ComputeGstReverse(10300m, 3m);
+            Check(gold == (10000m, 150m, 150m, 300m, 10300m), $"Unexpected 3% reverse GST: {gold}.");
+
+            var intraNarration = UniversalCalculatorWindow.BuildTallyGstNarration(1000m, 90m, 90m, 180m, 1180m, 18m, isInterState: false);
+            Check(intraNarration.Contains("CGST @ 9%", StringComparison.Ordinal) &&
+                  intraNarration.Contains("SGST @ 9%", StringComparison.Ordinal) &&
+                  intraNarration.Contains("1,180.00", StringComparison.Ordinal),
+                $"Unexpected Intra Tally narration: '{intraNarration}'.");
+            var interNarration = UniversalCalculatorWindow.BuildTallyGstNarration(1000m, 90m, 90m, 180m, 1180m, 18m, isInterState: true);
+            Check(interNarration.Contains("IGST @ 18%", StringComparison.Ordinal) &&
+                  !interNarration.Contains("CGST", StringComparison.Ordinal),
+                $"Unexpected Inter Tally narration: '{interNarration}'.");
+
+            // Calculator STA: persistent session tape + Check & Correct recalculating GT + compact size
+            Exception? calcStaError = null;
+            var calcThread = new Thread(() =>
+            {
+                try
+                {
+                    var w1 = new UniversalCalculatorWindow("100+200");
+                    Check(w1.Width <= 400d && w1.Height <= 500d, $"Expected compact calculator <= 400x500, got {w1.Width}x{w1.Height}.");
+                    var commitMethod = typeof(UniversalCalculatorWindow).GetMethod("CommitComputedValue",
+                        BindingFlags.NonPublic | BindingFlags.Instance)!;
+                    commitMethod.Invoke(w1, ["100 + 200", 300m, "Test1"]);
+                    commitMethod.Invoke(w1, ["500", 500m, "Test2"]);
+                    Check(w1.TapeItemCount == 2 && w1.GrandTotalValue == 800m,
+                        $"Expected 2 tape items GT=800, got count={w1.TapeItemCount}, GT={w1.GrandTotalValue}.");
+                    w1.Close();
+
+                    var w2 = new UniversalCalculatorWindow();
+                    Check(w2.TapeItemCount == 2 && w2.GrandTotalValue == 800m,
+                        $"Expected session tape persisted across reopen (2 items GT=800), got count={w2.TapeItemCount}, GT={w2.GrandTotalValue}.");
+                    Check(w2.TryUpdateTapeStep(0, "250*2"), "TryUpdateTapeStep failed on valid expression.");
+                    Check(w2.GrandTotalValue == 1000m && UniversalCalculatorWindow.SessionTapeCount == 2,
+                        $"Expected updated GT=1000 after step edit, got {w2.GrandTotalValue}.");
+                    w2.Close();
+                }
+                catch (Exception ex) { calcStaError = ex; }
+            });
+            calcThread.SetApartmentState(ApartmentState.STA);
+            calcThread.Start();
+            calcThread.Join();
+            if (calcStaError is not null)
+                throw new InvalidOperationException("Calculator v4.0.0.718 STA test failed.", calcStaError);
+
+            // 2. Team & Chat Mini Mode + Tag Current Client/FY
+            var tag = TeamViewModel.BuildClientContextTag("C01", "Balaji Trading Co", "2026-27");
+            Check(tag == "[C01 · Balaji Trading Co · FY 2026-27]", $"Unexpected chat client tag: '{tag}'.");
+            var clientCtx = new ActiveClientContext();
+            using var teamVm = new TeamViewModel(clientCtx);
+            Check(teamVm.FullModeColumnVisibility == System.Windows.Visibility.Visible, "Expected full mode columns visible by default.");
+            teamVm.IsCompactMiniMode = true;
+            Check(teamVm.FullModeColumnVisibility == System.Windows.Visibility.Collapsed, "Expected mini mode to collapse side columns.");
+
+            // 3. Bank OCR Remote GPU .bat generator, InvoiceVision sync & Keep-Warm settings
+            Check(ApplicationSettingKeys.Defaults[ApplicationSettingKeys.BankOcrShareRemoteGpuWithInvoiceVision] == "False" &&
+                  ApplicationSettingKeys.Defaults[ApplicationSettingKeys.BankOcrKeepWarmMinutes] == "0",
+                "Expected safe default values for ShareRemoteGpuWithInvoiceVision ('False') and KeepWarmMinutes ('0').");
+            var bat = BankImageOcrRecognitionService.BuildRemoteGpuLauncherBatchScript(
+                @"D:\AI\llama-server.exe",
+                @"D:\AI\model.gguf",
+                @"D:\AI\mmproj.gguf",
+                8082,
+                "secret-token",
+                99);
+            Check(bat.Contains("-ngl 99", StringComparison.Ordinal) &&
+                  bat.Contains("--host 0.0.0.0", StringComparison.Ordinal) &&
+                  bat.Contains("--port 8082", StringComparison.Ordinal) &&
+                  bat.Contains("--api-key \"secret-token\"", StringComparison.Ordinal),
+                "Generated Remote GPU .bat script missed required flags.");
+            var remoteJsonPath = Path.Combine(tempDir, "InvoiceVisionChild", "remote_gpu.json");
+            var syncRes = BankImageOcrRecognitionService.SyncInvoiceVisionRemoteGpuConfig(
+                true, "http://192.168.1.50:8082/v1/", "secret-token", remoteJsonPath);
+            Check(syncRes.Success && File.Exists(remoteJsonPath), "Expected SyncInvoiceVisionRemoteGpuConfig to write temp remote_gpu.json.");
+            var parsedRemote = JsonNode.Parse(File.ReadAllText(remoteJsonPath))!;
+            Check(parsedRemote["enabled"]!.GetValue<bool>() &&
+                  parsedRemote["url"]!.GetValue<string>() == "http://192.168.1.50:8082" &&
+                  parsedRemote["apiKey"]!.GetValue<string>() == "secret-token",
+                $"Unexpected remote_gpu.json content: {parsedRemote.ToJsonString()}");
+            BankImageOcrRecognitionService.ShutdownWarmServer();
+
+            // 4. Unified Mobile Link Page Order Window & ordered handoff
+            var img1 = Path.Combine(tempDir, "page1_cover.png");
+            var img2 = Path.Combine(tempDir, "page2_txns.png");
+            var img3 = Path.Combine(tempDir, "page3_summary.png");
+            File.WriteAllBytes(img1, Encoding.UTF8.GetBytes("COVER"));
+            File.WriteAllBytes(img2, Encoding.UTF8.GetBytes("TXNS"));
+            File.WriteAllBytes(img3, Encoding.UTF8.GetBytes("SUMMARY"));
+
+            var clientsRepo = new SqliteClientRepository();
+            clientsRepo.Initialize();
+            var c = clientsRepo.Save(new ClientProfile
+            {
+                ClientCode = "V718C1",
+                ClientName = "PAGE ORDER CLIENT",
+                Gstin = "29AACCM4684P1ZN",
+                FinancialYear = "2026-27"
+            });
+            var prefRepo = new SqliteApplicationPreferenceRepository();
+            prefRepo.Initialize();
+            var prefs = new ApplicationPreferenceService(prefRepo);
+            using var srv = new SecureLanServerService(prefs);
+            srv.EnsureInitializedForUi();
+            List<string>? receivedOrder = null;
+            srv.AttachBankOcrHandoffHandler((_, _, paths) =>
+            {
+                receivedOrder = paths.ToList();
+                return (true, paths.Count, "OK");
+            });
+            var qScan = srv.RegisterQueuedMobileScanForTest(c.Id, c.FinancialYear, "ORD-SCAN",
+                [img1, img2, img3], "{\"direction\":\"Auto\"}", "STATEMENT OF ACCOUNT", "Ready", DateTime.UtcNow);
+            Check(srv.GetPendingMobileScanCountsByClientFy().TryGetValue((c.Id, "2026-27"), out var pendCnt) && pendCnt == 1,
+                $"Expected GetPendingMobileScanCountsByClientFy == 1, got {pendCnt}.");
+
+            IReadOnlyList<string>? orderedIdsFromSta = null;
+            Exception? orderStaError = null;
+            var orderThread = new Thread(() =>
+            {
+                try
+                {
+                    var dlg = new BankOcrPageOrderWindow([
+                        (qScan.ImagePaths[0], "Scan 1"),
+                        (qScan.ImagePaths[1], "Scan 2"),
+                        (qScan.ImagePaths[2], "Scan 3")
+                    ]);
+                    Check(dlg.Items.Count == 3, $"Expected 3 page order items, got {dlg.Items.Count}.");
+                    dlg.Items[0].Include = false; // drop cover page
+                    dlg.Items.Move(2, 1); // swap p3 ahead of p2
+                    orderedIdsFromSta = BankOcrPageOrderWindow.BuildOrderedIncludedPaths(dlg.Items);
+                    dlg.Close();
+                }
+                catch (Exception ex) { orderStaError = ex; }
+            });
+            orderThread.SetApartmentState(ApartmentState.STA);
+            orderThread.Start();
+            orderThread.Join();
+            if (orderStaError is not null)
+                throw new InvalidOperationException("BankOcrPageOrderWindow STA test failed.", orderStaError);
+            Check(orderedIdsFromSta is { Count: 2 } &&
+                  orderedIdsFromSta[0].Equals(qScan.ImagePaths[2], StringComparison.OrdinalIgnoreCase) &&
+                  orderedIdsFromSta[1].Equals(qScan.ImagePaths[1], StringComparison.OrdinalIgnoreCase),
+                "Expected BankOcrPageOrderWindow to exclude dropped cover page and preserve custom order.");
+
+            var routed = srv.SendScansToBankOcr(c.Id, c.FinancialYear, [qScan.ScanId], orderedIdsFromSta);
+            Check(routed.Success && receivedOrder is { Count: 2 } &&
+                  receivedOrder[0].Equals(qScan.ImagePaths[2], StringComparison.OrdinalIgnoreCase) &&
+                  receivedOrder[1].Equals(qScan.ImagePaths[1], StringComparison.OrdinalIgnoreCase),
+                "Expected SendScansToBankOcr to honor orderedImagePathsOverride exactly.");
+
+            // 5. Dashboard Universal Dump routing chips + Single-file Force Re-Import
+            Check(DashboardViewModel.MapAutomationFileTypeToTarget("InvoiceVision OCR").TargetPage == "Mobile Link" &&
+                  DashboardViewModel.MapAutomationFileTypeToTarget("Bank Statement").TargetPage == "Banking" &&
+                  DashboardViewModel.MapAutomationFileTypeToTarget("Purchase").TargetPage == "Purchase" &&
+                  DashboardViewModel.MapAutomationFileTypeToTarget("Sales").TargetPage == "Sales" &&
+                  DashboardViewModel.MapAutomationFileTypeToTarget("GSTR-3B").TargetPage == "GST" &&
+                  DashboardViewModel.MapAutomationFileTypeToTarget("Cash").TargetPage == "Cash Entry" &&
+                  DashboardViewModel.MapAutomationFileTypeToTarget("Journal").TargetPage == "Journal",
+                "Unexpected DashboardViewModel.MapAutomationFileTypeToTarget mapping.");
+
+            using var autoSvc = new BackgroundAutomationService(prefs);
+            var missingRes = autoSvc.ForceReimportSingleFile(c.Id, c.FinancialYear, Path.Combine(tempDir, "does_not_exist.csv"));
+            Check(!missingRes.Queued, "Expected ForceReimportSingleFile to fail cleanly on missing file.");
+
+            var dumpHistory = autoSvc.GetRecentUniversalDumpHistory(c.Id, c.FinancialYear, 3);
+            Check(dumpHistory.Count == 0, "Expected empty Universal Dump history on fresh client.");
+
+            Console.WriteLine("PASS: v4.0.0.718 Calculator TDS/Interest/Check&Correct/CustomGST, Mini Chat + Client Tag, Remote GPU .bat + InvoiceVision sync + Keep-Warm, Page Order Modal, Dump Strip, Force Re-Import & Scan Readiness counts.");
+        }
+        finally
+        {
+            UniversalCalculatorWindow.ClearSessionTape();
+            BankImageOcrRecognitionService.ShutdownWarmServer();
             ApplicationDataPaths.ConfigureRootOverride(null);
             SqliteConnection.ClearAllPools();
             try { Directory.Delete(tempDir, true); } catch { }

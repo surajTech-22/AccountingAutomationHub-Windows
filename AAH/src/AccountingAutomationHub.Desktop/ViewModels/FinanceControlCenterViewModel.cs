@@ -68,6 +68,7 @@ public sealed class FinanceControlCenterViewModel : PageViewModel, IDisposable
     private ApplicationUserRecord? _selectedApplicationUser;
     private VerifiedBackupRecord? _selectedVerifiedBackup;
     private LanDeviceRecord? _selectedLanDevice;
+    private DocumentInboxRow? _selectedDocumentInboxItem;
     private string _selectedApplicationUserAccessText = "Select an application user to review Client/FY access.";
     private string _undoReason = "Undo incorrect import batch";
 
@@ -138,6 +139,9 @@ public sealed class FinanceControlCenterViewModel : PageViewModel, IDisposable
         CreateBackupCommand = new RelayCommand(CreateBackup);
         RestoreBackupCommand = new RelayCommand(StageRestore);
         RecoveryScanCommand = new RelayCommand(RecoveryScan);
+        ForceReimportSelectedFileCommand = new RelayCommand(
+            ForceReimportSelectedFile,
+            () => HasClient() && SelectedDocumentInboxItem is { FilePath.Length: > 0 });
         ExportControlPackCommand = new RelayCommand(ExportControlPack, HasClient);
 
         PreviewUndoCommand = new RelayCommand(PreviewSelectedImportRun, () => HasClient() && SelectedImportRun is not null && SelectedImportRun.IsUndoable);
@@ -239,6 +243,7 @@ public sealed class FinanceControlCenterViewModel : PageViewModel, IDisposable
     public RelayCommand CreateBackupCommand { get; }
     public RelayCommand RestoreBackupCommand { get; }
     public RelayCommand RecoveryScanCommand { get; }
+    public RelayCommand ForceReimportSelectedFileCommand { get; }
     public RelayCommand ExportControlPackCommand { get; }
     public RelayCommand PreviewUndoCommand { get; }
     public RelayCommand UndoImportRunCommand { get; }
@@ -295,6 +300,15 @@ public sealed class FinanceControlCenterViewModel : PageViewModel, IDisposable
         }
     }
     public VerifiedBackupRecord? SelectedVerifiedBackup { get => _selectedVerifiedBackup; set => SetProperty(ref _selectedVerifiedBackup, value); }
+    public DocumentInboxRow? SelectedDocumentInboxItem
+    {
+        get => _selectedDocumentInboxItem;
+        set
+        {
+            if (SetProperty(ref _selectedDocumentInboxItem, value))
+                ForceReimportSelectedFileCommand.RaiseCanExecuteChanged();
+        }
+    }
     public LanDeviceRecord? SelectedLanDevice
     {
         get => _selectedLanDevice;
@@ -901,6 +915,20 @@ public sealed class FinanceControlCenterViewModel : PageViewModel, IDisposable
         catch(Exception ex){StatusText=$"Recovery scan failed: {ex.Message}";}
     }
 
+    private void ForceReimportSelectedFile()
+    {
+        if (_clientContext.CurrentClient is not { } client || SelectedDocumentInboxItem is not { } row) return;
+        try
+        {
+            var result = _automationService.ForceReimportSingleFile(client.Id, client.FinancialYear, row.FilePath);
+            StatusText = result.Message;
+        }
+        catch (Exception ex)
+        {
+            StatusText = $"Single-file force re-import failed: {ex.Message}";
+        }
+    }
+
     private void OnClientContextChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName != nameof(ActiveClientContext.CurrentClient)) return;
@@ -932,7 +960,7 @@ public sealed class FinanceControlCenterViewModel : PageViewModel, IDisposable
         RefreshCommand.RaiseCanExecuteChanged();SearchCommand.RaiseCanExecuteChanged();SavePeriodLockCommand.RaiseCanExecuteChanged();UnlockPeriodCommand.RaiseCanExecuteChanged();SaveSettlementCommand.RaiseCanExecuteChanged();
         NewAssetCommand.RaiseCanExecuteChanged();SaveAssetCommand.RaiseCanExecuteChanged();DeleteAssetCommand.RaiseCanExecuteChanged();NewBankRuleCommand.RaiseCanExecuteChanged();PreviewBankRuleCommand.RaiseCanExecuteChanged();SaveBankRuleCommand.RaiseCanExecuteChanged();DeleteBankRuleCommand.RaiseCanExecuteChanged();ApplyBankRulesCommand.RaiseCanExecuteChanged();
         NewBudgetCommand.RaiseCanExecuteChanged();SaveBudgetCommand.RaiseCanExecuteChanged();DeleteBudgetCommand.RaiseCanExecuteChanged();NewRecurringCommand.RaiseCanExecuteChanged();SaveRecurringCommand.RaiseCanExecuteChanged();DeleteRecurringCommand.RaiseCanExecuteChanged();NewApprovalCommand.RaiseCanExecuteChanged();SaveApprovalCommand.RaiseCanExecuteChanged();ApproveCommand.RaiseCanExecuteChanged();RejectCommand.RaiseCanExecuteChanged();DeleteApprovalCommand.RaiseCanExecuteChanged();NewInventoryPolicyCommand.RaiseCanExecuteChanged();SaveInventoryPolicyCommand.RaiseCanExecuteChanged();DeleteInventoryPolicyCommand.RaiseCanExecuteChanged();
-        PreviewUndoCommand.RaiseCanExecuteChanged();UndoImportRunCommand.RaiseCanExecuteChanged();OpenVaultDocumentCommand.RaiseCanExecuteChanged();EditApplicationUserCommand.RaiseCanExecuteChanged();ConfigureNetworkMfaCommand.RaiseCanExecuteChanged();AllowSelectedUserCurrentClientCommand.RaiseCanExecuteChanged();ClearSelectedUserClientAccessCommand.RaiseCanExecuteChanged();ToggleLanDeviceActiveCommand.RaiseCanExecuteChanged();
+        PreviewUndoCommand.RaiseCanExecuteChanged();UndoImportRunCommand.RaiseCanExecuteChanged();OpenVaultDocumentCommand.RaiseCanExecuteChanged();EditApplicationUserCommand.RaiseCanExecuteChanged();ConfigureNetworkMfaCommand.RaiseCanExecuteChanged();AllowSelectedUserCurrentClientCommand.RaiseCanExecuteChanged();ClearSelectedUserClientAccessCommand.RaiseCanExecuteChanged();ToggleLanDeviceActiveCommand.RaiseCanExecuteChanged();ForceReimportSelectedFileCommand.RaiseCanExecuteChanged();
     }
 
     private static FixedAssetRecord CloneAsset(FixedAssetRecord r)=>new(){Id=r.Id,ClientId=r.ClientId,FinancialYear=r.FinancialYear,AssetCode=r.AssetCode,AssetName=r.AssetName,AssetGroup=r.AssetGroup,PurchaseDate=r.PurchaseDate,PutToUseDate=r.PutToUseDate,PurchaseCost=r.PurchaseCost,ResidualValue=r.ResidualValue,DepreciationMethod=r.DepreciationMethod,DepreciationRate=r.DepreciationRate,OpeningAccumulatedDepreciation=r.OpeningAccumulatedDepreciation,DisposalDate=r.DisposalDate,DisposalValue=r.DisposalValue,Location=r.Location,SerialNumber=r.SerialNumber,Notes=r.Notes,UpdatedUtc=r.UpdatedUtc,CurrentBookValue=r.CurrentBookValue};

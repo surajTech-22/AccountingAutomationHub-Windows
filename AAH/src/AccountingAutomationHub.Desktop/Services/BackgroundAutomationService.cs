@@ -361,6 +361,47 @@ public sealed class BackgroundAutomationService : IDisposable
     public IReadOnlyList<AutomationFileHistoryRecord> GetClientHistory(long clientId, string financialYear, int limit = 100) =>
         _automationRepository.GetHistory(clientId, financialYear, limit);
 
+    public IReadOnlyList<AutomationFileHistoryRecord> GetRecentUniversalDumpHistory(long clientId, string financialYear, int limit = 3)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear)) return [];
+        var max = Math.Clamp(limit, 1, 20);
+        return _automationRepository.GetHistory(clientId, financialYear, 60)
+            .Where(record => record.FolderId.StartsWith("SYSTEM-DUMP-", StringComparison.OrdinalIgnoreCase) &&
+                             !string.IsNullOrWhiteSpace(record.FilePath))
+            .DistinctBy(record => record.FilePath, StringComparer.OrdinalIgnoreCase)
+            .Take(max)
+            .ToArray();
+    }
+
+    public (bool Queued, string Message) ForceReimportSingleFile(long clientId, string financialYear, string filePath)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear))
+            return (false, "Open a client before forcing single-file re-import.");
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            return (false, "Selected file no longer exists on disk.");
+
+        var normalized = Path.GetFullPath(filePath);
+        _observedFileStates.TryRemove(normalized, out _);
+        ClearBankOcrClaimsForPath(normalized);
+        _automationRepository.DeleteHistoryForSource(clientId, financialYear, normalized);
+
+        var folder = _automationRepository.GetFolders()
+            .Where(item => item.ClientId == clientId &&
+                           item.FinancialYear.Equals(financialYear, StringComparison.OrdinalIgnoreCase))
+            .Where(item => normalized.Equals(item.FolderPath, StringComparison.OrdinalIgnoreCase) ||
+                           normalized.StartsWith(
+                               item.FolderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar,
+                               StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(item => item.FolderPath.Length)
+            .FirstOrDefault();
+
+        if (folder is not null && QueueFile(folder.FolderId, normalized, force: true, manualReimport: true))
+            return (true, $"Queued '{Path.GetFileName(normalized)}' for single-file force re-import.");
+
+        var staged = StageUniversalDump(clientId, financialYear, [normalized]);
+        return (staged.WasSuccessful, staged.Message);
+    }
+
     public AutomationProgressSnapshot GetClientProgress(long clientId, string financialYear)
     {
         var key = ProgressKey(clientId, financialYear);

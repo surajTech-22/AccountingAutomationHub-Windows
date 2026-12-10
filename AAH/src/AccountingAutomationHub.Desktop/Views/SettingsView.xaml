@@ -782,23 +782,29 @@
                                                         <Grid.RowDefinitions>
                                                             <RowDefinition Height="Auto" />
                                                             <RowDefinition Height="Auto" />
+                                                            <RowDefinition Height="Auto" />
                                                         </Grid.RowDefinitions>
                                                         <TextBlock Text="CPU speed profile" VerticalAlignment="Center" Margin="0,4" />
                                                         <ComboBox Grid.Column="1" ItemsSource="{Binding BankOcrPerformanceProfileOptions}" SelectedItem="{Binding BankOcrPerformanceProfile}" Margin="0,3" ToolTip="Eco: 1-2 threads; Balanced: up to 6 threads + MKL-DNN; Turbo: up to 12 threads + MKL-DNN." />
                                                         <TextBlock Grid.Row="1" Text="Local GPU offload" VerticalAlignment="Center" Margin="0,4" />
                                                         <ComboBox Grid.Row="1" Grid.Column="1" ItemsSource="{Binding BankOcrLocalGpuModeOptions}" SelectedItem="{Binding BankOcrLocalGpuMode}" Margin="0,3" ToolTip="Passes -ngl layers to local llama-server.exe when this PC has a CUDA/Vulkan GPU." />
+                                                        <TextBlock Grid.Row="2" Text="Keep server warm" VerticalAlignment="Center" Margin="0,4" />
+                                                        <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{Binding BankOcrKeepWarmOptions}" SelectedItem="{Binding BankOcrKeepWarmMode}" Margin="0,3" ToolTip="Keep local llama-server loaded across back-to-back OCR batches and auto-stop after idle timeout (always stops cleanly on AAH exit)." />
                                                     </Grid>
                                                     <CheckBox Content="Skip neural document unwarping on flat PDF scans (faster PDF OCR; keeps full dewarp for camera photos)" IsChecked="{Binding BankOcrSkipPdfUnwarping}" Margin="0,8,0,0" />
                                                     <CheckBox Content="Use Remote GPU PC for PaddleOCR-VL Vision Model (automatic local fallback if offline)" IsChecked="{Binding BankOcrRemoteGpuEnabled}" Margin="0,10,0,0" FontWeight="SemiBold" />
+                                                    <CheckBox Content="Use same Remote GPU server for InvoiceVision (syncs local remote_gpu.json on Save)" IsChecked="{Binding BankOcrShareRemoteGpuWithInvoiceVision}" Margin="0,5,0,0" />
                                                     <Grid Margin="0,8,0,0">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="170" />
                                                             <ColumnDefinition Width="*" />
                                                             <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="Auto" />
                                                         </Grid.ColumnDefinitions>
                                                         <TextBlock Text="Remote GPU server URL" VerticalAlignment="Center" />
                                                         <TextBox Grid.Column="1" Text="{Binding BankOcrRemoteGpuUrl, UpdateSourceTrigger=PropertyChanged}" Padding="8,6" ToolTip="e.g. http://192.168.1.50:8082/v1" />
                                                         <Button Grid.Column="2" Content="Test Connection" Command="{Binding TestBankOcrRemoteGpuCommand}" Padding="10,6" Margin="8,0,0,0" />
+                                                        <Button Grid.Column="3" Content="Generate GPU Server .bat" Command="{Binding GenerateBankOcrRemoteGpuBatCommand}" Padding="10,6" Margin="6,0,0,0" ToolTip="Save a ready-to-run Windows .bat launcher for your GPU PC" />
                                                     </Grid>
                                                     <Grid Margin="0,8,0,0">
                                                         <Grid.ColumnDefinitions>

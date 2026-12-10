@@ -21,6 +21,13 @@ namespace AccountingAutomationHub.Desktop.Services;
 internal sealed class BankImageOcrRecognitionService
 {
     private static readonly SemaphoreSlim GlobalRecognitionGate = new(1, 1);
+    private static readonly object WarmServerGate = new();
+    private static WarmLlamaServerLease? _warmServer;
+
+    static BankImageOcrRecognitionService()
+    {
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => ShutdownWarmServer();
+    }
 
     private const string RecognitionPython = """
 import gc, json, os, sys, time, traceback
@@ -861,6 +868,105 @@ except Exception as exc:
         return trimmed + "/v1";
     }
 
+    internal static string NormalizeRemoteGpuBaseUrl(string? rawUrl)
+    {
+        var v1 = NormalizeRemoteGpuV1Url(rawUrl ?? string.Empty);
+        if (v1.Length == 0) return string.Empty;
+        var baseUrl = v1.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ? v1[..^3] : v1;
+        if (baseUrl.EndsWith("/health", StringComparison.OrdinalIgnoreCase))
+            baseUrl = baseUrl[..^7];
+        return baseUrl.TrimEnd('/');
+    }
+
+    internal static string BuildRemoteGpuLauncherBatchScript(
+        string? llamaServerPath,
+        string? mainModelPath,
+        string? visionProjectorPath,
+        int port = 8082,
+        string? apiKey = null,
+        int gpuLayers = 99)
+    {
+        var resolvedPort = Math.Clamp(port <= 0 ? 8082 : port, 1, 65535);
+        var resolvedNgl = Math.Clamp(gpuLayers, 0, 999);
+        var llama = string.IsNullOrWhiteSpace(llamaServerPath) ? @"C:\PaddleOCR-VL\llama-server.exe" : llamaServerPath.Trim();
+        var model = string.IsNullOrWhiteSpace(mainModelPath) ? @"C:\PaddleOCR-VL\PaddleOCR-VL-1.6-Q4_K_M.gguf" : mainModelPath.Trim();
+        var mmproj = string.IsNullOrWhiteSpace(visionProjectorPath) ? @"C:\PaddleOCR-VL\mmproj-PaddleOCR-VL-1.6.gguf" : visionProjectorPath.Trim();
+        var cleanKey = (apiKey ?? string.Empty).Trim();
+        var keyFlag = cleanKey.Length > 0 ? $" --api-key \"{cleanKey.Replace("\"", "")}\"" : string.Empty;
+
+        var sb = new StringBuilder();
+        sb.AppendLine("@echo off");
+        sb.AppendLine("setlocal");
+        sb.AppendLine("title AAH Remote GPU OCR Server (PaddleOCR-VL)");
+        sb.AppendLine("echo =====================================================================");
+        sb.AppendLine("echo  AAH Remote GPU Server - PaddleOCR-VL 1.6 (Bank OCR + InvoiceVision)");
+        sb.AppendLine("echo =====================================================================");
+        sb.AppendLine($"set \"LLAMA_EXE={llama}\"");
+        sb.AppendLine($"set \"MAIN_MODEL={model}\"");
+        sb.AppendLine($"set \"MMPROJ={mmproj}\"");
+        sb.AppendLine("echo Starting llama-server on http://0.0.0.0:" + resolvedPort + "/v1 ...");
+        sb.AppendLine("echo Press Ctrl+C in this window to stop the Remote GPU server.");
+        sb.AppendLine("echo.");
+        sb.AppendLine($"\"%LLAMA_EXE%\" -m \"%MAIN_MODEL%\" --mmproj \"%MMPROJ%\" -ngl {resolvedNgl} --host 0.0.0.0 --port {resolvedPort} --temp 0{keyFlag}");
+        sb.AppendLine("pause");
+        return sb.ToString();
+    }
+
+    internal static (bool Success, string ConfigPath, string Message) SyncInvoiceVisionRemoteGpuConfig(
+        bool enabled,
+        string? remoteGpuUrl,
+        string? apiKey,
+        string? overrideConfigPath = null)
+    {
+        var targetPath = string.IsNullOrWhiteSpace(overrideConfigPath)
+            ? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "InvoiceVisionChild",
+                "remote_gpu.json")
+            : Path.GetFullPath(overrideConfigPath);
+
+        var baseUrl = NormalizeRemoteGpuBaseUrl(remoteGpuUrl);
+        if (enabled && baseUrl.Length == 0)
+            return (false, targetPath, "Remote GPU URL is empty; InvoiceVision remote_gpu.json was not enabled.");
+
+        if (!enabled && !File.Exists(targetPath))
+            return (true, targetPath, "InvoiceVision Remote GPU sharing is off.");
+
+        try
+        {
+            var dir = Path.GetDirectoryName(targetPath);
+            if (!string.IsNullOrWhiteSpace(dir))
+                Directory.CreateDirectory(dir);
+
+            var payload = new
+            {
+                enabled,
+                url = baseUrl,
+                apiKey = (apiKey ?? string.Empty).Trim()
+            };
+            var json = JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(targetPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            return (true, targetPath, enabled
+                ? $"Synced InvoiceVision Remote GPU config ({baseUrl}) -> {targetPath}"
+                : $"Disabled shared Remote GPU in InvoiceVision config ({targetPath}).");
+        }
+        catch (Exception ex)
+        {
+            return (false, targetPath, $"Could not sync InvoiceVision remote_gpu.json: {ex.Message}");
+        }
+    }
+
+    public static void ShutdownWarmServer()
+    {
+        WarmLlamaServerLease? lease;
+        lock (WarmServerGate)
+        {
+            lease = _warmServer;
+            _warmServer = null;
+        }
+        lease?.Dispose();
+    }
+
     internal static int ResolveThreadCount(string? performanceProfile, int processorCount)
     {
         var cpu = Math.Max(1, processorCount);
@@ -996,8 +1102,12 @@ except Exception as exc:
         using var processJob = BankOcrJobObject.TryCreateKillOnClose();
         Process? server = null;
         Process? python = null;
-        Task<string>? serverOutTask = null;
-        Task<string>? serverErrTask = null;
+        var warmJob = (BankOcrJobObject?)null;
+        var leasedWarmServer = (WarmLlamaServerLease?)null;
+        var serverStdoutBuffer = new StringBuilder();
+        var serverStderrBuffer = new StringBuilder();
+        var keepWarmRequested = effective.KeepWarmMinutes > 0;
+        var batchSucceeded = false;
 
         try
         {
@@ -1020,51 +1130,81 @@ except Exception as exc:
             }
 
             var serverJobOwned = false;
+            var serverSignature = $"{runtime.LlamaServer}|{runtime.MainModel}|{runtime.VisionProjector}|{threads}|{effective.LocalGpuLayers}|{isEcoProfile}";
             if (!usingRemoteGpu)
             {
-                var port = GetFreePort();
-                serverUrl = $"http://127.0.0.1:{port}/v1";
-                progress?.Invoke(effective.LocalGpuLayers > 0
-                    ? $"Bank OCR • starting local PaddleOCR-VL 1.6 engine (GPU offload -ngl {effective.LocalGpuLayers})"
-                    : "Bank OCR • starting local PaddleOCR-VL 1.6 recognition engine");
-                var serverInfo = new ProcessStartInfo
+                if (keepWarmRequested)
+                    leasedWarmServer = TryAcquireWarmServer(serverSignature);
+                else
+                    ShutdownWarmServer();
+
+                if (leasedWarmServer is not null)
                 {
-                    FileName = runtime.LlamaServer,
-                    WorkingDirectory = Path.GetDirectoryName(runtime.LlamaServer) ?? runtime.RootFolder,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    CreateNoWindow = true
-                };
-                serverInfo.ArgumentList.Add("-m");
-                serverInfo.ArgumentList.Add(runtime.MainModel);
-                serverInfo.ArgumentList.Add("--mmproj");
-                serverInfo.ArgumentList.Add(runtime.VisionProjector);
-                serverInfo.ArgumentList.Add("--host");
-                serverInfo.ArgumentList.Add("127.0.0.1");
-                serverInfo.ArgumentList.Add("--port");
-                serverInfo.ArgumentList.Add(port.ToString(CultureInfo.InvariantCulture));
-                serverInfo.ArgumentList.Add("--temp");
-                serverInfo.ArgumentList.Add("0");
-                serverInfo.ArgumentList.Add("--threads");
-                serverInfo.ArgumentList.Add(threads.ToString(CultureInfo.InvariantCulture));
-                if (effective.LocalGpuLayers > 0)
-                {
-                    serverInfo.ArgumentList.Add("-ngl");
-                    serverInfo.ArgumentList.Add(effective.LocalGpuLayers.ToString(CultureInfo.InvariantCulture));
+                    server = leasedWarmServer.Process;
+                    warmJob = leasedWarmServer.JobObject;
+                    serverUrl = $"http://127.0.0.1:{leasedWarmServer.Port}/v1";
+                    serverJobOwned = warmJob is not null;
+                    progress?.Invoke($"Bank OCR • reusing warm local PaddleOCR-VL server (PID {server.Id}, port {leasedWarmServer.Port})");
                 }
+                else
+                {
+                    var port = GetFreePort();
+                    serverUrl = $"http://127.0.0.1:{port}/v1";
+                    progress?.Invoke(effective.LocalGpuLayers > 0
+                        ? $"Bank OCR • starting local PaddleOCR-VL 1.6 engine (GPU offload -ngl {effective.LocalGpuLayers})"
+                        : "Bank OCR • starting local PaddleOCR-VL 1.6 recognition engine");
+                    var serverInfo = new ProcessStartInfo
+                    {
+                        FileName = runtime.LlamaServer,
+                        WorkingDirectory = Path.GetDirectoryName(runtime.LlamaServer) ?? runtime.RootFolder,
+                        UseShellExecute = false,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        CreateNoWindow = true
+                    };
+                    serverInfo.ArgumentList.Add("-m");
+                    serverInfo.ArgumentList.Add(runtime.MainModel);
+                    serverInfo.ArgumentList.Add("--mmproj");
+                    serverInfo.ArgumentList.Add(runtime.VisionProjector);
+                    serverInfo.ArgumentList.Add("--host");
+                    serverInfo.ArgumentList.Add("127.0.0.1");
+                    serverInfo.ArgumentList.Add("--port");
+                    serverInfo.ArgumentList.Add(port.ToString(CultureInfo.InvariantCulture));
+                    serverInfo.ArgumentList.Add("--temp");
+                    serverInfo.ArgumentList.Add("0");
+                    serverInfo.ArgumentList.Add("--threads");
+                    serverInfo.ArgumentList.Add(threads.ToString(CultureInfo.InvariantCulture));
+                    if (effective.LocalGpuLayers > 0)
+                    {
+                        serverInfo.ArgumentList.Add("-ngl");
+                        serverInfo.ArgumentList.Add(effective.LocalGpuLayers.ToString(CultureInfo.InvariantCulture));
+                    }
 
-                server = new Process { StartInfo = serverInfo, EnableRaisingEvents = true };
-                if (!server.Start())
-                    return BankOcrRecognitionBatch.Failed("llama.cpp could not be started.", logPath, statusPath, resultPath);
-                if (isEcoProfile) TrySetBelowNormal(server);
-                serverJobOwned = processJob?.TryAssign(server) ?? false;
+                    server = new Process { StartInfo = serverInfo, EnableRaisingEvents = true };
+                    server.OutputDataReceived += (_, args) => AppendBoundedLogLine(serverStdoutBuffer, args.Data);
+                    server.ErrorDataReceived += (_, args) => AppendBoundedLogLine(serverStderrBuffer, args.Data);
+                    if (!server.Start())
+                        return BankOcrRecognitionBatch.Failed("llama.cpp could not be started.", logPath, statusPath, resultPath);
+                    server.BeginOutputReadLine();
+                    server.BeginErrorReadLine();
+                    if (isEcoProfile) TrySetBelowNormal(server);
+                    if (keepWarmRequested)
+                    {
+                        warmJob = BankOcrJobObject.TryCreateKillOnClose();
+                        serverJobOwned = warmJob?.TryAssign(server) ?? false;
+                    }
+                    else
+                    {
+                        serverJobOwned = processJob?.TryAssign(server) ?? false;
+                    }
 
-                serverOutTask = server.StandardOutput.ReadToEndAsync(linked.Token);
-                serverErrTask = server.StandardError.ReadToEndAsync(linked.Token);
-                await WaitForPortAsync(port, server, linked.Token);
+                    await WaitForPortAsync(port, server, linked.Token);
+                    leasedWarmServer = keepWarmRequested
+                        ? new WarmLlamaServerLease(server, port, serverSignature, warmJob)
+                        : null;
 
-                progress?.Invoke("Bank OCR • llama.cpp ready; loading PaddleOCR-VL layout/recognition models");
+                    progress?.Invoke("Bank OCR • llama.cpp ready; loading PaddleOCR-VL layout/recognition models");
+                }
             }
 
             var modelProfile = Path.Combine(runtime.RootFolder, "_model_profile");
@@ -1160,32 +1300,60 @@ except Exception as exc:
             if (batch.Pages.Count == 0)
                 return BankOcrRecognitionBatch.Failed("PaddleOCR-VL recognition produced no raw page JSON.", logPath, statusPath, resultPath);
 
+            batchSucceeded = true;
             progress?.Invoke($"Bank OCR • raw recognition complete ({batch.Pages.Count:N0} page(s)); AAH verification starting");
             return batch;
         }
         catch (OperationCanceledException) when (overallTimeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             TryKill(python);
-            TryKill(server);
+            if (leasedWarmServer is not null) leasedWarmServer.Dispose();
+            else
+            {
+                TryKill(server);
+                warmJob?.Dispose();
+            }
             return BankOcrRecognitionBatch.Failed($"Bank OCR recognition exceeded {timeoutMinutes:N0} minute(s).", logPath, statusPath, resultPath);
         }
         finally
         {
-            // Process.Dispose() does NOT terminate a running child. Kill both process trees
-            // explicitly so a cancelled/failed OCR cannot remain at high CPU after AAH stops it.
+            // Process.Dispose() does NOT terminate a running child. Always kill Python;
+            // keep local llama.cpp warm ONLY when KeepWarmMinutes > 0 succeeded without cancellation.
             TryKill(python);
-            TryKill(server);
-            progress?.Invoke("Bank OCR • recognition engine stopped • owned Python/llama processes released");
-            if (serverOutTask is not null)
-            {
-                try { await File.WriteAllTextAsync(llamaStdout, await serverOutTask, CancellationToken.None); } catch { }
-            }
-            if (serverErrTask is not null)
-            {
-                try { await File.WriteAllTextAsync(llamaStderr, await serverErrTask, CancellationToken.None); } catch { }
-            }
             python?.Dispose();
-            server?.Dispose();
+
+            var keptWarm = false;
+            if (keepWarmRequested && batchSucceeded && !cancellationToken.IsCancellationRequested &&
+                leasedWarmServer is { Process.HasExited: false })
+            {
+                StoreWarmServer(leasedWarmServer, effective.KeepWarmMinutes);
+                keptWarm = true;
+                progress?.Invoke($"Bank OCR • Python stopped • keeping local llama.cpp server warm for {effective.KeepWarmMinutes} min idle timeout");
+            }
+            else if (leasedWarmServer is not null)
+            {
+                leasedWarmServer.Dispose();
+                progress?.Invoke("Bank OCR • recognition engine stopped • owned Python/llama processes released");
+            }
+            else
+            {
+                TryKill(server);
+                server?.Dispose();
+                warmJob?.Dispose();
+                progress?.Invoke("Bank OCR • recognition engine stopped • owned Python/llama processes released");
+            }
+
+            if (!keptWarm)
+            {
+                if (serverStdoutBuffer.Length > 0)
+                {
+                    try { await File.WriteAllTextAsync(llamaStdout, serverStdoutBuffer.ToString(), CancellationToken.None); } catch { }
+                }
+                if (serverStderrBuffer.Length > 0)
+                {
+                    try { await File.WriteAllTextAsync(llamaStderr, serverStderrBuffer.ToString(), CancellationToken.None); } catch { }
+                }
+            }
         }
     }
 
@@ -1306,6 +1474,99 @@ except Exception as exc:
         }
         catch { }
     }
+
+    private static void AppendBoundedLogLine(StringBuilder sb, string? line)
+    {
+        if (line is null) return;
+        lock (sb)
+        {
+            if (sb.Length < 256_000)
+                sb.AppendLine(line);
+        }
+    }
+
+    private static WarmLlamaServerLease? TryAcquireWarmServer(string expectedSignature)
+    {
+        WarmLlamaServerLease? lease;
+        lock (WarmServerGate)
+        {
+            lease = _warmServer;
+            _warmServer = null;
+        }
+        if (lease is null) return null;
+        lease.CancelIdleTimer();
+
+        var healthy = false;
+        try
+        {
+            if (lease.Signature.Equals(expectedSignature, StringComparison.OrdinalIgnoreCase) &&
+                !lease.Process.HasExited)
+            {
+                using var probe = new TcpClient();
+                var connect = probe.ConnectAsync("127.0.0.1", lease.Port);
+                healthy = connect.Wait(400) && probe.Connected;
+            }
+        }
+        catch { healthy = false; }
+
+        if (healthy) return lease;
+        lease.Dispose();
+        return null;
+    }
+
+    private static void StoreWarmServer(WarmLlamaServerLease lease, int idleMinutes)
+    {
+        WarmLlamaServerLease? previous;
+        lock (WarmServerGate)
+        {
+            previous = _warmServer;
+            _warmServer = lease;
+            lease.ScheduleIdleShutdown(TimeSpan.FromMinutes(Math.Clamp(idleMinutes, 1, 30)));
+        }
+        if (previous is not null && !ReferenceEquals(previous, lease))
+            previous.Dispose();
+    }
+
+    private sealed class WarmLlamaServerLease : IDisposable
+    {
+        private Timer? _idleTimer;
+        private int _disposed;
+
+        public WarmLlamaServerLease(Process process, int port, string signature, BankOcrJobObject? jobObject)
+        {
+            Process = process;
+            Port = port;
+            Signature = signature;
+            JobObject = jobObject;
+        }
+
+        public Process Process { get; }
+        public int Port { get; }
+        public string Signature { get; }
+        public BankOcrJobObject? JobObject { get; }
+
+        public void CancelIdleTimer()
+        {
+            try { _idleTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan); } catch { }
+        }
+
+        public void ScheduleIdleShutdown(TimeSpan delay)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            _idleTimer ??= new Timer(_ => ShutdownWarmServer(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            try { _idleTimer.Change(delay, Timeout.InfiniteTimeSpan); } catch { }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            try { _idleTimer?.Dispose(); } catch { }
+            _idleTimer = null;
+            TryKill(Process);
+            try { Process.Dispose(); } catch { }
+            try { JobObject?.Dispose(); } catch { }
+        }
+    }
 }
 
 internal sealed class BankOcrExecutionOptions
@@ -1316,6 +1577,7 @@ internal sealed class BankOcrExecutionOptions
     public string PerformanceProfile { get; init; } = "Balanced";
     public int LocalGpuLayers { get; init; }
     public bool SkipPdfUnwarping { get; init; } = true;
+    public int KeepWarmMinutes { get; init; }
 }
 
 internal sealed class BankOcrRecognitionBatch

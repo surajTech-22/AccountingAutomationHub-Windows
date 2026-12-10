@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.Json.Nodes;
 using AccountingAutomationHub.Application.Governance;
+using AccountingAutomationHub.Infrastructure.Clients;
 using AccountingAutomationHub.Infrastructure.Sales;
 using Microsoft.Data.Sqlite;
 
@@ -91,5 +92,48 @@ internal static class Program
         repair.Invoke(null,[connection]);
         using (var command = connection.CreateCommand()) { command.CommandText="SELECT COUNT(*) FROM SalesMaintenanceMarkers";Check(Convert.ToInt32(command.ExecuteScalar())==1,"Migration marker was not idempotent."); }
         Console.WriteLine("PASS actual SQLite Sales migration, user-edit protection, malformed fields, metadata and one-time marker.");
+
+        var readinessDbPath = Path.Combine(Path.GetTempPath(), $"aah-readiness-{Guid.NewGuid():N}.db");
+        try
+        {
+            using (var rConn = new SqliteConnection($"Data Source={readinessDbPath};Mode=ReadWriteCreate"))
+            {
+                rConn.Open();
+                using var cmd = rConn.CreateCommand();
+                cmd.CommandText =
+                    """
+                    CREATE TABLE BankTransactions(Id INTEGER PRIMARY KEY, ClientId INTEGER, FinancialYear TEXT, LedgerName TEXT, MappingStatus TEXT, RecordStatus TEXT);
+                    CREATE TABLE PurchaseRecords(Id INTEGER PRIMARY KEY, ClientId INTEGER, FinancialYear TEXT, ReconciliationStatus TEXT);
+                    INSERT INTO BankTransactions VALUES
+                        (1, 101, '2026-27', '', 'Mapping Required', 'Active'),
+                        (2, 101, '2026-27', 'HDFC Bank', 'Mapping Required', 'Active'),
+                        (3, 101, '2026-27', 'Office Rent', 'Mapped', 'Active'),
+                        (4, 101, '2026-27', '', 'Mapping Required', 'Deleted'),
+                        (5, 202, '2025-26', 'Cash', 'Mapped', 'Active');
+                    INSERT INTO PurchaseRecords VALUES
+                        (1, 101, '2026-27', 'Matched'),
+                        (2, 101, '2026-27', 'Difference in Tax'),
+                        (3, 101, '2026-27', 'Not Found in 2B'),
+                        (4, 202, '2025-26', 'Only in 2B');
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+
+            var readiness = SqliteClientReadinessQuery.LoadAll(readinessDbPath);
+            Check(readiness.TryGetValue((101L, "2026-27"), out var c101) &&
+                  c101.UnmappedBankRows == 2 &&
+                  c101.TwoBMismatches == 2,
+                $"Expected client 101 batched counts (Bank=2, 2B=2), got Bank={c101?.UnmappedBankRows}, 2B={c101?.TwoBMismatches}.");
+            Check(readiness.TryGetValue((202L, "2025-26"), out var c202) &&
+                  c202.UnmappedBankRows == 0 &&
+                  c202.TwoBMismatches == 1,
+                $"Expected client 202 batched counts (Bank=0, 2B=1), got Bank={c202?.UnmappedBankRows}, 2B={c202?.TwoBMismatches}.");
+            Console.WriteLine("PASS SqliteClientReadinessQuery single batched UNION ALL readiness counts verified.");
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            try { if (File.Exists(readinessDbPath)) File.Delete(readinessDbPath); } catch { }
+        }
     }
 }

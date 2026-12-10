@@ -15,7 +15,10 @@ public partial class UniversalCalculatorWindow : Window
     private string _selectionExpression = string.Empty;
     private bool _updatingSelectionExpression;
     private (decimal Taxable, decimal Cgst, decimal Sgst, decimal Igst, decimal Total, decimal Rate, bool IsReverse)? _lastGstBreakdown;
+    private string _lastTallyNarration = string.Empty;
+    private int _checkIndex = -1;
     private readonly ObservableCollection<TapeEntry> _tape = [];
+    private static readonly List<TapeEntry> SessionTape = [];
 
     private static readonly string[] OnesWords =
     [
@@ -34,6 +37,9 @@ public partial class UniversalCalculatorWindow : Window
     {
         InitializeComponent();
         TapeListBox.ItemsSource = _tape;
+        foreach (var entry in SessionTape)
+            _tape.Add(entry);
+        UpdateTapeSummary();
         SetSeed(seed ?? string.Empty, selectedValues);
         Loaded += (_, _) =>
         {
@@ -41,6 +47,14 @@ public partial class UniversalCalculatorWindow : Window
             ExpressionBox.SelectionStart = ExpressionBox.Text.Length;
         };
     }
+
+    public static void ClearSessionTape() => SessionTape.Clear();
+
+    public static int SessionTapeCount => SessionTape.Count;
+
+    public int TapeItemCount => _tape.Count;
+
+    public decimal GrandTotalValue => _tape.Sum(t => t.Result);
 
     public void SetSeed(
         string seed,
@@ -176,6 +190,45 @@ public partial class UniversalCalculatorWindow : Window
         var cgst = Math.Round(igst / 2m, 2, MidpointRounding.AwayFromZero);
         var sgst = igst - cgst;
         return (baseAmt, cgst, sgst, igst, gross);
+    }
+
+    public static (decimal Gross, decimal TdsAmount, decimal NetPayable) ComputeTds(
+        decimal gross,
+        decimal ratePercent)
+    {
+        var grossRounded = Math.Round(gross, 2, MidpointRounding.AwayFromZero);
+        var tds = Math.Round(grossRounded * ratePercent / 100m, 2, MidpointRounding.AwayFromZero);
+        return (grossRounded, tds, grossRounded - tds);
+    }
+
+    public static (decimal TaxAmount, int Days, decimal AnnualRate, decimal Interest, decimal TotalPayable) ComputeGstInterest(
+        decimal taxAmount,
+        int days,
+        decimal annualRatePercent = 18m)
+    {
+        var safeDays = Math.Max(0, days);
+        var safeRate = Math.Max(0m, annualRatePercent);
+        var tax = Math.Round(taxAmount, 2, MidpointRounding.AwayFromZero);
+        var interest = Math.Round(tax * (safeRate / 100m) * safeDays / 365m, 2, MidpointRounding.AwayFromZero);
+        return (tax, safeDays, safeRate, interest, tax + interest);
+    }
+
+    public static string BuildTallyGstNarration(
+        decimal taxable,
+        decimal cgst,
+        decimal sgst,
+        decimal igst,
+        decimal total,
+        decimal ratePercent,
+        bool isInterState)
+    {
+        if (isInterState)
+        {
+            return $"Taxable Rs. {FormatIndianNumber(taxable, 2)} + IGST @ {ratePercent:0.##}% Rs. {FormatIndianNumber(igst, 2)} = Total Rs. {FormatIndianNumber(total, 2)}";
+        }
+
+        var halfRate = ratePercent / 2m;
+        return $"Taxable Rs. {FormatIndianNumber(taxable, 2)} + CGST @ {halfRate:0.##}% Rs. {FormatIndianNumber(cgst, 2)} + SGST @ {halfRate:0.##}% Rs. {FormatIndianNumber(sgst, 2)} = Total Rs. {FormatIndianNumber(total, 2)}";
     }
 
     public static (int Count, decimal Sum, decimal Average, decimal Min, decimal Max) ComputeGridStats(
@@ -426,9 +479,11 @@ public partial class UniversalCalculatorWindow : Window
         MultiplyButton.ToolTip = restricted ? "For three or more selected values use + or -." : null;
         DivideButton.ToolTip = restricted ? "For three or more selected values use + or -." : null;
         PercentButton.ToolTip = restricted ? "For three or more selected values use + or -." : null;
-        ModeBadgeText.Text = IsSelectionMode
-            ? $"LIVE SELECTION ({_selectedValues.Count})"
-            : _lastGstBreakdown.HasValue ? "GST BREAKDOWN" : "STANDARD";
+        ModeBadgeText.Text = _checkIndex >= 0 && _checkIndex < _tape.Count
+            ? $"CHECK {_checkIndex + 1}/{_tape.Count}"
+            : IsSelectionMode
+                ? $"LIVE SELECTION ({_selectedValues.Count})"
+                : _lastGstBreakdown.HasValue ? "GST BREAKDOWN" : "STANDARD";
         Title = restricted
             ? $"Accounting Calculator — {_selectedValues.Count} selected (+ / -)"
             : _selectedValues.Count == 2
@@ -459,12 +514,15 @@ public partial class UniversalCalculatorWindow : Window
     private void Clear_Click(object sender, RoutedEventArgs e)
     {
         ExitSelectionMode();
+        _checkIndex = -1;
         _lastGstBreakdown = null;
+        _lastTallyNarration = string.Empty;
         GstBreakdownBorder.Visibility = Visibility.Collapsed;
         ExpressionBox.Clear();
         ResultText.Text = "0";
         AmountInWordsText.Text = "Zero Rupees Only";
         _result = null;
+        UpdateTapeSummary();
         UpdateSelectionOperatorAvailability();
         ExpressionBox.Focus();
     }
@@ -514,19 +572,97 @@ public partial class UniversalCalculatorWindow : Window
         var gst = ComputeGstReverse(current, rate);
         _lastGstBreakdown = (gst.Taxable, gst.Cgst, gst.Sgst, gst.Igst, gst.Total, rate, true);
         ShowGstBreakdown();
-        CommitComputedValue($"{FormatOperand(current)} ÷ 1.{rate:00} (Rev {rate}%)", gst.Taxable, $"Rev {rate}%");
+        var divisorText = (1m + rate / 100m).ToString("0.####", CultureInfo.InvariantCulture);
+        CommitComputedValue($"{FormatOperand(current)} ÷ {divisorText} (Rev {rate:0.##}%)", gst.Taxable, $"Rev {rate:0.##}%");
+    }
+
+    private void AddCustomGst_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TryParseCustomGstRate(out var rate) || !TryGetCurrentValue(out var current)) return;
+        ExitSelectionMode();
+        var gst = ComputeGstForward(current, rate);
+        _lastGstBreakdown = (gst.Taxable, gst.Cgst, gst.Sgst, gst.Igst, gst.Total, rate, false);
+        ShowGstBreakdown();
+        CommitComputedValue($"{FormatOperand(current)} + {rate:0.##}% GST", gst.Total, $"+{rate:0.##}% GST");
+    }
+
+    private void ReverseCustomGst_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TryParseCustomGstRate(out var rate) || !TryGetCurrentValue(out var current)) return;
+        ExitSelectionMode();
+        var gst = ComputeGstReverse(current, rate);
+        _lastGstBreakdown = (gst.Taxable, gst.Cgst, gst.Sgst, gst.Igst, gst.Total, rate, true);
+        ShowGstBreakdown();
+        var divisorText = (1m + rate / 100m).ToString("0.####", CultureInfo.InvariantCulture);
+        CommitComputedValue($"{FormatOperand(current)} ÷ {divisorText} (Rev {rate:0.##}%)", gst.Taxable, $"Rev {rate:0.##}%");
+    }
+
+    private bool TryParseCustomGstRate(out decimal rate)
+    {
+        rate = 0m;
+        return CustomGstRateBox is not null &&
+               decimal.TryParse(CustomGstRateBox.Text.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out rate) &&
+               rate >= 0m && rate <= 100m;
+    }
+
+    private void Tds_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag } ||
+            !decimal.TryParse(tag, NumberStyles.Number, CultureInfo.InvariantCulture, out var rate) ||
+            !TryGetCurrentValue(out var current))
+            return;
+
+        ExitSelectionMode();
+        _lastGstBreakdown = null;
+        var res = ComputeTds(current, rate);
+        GstBreakdownText.Text =
+            $"Gross: ₹ {FormatIndianNumber(res.Gross, 2)}  |  " +
+            $"TDS ({rate:0.##}%): ₹ {FormatIndianNumber(res.TdsAmount, 2)}  |  " +
+            $"Net Payable: ₹ {FormatIndianNumber(res.NetPayable, 2)}";
+        _lastTallyNarration =
+            $"Gross Rs. {FormatIndianNumber(res.Gross, 2)} - TDS @ {rate:0.##}% Rs. {FormatIndianNumber(res.TdsAmount, 2)} = Net Payable Rs. {FormatIndianNumber(res.NetPayable, 2)}";
+        GstBreakdownBorder.Visibility = Visibility.Visible;
+        CommitComputedValue($"{FormatOperand(res.Gross)} - {rate:0.##}% TDS", res.NetPayable, $"TDS {rate:0.##}%");
+        UpdateSelectionOperatorAvailability();
+    }
+
+    private void GstInterest_Click(object sender, RoutedEventArgs e)
+    {
+        if (!TryGetCurrentValue(out var taxAmount)) return;
+        if (!int.TryParse(GstInterestDaysBox?.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var days) || days < 0)
+            days = 0;
+        if (!decimal.TryParse(GstInterestRateBox?.Text.Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var rate) || rate < 0m)
+            rate = 18m;
+
+        ExitSelectionMode();
+        _lastGstBreakdown = null;
+        var res = ComputeGstInterest(taxAmount, days, rate);
+        GstBreakdownText.Text =
+            $"Tax: ₹ {FormatIndianNumber(res.TaxAmount, 2)}  |  " +
+            $"Int ({res.Days}d @ {res.AnnualRate:0.##}%): ₹ {FormatIndianNumber(res.Interest, 2)}  |  " +
+            $"Total: ₹ {FormatIndianNumber(res.TotalPayable, 2)}";
+        _lastTallyNarration =
+            $"Tax Due Rs. {FormatIndianNumber(res.TaxAmount, 2)} + Sec 50 Interest ({res.Days} days @ {res.AnnualRate:0.##}% p.a.) Rs. {FormatIndianNumber(res.Interest, 2)} = Total Rs. {FormatIndianNumber(res.TotalPayable, 2)}";
+        GstBreakdownBorder.Visibility = Visibility.Visible;
+        CommitComputedValue($"Int({FormatOperand(res.TaxAmount)}, {res.Days}d @ {res.AnnualRate:0.##}%)", res.Interest, $"Int {res.Days}d");
+        UpdateSelectionOperatorAvailability();
+    }
+
+    private void IgstModeToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_lastGstBreakdown.HasValue)
+            ShowGstBreakdown();
     }
 
     private void ShowGstBreakdown()
     {
         if (_lastGstBreakdown is not { } g) return;
+        var isInter = IgstModeToggle?.IsChecked == true;
         var halfRate = g.Rate / 2m;
-        GstBreakdownText.Text =
-            $"Taxable: ₹ {FormatIndianNumber(g.Taxable, 2)}  |  " +
-            $"CGST ({halfRate:0.##}%): ₹ {FormatIndianNumber(g.Cgst, 2)}  |  " +
-            $"SGST ({halfRate:0.##}%): ₹ {FormatIndianNumber(g.Sgst, 2)}  |  " +
-            $"IGST ({g.Rate:0.##}%): ₹ {FormatIndianNumber(g.Igst, 2)}  |  " +
-            $"Total: ₹ {FormatIndianNumber(g.Total, 2)}";
+        GstBreakdownText.Text = isInter
+            ? $"Taxable: ₹ {FormatIndianNumber(g.Taxable, 2)}  |  IGST ({g.Rate:0.##}%): ₹ {FormatIndianNumber(g.Igst, 2)}  |  Total: ₹ {FormatIndianNumber(g.Total, 2)}"
+            : $"Taxable: ₹ {FormatIndianNumber(g.Taxable, 2)}  |  CGST ({halfRate:0.##}%): ₹ {FormatIndianNumber(g.Cgst, 2)}  |  SGST ({halfRate:0.##}%): ₹ {FormatIndianNumber(g.Sgst, 2)}  |  Total: ₹ {FormatIndianNumber(g.Total, 2)}";
+        _lastTallyNarration = BuildTallyGstNarration(g.Taxable, g.Cgst, g.Sgst, g.Igst, g.Total, g.Rate, isInter);
         GstBreakdownBorder.Visibility = Visibility.Visible;
         UpdateSelectionOperatorAvailability();
     }
@@ -537,9 +673,17 @@ public partial class UniversalCalculatorWindow : Window
             Clipboard.SetText(GstBreakdownText.Text);
     }
 
+    private void CopyTallyNarration_Click(object sender, RoutedEventArgs e)
+    {
+        var text = !string.IsNullOrWhiteSpace(_lastTallyNarration) ? _lastTallyNarration : GstBreakdownText.Text;
+        if (!string.IsNullOrWhiteSpace(text))
+            Clipboard.SetText(text);
+    }
+
     private void DismissGstBreakdown_Click(object sender, RoutedEventArgs e)
     {
         _lastGstBreakdown = null;
+        _lastTallyNarration = string.Empty;
         GstBreakdownBorder.Visibility = Visibility.Collapsed;
         UpdateSelectionOperatorAvailability();
     }
@@ -675,10 +819,132 @@ public partial class UniversalCalculatorWindow : Window
     private void TapeToggle_Changed(object sender, RoutedEventArgs e)
     {
         if (TapePanel is null || TapeSpacerColumn is null || TapeColumn is null) return;
+        const double tapeColumnWidth = 215d;
+        const double tapeSpacerWidth = 10d;
+        const double tapeExtraWidth = tapeColumnWidth + tapeSpacerWidth;
         var show = TapeToggle.IsChecked == true;
         TapePanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        TapeSpacerColumn.Width = show ? new GridLength(12) : new GridLength(0);
-        TapeColumn.Width = show ? new GridLength(240) : new GridLength(0);
+        TapeSpacerColumn.Width = show ? new GridLength(tapeSpacerWidth) : new GridLength(0);
+        TapeColumn.Width = show ? new GridLength(tapeColumnWidth) : new GridLength(0);
+
+        if (!IsLoaded) return;
+        if (show)
+        {
+            MinWidth = 575d;
+            Width = Math.Max(Width + tapeExtraWidth, 610d);
+        }
+        else
+        {
+            MinWidth = 350d;
+            Width = Math.Max(385d, Width - tapeExtraWidth);
+        }
+    }
+
+    private void TaxToolsToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (TaxToolsPanel is null) return;
+        const double taxDrawerExtraHeight = 108d;
+        var show = TaxToolsToggle.IsChecked == true;
+        TaxToolsPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+
+        if (!IsLoaded) return;
+        if (show)
+        {
+            MinHeight = 540d;
+            Height = Math.Max(Height + taxDrawerExtraHeight, 583d);
+        }
+        else
+        {
+            MinHeight = 435d;
+            Height = Math.Max(475d, Height - taxDrawerExtraHeight);
+        }
+    }
+
+    private void TapeStepUp_Click(object sender, RoutedEventArgs e)
+    {
+        if (_tape.Count == 0) return;
+        var next = _checkIndex <= 0 ? _tape.Count - 1 : _checkIndex - 1;
+        EnterTapeCheckStep(next);
+    }
+
+    private void TapeStepDown_Click(object sender, RoutedEventArgs e)
+    {
+        if (_tape.Count == 0) return;
+        var next = _checkIndex < 0 || _checkIndex >= _tape.Count - 1 ? 0 : _checkIndex + 1;
+        EnterTapeCheckStep(next);
+    }
+
+    private void EnterTapeCheckStep(int index)
+    {
+        if (index < 0 || index >= _tape.Count) return;
+        _checkIndex = index;
+        var entry = _tape[index];
+        TapeListBox.SelectedIndex = index;
+        TapeListBox.ScrollIntoView(entry);
+        _updatingSelectionExpression = true;
+        try
+        {
+            ExpressionBox.Text = entry.Expression;
+            ExpressionBox.SelectionStart = ExpressionBox.Text.Length;
+        }
+        finally
+        {
+            _updatingSelectionExpression = false;
+        }
+        RefreshResult(false);
+        UpdateTapeSummary();
+        UpdateSelectionOperatorAvailability();
+        ExpressionBox.Focus();
+    }
+
+    private void TapeApplyEdit_Click(object sender, RoutedEventArgs e)
+    {
+        if (_checkIndex < 0 || _checkIndex >= _tape.Count) return;
+        if (!TryUpdateTapeStep(_checkIndex, ExpressionBox.Text))
+            ResultText.Text = "Check expr";
+    }
+
+    public bool TryUpdateTapeStep(int index, string newExpression)
+    {
+        if (index < 0 || index >= _tape.Count || string.IsNullOrWhiteSpace(newExpression))
+            return false;
+        decimal evaluated;
+        var trimmed = newExpression.Trim();
+        try
+        {
+            evaluated = new Parser(trimmed).Parse();
+        }
+        catch
+        {
+            return false;
+        }
+
+        var old = _tape[index];
+        var updatedNote = string.IsNullOrWhiteSpace(old.Note)
+            ? "Corrected"
+            : old.Note.Contains("(Edited)", StringComparison.Ordinal) ? old.Note : $"{old.Note} (Edited)";
+        var updated = new TapeEntry(trimmed, evaluated, $"₹ {FormatIndianNumber(evaluated, 2)}", updatedNote);
+        _tape[index] = updated;
+        if (index < SessionTape.Count)
+            SessionTape[index] = updated;
+
+        _checkIndex = -1;
+        _result = evaluated;
+        ResultText.Text = $"₹ {FormatIndianNumber(evaluated)}";
+        AmountInWordsText.Text = AmountToIndianWords(evaluated);
+        _updatingSelectionExpression = true;
+        try
+        {
+            ExpressionBox.Text = evaluated.ToString("0.############################", CultureInfo.InvariantCulture);
+            ExpressionBox.SelectionStart = ExpressionBox.Text.Length;
+        }
+        finally
+        {
+            _updatingSelectionExpression = false;
+        }
+        UpdateTapeSummary();
+        UpdateSelectionOperatorAvailability();
+        return true;
     }
 
     private void TapeListBox_MouseDoubleClick(object sender, MouseButtonEventArgs e)
@@ -716,13 +982,24 @@ public partial class UniversalCalculatorWindow : Window
     private void ClearTape_Click(object sender, RoutedEventArgs e)
     {
         _tape.Clear();
+        SessionTape.Clear();
+        _checkIndex = -1;
         UpdateTapeSummary();
+        UpdateSelectionOperatorAvailability();
     }
 
     private void UpdateTapeSummary()
     {
         TapeCountText.Text = _tape.Count == 1 ? "1 item" : $"{_tape.Count:N0} items";
         GrandTotalText.Text = $"₹ {FormatIndianNumber(_tape.Sum(t => t.Result), 2)}";
+        if (TapeStepIndicator is not null)
+        {
+            TapeStepIndicator.Text = _checkIndex >= 0 && _checkIndex < _tape.Count
+                ? $"Step {_checkIndex + 1}/{_tape.Count}"
+                : $"Step 0/{_tape.Count}";
+        }
+        if (TapeApplyEditButton is not null)
+            TapeApplyEditButton.IsEnabled = _checkIndex >= 0 && _checkIndex < _tape.Count;
     }
 
     private bool TryGetCurrentValue(out decimal value)
@@ -753,7 +1030,10 @@ public partial class UniversalCalculatorWindow : Window
         ResultText.Text = $"₹ {FormatIndianNumber(value)}";
         AmountInWordsText.Text = AmountToIndianWords(value);
 
-        _tape.Add(new TapeEntry(tapeExpression, value, $"₹ {FormatIndianNumber(value, 2)}", note));
+        var entry = new TapeEntry(tapeExpression, value, $"₹ {FormatIndianNumber(value, 2)}", note);
+        _tape.Add(entry);
+        SessionTape.Add(entry);
+        _checkIndex = -1;
         UpdateTapeSummary();
 
         var plain = value.ToString("0.############################", CultureInfo.InvariantCulture);
@@ -790,7 +1070,10 @@ public partial class UniversalCalculatorWindow : Window
 
             if (replace)
             {
-                _tape.Add(new TapeEntry(originalExpression, value, $"₹ {FormatIndianNumber(value, 2)}", string.Empty));
+                var entry = new TapeEntry(originalExpression, value, $"₹ {FormatIndianNumber(value, 2)}", string.Empty);
+                _tape.Add(entry);
+                SessionTape.Add(entry);
+                _checkIndex = -1;
                 UpdateTapeSummary();
 
                 var plain = value.ToString("0.############################", CultureInfo.InvariantCulture);

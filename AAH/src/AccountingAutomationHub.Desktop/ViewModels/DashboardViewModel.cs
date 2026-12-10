@@ -604,6 +604,8 @@ public sealed class DashboardViewModel :
     public ObservableCollection<TallyExportMonthOption> CashTallyExportMonths { get; } = [];
     public ObservableCollection<TallyExportMonthOption> JournalTallyExportMonths { get; } = [];
     public ObservableCollection<TallyExportModuleStatus> TallyExportModuleStatuses { get; } = [];
+    public ObservableCollection<UniversalDumpRouteChip> RecentUniversalDumpRoutes { get; } = [];
+    public bool HasRecentUniversalDumpRoutes => RecentUniversalDumpRoutes.Count > 0;
 
     public RelayCommand RefreshCommand { get; }
     public RelayCommand SaveTallyAutoLifecycleCommand { get; }
@@ -723,7 +725,64 @@ public sealed class DashboardViewModel :
     public UniversalDumpImportResult StageUniversalDump(IEnumerable<string> sources)
     {
         var client = _clientContext.CurrentClient ?? throw new InvalidOperationException("Open a client before using Universal Dump.");
-        return _automationService.StageUniversalDump(client.Id, client.FinancialYear, sources);
+        var result = _automationService.StageUniversalDump(client.Id, client.FinancialYear, sources);
+        RefreshRecentUniversalDumpRoutes();
+        return result;
+    }
+
+    public static (string ModuleLabel, string TargetPage) MapAutomationFileTypeToTarget(
+        string? fileType,
+        string? status = null,
+        string? detail = null)
+    {
+        var combined = $"{fileType} {status} {detail}".Trim();
+        if (combined.Contains("InvoiceVision", StringComparison.OrdinalIgnoreCase) ||
+            combined.Contains("Mobile Link", StringComparison.OrdinalIgnoreCase) ||
+            combined.Contains("Invoice Photo", StringComparison.OrdinalIgnoreCase))
+            return ("InvoiceVision", "Mobile Link");
+        if (combined.Contains("Purchase", StringComparison.OrdinalIgnoreCase) ||
+            combined.Contains("GSTR-2B", StringComparison.OrdinalIgnoreCase) ||
+            combined.Contains("GSTR-2A", StringComparison.OrdinalIgnoreCase))
+            return ("Purchase", "Purchase");
+        if (combined.Contains("Sales", StringComparison.OrdinalIgnoreCase) ||
+            combined.Contains("GSTR-1", StringComparison.OrdinalIgnoreCase))
+            return ("Sales", "Sales");
+        if (combined.Contains("GST", StringComparison.OrdinalIgnoreCase) ||
+            combined.Contains("26AS", StringComparison.OrdinalIgnoreCase))
+            return ("GST", "GST");
+        if (combined.Contains("Cash", StringComparison.OrdinalIgnoreCase))
+            return ("Cash", "Cash Entry");
+        if (combined.Contains("Journal", StringComparison.OrdinalIgnoreCase))
+            return ("Journal", "Journal");
+        if (combined.Contains("Bank", StringComparison.OrdinalIgnoreCase) ||
+            combined.Contains("MT940", StringComparison.OrdinalIgnoreCase) ||
+            combined.Contains("OFX", StringComparison.OrdinalIgnoreCase) ||
+            combined.Contains("CAMT", StringComparison.OrdinalIgnoreCase))
+            return ("Banking", "Banking");
+        return ("Import Jobs", "Finance Center");
+    }
+
+    public void RefreshRecentUniversalDumpRoutes()
+    {
+        RecentUniversalDumpRoutes.Clear();
+        var client = _clientContext.CurrentClient;
+        if (client is not null)
+        {
+            foreach (var item in _automationService.GetRecentUniversalDumpHistory(client.Id, client.FinancialYear, 3))
+            {
+                var (moduleLabel, targetPage) = MapAutomationFileTypeToTarget(item.FileType, item.Status, item.Detail);
+                var fileName = Path.GetFileName(item.FilePath);
+                if (string.IsNullOrWhiteSpace(fileName)) continue;
+                var detail = string.IsNullOrWhiteSpace(item.Detail) ? item.Status : item.Detail;
+                RecentUniversalDumpRoutes.Add(new UniversalDumpRouteChip(
+                    fileName,
+                    moduleLabel,
+                    targetPage,
+                    item.Status,
+                    $"{fileName} ({item.FileType} · {item.Status}) — click to open {moduleLabel}\n{detail}"));
+            }
+        }
+        OnPropertyChanged(nameof(HasRecentUniversalDumpRoutes));
     }
 
     public string ContactText
@@ -5556,6 +5615,7 @@ public sealed class DashboardViewModel :
         {
             _autoImportProgressObservedActive = false;
             QueueAutoImportPanelRefresh(client, 80);
+            RefreshRecentUniversalDumpRoutes();
         }
     }
 
@@ -6053,7 +6113,10 @@ public sealed class DashboardViewModel :
         ImportReviewExcelCommand.RaiseCanExecuteChanged();
 
         if (e.PropertyName == nameof(ActiveClientContext.CurrentClient))
+        {
             LoadTallyAutoLifecycle(_clientContext.CurrentClient);
+            RefreshRecentUniversalDumpRoutes();
+        }
 
         if (e.PropertyName == nameof(ActiveClientContext.CurrentClient) && _clientContext.CurrentClient is { } openedClient)
         {
@@ -6151,3 +6214,10 @@ public sealed class DashboardViewModel :
         IReadOnlyDictionary<string, bool[]> SelectedStatesByModule);
 
 }
+
+public sealed record UniversalDumpRouteChip(
+    string FileName,
+    string ModuleLabel,
+    string TargetPage,
+    string Status,
+    string ToolTipText);

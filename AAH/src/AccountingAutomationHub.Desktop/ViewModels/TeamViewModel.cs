@@ -27,6 +27,7 @@ public sealed class TeamViewModel : PageViewModel, IDisposable
     private bool _refreshing;
     private bool _disposed;
     private int _onlineCount,_awayCount,_offlineCount,_unreadCount;
+    private bool _isCompactMiniMode;
 
     public TeamViewModel(ActiveClientContext clientContext):base("Team","Private and Global chat, live presence, Client/FY discussions, announcements and controlled Main Server file sharing")
     {
@@ -48,11 +49,12 @@ public sealed class TeamViewModel : PageViewModel, IDisposable
         ReactDoneCommand=new AsyncRelayCommand(()=>ReactSelectedAsync("Done"),()=>CanReactSelectedMessage);
         ReactThanksCommand=new AsyncRelayCommand(()=>ReactSelectedAsync("Thanks"),()=>CanReactSelectedMessage);
         CancelComposeContextCommand=new RelayCommand(CancelComposeContext,()=>_replyToMessageId>0||_editingMessageId>0);
+        InsertClientContextCommand=new RelayCommand(InsertClientContext,()=>_clientContext.CurrentClient is not null);
         SaveMyStatusCommand=new AsyncRelayCommand(SaveMyStatusAsync);
         AttachFileCommand=new AsyncRelayCommand(AttachFileAsync,()=>CanShareFiles&&CanSend&&SelectedConversation is not null&&CanSendSelectedConversation);
         DownloadSharedFileCommand=new AsyncRelayCommand(DownloadSharedFileAsync,()=>SelectedSharedFile is not null);
         OpenSharedFolderCommand=new RelayCommand(OpenSharedFolder,()=>!NetworkClientRuntime.IsNetworkClient);
-        _clientContext.PropertyChanged+=(_,_)=>{OnPropertyChanged(nameof(ContextText));OpenClientChatCommand.RaiseCanExecuteChanged();BuildConversations();};
+        _clientContext.PropertyChanged+=(_,_)=>{OnPropertyChanged(nameof(ContextText));OpenClientChatCommand.RaiseCanExecuteChanged();InsertClientContextCommand.RaiseCanExecuteChanged();BuildConversations();};
         _refreshTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromSeconds(2)};
         _refreshTimer.Tick+=async (_,_)=>await RefreshAsync(silent:true);
         _refreshTimer.Start();
@@ -70,8 +72,36 @@ public sealed class TeamViewModel : PageViewModel, IDisposable
     public AsyncRelayCommand RefreshCommand{get;} public AsyncRelayCommand SendCommand{get;}
     public RelayCommand StartPrivateChatCommand{get;} public RelayCommand OpenGlobalChatCommand{get;} public RelayCommand OpenClientChatCommand{get;} public RelayCommand OpenAnnouncementsCommand{get;}
     public RelayCommand ReplySelectedCommand{get;} public RelayCommand EditSelectedCommand{get;} public AsyncRelayCommand DeleteSelectedCommand{get;} public AsyncRelayCommand PinSelectedCommand{get;}
-    public AsyncRelayCommand ReactLikeCommand{get;} public AsyncRelayCommand ReactDoneCommand{get;} public AsyncRelayCommand ReactThanksCommand{get;} public RelayCommand CancelComposeContextCommand{get;}
+    public AsyncRelayCommand ReactLikeCommand{get;} public AsyncRelayCommand ReactDoneCommand{get;} public AsyncRelayCommand ReactThanksCommand{get;} public RelayCommand CancelComposeContextCommand{get;} public RelayCommand InsertClientContextCommand{get;}
     public AsyncRelayCommand SaveMyStatusCommand{get;} public AsyncRelayCommand AttachFileCommand{get;} public AsyncRelayCommand DownloadSharedFileCommand{get;} public RelayCommand OpenSharedFolderCommand{get;}
+
+    public bool IsCompactMiniMode
+    {
+        get => _isCompactMiniMode;
+        set
+        {
+            if (SetProperty(ref _isCompactMiniMode, value))
+                OnPropertyChanged(nameof(FullModeColumnVisibility));
+        }
+    }
+
+    public System.Windows.Visibility FullModeColumnVisibility =>
+        IsCompactMiniMode ? System.Windows.Visibility.Collapsed : System.Windows.Visibility.Visible;
+
+    public static string BuildClientContextTag(string clientCode, string clientName, string financialYear) =>
+        $"[{clientCode.Trim()} · {clientName.Trim()} · FY {financialYear.Trim()}]";
+
+    private void InsertClientContext()
+    {
+        if (_clientContext.CurrentClient is not { } client) return;
+        var tag = BuildClientContextTag(client.ClientCode, client.ClientName, client.FinancialYear);
+        if (string.IsNullOrEmpty(MessageText))
+            MessageText = tag + " ";
+        else if (char.IsWhiteSpace(MessageText[^1]))
+            MessageText += tag + " ";
+        else
+            MessageText += " " + tag + " ";
+    }
 
     public bool CanSend=>NetworkClientRuntime.IsNetworkClient?NetworkClientRuntime.HasPermission(GovernancePermissions.MessagesSend):LocalHasPermission(GovernancePermissions.MessagesSend);
     public bool CanShareFiles=>NetworkClientRuntime.IsNetworkClient?NetworkClientRuntime.HasPermission(GovernancePermissions.FilesShare):LocalHasPermission(GovernancePermissions.FilesShare);

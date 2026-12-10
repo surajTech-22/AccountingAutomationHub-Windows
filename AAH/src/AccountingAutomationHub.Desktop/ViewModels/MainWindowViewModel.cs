@@ -188,6 +188,7 @@ public sealed class MainWindowViewModel :
     private readonly SqliteInternalBranchAccountRepository _privateBranchAccounts = new();
     private string _branchWorkspaceProblem = string.Empty;
     private string _branchParentDisplayName = string.Empty;
+    private int _pendingTallyPartyUpdateCount;
 
     public MainWindowViewModel()
         : this(null, null, null, null)
@@ -920,6 +921,7 @@ public sealed class MainWindowViewModel :
                 GetSettingsViewModel);
 
         _teamViewModel = new TeamViewModel(_clientContext);
+        _teamViewModel.PropertyChanged += OnTeamViewModelPropertyChanged;
         _workViewModel = new WorkViewModel(_clientContext);
         _notificationCenterViewModel = new NotificationCenterViewModel();
         _teamNavigationItem = new NavigationItem("Team", "T", "Private/Global/Client chat, presence and shared files", () => _teamViewModel);
@@ -967,6 +969,14 @@ public sealed class MainWindowViewModel :
             OpenLinkedTallyAsync,
             CanOpenLinkedTally);
         ShowLinkedTallyInfoCommand = new RelayCommand(ShowLinkedTallyInfo);
+        ToggleTallyBackgroundSyncPauseCommand = new RelayCommand(() =>
+        {
+            _tallyCoordinator.IsBackgroundSyncPaused = !_tallyCoordinator.IsBackgroundSyncPaused;
+            ApplicationState = _tallyCoordinator.IsBackgroundSyncPaused
+                ? "Tally background sync paused (manual Refresh/Export still active)."
+                : "Tally background sync resumed.";
+        });
+        FlushPendingTallyPartyUpdatesCommand = new AsyncRelayCommand(FlushPendingTallyPartyUpdatesAsync, () => PendingTallyPartyUpdateCount > 0 && !_tallyCoordinator.IsBusy);
 
         // Startup is intentionally neutral: always open the Client Directory instead
         // of silently reopening the client from the previous session. This avoids
@@ -1171,6 +1181,43 @@ public sealed class MainWindowViewModel :
 
     public bool IsTallyBusy =>
         _tallyCoordinator.IsBusy;
+
+    public bool IsTallyBackgroundSyncPaused =>
+        _tallyCoordinator.IsBackgroundSyncPaused;
+
+    public string TallyPauseButtonToolTip => IsTallyBackgroundSyncPaused
+        ? "Background 5s Tally sync is PAUSED. Click to resume auto-sync (manual Refresh/Export always work)."
+        : "Pause background 5s Tally polling while keeping manual Refresh & Export instant.";
+
+    public RelayCommand ToggleTallyBackgroundSyncPauseCommand { get; }
+
+    public int PendingTallyPartyUpdateCount
+    {
+        get => _pendingTallyPartyUpdateCount;
+        private set
+        {
+            if (!SetProperty(ref _pendingTallyPartyUpdateCount, value)) return;
+            OnPropertyChanged(nameof(HasPendingTallyPartyUpdates));
+            OnPropertyChanged(nameof(PendingTallyPartyButtonLabel));
+            FlushPendingTallyPartyUpdatesCommand.RaiseCanExecuteChanged();
+        }
+    }
+
+    public bool HasPendingTallyPartyUpdates => _pendingTallyPartyUpdateCount > 0;
+
+    public string PendingTallyPartyButtonLabel => $"Sync Party ({_pendingTallyPartyUpdateCount})";
+
+    public AsyncRelayCommand FlushPendingTallyPartyUpdatesCommand { get; }
+
+    private void RefreshPendingTallyPartyUpdateCount() =>
+        PendingTallyPartyUpdateCount = _tallyCoordinator.GetPendingPartyMetadataUpdateCount(_clientContext.CurrentClient);
+
+    private async Task FlushPendingTallyPartyUpdatesAsync()
+    {
+        var result = await _tallyCoordinator.FlushPendingPartyMetadataNowAsync();
+        RefreshPendingTallyPartyUpdateCount();
+        ApplicationState = result.Message;
+    }
 
     public NavigationItem? SelectedNavigationItem
     {
@@ -1802,6 +1849,26 @@ public sealed class MainWindowViewModel :
             originalPrimary, originalAdditional, out status);
 
     internal TeamViewModel TeamViewModel => _teamViewModel;
+
+    public int TeamUnreadCount => _teamViewModel.UnreadCount;
+
+    public bool HasTeamUnread => _teamViewModel.UnreadCount > 0;
+
+    public string TeamUnreadBadgeText =>
+        _teamViewModel.UnreadCount > 99
+            ? "99+"
+            : _teamViewModel.UnreadCount.ToString(CultureInfo.InvariantCulture);
+
+    private void OnTeamViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(e.PropertyName) ||
+            e.PropertyName.Equals(nameof(TeamViewModel.UnreadCount), StringComparison.Ordinal))
+        {
+            OnPropertyChanged(nameof(TeamUnreadCount));
+            OnPropertyChanged(nameof(HasTeamUnread));
+            OnPropertyChanged(nameof(TeamUnreadBadgeText));
+        }
+    }
 
     internal bool CanOpenTeamChat =>
         NavigationItems.Contains(_teamNavigationItem) ||
@@ -4335,9 +4402,12 @@ public sealed class MainWindowViewModel :
         OnPropertyChanged(nameof(TallyLinkActionTooltip));
         OnPropertyChanged(nameof(IsTallyConnected));
         OnPropertyChanged(nameof(IsTallyBusy));
+        OnPropertyChanged(nameof(IsTallyBackgroundSyncPaused));
+        OnPropertyChanged(nameof(TallyPauseButtonToolTip));
         RefreshTallyCommand.RaiseCanExecuteChanged();
         ConfirmTopTallyLinkCommand.RaiseCanExecuteChanged();
         OpenLinkedTallyCommand.RaiseCanExecuteChanged();
+        RefreshPendingTallyPartyUpdateCount();
 
         // The coordinator raises Changed for status/master refreshes too. Re-run the
         // Bank/Tally reconciliation only on the actual disconnected -> connected edge;
@@ -5525,6 +5595,7 @@ public sealed class MainWindowViewModel :
         TryShutdown(() => _dashboardViewModel.Dispose());
         TryShutdown(() => _financeControlCenterViewModel.Dispose());
         TryShutdown(() => _settingsViewModel?.Dispose());
+        _teamViewModel.PropertyChanged -= OnTeamViewModelPropertyChanged;
         TryShutdown(() => _teamViewModel.Dispose());
         TryShutdown(() => _workViewModel.Dispose());
         TryShutdown(() => _administrationViewModel?.Dispose());

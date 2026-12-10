@@ -673,6 +673,21 @@ public sealed class SecureLanServerService : IDisposable
         MobileLinkChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    public IReadOnlyDictionary<(long ClientId, string FinancialYear), int> GetPendingMobileScanCountsByClientFy()
+    {
+        var counts = new Dictionary<(long ClientId, string FinancialYear), int>();
+        foreach (var item in _mobileInvoiceQueue.Values)
+        {
+            if (!item.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase)) continue;
+            var fy = (item.FinancialYear ?? string.Empty).Trim().ToUpperInvariant();
+            if (item.ClientId <= 0 || fy.Length == 0) continue;
+            var key = (item.ClientId, fy);
+            counts.TryGetValue(key, out var current);
+            counts[key] = current + 1;
+        }
+        return counts;
+    }
+
     public IReadOnlyList<MobileInvoiceQueueItem> GetMobileInvoiceQueue(long clientId, string financialYear)
     {
         SweepLocalAutoImportInbox(clientId, financialYear, triggerOcr: true);
@@ -6187,7 +6202,8 @@ public sealed class SecureLanServerService : IDisposable
     public (bool Success, int RoutedCount, string Message) SendScansToBankOcr(
         long clientId,
         string financialYear,
-        IReadOnlyList<string> scanIds)
+        IReadOnlyList<string> scanIds,
+        IReadOnlyList<string>? orderedImagePathsOverride = null)
     {
         if (_bankOcrHandoffHandler is null)
             return (false, 0, "Bank Statement OCR runtime is not active yet.");
@@ -6206,11 +6222,21 @@ public sealed class SecureLanServerService : IDisposable
         if (items.Length == 0)
             return (false, 0, "No pending queued scans matched your selection.");
 
-        var orderedPaths = items
+        var defaultPaths = items
             .SelectMany(x => x.ImagePaths)
             .Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p))
+            .Select(Path.GetFullPath)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        var allowedSet = defaultPaths.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var orderedPaths = orderedImagePathsOverride is { Count: > 0 }
+            ? orderedImagePathsOverride
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Select(Path.GetFullPath)
+                .Where(p => allowedSet.Contains(p) && File.Exists(p))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray()
+            : defaultPaths;
         if (orderedPaths.Length == 0)
             return (false, 0, "Selected scan(s) have no readable image or PDF files.");
 

@@ -167,6 +167,7 @@ public sealed class TallyLiveConnectionCoordinator :
     private int _backgroundTallySyncScheduled;
     private int _backgroundReportAuthorityScheduled;
     private int _partyMetadataFlushInFlight;
+    private volatile bool _isBackgroundSyncPaused;
     private DateTime _lastErp9IdleXmlProbeUtc = DateTime.MinValue;
     // FIXED41 R8 Repair 4 safety bars: failures in low-priority background XML must not
     // immediately create another expensive timeout. Healthy Tally keeps the normal 5-second
@@ -3118,7 +3119,7 @@ Tally-style report availability
         object? sender,
         EventArgs e)
     {
-        if (_disposed || IsBusy) return;
+        if (_disposed || IsBusy || _isBackgroundSyncPaused) return;
 
         // FIXED41 R8 Repair 4 transport safety bar. A passive TCP probe sends no XML and
         // never acquires TallyRequestGate. When Tally is offline, the five-second scheduler
@@ -4480,6 +4481,68 @@ Tally-style report availability
             _masterRepository.Archive(obsoleteMaster.PersistentId, archived: true);
             return (true, false, $"Archived '{obsoleteMaster.Name}' locally; Tally delete skipped ({ex.Message}).");
         }
+    }
+
+    public bool IsBackgroundSyncPaused
+    {
+        get => _isBackgroundSyncPaused;
+        set
+        {
+            if (_isBackgroundSyncPaused == value) return;
+            _isBackgroundSyncPaused = value;
+            LastOperationStatus = value
+                ? "Background Tally 5-second sync paused by user. Manual Refresh, Link and Export remain active."
+                : "Background Tally 5-second sync resumed.";
+            OnPropertyChanged();
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public int GetPendingPartyMetadataUpdateCount(ClientProfile? client = null)
+    {
+        var target = client ?? _clientContext.CurrentClient;
+        if (target is null) return 0;
+        try
+        {
+            var link = _repository.GetLinkForClient(target.Id);
+            if (link is null || string.IsNullOrWhiteSpace(link.CompanyKey)) return 0;
+            var mappingRepo = SqlitePartyLedgerMappingRepository.FromConnectionString(_masterRepository.ConnectionString);
+            return mappingRepo.GetPendingTallyMetadataUpdates(target.Id, target.FinancialYear, link.CompanyKey).Count;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    public async Task<(int Flushed, string Message)> FlushPendingPartyMetadataNowAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null)
+            return (0, "Open a client before syncing pending party updates.");
+
+        var link = _repository.GetLinkForClient(client.Id);
+        if (link is null || string.IsNullOrWhiteSpace(link.CompanyKey))
+            return (0, "Link a Tally company to this client first.");
+
+        var pendingBefore = GetPendingPartyMetadataUpdateCount(client);
+        if (pendingBefore == 0)
+            return (0, "No pending party GSTIN/address updates are queued for this client.");
+
+        var companyOpen = OpenCompanies.Any(item =>
+            item.CompanyKey.Equals(link.CompanyKey, StringComparison.OrdinalIgnoreCase));
+        if (!companyOpen || !IsConnected)
+            return (0, $"Open linked Tally company '{link.CompanyName}' in Tally and refresh connection to push {pendingBefore} queued update(s).");
+
+        var flushed = await FlushPendingPartyMetadataUpdatesIfConnectedAsync(client, cancellationToken);
+        LastOperationStatus = flushed > 0
+            ? $"Flushed {flushed} queued party metadata update(s) to {link.CompanyName}."
+            : $"Checked {pendingBefore} pending party update(s) against {link.CompanyName}.";
+        Changed?.Invoke(this, EventArgs.Empty);
+        return (flushed, flushed > 0
+            ? $"Synced {flushed} pending party update(s) to {link.CompanyName}."
+            : $"Could not push pending party updates right now (Tally busy or company mismatch).");
     }
 
     public async Task<int> FlushPendingPartyMetadataUpdatesIfConnectedAsync(

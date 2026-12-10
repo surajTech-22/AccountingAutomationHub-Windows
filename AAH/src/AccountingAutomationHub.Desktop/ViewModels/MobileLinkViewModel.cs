@@ -16,6 +16,7 @@ using System.Windows.Threading;
 using AccountingAutomationHub.Desktop.Commands;
 using AccountingAutomationHub.Desktop.Models;
 using AccountingAutomationHub.Desktop.Services;
+using AccountingAutomationHub.Desktop.Views;
 using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Infrastructure.Masters;
@@ -3354,14 +3355,40 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private void SendCheckedOrSelectedToBankOcr()
     {
         if (_server is null || _clientContext.CurrentClient is not { } client) return;
-        var checkedIds = Queue.Where(x => x.IsCheckedForLink && x.ImagePaths.Count > 0).Select(x => x.ScanId).ToArray();
-        var scanIds = checkedIds.Length > 0
-            ? checkedIds
-            : (SelectedScan is { ImagePaths.Count: > 0 } ? new[] { SelectedScan.ScanId } : Array.Empty<string>());
-        if (scanIds.Length == 0) return;
+        var checkedItems = Queue.Where(x => x.IsCheckedForLink && x.ImagePaths.Count > 0).ToArray();
+        var selectedItems = checkedItems.Length > 0
+            ? checkedItems
+            : (SelectedScan is { ImagePaths.Count: > 0 } ? new[] { SelectedScan } : []);
+        if (selectedItems.Length == 0) return;
+
+        var scanIds = selectedItems.Select(x => x.ScanId).ToArray();
+        IReadOnlyList<string>? orderedOverride = null;
+        var pageEntries = selectedItems
+            .SelectMany(scan => scan.ImagePaths
+                .Where(p => !string.IsNullOrWhiteSpace(p) && File.Exists(p))
+                .Select(p => (FilePath: p, ScanLabel: string.IsNullOrWhiteSpace(scan.Counterparty) ? scan.ScanId : $"{scan.Counterparty} ({scan.ScanId})")))
+            .ToArray();
+
+        if (pageEntries.Length >= 2 &&
+            System.Windows.Application.Current?.MainWindow is { IsVisible: true } owner)
+        {
+            var orderWindow = new BankOcrPageOrderWindow(pageEntries) { Owner = owner };
+            if (orderWindow.ShowDialog() != true)
+            {
+                StatusText = "Cancelled sending pages to Bank OCR.";
+                return;
+            }
+            orderedOverride = orderWindow.OrderedIncludedPaths;
+            if (orderedOverride.Count == 0)
+            {
+                StatusText = "No pages remained selected for Bank OCR.";
+                return;
+            }
+        }
+
         try
         {
-            var result = _server.SendScansToBankOcr(client.Id, client.FinancialYear, scanIds);
+            var result = _server.SendScansToBankOcr(client.Id, client.FinancialYear, scanIds, orderedOverride);
             StatusText = result.Message;
             Refresh();
         }

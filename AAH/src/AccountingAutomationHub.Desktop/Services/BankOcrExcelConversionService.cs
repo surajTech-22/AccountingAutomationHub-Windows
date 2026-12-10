@@ -864,6 +864,7 @@ internal sealed class AdvancedBankOcrSettings
     public string PerformanceProfile { get; set; } = "Balanced";
     public int LocalGpuLayers { get; set; }
     public bool SkipPdfUnwarping { get; set; } = true;
+    public int KeepWarmMinutes { get; set; }
 
     public BankOcrExecutionOptions ToExecutionOptions() => new()
     {
@@ -872,7 +873,8 @@ internal sealed class AdvancedBankOcrSettings
         RemoteGpuApiKey = RemoteGpuApiKey,
         PerformanceProfile = PerformanceProfile,
         LocalGpuLayers = LocalGpuLayers,
-        SkipPdfUnwarping = SkipPdfUnwarping
+        SkipPdfUnwarping = SkipPdfUnwarping,
+        KeepWarmMinutes = KeepWarmMinutes
     };
 
     public static AdvancedBankOcrSettings Load()
@@ -892,6 +894,7 @@ internal sealed class AdvancedBankOcrSettings
             settings.PerformanceProfile = profile.Length > 0 ? profile : "Balanced";
             settings.LocalGpuLayers = Math.Clamp(preferences.GetInt(ApplicationSettingKeys.BankOcrLocalGpuLayers, 0), 0, 999);
             settings.SkipPdfUnwarping = preferences.GetBool(ApplicationSettingKeys.BankOcrSkipPdfUnwarping);
+            settings.KeepWarmMinutes = Math.Clamp(preferences.GetInt(ApplicationSettingKeys.BankOcrKeepWarmMinutes, 0), 0, 30);
         }
         catch { }
         return settings;

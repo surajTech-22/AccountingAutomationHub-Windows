@@ -610,7 +610,62 @@ public partial class MainWindow : Window
             return;
         }
 
-        var teamView = new TeamView { DataContext = ViewModel.TeamViewModel };
+        var teamViewModel = ViewModel.TeamViewModel;
+        var teamView = new TeamView { DataContext = teamViewModel };
+        var shellGrid = new Grid();
+        shellGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        shellGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        var popupHeader = new Border
+        {
+            Padding = new Thickness(12, 7, 12, 7),
+            Background = TryFindResource("SurfaceBrush") as Brush ?? Brushes.White,
+            BorderBrush = TryFindResource("BorderBrush") as Brush ?? Brushes.LightGray,
+            BorderThickness = new Thickness(0, 0, 0, 1)
+        };
+        var headerDock = new DockPanel { LastChildFill = true };
+        var headerControls = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        DockPanel.SetDock(headerControls, Dock.Right);
+
+        var pinToggle = new ToggleButton
+        {
+            Content = "📌 Pin On Top",
+            Padding = new Thickness(9, 4, 9, 4),
+            Margin = new Thickness(0, 0, 6, 0),
+            FontSize = 11.5,
+            ToolTip = "Keep Team & Chat floating above AAH and Tally"
+        };
+        var miniToggle = new ToggleButton
+        {
+            Content = "Mini Mode",
+            IsChecked = teamViewModel.IsCompactMiniMode,
+            Padding = new Thickness(9, 4, 9, 4),
+            FontSize = 11.5,
+            ToolTip = "Collapse conversation & people panes into a slim active-thread window"
+        };
+        headerControls.Children.Add(pinToggle);
+        headerControls.Children.Add(miniToggle);
+
+        var headerTitle = new TextBlock
+        {
+            Text = "Team & Chat Pop-Up",
+            FontWeight = FontWeights.SemiBold,
+            FontSize = 13,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        headerDock.Children.Add(headerControls);
+        headerDock.Children.Add(headerTitle);
+        popupHeader.Child = headerDock;
+
+        Grid.SetRow(popupHeader, 0);
+        Grid.SetRow(teamView, 1);
+        shellGrid.Children.Add(popupHeader);
+        shellGrid.Children.Add(teamView);
+
         var window = new Window
         {
             Title = "Accounting Automation Hub · Team & Chat",
@@ -621,12 +676,32 @@ public partial class MainWindow : Window
             Owner = this,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = TryFindResource("AppBackgroundBrush") as Brush ?? Brushes.White,
-            Content = teamView
+            Content = shellGrid
         };
-        window.Closed += (_, _) => _chatWindow = null;
+        pinToggle.Checked += (_, _) => window.Topmost = true;
+        pinToggle.Unchecked += (_, _) => window.Topmost = false;
+        miniToggle.Checked += (_, _) =>
+        {
+            teamViewModel.IsCompactMiniMode = true;
+            window.MinWidth = 370;
+            window.Width = 415;
+            window.Height = 640;
+        };
+        miniToggle.Unchecked += (_, _) =>
+        {
+            teamViewModel.IsCompactMiniMode = false;
+            window.MinWidth = 860;
+            window.Width = 1080;
+            window.Height = 720;
+        };
+        window.Closed += (_, _) =>
+        {
+            teamViewModel.IsCompactMiniMode = false;
+            _chatWindow = null;
+        };
         _chatWindow = window;
         window.Show();
-        _ = ViewModel.TeamViewModel.RefreshAsync();
+        _ = teamViewModel.RefreshAsync();
     }
 
     internal void OpenSharedCalculator() => OpenCalculator();

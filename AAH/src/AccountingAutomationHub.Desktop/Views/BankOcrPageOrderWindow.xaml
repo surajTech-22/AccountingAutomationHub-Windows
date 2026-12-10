@@ -1,0 +1,105 @@
+<Window x:Class="AccountingAutomationHub.Desktop.Views.BankOcrPageOrderWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Reorder &amp; Filter Bank OCR Pages"
+        Width="650" Height="490"
+        MinWidth="540" MinHeight="380"
+        WindowStartupLocation="CenterOwner"
+        ResizeMode="CanResize"
+        Background="{DynamicResource AppBackgroundBrush}">
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <StackPanel Grid.Row="0" Margin="0,0,0,10">
+            <TextBlock Text="Order Pages &amp; Drop Cover/Blank Scans" FontSize="17" FontWeight="SemiBold"/>
+            <TextBlock Text="Move pages up or down to match chronological order, or uncheck blank / cover pages before sending to Bank OCR."
+                       Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,3,0,0"/>
+        </StackPanel>
+
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+
+            <Border Style="{StaticResource CardBorderStyle}" Padding="6">
+                <ListBox x:Name="PagesListBox"
+                         BorderThickness="0"
+                         Background="Transparent"
+                         HorizontalContentAlignment="Stretch"
+                         SelectionChanged="PagesListBox_SelectionChanged">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <Border Background="{DynamicResource SurfaceAltBrush}"
+                                    BorderBrush="{DynamicResource BorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="8,6"
+                                    Margin="0,0,0,6">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="56"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox Grid.Column="0"
+                                              IsChecked="{Binding Include, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                              Checked="IncludeCheckBox_Changed"
+                                              Unchecked="IncludeCheckBox_Changed"
+                                              VerticalAlignment="Center"
+                                              Margin="0,0,8,0"/>
+                                    <Border Grid.Column="1"
+                                            Background="{DynamicResource AccentSoftBrush}"
+                                            CornerRadius="4"
+                                            Padding="7,3"
+                                            Margin="0,0,10,0"
+                                            VerticalAlignment="Center">
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding PageBadge}" FontWeight="Bold" FontSize="11" Foreground="{DynamicResource AccentBrush}"/>
+                                            <TextBlock Text="{Binding FileKindBadge}" FontSize="9" Foreground="{DynamicResource TextSecondaryBrush}" HorizontalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <Border Grid.Column="2"
+                                            Width="50" Height="56"
+                                            Background="{DynamicResource SurfaceBrush}"
+                                            BorderBrush="{DynamicResource BorderBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="4"
+                                            Margin="0,0,10,0"
+                                            ClipToBounds="True">
+                                        <Image Source="{Binding Thumbnail}" Stretch="Uniform"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="3" VerticalAlignment="Center">
+                                        <TextBlock Text="{Binding FileName}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding ScanLabel}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding FilePath}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
+                                    </StackPanel>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </Border>
+
+            <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Top" Width="116">
+                <Button x:Name="MoveUpButton" Content="▲ Move Up" Click="MoveUp_Click" Padding="10,7" Margin="0,0,0,6"/>
+                <Button x:Name="MoveDownButton" Content="▼ Move Down" Click="MoveDown_Click" Padding="10,7" Margin="0,0,0,12"/>
+                <Button Content="Include All" Click="IncludeAll_Click" Padding="10,6" Margin="0,0,0,6"/>
+                <Button Content="Exclude All" Click="ExcludeAll_Click" Padding="10,6"/>
+            </StackPanel>
+        </Grid>
+
+        <DockPanel Grid.Row="2" Margin="0,12,0,0">
+            <TextBlock x:Name="SelectionSummaryText" DockPanel.Dock="Left" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" FontWeight="SemiBold"/>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button Content="Cancel" IsCancel="True" Click="Cancel_Click" Padding="14,7" Margin="0,0,8,0"/>
+                <Button x:Name="SendButton" Content="Send to Bank OCR" IsDefault="True" Click="Send_Click" Style="{StaticResource PrimaryButtonStyle}" Padding="16,7"/>
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>

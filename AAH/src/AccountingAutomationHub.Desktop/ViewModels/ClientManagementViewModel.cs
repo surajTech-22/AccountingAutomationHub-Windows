@@ -13,6 +13,7 @@ using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Governance;
+using AccountingAutomationHub.Infrastructure.Clients;
 using AccountingAutomationHub.Infrastructure.Governance;
 using AccountingAutomationHub.Infrastructure.Masters;
 
@@ -1657,8 +1658,12 @@ public sealed partial class ClientManagementViewModel :
                     var firmName = firm?.FirmName ?? ca.FirmName;
                     if (!string.IsNullOrWhiteSpace(firmName)) tooltip += $"\nLinked Firm: {firmName}";
                 }
+                var unmappedBankCount = clients.Sum(x => x.DirectoryUnmappedBankCount);
+                var twoBMismatchCount = clients.Sum(x => x.DirectoryTwoBMismatchCount);
+                var pendingScanCount = clients.Sum(x => x.DirectoryPendingScanCount);
                 return ClientDirectoryDisplayItem.ForGroup(folder, summary, tooltip, gstinText, stateText, fyText, remoteText,
-                    dataText, latestProfile?.LatestGstr3bPeriod ?? "No 3B", profileText, updatedText);
+                    dataText, latestProfile?.LatestGstr3bPeriod ?? "No 3B", profileText, updatedText,
+                    unmappedBankCount, twoBMismatchCount, pendingScanCount);
             }
 
             var fyScoped = !SelectedFinancialYearFilter.Equals(AllFinancialYearsFilter, StringComparison.OrdinalIgnoreCase);
@@ -2204,9 +2209,15 @@ public sealed partial class ClientManagementViewModel :
             _repository.GetAll(includeArchived: true)
                 .Where(client => _governanceRepository.HasClientAccess(Environment.UserName, client.Id, client.FinancialYear)));
 
+        var readinessByClientFy = NetworkClientRuntime.IsNetworkClient
+            ? new Dictionary<(long ClientId, string FinancialYear), ClientReadinessCounts>()
+            : SqliteClientReadinessQuery.LoadAll();
+        var pendingScansByClientFy = _secureLanServerService?.GetPendingMobileScanCountsByClientFy()
+            ?? new Dictionary<(long ClientId, string FinancialYear), int>();
+
         foreach (var client in _allClients)
         {
-            EnrichDirectoryClient(client);
+            EnrichDirectoryClient(client, readinessByClientFy, pendingScansByClientFy);
         }
 
         RebuildPreviousFyClientOptions();
@@ -2379,7 +2390,9 @@ public sealed partial class ClientManagementViewModel :
             StringComparison.OrdinalIgnoreCase);
 
     private void EnrichDirectoryClient(
-        ClientProfile client)
+        ClientProfile client,
+        IReadOnlyDictionary<(long ClientId, string FinancialYear), ClientReadinessCounts>? readinessByClientFy = null,
+        IReadOnlyDictionary<(long ClientId, string FinancialYear), int>? pendingScansByClientFy = null)
     {
         var available = new List<string>();
 
@@ -2436,6 +2449,22 @@ public sealed partial class ClientManagementViewModel :
             client.DirectoryLanAvailable = !client.IsArchived && _governanceRepository.IsClientLanAvailable(client.Id);
             client.DirectoryLanAccessText = client.DirectoryLanAvailable ? "Remote On" : "Remote Off";
         }
+
+        var scopeKey = (client.Id, (client.FinancialYear ?? string.Empty).Trim().ToUpperInvariant());
+        var readiness = readinessByClientFy is not null && readinessByClientFy.TryGetValue(scopeKey, out var counts)
+            ? counts
+            : null;
+        var pendingScans = pendingScansByClientFy is not null && pendingScansByClientFy.TryGetValue(scopeKey, out var scanCount)
+            ? scanCount
+            : 0;
+        client.DirectoryUnmappedBankCount = readiness?.UnmappedBankRows ?? 0;
+        client.DirectoryTwoBMismatchCount = readiness?.TwoBMismatches ?? 0;
+        client.DirectoryPendingScanCount = pendingScans;
+        var parts = new List<string>(3);
+        if (client.DirectoryUnmappedBankCount > 0) parts.Add($"{client.DirectoryUnmappedBankCount:N0} Unmapped Bank");
+        if (client.DirectoryTwoBMismatchCount > 0) parts.Add($"{client.DirectoryTwoBMismatchCount:N0} 2B Mismatch");
+        if (client.DirectoryPendingScanCount > 0) parts.Add($"{client.DirectoryPendingScanCount:N0} Mobile Scans");
+        client.DirectoryActionableSummary = parts.Count == 0 ? "All Clear" : string.Join(" • ", parts);
     }
 
     private bool CanManageClientLan(object? parameter)
@@ -4170,6 +4199,9 @@ public sealed class ClientDirectoryDisplayItem
     private string GroupLatestGstr3bPeriod { get; init; } = string.Empty;
     private string GroupGstProfileSummary { get; init; } = string.Empty;
     private string GroupUpdatedSummary { get; init; } = string.Empty;
+    private int GroupUnmappedBankCount { get; init; }
+    private int GroupTwoBMismatchCount { get; init; }
+    private int GroupPendingScanCount { get; init; }
 
     public string ClientCode => Client?.ClientCode ?? (IsNavigation ? "Back" : Folder?.Type ?? string.Empty);
     public string ClientName => Client is not null
@@ -4194,6 +4226,26 @@ public sealed class ClientDirectoryDisplayItem
     public string GstProfileSourceType => Client?.GstProfileSourceType ?? GroupGstProfileSummary;
     public string DirectoryLastActivityText => Client?.DirectoryLastActivityText ?? GroupUpdatedSummary;
     public bool IsArchived => Client?.IsArchived ?? false;
+    public int UnmappedBankCount => Client?.DirectoryUnmappedBankCount ?? GroupUnmappedBankCount;
+    public int TwoBMismatchCount => Client?.DirectoryTwoBMismatchCount ?? GroupTwoBMismatchCount;
+    public int PendingScanCount => Client?.DirectoryPendingScanCount ?? GroupPendingScanCount;
+    public bool HasUnmappedBank => !IsNavigation && UnmappedBankCount > 0;
+    public bool HasTwoBMismatch => !IsNavigation && TwoBMismatchCount > 0;
+    public bool HasPendingScans => !IsNavigation && PendingScanCount > 0;
+    public bool IsActionableAllClear =>
+        !IsNavigation &&
+        UnmappedBankCount == 0 &&
+        TwoBMismatchCount == 0 &&
+        PendingScanCount == 0 &&
+        !string.Equals(DirectoryDataSummary, "No data", StringComparison.OrdinalIgnoreCase);
+    public string UnmappedBankBadgeText => $"{UnmappedBankCount:N0} Bank";
+    public string TwoBMismatchBadgeText => $"{TwoBMismatchCount:N0} 2B";
+    public string PendingScanBadgeText => $"{PendingScanCount:N0} Scans";
+    public string ActionableToolTip => IsNavigation
+        ? string.Empty
+        : UnmappedBankCount == 0 && TwoBMismatchCount == 0 && PendingScanCount == 0
+            ? "No pending unmapped bank rows, 2B mismatches, or mobile scans."
+            : $"Unmapped Bank Rows: {UnmappedBankCount:N0}\nPurchase 2B Mismatches: {TwoBMismatchCount:N0}\nPending Mobile Scans: {PendingScanCount:N0}";
 
     public static ClientDirectoryDisplayItem ForClient(ClientProfile client) => new()
     {
@@ -4212,7 +4264,10 @@ public sealed class ClientDirectoryDisplayItem
         string dataSummary,
         string latestGstr3bPeriod,
         string gstProfileSummary,
-        string updatedSummary) => new()
+        string updatedSummary,
+        int unmappedBankCount = 0,
+        int twoBMismatchCount = 0,
+        int pendingScanCount = 0) => new()
     {
         Folder = folder,
         GroupSummary = summary,
@@ -4224,7 +4279,10 @@ public sealed class ClientDirectoryDisplayItem
         GroupDataSummary = dataSummary,
         GroupLatestGstr3bPeriod = latestGstr3bPeriod,
         GroupGstProfileSummary = gstProfileSummary,
-        GroupUpdatedSummary = updatedSummary
+        GroupUpdatedSummary = updatedSummary,
+        GroupUnmappedBankCount = unmappedBankCount,
+        GroupTwoBMismatchCount = twoBMismatchCount,
+        GroupPendingScanCount = pendingScanCount
     };
 
     public static ClientDirectoryDisplayItem ForBack(string parentFolderId, string currentName) => new()

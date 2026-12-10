@@ -77,6 +77,14 @@ public sealed class ClientProfile
 
     public string DirectoryLanAccessText { get; set; } = "LAN Off";
 
+    public int DirectoryUnmappedBankCount { get; set; }
+
+    public int DirectoryTwoBMismatchCount { get; set; }
+
+    public int DirectoryPendingScanCount { get; set; }
+
+    public string DirectoryActionableSummary { get; set; } = string.Empty;
+
     public ClientProfile Clone() =>
         new()
         {
@@ -111,6 +119,10 @@ public sealed class ClientProfile
             DirectoryLastActivityText = DirectoryLastActivityText,
             DirectoryLastActivityUtc = DirectoryLastActivityUtc,
             DirectoryLanAvailable = DirectoryLanAvailable,
-            DirectoryLanAccessText = DirectoryLanAccessText
+            DirectoryLanAccessText = DirectoryLanAccessText,
+            DirectoryUnmappedBankCount = DirectoryUnmappedBankCount,
+            DirectoryTwoBMismatchCount = DirectoryTwoBMismatchCount,
+            DirectoryPendingScanCount = DirectoryPendingScanCount,
+            DirectoryActionableSummary = DirectoryActionableSummary
         };
 }

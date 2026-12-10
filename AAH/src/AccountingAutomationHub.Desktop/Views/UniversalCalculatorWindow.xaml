@@ -1,49 +1,121 @@
 <Window x:Class="AccountingAutomationHub.Desktop.Views.UniversalCalculatorWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Accounting Calculator" Height="620" Width="740"
-        MinHeight="500" MinWidth="460"
+        Title="Accounting Calculator" Height="475" Width="385"
+        MinHeight="435" MinWidth="350"
         WindowStartupLocation="CenterOwner" ResizeMode="CanResize"
         Background="{DynamicResource AppBackgroundBrush}">
-    <Grid Margin="14">
+    <Grid Margin="10">
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
         <!-- Top Toolbar -->
-        <DockPanel Grid.Row="0" Margin="0,0,0,8">
-            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-                <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="4" Padding="7,3" Margin="0,0,8,0">
-                    <TextBlock x:Name="ModeBadgeText" Text="STANDARD" FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/>
+        <Grid Grid.Row="0" Margin="0,0,0,6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <WrapPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,8,0">
+                <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="4" Padding="6,2" Margin="0,0,5,0" VerticalAlignment="Center">
+                    <TextBlock x:Name="ModeBadgeText" Text="STANDARD" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/>
                 </Border>
-                <ToggleButton x:Name="PinToggle" Content="📌 Pin On Top" Padding="8,4" Margin="0,0,6,0" FontSize="11.5"
+                <ToggleButton x:Name="PinToggle" Content="📌 Pin" Padding="6,2" Margin="0,0,5,0" FontSize="10.5"
                               Checked="PinToggle_Changed" Unchecked="PinToggle_Changed"
                               ToolTip="Keep Accounting Calculator floating above Tally and AAH windows"/>
-                <ToggleButton x:Name="TapeToggle" Content="🧾 Tape" IsChecked="True" Padding="8,4" Margin="0,0,6,0" FontSize="11.5"
+                <ToggleButton x:Name="TapeToggle" Content="🧾 Tape" IsChecked="False" Padding="6,2" Margin="0,0,5,0" FontSize="10.5"
                               Checked="TapeToggle_Changed" Unchecked="TapeToggle_Changed"
-                              ToolTip="Show or collapse the audit calculation tape"/>
-                <Border x:Name="MemoryBadgeBorder" Visibility="Collapsed" Background="{DynamicResource InfoSoftBrush}" CornerRadius="4" Padding="7,3" VerticalAlignment="Center">
-                    <TextBlock x:Name="MemoryBadgeText" Text="M: 0" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/>
+                              ToolTip="Show or collapse the audit calculation tape &amp; check/correct steps"/>
+                <ToggleButton x:Name="TaxToolsToggle" Content="📊 Tax" IsChecked="False" Padding="6,2" Margin="0,0,5,0" FontSize="10.5"
+                              Checked="TaxToolsToggle_Changed" Unchecked="TaxToolsToggle_Changed"
+                              ToolTip="Show TDS, GST Late Interest, 0.25%/3%/Custom GST slabs &amp; IGST mode"/>
+                <Border x:Name="MemoryBadgeBorder" Visibility="Collapsed" Background="{DynamicResource InfoSoftBrush}" CornerRadius="4" Padding="6,2" VerticalAlignment="Center">
+                    <TextBlock x:Name="MemoryBadgeText" Text="M: 0" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/>
                 </Border>
-            </StackPanel>
-            <TextBlock DockPanel.Dock="Right" Text="Ctrl+Alt+C" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11"/>
-        </DockPanel>
+            </WrapPanel>
+            <TextBlock Grid.Column="1" Text="Ctrl+Alt+C" VerticalAlignment="Center" HorizontalAlignment="Right"
+                       Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10.5"/>
+        </Grid>
 
         <!-- Live DataGrid Selection Stats Strip -->
         <Border x:Name="GridStatsBorder" Grid.Row="1" Visibility="Collapsed"
                 Background="{DynamicResource SuccessSoftBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
-                CornerRadius="6" Padding="9,5" Margin="0,0,0,8">
-            <TextBlock x:Name="GridStatsText" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource SuccessTextBrush}" TextTrimming="CharacterEllipsis"/>
+                CornerRadius="5" Padding="7,4" Margin="0,0,0,6">
+            <TextBlock x:Name="GridStatsText" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SuccessTextBrush}" TextTrimming="CharacterEllipsis"/>
         </Border>
 
-        <!-- Main Split: Calculator (Left) + Audit Tape (Right) -->
-        <Grid Grid.Row="2">
+        <!-- Collapsible TDS, GST Interest & Jewellery/Custom GST Drawer -->
+        <Border x:Name="TaxToolsPanel" Grid.Row="2" Visibility="Collapsed"
+                Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                CornerRadius="6" Padding="7,6" Margin="0,0,0,6">
+            <StackPanel>
+                <!-- Row 1: TDS Deduction -->
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="40"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="TDS" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                    <UniformGrid Grid.Column="1" Columns="4">
+                        <Button Content="-1%" Tag="1" Click="Tds_Click" Padding="2,2" Margin="1.5,0" FontSize="10" ToolTip="Deduct 1% TDS (194C Ind/HUF) &amp; compute Net Payable"/>
+                        <Button Content="-2%" Tag="2" Click="Tds_Click" Padding="2,2" Margin="1.5,0" FontSize="10" ToolTip="Deduct 2% TDS (194C Co / 194I / 194J-call) &amp; compute Net Payable"/>
+                        <Button Content="-5%" Tag="5" Click="Tds_Click" Padding="2,2" Margin="1.5,0" FontSize="10" ToolTip="Deduct 5% TDS (194H Commission) &amp; compute Net Payable"/>
+                        <Button Content="-10%" Tag="10" Click="Tds_Click" Padding="2,2" Margin="1.5,0" FontSize="10" ToolTip="Deduct 10% TDS (194J / 194I) &amp; compute Net Payable"/>
+                    </UniformGrid>
+                </Grid>
+
+                <!-- Row 2: GST Late Interest -->
+                <Grid Margin="0,0,0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="40"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="GST Int" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                    <TextBox x:Name="GstInterestDaysBox" Grid.Column="1" Text="30" Width="38" Padding="3,2" FontSize="10.5" TextAlignment="Right" ToolTip="Delay days for Sec 50 GST late interest"/>
+                    <TextBlock Grid.Column="2" Text="d @" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="4,0,4,0"/>
+                    <TextBox x:Name="GstInterestRateBox" Grid.Column="3" Text="18" Width="34" Padding="3,2" FontSize="10.5" TextAlignment="Right" ToolTip="Annual interest % (default 18% p.a.)"/>
+                    <TextBlock Grid.Column="4" Text="% p.a." FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="3,0,5,0"/>
+                    <Button Grid.Column="5" Content="Calc Int" Click="GstInterest_Click" Padding="6,2" FontSize="10" FontWeight="SemiBold" ToolTip="Calculate GST late interest (Tax × Rate% × Days / 365)"/>
+                </Grid>
+
+                <!-- Row 3: Jewellery 0.25%/3% + Custom GST % + IGST Mode -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="36"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <UniformGrid Grid.Column="0" Columns="4" Margin="0,0,4,0">
+                        <Button Content="+0.25" Tag="0.25" Click="AddGst_Click" Padding="1,2" Margin="1,0" FontSize="9.5" ToolTip="Add 0.25% GST (Rough Diamonds)"/>
+                        <Button Content="-0.25" Tag="0.25" Click="ReverseGst_Click" Padding="1,2" Margin="1,0" FontSize="9.5" ToolTip="Reverse 0.25% GST"/>
+                        <Button Content="+3%" Tag="3" Click="AddGst_Click" Padding="1,2" Margin="1,0" FontSize="9.5" ToolTip="Add 3% GST (Gold / Jewellery)"/>
+                        <Button Content="-3%" Tag="3" Click="ReverseGst_Click" Padding="1,2" Margin="1,0" FontSize="9.5" ToolTip="Reverse 3% GST"/>
+                    </UniformGrid>
+                    <TextBox x:Name="CustomGstRateBox" Grid.Column="1" Text="1.5" Padding="3,2" FontSize="10" TextAlignment="Right" Margin="0,0,3,0" ToolTip="Custom GST %"/>
+                    <Button Grid.Column="2" Content="+C%" Click="AddCustomGst_Click" Padding="5,2" FontSize="9.5" Margin="0,0,2,0" ToolTip="Add custom GST %"/>
+                    <Button Grid.Column="3" Content="-C%" Click="ReverseCustomGst_Click" Padding="5,2" FontSize="9.5" Margin="0,0,3,0" ToolTip="Reverse custom GST %"/>
+                    <ToggleButton x:Name="IgstModeToggle" Grid.Column="4" Content="IGST" IsChecked="False" Padding="6,2" FontSize="9.5"
+                                  Checked="IgstModeToggle_Changed" Unchecked="IgstModeToggle_Changed"
+                                  ToolTip="Toggle Tally narration mode between Intra (CGST+SGST) and Inter (IGST)"/>
+                </Grid>
+            </StackPanel>
+        </Border>
+
+        <!-- Main Split: Calculator (Left) + Collapsible Audit Tape (Right) -->
+        <Grid Grid.Row="3">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" MinWidth="360"/>
-                <ColumnDefinition x:Name="TapeSpacerColumn" Width="12"/>
-                <ColumnDefinition x:Name="TapeColumn" Width="240"/>
+                <ColumnDefinition Width="*" MinWidth="290"/>
+                <ColumnDefinition x:Name="TapeSpacerColumn" Width="0"/>
+                <ColumnDefinition x:Name="TapeColumn" Width="0"/>
             </Grid.ColumnDefinitions>
 
             <!-- Calculator Column -->
@@ -58,35 +130,40 @@
                 </Grid.RowDefinitions>
 
                 <!-- Expression Box -->
-                <TextBox x:Name="ExpressionBox" Grid.Row="0" FontSize="19" Padding="10,7"
+                <TextBox x:Name="ExpressionBox" Grid.Row="0" FontSize="16" Padding="8,5"
                          TextChanged="ExpressionBox_TextChanged"
                          KeyDown="ExpressionBox_KeyDown"
                          PreviewTextInput="ExpressionBox_PreviewTextInput"
                          ToolTip="Type an expression (e.g. (1250+450)*18%) or Cost,Margin% for MU (e.g. 1000,20). Grid selections stay live while Calculator is open."/>
 
                 <!-- Result + Indian Format + Words + GST Breakdown Card -->
-                <Border Grid.Row="1" Margin="0,8,0,8" Padding="10,8" CornerRadius="8"
+                <Border Grid.Row="1" Margin="0,6,0,6" Padding="8,6" CornerRadius="7"
                         Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                     <StackPanel>
-                        <DockPanel>
-                            <TextBlock DockPanel.Dock="Left" Text="=" FontSize="20" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
-                            <TextBlock x:Name="ResultText" Text="0" FontSize="23" FontWeight="SemiBold" TextAlignment="Right" TextTrimming="CharacterEllipsis"/>
-                        </DockPanel>
-                        <TextBlock x:Name="AmountInWordsText" Text="Zero Rupees Only" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"
-                                   TextAlignment="Right" TextWrapping="Wrap" Margin="0,3,0,0" Cursor="Hand"
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="=" FontSize="16" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="ResultText" Grid.Column="1" Text="0" FontSize="20" FontWeight="SemiBold" TextAlignment="Right" TextTrimming="CharacterEllipsis"/>
+                        </Grid>
+                        <TextBlock x:Name="AmountInWordsText" Text="Zero Rupees Only" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"
+                                   TextAlignment="Right" TextWrapping="Wrap" Margin="0,2,0,0" Cursor="Hand"
                                    MouseLeftButtonUp="AmountInWords_MouseLeftButtonUp"
                                    ToolTip="Click to copy Amount in Indian Rupees words"/>
-                        <Border x:Name="GstBreakdownBorder" Visibility="Collapsed" Margin="0,7,0,0" Padding="8,6" CornerRadius="5"
+                        <Border x:Name="GstBreakdownBorder" Visibility="Collapsed" Margin="0,5,0,0" Padding="6,4" CornerRadius="4"
                                 Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
-                                <TextBlock x:Name="GstBreakdownText" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="8,0,0,0" VerticalAlignment="Center">
-                                    <Button Content="Copy GST" Click="CopyGstBreakdown_Click" Padding="7,3" FontSize="10.5" Margin="0,0,4,0"/>
-                                    <Button Content="✕" Click="DismissGstBreakdown_Click" Padding="6,3" FontSize="10.5" ToolTip="Hide GST breakdown"/>
+                                <TextBlock x:Name="GstBreakdownText" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" Margin="6,0,0,0" VerticalAlignment="Center">
+                                    <Button Content="Copy" Click="CopyGstBreakdown_Click" Padding="5,2" FontSize="9.5" Margin="0,0,3,0" ToolTip="Copy breakdown summary"/>
+                                    <Button x:Name="CopyTallyNarrationButton" Content="Copy Tally" Click="CopyTallyNarration_Click" Padding="5,2" FontSize="9.5" Margin="0,0,3,0" ToolTip="Copy Tally voucher narration (respects IGST/CGST+SGST toggle)"/>
+                                    <Button Content="✕" Click="DismissGstBreakdown_Click" Padding="5,2" FontSize="9.5" ToolTip="Hide breakdown"/>
                                 </StackPanel>
                             </Grid>
                         </Border>
@@ -94,101 +171,128 @@
                 </Border>
 
                 <!-- Indian GST & Accounting Quick Bar -->
-                <Grid Grid.Row="2" Margin="0,0,0,6">
+                <Grid Grid.Row="2" Margin="0,0,0,4">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <UniformGrid Grid.Row="0" Columns="7" Margin="0,0,0,4">
-                        <Button Content="+5%" Tag="5" Click="AddGst_Click" Padding="4,5" Margin="2" FontSize="11" FontWeight="SemiBold" ToolTip="Add 5% GST (exclusive to inclusive)"/>
-                        <Button Content="+12%" Tag="12" Click="AddGst_Click" Padding="4,5" Margin="2" FontSize="11" FontWeight="SemiBold" ToolTip="Add 12% GST (exclusive to inclusive)"/>
-                        <Button Content="+18%" Tag="18" Click="AddGst_Click" Padding="4,5" Margin="2" FontSize="11" FontWeight="SemiBold" ToolTip="Add 18% GST (exclusive to inclusive)"/>
-                        <Button Content="+28%" Tag="28" Click="AddGst_Click" Padding="4,5" Margin="2" FontSize="11" FontWeight="SemiBold" ToolTip="Add 28% GST (exclusive to inclusive)"/>
-                        <Button Content="MU" Click="Markup_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Gross Margin Markup: enter Cost,Margin% (e.g. 1000,20 -&gt; 1250) or apply 20% margin to current value"/>
-                        <Button Content="Rnd 0" Click="Round0_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Round current value to nearest rupee"/>
-                        <Button Content="Rnd 2" Click="Round2_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Round current value to 2 decimal places"/>
+                    <UniformGrid Grid.Row="0" Columns="7" Margin="0,0,0,2">
+                        <Button Content="+5%" Tag="5" Click="AddGst_Click" Padding="2,3" Margin="1.5" FontSize="10" FontWeight="SemiBold" ToolTip="Add 5% GST (exclusive to inclusive)"/>
+                        <Button Content="+12%" Tag="12" Click="AddGst_Click" Padding="2,3" Margin="1.5" FontSize="10" FontWeight="SemiBold" ToolTip="Add 12% GST (exclusive to inclusive)"/>
+                        <Button Content="+18%" Tag="18" Click="AddGst_Click" Padding="2,3" Margin="1.5" FontSize="10" FontWeight="SemiBold" ToolTip="Add 18% GST (exclusive to inclusive)"/>
+                        <Button Content="+28%" Tag="28" Click="AddGst_Click" Padding="2,3" Margin="1.5" FontSize="10" FontWeight="SemiBold" ToolTip="Add 28% GST (exclusive to inclusive)"/>
+                        <Button Content="MU" Click="Markup_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Gross Margin Markup: enter Cost,Margin% (e.g. 1000,20 -&gt; 1250) or apply 20% margin to current value"/>
+                        <Button Content="Rnd 0" Click="Round0_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Round current value to nearest rupee"/>
+                        <Button Content="Rnd 2" Click="Round2_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Round current value to 2 decimal places"/>
                     </UniformGrid>
                     <UniformGrid Grid.Row="1" Columns="7">
-                        <Button Content="-5%" Tag="5" Click="ReverseGst_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Reverse GST 5%: extract taxable base &amp; CGST/SGST from tax-inclusive amount"/>
-                        <Button Content="-12%" Tag="12" Click="ReverseGst_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Reverse GST 12%: extract taxable base &amp; CGST/SGST from tax-inclusive amount"/>
-                        <Button Content="-18%" Tag="18" Click="ReverseGst_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Reverse GST 18%: extract taxable base &amp; CGST/SGST from tax-inclusive amount"/>
-                        <Button Content="-28%" Tag="28" Click="ReverseGst_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Reverse GST 28%: extract taxable base &amp; CGST/SGST from tax-inclusive amount"/>
-                        <Button Content="±" Click="Negate_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Toggle sign (+/-)"/>
-                        <Button Content="x²" Click="Square_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Square current value"/>
-                        <Button Content="√x" Click="Sqrt_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Square root of current value"/>
+                        <Button Content="-5%" Tag="5" Click="ReverseGst_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Reverse GST 5%: extract taxable base &amp; CGST/SGST from tax-inclusive amount"/>
+                        <Button Content="-12%" Tag="12" Click="ReverseGst_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Reverse GST 12%: extract taxable base &amp; CGST/SGST from tax-inclusive amount"/>
+                        <Button Content="-18%" Tag="18" Click="ReverseGst_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Reverse GST 18%: extract taxable base &amp; CGST/SGST from tax-inclusive amount"/>
+                        <Button Content="-28%" Tag="28" Click="ReverseGst_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Reverse GST 28%: extract taxable base &amp; CGST/SGST from tax-inclusive amount"/>
+                        <Button Content="±" Click="Negate_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Toggle sign (+/-)"/>
+                        <Button Content="x²" Click="Square_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Square current value"/>
+                        <Button Content="√x" Click="Sqrt_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Square root of current value"/>
                     </UniformGrid>
                 </Grid>
 
                 <!-- Memory + Double-Zero + Reciprocal Row -->
-                <UniformGrid Grid.Row="3" Columns="7" Margin="0,0,0,6">
-                    <Button Content="MC" Click="MemoryClear_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Memory Clear"/>
-                    <Button Content="MR" Click="MemoryRecall_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Memory Recall"/>
-                    <Button Content="M+" Click="MemoryAdd_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Add result to Memory"/>
-                    <Button Content="M-" Click="MemorySubtract_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Subtract result from Memory"/>
-                    <Button Content="MS" Click="MemoryStore_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Store result in Memory"/>
-                    <Button Content="1/x" Click="Reciprocal_Click" Padding="4,5" Margin="2" FontSize="11" ToolTip="Reciprocal (1 / x)"/>
-                    <Button Content="00" Click="DoubleZero_Click" Padding="4,5" Margin="2" FontSize="11" FontWeight="SemiBold" ToolTip="Insert 00"/>
+                <UniformGrid Grid.Row="3" Columns="7" Margin="0,0,0,4">
+                    <Button Content="MC" Click="MemoryClear_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Memory Clear"/>
+                    <Button Content="MR" Click="MemoryRecall_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Memory Recall"/>
+                    <Button Content="M+" Click="MemoryAdd_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Add result to Memory"/>
+                    <Button Content="M-" Click="MemorySubtract_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Subtract result from Memory"/>
+                    <Button Content="MS" Click="MemoryStore_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Store result in Memory"/>
+                    <Button Content="1/x" Click="Reciprocal_Click" Padding="2,3" Margin="1.5" FontSize="10" ToolTip="Reciprocal (1 / x)"/>
+                    <Button Content="00" Click="DoubleZero_Click" Padding="2,3" Margin="1.5" FontSize="10" FontWeight="SemiBold" ToolTip="Insert 00"/>
                 </UniformGrid>
 
                 <!-- Main Arithmetic Keypad -->
                 <UniformGrid Grid.Row="4" Columns="4" Rows="5">
-                    <Button Content="(" Click="Input_Click" Margin="2"/><Button Content=")" Click="Input_Click" Margin="2"/><Button x:Name="PercentButton" Content="%" Click="Input_Click" Margin="2"/><Button x:Name="DivideButton" Content="÷" Click="Input_Click" Margin="2"/>
-                    <Button Content="7" Click="Input_Click" Margin="2"/><Button Content="8" Click="Input_Click" Margin="2"/><Button Content="9" Click="Input_Click" Margin="2"/><Button x:Name="MultiplyButton" Content="×" Click="Input_Click" Margin="2"/>
-                    <Button Content="4" Click="Input_Click" Margin="2"/><Button Content="5" Click="Input_Click" Margin="2"/><Button Content="6" Click="Input_Click" Margin="2"/><Button x:Name="SubtractButton" Content="-" Click="Input_Click" Margin="2"/>
-                    <Button Content="1" Click="Input_Click" Margin="2"/><Button Content="2" Click="Input_Click" Margin="2"/><Button Content="3" Click="Input_Click" Margin="2"/><Button x:Name="AddButton" Content="+" Click="Input_Click" Margin="2"/>
-                    <Button Content="0" Click="Input_Click" Margin="2"/><Button Content="." Click="Input_Click" Margin="2"/><Button Content="⌫" Click="Backspace_Click" Margin="2"/><Button Content="=" Click="Equals_Click" Margin="2" Style="{StaticResource PrimaryButtonStyle}"/>
+                    <Button Content="(" Click="Input_Click" Margin="1.5" FontSize="13.5"/><Button Content=")" Click="Input_Click" Margin="1.5" FontSize="13.5"/><Button x:Name="PercentButton" Content="%" Click="Input_Click" Margin="1.5" FontSize="13.5"/><Button x:Name="DivideButton" Content="÷" Click="Input_Click" Margin="1.5" FontSize="13.5"/>
+                    <Button Content="7" Click="Input_Click" Margin="1.5" FontSize="13.5"/><Button Content="8" Click="Input_Click" Margin="1.5" FontSize="13.5"/><Button Content="9" Click="Input_Click" Margin="1.5" FontSize="13.5"/><Button x:Name="MultiplyButton" Content="×" Click="Input_Click" Margin="1.5" FontSize="13.5"/>
+                    <Button Content="4" Click="Input_Click" Margin="1.5" FontSize="13.5"/><Button Content="5" Click="Input_Click" Margin="1.5" FontSize="13.5"/><Button Content="6" Click="Input_Click" Margin="1.5" FontSize="13.5"/><Button x:Name="SubtractButton" Content="-" Click="Input_Click" Margin="1.5" FontSize="13.5"/>
+                    <Button Content="1" Click="Input_Click" Margin="1.5" FontSize="13.5"/><Button Content="2" Click="Input_Click" Margin="1.5" FontSize="13.5"/><Button Content="3" Click="Input_Click" Margin="1.5" FontSize="13.5"/><Button x:Name="AddButton" Content="+" Click="Input_Click" Margin="1.5" FontSize="13.5"/>
+                    <Button Content="0" Click="Input_Click" Margin="1.5" FontSize="13.5"/><Button Content="." Click="Input_Click" Margin="1.5" FontSize="13.5"/><Button Content="⌫" Click="Backspace_Click" Margin="1.5" FontSize="13.5"/><Button Content="=" Click="Equals_Click" Margin="1.5" FontSize="14" Style="{StaticResource PrimaryButtonStyle}"/>
                 </UniformGrid>
 
                 <!-- Footer Actions -->
-                <WrapPanel Grid.Row="5" Margin="0,8,0,0">
-                    <Button Content="Clear" Click="Clear_Click" Padding="11,6" Margin="0,0,6,0"/>
-                    <Button Content="Copy Result" Click="Copy_Click" Padding="11,6" Margin="0,0,6,0"/>
-                    <Button Content="Copy Words" Click="CopyWords_Click" Padding="11,6" Margin="0,0,6,0"/>
-                    <Button Content="GT" Click="RecallGrandTotal_Click" Padding="11,6" ToolTip="Load Grand Total across all Tape entries"/>
+                <WrapPanel Grid.Row="5" Margin="0,6,0,0">
+                    <Button Content="Clear" Click="Clear_Click" Padding="9,4" Margin="0,0,5,0" FontSize="11"/>
+                    <Button Content="Copy" Click="Copy_Click" Padding="9,4" Margin="0,0,5,0" FontSize="11" ToolTip="Copy numeric result"/>
+                    <Button Content="Words" Click="CopyWords_Click" Padding="9,4" Margin="0,0,5,0" FontSize="11" ToolTip="Copy amount in Indian Rupees words"/>
+                    <Button Content="GT" Click="RecallGrandTotal_Click" Padding="9,4" FontSize="11" ToolTip="Load Grand Total across all Tape entries"/>
                 </WrapPanel>
             </Grid>
 
             <!-- Collapsible Calculation Tape Column -->
-            <Border x:Name="TapePanel" Grid.Column="2" CornerRadius="8" Padding="10"
+            <Border x:Name="TapePanel" Grid.Column="2" Visibility="Collapsed" CornerRadius="7" Padding="8"
                     Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
                 <Grid>
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <DockPanel Grid.Row="0" Margin="0,0,0,6">
-                        <TextBlock DockPanel.Dock="Left" Text="Calculation Tape" FontSize="13.5" FontWeight="SemiBold"/>
-                        <TextBlock x:Name="TapeCountText" DockPanel.Dock="Right" Text="0 items" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
-                    </DockPanel>
-                    <ListBox x:Name="TapeListBox" Grid.Row="1" BorderThickness="0" Background="Transparent"
+                    <Grid Grid.Row="0" Margin="0,0,0,5">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="Calculation Tape" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="TapeCountText" Grid.Column="1" Text="0 items" FontSize="10.5" Margin="8,0,0,0"
+                                   Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center"/>
+                    </Grid>
+                    <!-- Casio/Citizen Check & Correct Bar -->
+                    <Grid Grid.Row="1" Margin="0,0,0,5">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" Content="▲" Click="TapeStepUp_Click" Padding="6,2" FontSize="10" Margin="0,0,3,0" ToolTip="Check previous step in tape"/>
+                        <Button Grid.Column="1" Content="▼" Click="TapeStepDown_Click" Padding="6,2" FontSize="10" Margin="0,0,5,0" ToolTip="Check next step in tape"/>
+                        <TextBlock x:Name="TapeStepIndicator" Grid.Column="2" Text="Step 0/0" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        <Button x:Name="TapeApplyEditButton" Grid.Column="3" Content="Apply Edit" IsEnabled="False" Click="TapeApplyEdit_Click" Padding="6,2" FontSize="10" ToolTip="Save edited expression to the checked tape step and recalculate GT"/>
+                    </Grid>
+                    <ListBox x:Name="TapeListBox" Grid.Row="2" BorderThickness="0" Background="Transparent"
                              MouseDoubleClick="TapeListBox_MouseDoubleClick"
                              ToolTip="Double-click any entry to load its result into the expression box">
                         <ListBox.ItemTemplate>
                             <DataTemplate>
                                 <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
-                                        CornerRadius="5" Padding="7,5" Margin="0,0,0,5">
+                                        CornerRadius="5" Padding="6,4" Margin="0,0,0,4">
                                     <StackPanel>
-                                        <TextBlock Text="{Binding Expression}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
-                                        <DockPanel Margin="0,2,0,0">
-                                            <TextBlock DockPanel.Dock="Left" Text="{Binding FormattedResult}" FontSize="13" FontWeight="SemiBold"/>
-                                            <TextBlock DockPanel.Dock="Right" Text="{Binding Note}" FontSize="10" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" Margin="6,0,0,0"/>
-                                        </DockPanel>
+                                        <TextBlock Text="{Binding Expression}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
+                                        <Grid Margin="0,2,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="{Binding FormattedResult}" FontSize="12" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Grid.Column="1" Text="{Binding Note}" FontSize="9.5" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                        </Grid>
                                     </StackPanel>
                                 </Border>
                             </DataTemplate>
                         </ListBox.ItemTemplate>
                     </ListBox>
-                    <Border Grid.Row="2" Background="{DynamicResource AccentSoftBrush}" CornerRadius="5" Padding="8,5" Margin="0,6,0,6">
-                        <DockPanel>
-                            <TextBlock DockPanel.Dock="Left" Text="GT:" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/>
-                            <TextBlock x:Name="GrandTotalText" DockPanel.Dock="Right" Text="0" FontSize="12.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" TextAlignment="Right"/>
-                        </DockPanel>
+                    <Border Grid.Row="3" Background="{DynamicResource AccentSoftBrush}" CornerRadius="4" Padding="7,4" Margin="0,5,0,5">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="GT:" FontSize="11.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" Margin="0,0,6,0"/>
+                            <TextBlock x:Name="GrandTotalText" Grid.Column="1" Text="0" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" TextAlignment="Right" TextTrimming="CharacterEllipsis"/>
+                        </Grid>
                     </Border>
-                    <UniformGrid Grid.Row="3" Columns="2">
-                        <Button Content="Copy Tape" Click="CopyTape_Click" Padding="6,5" Margin="0,0,3,0" FontSize="11"/>
-                        <Button Content="Clear Tape" Click="ClearTape_Click" Padding="6,5" Margin="3,0,0,0" FontSize="11"/>
+                    <UniformGrid Grid.Row="4" Columns="2">
+                        <Button Content="Copy Tape" Click="CopyTape_Click" Padding="5,4" Margin="0,0,3,0" FontSize="10.5"/>
+                        <Button Content="Clear Tape" Click="ClearTape_Click" Padding="5,4" Margin="3,0,0,0" FontSize="10.5"/>
                     </UniformGrid>
                 </Grid>
             </Border>
