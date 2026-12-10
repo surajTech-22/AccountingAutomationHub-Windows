@@ -44,6 +44,10 @@ public static class ShortcutGestureMatcher
 
     private readonly record struct ShortcutGesture(Key Key, ModifierKeys Modifiers)
     {
-        public bool Matches(KeyEventArgs e) => e.Key == Key && Keyboard.Modifiers == Modifiers;
+        public bool Matches(KeyEventArgs e)
+        {
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            return key == Key && Keyboard.Modifiers == Modifiers;
+        }
     }
 }

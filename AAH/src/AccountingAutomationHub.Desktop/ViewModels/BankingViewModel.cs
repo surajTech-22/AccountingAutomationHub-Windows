@@ -1852,8 +1852,65 @@ public sealed class BankingViewModel : PageViewModel
     public decimal CashOpeningBalance => CashSettings.OpeningBalance;
     public decimal CashReceiptTotal => CashEntries.Where(item => item.VoucherType.Equals("Receipt", StringComparison.OrdinalIgnoreCase)).Sum(item => item.Amount);
     public decimal CashPaymentTotal => CashEntries.Where(item => item.VoucherType.Equals("Payment", StringComparison.OrdinalIgnoreCase)).Sum(item => item.Amount);
-    public decimal CashClosingBalance => CashOpeningBalance + CashReceiptTotal - CashPaymentTotal;
+    public decimal CashContraInflowTotal => CashEntries.Where(item => item.VoucherType.Equals("Contra", StringComparison.OrdinalIgnoreCase)).Sum(item => item.Credit);
+    public decimal CashContraOutflowTotal => CashEntries.Where(item => item.VoucherType.Equals("Contra", StringComparison.OrdinalIgnoreCase)).Sum(item => item.Debit);
+    public decimal CashClosingBalance => CashOpeningBalance + CashReceiptTotal + CashContraInflowTotal - CashPaymentTotal - CashContraOutflowTotal;
     public bool IsCashClosingNegative => CashClosingBalance < 0m;
+    public int CashNegativeDaysCount => ComputeNegativeCashSummary(CashOpeningBalance, CashEntries).NegativeDays;
+    public bool HasNegativeCashDay => CashNegativeDaysCount > 0 || IsCashClosingNegative;
+    public string CashNegativeBalanceWarning => ComputeNegativeCashSummary(CashOpeningBalance, CashEntries).WarningText;
+
+    internal static (int NegativeDays, DateTime? WorstDate, decimal WorstBalance, string WarningText) ComputeNegativeCashSummary(
+        decimal openingBalance,
+        IEnumerable<CashEntryRecord> entries)
+    {
+        var running = openingBalance;
+        var negativeDays = 0;
+        DateTime? worstDate = null;
+        var worstBalance = 0m;
+
+        var groupedByDate = entries
+            .Where(item => !item.VoucherType.Equals("Journal", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(item => item.EntryDate.Date)
+            .OrderBy(group => group.Key);
+
+        foreach (var day in groupedByDate)
+        {
+            foreach (var entry in day.OrderBy(item => item.Id))
+            {
+                if (entry.VoucherType.Equals("Receipt", StringComparison.OrdinalIgnoreCase))
+                    running += entry.Amount;
+                else if (entry.VoucherType.Equals("Payment", StringComparison.OrdinalIgnoreCase))
+                    running -= entry.Amount;
+                else if (entry.VoucherType.Equals("Contra", StringComparison.OrdinalIgnoreCase))
+                    running += entry.Credit - entry.Debit;
+            }
+
+            if (running < -0.005m)
+            {
+                negativeDays++;
+                if (!worstDate.HasValue || running < worstBalance)
+                {
+                    worstDate = day.Key;
+                    worstBalance = running;
+                }
+            }
+        }
+
+        if (negativeDays == 0 && running < -0.005m)
+        {
+            negativeDays = 1;
+            worstBalance = running;
+        }
+
+        if (negativeDays == 0)
+            return (0, null, 0m, string.Empty);
+
+        var detail = worstDate.HasValue
+            ? $"Negative cash balance detected on {negativeDays:N0} day(s) (lowest {worstBalance:N2} on {worstDate.Value:dd-MMM-yyyy})."
+            : $"Negative cash balance detected ({worstBalance:N2}).";
+        return (negativeDays, worstDate, worstBalance, detail);
+    }
     public int CashDraftCount => CashEntries.Count(item => item.WorkflowStatus.Equals("Draft", StringComparison.OrdinalIgnoreCase));
     public int CashApprovedCount => CashEntries.Count(item => item.WorkflowStatus.Equals("Approved", StringComparison.OrdinalIgnoreCase));
     public int CashRecurringCount => CashEntries.Count(item => item.RecurringProfileId.HasValue);
@@ -4922,6 +4979,32 @@ public sealed class BankingViewModel : PageViewModel
                 }
             }
 
+            if (ocrSources.Count >= 2)
+            {
+                IReadOnlyList<string>? ordered = null;
+                System.Windows.Application.Current?.Dispatcher.Invoke(() =>
+                {
+                    var entries = ocrSources.Select((p, i) => (p, $"File {i + 1} of {ocrSources.Count}")).ToArray();
+                    var orderWin = new AccountingAutomationHub.Desktop.Views.BankOcrPageOrderWindow(entries)
+                    {
+                        Owner = System.Windows.Application.Current?.MainWindow
+                    };
+                    if (orderWin.ShowDialog() == true && orderWin.OrderedIncludedPaths.Count > 0)
+                        ordered = orderWin.OrderedIncludedPaths;
+                    else
+                        ordered = Array.Empty<string>();
+                });
+                if (ordered is { Count: 0 })
+                {
+                    ocrSources.Clear();
+                }
+                else if (ordered is { Count: > 0 })
+                {
+                    ocrSources.Clear();
+                    ocrSources.AddRange(ordered);
+                }
+            }
+
             if (ocrSources.Count > 0)
             {
                 StatusText = ocrSources.Count == 1
@@ -7303,6 +7386,79 @@ public sealed class BankingViewModel : PageViewModel
         CashStatusText = $"Deleted {deleted:N0} selected Cash entr{(deleted == 1 ? "y" : "ies")}. Unselected rows were retained.";
     }
 
+    public void ApproveSelectedCashEntries(IReadOnlyCollection<CashEntryRecord> selectedRows)
+    {
+        if (selectedRows is null || selectedRows.Count == 0)
+        {
+            CashStatusText = "Select one or more Cash rows first. Ctrl/Shift multi-selection is supported.";
+            return;
+        }
+        if (!DemandGovernancePermission(GovernancePermissions.Approve, "bulk approve Cash entries")) return;
+
+        var rows = selectedRows
+            .Where(item => item.Id > 0 && item.ClientId == CurrentClientId &&
+                           item.FinancialYear.Equals(CurrentFinancialYear, StringComparison.OrdinalIgnoreCase))
+            .GroupBy(item => item.Id)
+            .Select(group => group.First())
+            .ToArray();
+        var eligible = rows.Where(item => item.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (eligible.Length == 0)
+        {
+            CashStatusText = "Selected Cash rows must be Ready before approval.";
+            return;
+        }
+
+        var approved = 0;
+        foreach (var row in eligible)
+        {
+            if (row.WorkflowStatus.Equals("Approved", StringComparison.OrdinalIgnoreCase)) continue;
+            _transactionAutomationService.ApproveCash(row);
+            approved++;
+        }
+
+        ReloadCashEntries(eligible[^1].Id);
+        var skipped = rows.Length - eligible.Length;
+        CashStatusText = skipped > 0
+            ? $"Approved {approved:N0} Cash entr{(approved == 1 ? "y" : "ies")}; {skipped:N0} non-Ready row(s) skipped."
+            : $"Approved {approved:N0} selected Cash entr{(approved == 1 ? "y" : "ies")}.";
+    }
+
+    public void ReverseSelectedCashEntries(IReadOnlyCollection<CashEntryRecord> selectedRows)
+    {
+        if (selectedRows is null || selectedRows.Count == 0)
+        {
+            CashStatusText = "Select one or more Cash rows first. Ctrl/Shift multi-selection is supported.";
+            return;
+        }
+        if (!DemandGovernancePermission(GovernancePermissions.EditAccounting, "bulk reverse Cash entries")) return;
+
+        var rows = selectedRows
+            .Where(item => item.Id > 0 && item.ClientId == CurrentClientId &&
+                           item.FinancialYear.Equals(CurrentFinancialYear, StringComparison.OrdinalIgnoreCase))
+            .GroupBy(item => item.Id)
+            .Select(group => group.First())
+            .ToArray();
+        if (rows.Length == 0)
+        {
+            CashStatusText = "No valid Cash rows are selected for reversal.";
+            return;
+        }
+
+        var created = 0;
+        long lastId = 0;
+        foreach (var row in rows)
+        {
+            var date = DateTime.Today;
+            if (!IsDateInsideFinancialYear(date, row.FinancialYear)) date = row.EntryDate;
+            var reversal = _transactionAutomationService.ReverseCash(row, date);
+            lastId = reversal.Id;
+            created++;
+        }
+
+        ReloadCashEntries(lastId);
+        CashStatusText = $"Created {created:N0} reverse Cash entr{(created == 1 ? "y" : "ies")} as Drafts.";
+    }
+
     private void DeleteCashEntry()
     {
         if (SelectedCashEntry is null || SelectedCashEntry.Id <= 0) return;
@@ -9192,8 +9348,13 @@ public sealed class BankingViewModel : PageViewModel
         OnPropertyChanged(nameof(CashOpeningBalance));
         OnPropertyChanged(nameof(CashReceiptTotal));
         OnPropertyChanged(nameof(CashPaymentTotal));
+        OnPropertyChanged(nameof(CashContraInflowTotal));
+        OnPropertyChanged(nameof(CashContraOutflowTotal));
         OnPropertyChanged(nameof(CashClosingBalance));
         OnPropertyChanged(nameof(IsCashClosingNegative));
+        OnPropertyChanged(nameof(CashNegativeDaysCount));
+        OnPropertyChanged(nameof(HasNegativeCashDay));
+        OnPropertyChanged(nameof(CashNegativeBalanceWarning));
         OnPropertyChanged(nameof(CashDraftCount));
         OnPropertyChanged(nameof(CashApprovedCount));
         OnPropertyChanged(nameof(CashRecurringCount));

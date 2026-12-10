@@ -31,7 +31,7 @@ public sealed class GstJournalGenerationService(
         try { purchases = purchaseRepository.GetRecords(clientId, financialYear); }
         catch { purchases = []; }
 
-        try { sales = salesRepository.GetAutomaticRecords(clientId, financialYear); }
+        try { sales = salesRepository.GetRecords(clientId, financialYear); }
         catch { sales = []; }
 
         var periods = new Dictionary<string, PeriodTotals>(StringComparer.OrdinalIgnoreCase);
@@ -126,6 +126,10 @@ public sealed class GstJournalGenerationService(
 
         foreach (var row in sales)
         {
+            if (row.Destination.Equals("2B Only", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
             var sourceDate = row.GstDate ?? row.DocumentDate;
             if (!sourceDate.HasValue)
             {
@@ -153,6 +157,15 @@ public sealed class GstJournalGenerationService(
                 ResolveLedger(row.SgstLedger, "Output SGST"),
                 "SGST",
                 sign * row.Sgst);
+            if (Math.Abs(row.Cess) > 0m)
+            {
+                AddLedgerAmount(
+                    totals.OutputLines,
+                    "Output GST Cess",
+                    "CESS",
+                    sign * row.Cess);
+                totals.OutputCess += sign * row.Cess;
+            }
 
             totals.OutputIgst += sign * row.Igst;
             totals.OutputCgst += sign * row.Cgst;
@@ -173,7 +186,7 @@ public sealed class GstJournalGenerationService(
     {
         var settings = journalRepository.GetSettings(clientId, financialYear);
         IReadOnlyList<SalesImportRecord> sales;
-        try { sales = salesRepository.GetAutomaticRecords(clientId, financialYear); }
+        try { sales = salesRepository.GetRecords(clientId, financialYear); }
         catch { sales = []; }
         return BuildOutwardPeriods(sales, settings.FilingFrequency);
     }
@@ -187,7 +200,7 @@ public sealed class GstJournalGenerationService(
         IReadOnlyList<SalesImportRecord> sales;
         try { purchases = purchaseRepository.GetRecords(clientId, financialYear); }
         catch { purchases = []; }
-        try { sales = salesRepository.GetAutomaticRecords(clientId, financialYear); }
+        try { sales = salesRepository.GetRecords(clientId, financialYear); }
         catch { sales = []; }
 
         var outward = BuildOutwardPeriods(sales, settings.FilingFrequency);
@@ -287,6 +300,8 @@ public sealed class GstJournalGenerationService(
         var normalInputIgst = Round(totals.NormalInputIgst);
         var normalInputCgst = Round(totals.NormalInputCgst);
         var normalInputSgst = Round(totals.NormalInputSgst);
+        var normalInputCess = Round(totals.NormalInputCess);
+        var outputCess = Round(totals.OutputCess);
         var rcmClaimIgst = Round(totals.RcmClaimIgst);
         var rcmClaimCgst = Round(totals.RcmClaimCgst);
         var rcmClaimSgst = Round(totals.RcmClaimSgst);
@@ -348,27 +363,39 @@ public sealed class GstJournalGenerationService(
                 "Separate Ledgers",
                 StringComparison.OrdinalIgnoreCase))
         {
+            var (netIgst, netCgst, netSgst) = ComputeRule88ASetOff(
+                voucher.OutputIgst,
+                voucher.OutputCgst,
+                voucher.OutputSgst,
+                voucher.InputIgst,
+                voucher.InputCgst,
+                voucher.InputSgst);
             AddSettlementLine(
                 lines,
                 GstMasterClassificationPolicy.EffectiveIgstSettlementLedger(settings),
-                voucher.OutputIgst - voucher.InputIgst,
+                netIgst,
                 "IGST");
             AddSettlementLine(
                 lines,
                 GstMasterClassificationPolicy.EffectiveCgstSettlementLedger(settings),
-                voucher.OutputCgst - voucher.InputCgst,
+                netCgst,
                 "CGST");
             AddSettlementLine(
                 lines,
                 GstMasterClassificationPolicy.EffectiveSgstSettlementLedger(settings),
-                voucher.OutputSgst - voucher.InputSgst,
+                netSgst,
                 "SGST");
+            AddSettlementLine(
+                lines,
+                "GST Cess Payable / Receivable",
+                outputCess - normalInputCess,
+                "CESS");
         }
         else
         {
             var normalNet =
-                voucher.OutputIgst + voucher.OutputCgst + voucher.OutputSgst -
-                voucher.InputIgst - voucher.InputCgst - voucher.InputSgst;
+                voucher.OutputIgst + voucher.OutputCgst + voucher.OutputSgst + outputCess -
+                voucher.InputIgst - voucher.InputCgst - voucher.InputSgst - normalInputCess;
             AddSettlementLine(
                 lines,
                 GstMasterClassificationPolicy.EffectiveSingleSettlementLedger(settings),
@@ -404,10 +431,80 @@ public sealed class GstJournalGenerationService(
             ResolveLedger(row.SgstLedger, "Input SGST"),
             "SGST",
             sign * row.Sgst);
+        if (Math.Abs(row.Cess) > 0m)
+        {
+            AddLedgerAmount(
+                totals.NormalInputLines,
+                "Input GST Cess",
+                "CESS",
+                sign * row.Cess);
+            totals.NormalInputCess += sign * row.Cess;
+        }
 
         totals.NormalInputIgst += sign * row.Igst;
         totals.NormalInputCgst += sign * row.Cgst;
         totals.NormalInputSgst += sign * row.Sgst;
+    }
+
+    /// <summary>
+    /// Statutory GST Section 49(5) + Rule 88A cross-head ITC utilization:
+    /// 1) Exhaust Input IGST against Output IGST, then remaining Output CGST/SGST.
+    /// 2) Exhaust Input CGST against Output CGST, then remaining Output IGST (never SGST).
+    /// 3) Exhaust Input SGST against Output SGST, then remaining Output IGST (never CGST).
+    /// Total net settlement across heads strictly preserves Output - Input balance.
+    /// </summary>
+    public static (decimal NetIgst, decimal NetCgst, decimal NetSgst) ComputeRule88ASetOff(
+        decimal outputIgst,
+        decimal outputCgst,
+        decimal outputSgst,
+        decimal inputIgst,
+        decimal inputCgst,
+        decimal inputSgst)
+    {
+        var remOutI = Math.Max(0m, outputIgst);
+        var remOutC = Math.Max(0m, outputCgst);
+        var remOutS = Math.Max(0m, outputSgst);
+        var remInI = Math.Max(0m, inputIgst);
+        var remInC = Math.Max(0m, inputCgst);
+        var remInS = Math.Max(0m, inputSgst);
+
+        // Include any negative output/input adjustments (credit notes / reversals) cleanly
+        var netAdjustI = Math.Min(0m, outputIgst) - Math.Min(0m, inputIgst);
+        var netAdjustC = Math.Min(0m, outputCgst) - Math.Min(0m, inputCgst);
+        var netAdjustS = Math.Min(0m, outputSgst) - Math.Min(0m, inputSgst);
+
+        var useII = Math.Min(remOutI, remInI);
+        remOutI -= useII;
+        remInI -= useII;
+
+        var useIC = Math.Min(remOutC, remInI);
+        remOutC -= useIC;
+        remInI -= useIC;
+
+        var useIS = Math.Min(remOutS, remInI);
+        remOutS -= useIS;
+        remInI -= useIS;
+
+        var useCC = Math.Min(remOutC, remInC);
+        remOutC -= useCC;
+        remInC -= useCC;
+
+        var useCI = Math.Min(remOutI, remInC);
+        remOutI -= useCI;
+        remInC -= useCI;
+
+        var useSS = Math.Min(remOutS, remInS);
+        remOutS -= useSS;
+        remInS -= useSS;
+
+        var useSI = Math.Min(remOutI, remInS);
+        remOutI -= useSI;
+        remInS -= useSI;
+
+        return (
+            Round((remOutI - remInI) + netAdjustI),
+            Round((remOutC - remInC) + netAdjustC),
+            Round((remOutS - remInS) + netAdjustS));
     }
 
     private static void AddRcmSameMonth(
@@ -785,12 +882,14 @@ public sealed class GstJournalGenerationService(
         public decimal OutputIgst { get; set; }
         public decimal OutputCgst { get; set; }
         public decimal OutputSgst { get; set; }
+        public decimal OutputCess { get; set; }
         public decimal RcmIgst { get; set; }
         public decimal RcmCgst { get; set; }
         public decimal RcmSgst { get; set; }
         public decimal NormalInputIgst { get; set; }
         public decimal NormalInputCgst { get; set; }
         public decimal NormalInputSgst { get; set; }
+        public decimal NormalInputCess { get; set; }
         public decimal RcmClaimIgst { get; set; }
         public decimal RcmClaimCgst { get; set; }
         public decimal RcmClaimSgst { get; set; }

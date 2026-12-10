@@ -10,6 +10,7 @@ public sealed class JournalLedgerMapping : INotifyPropertyChanged
     private string _financialYear = string.Empty;
     private string _ledgerName = string.Empty;
     private string _masterGroup = string.Empty;
+    private string _targetLedger = string.Empty;
     private string _status = "Pending";
     private string _source = "Journal";
     private DateTime _updatedUtc;
@@ -19,6 +20,7 @@ public sealed class JournalLedgerMapping : INotifyPropertyChanged
     public string FinancialYear { get => _financialYear; set => SetField(ref _financialYear, value ?? string.Empty); }
     public string LedgerName { get => _ledgerName; set => SetField(ref _ledgerName, value ?? string.Empty); }
     public string MasterGroup { get => _masterGroup; set => SetField(ref _masterGroup, value ?? string.Empty); }
+    public string TargetLedger { get => _targetLedger; set => SetField(ref _targetLedger, value ?? string.Empty); }
     public string Status { get => _status; set => SetField(ref _status, value ?? string.Empty); }
     public string Source { get => _source; set => SetField(ref _source, value ?? string.Empty); }
     public DateTime UpdatedUtc { get => _updatedUtc; set => SetField(ref _updatedUtc, value); }

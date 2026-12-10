@@ -20,6 +20,8 @@ public sealed class WorkViewModel : PageViewModel, IDisposable
     private DateTime? _editDueDate;
     private readonly DispatcherTimer _refreshTimer;
     private bool _refreshing;
+    private bool _hydratingTaskEdits;
+    private bool _hasUnsavedTaskEdits;
     private bool _disposed;
 
     public WorkViewModel(ActiveClientContext clientContext):base("Work","Tasks, queries, approvals, access requests and maker-checker work queues")
@@ -73,8 +75,14 @@ public sealed class WorkViewModel : PageViewModel, IDisposable
         set
         {
             if(!SetProperty(ref _selectedTask,value))return;
-            if(value is null){EditAssignedTo=string.Empty;EditStatus="Open";EditPriority="Normal";EditDueDate=null;EditDescription=string.Empty;}
-            else{EditAssignedTo=value.AssignedTo;EditStatus=value.Status;EditPriority=value.Priority;EditDueDate=value.DueUtc?.ToLocalTime();EditDescription=value.Description;}
+            _hydratingTaskEdits=true;
+            try
+            {
+                if(value is null){EditAssignedTo=string.Empty;EditStatus="Open";EditPriority="Normal";EditDueDate=null;EditDescription=string.Empty;}
+                else{EditAssignedTo=value.AssignedTo;EditStatus=value.Status;EditPriority=value.Priority;EditDueDate=value.DueUtc?.ToLocalTime();EditDescription=value.Description;}
+                _hasUnsavedTaskEdits=false;
+            }
+            finally{_hydratingTaskEdits=false;}
             RaiseTaskCommands();
             OnPropertyChanged(nameof(CanUpdateSelectedTask));
             OnPropertyChanged(nameof(CanReassignSelectedTask));
@@ -88,11 +96,11 @@ public sealed class WorkViewModel : PageViewModel, IDisposable
     public string Priority{get=>_priority;set=>SetProperty(ref _priority,value);}
     public DateTime? NewDueDate{get=>_newDueDate;set=>SetProperty(ref _newDueDate,value);}
     public string ApprovalReason{get=>_approvalReason;set=>SetProperty(ref _approvalReason,value);}
-    public string EditAssignedTo{get=>_editAssignedTo;set=>SetProperty(ref _editAssignedTo,value);}
-    public string EditStatus{get=>_editStatus;set=>SetProperty(ref _editStatus,value);}
-    public string EditPriority{get=>_editPriority;set=>SetProperty(ref _editPriority,value);}
-    public DateTime? EditDueDate{get=>_editDueDate;set=>SetProperty(ref _editDueDate,value);}
-    public string EditDescription{get=>_editDescription;set=>SetProperty(ref _editDescription,value);}
+    public string EditAssignedTo{get=>_editAssignedTo;set{if(SetProperty(ref _editAssignedTo,value)&&!_hydratingTaskEdits)_hasUnsavedTaskEdits=true;}}
+    public string EditStatus{get=>_editStatus;set{if(SetProperty(ref _editStatus,value)&&!_hydratingTaskEdits)_hasUnsavedTaskEdits=true;}}
+    public string EditPriority{get=>_editPriority;set{if(SetProperty(ref _editPriority,value)&&!_hydratingTaskEdits)_hasUnsavedTaskEdits=true;}}
+    public DateTime? EditDueDate{get=>_editDueDate;set{if(SetProperty(ref _editDueDate,value)&&!_hydratingTaskEdits)_hasUnsavedTaskEdits=true;}}
+    public string EditDescription{get=>_editDescription;set{if(SetProperty(ref _editDescription,value)&&!_hydratingTaskEdits)_hasUnsavedTaskEdits=true;}}
     public string Status{get=>_status;private set=>SetProperty(ref _status,value);}
 
     public Task RefreshAsync()=>RefreshAsync(silent:false);
@@ -102,6 +110,12 @@ public sealed class WorkViewModel : PageViewModel, IDisposable
         try
         {
             var selectedTaskId=SelectedTask?.Id??0;
+            var preserveTaskEdits=silent&&_hasUnsavedTaskEdits&&selectedTaskId>0;
+            var savedAssigned=EditAssignedTo;
+            var savedStatus=EditStatus;
+            var savedPriority=EditPriority;
+            var savedDueDate=EditDueDate;
+            var savedDescription=EditDescription;
             var selectedApprovalId=SelectedApproval?.Id??0;
             if(NetworkClientRuntime.IsNetworkClient)
             {
@@ -122,6 +136,13 @@ public sealed class WorkViewModel : PageViewModel, IDisposable
                 AssignableUsers.ReplaceWith(_governance!.GetUsers().Where(x=>x.IsActive).Select(x=>x.WindowsUserName).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x=>x,StringComparer.OrdinalIgnoreCase));
             }
             if(selectedTaskId>0)SelectedTask=Tasks.FirstOrDefault(x=>x.Id==selectedTaskId);
+            if(preserveTaskEdits&&SelectedTask is not null&&SelectedTask.Id==selectedTaskId)
+            {
+                _hydratingTaskEdits=true;
+                try{EditAssignedTo=savedAssigned;EditStatus=savedStatus;EditPriority=savedPriority;EditDueDate=savedDueDate;EditDescription=savedDescription;}
+                finally{_hydratingTaskEdits=false;}
+                _hasUnsavedTaskEdits=true;
+            }
             if(selectedApprovalId>0)SelectedApproval=Approvals.FirstOrDefault(x=>x.Id==selectedApprovalId);
             if(string.IsNullOrWhiteSpace(AssignedTo))AssignedTo=NetworkClientRuntime.IsNetworkClient?NetworkClientRuntime.UserName:Environment.UserName;
             if(!silent)Status=$"{Tasks.Count:N0} task/query/access item(s) · {Approvals.Count:N0} approval request(s).";
@@ -161,7 +182,7 @@ public sealed class WorkViewModel : PageViewModel, IDisposable
             WorkTaskRecord updated;
             if(NetworkClientRuntime.IsNetworkClient){using var api=CreateApi();updated=await api.UpdateTaskAsync(SelectedTask.Id,assigned,EditStatus,EditPriority,dueUtc,EditDescription);}
             else{updated=_local!.UpdateTask(SelectedTask.Id,Environment.UserName,assigned,EditStatus,EditPriority,dueUtc,EditDescription);}
-            Status=$"{updated.ItemType} updated: {updated.Status}.";await RefreshAsync();SelectedTask=Tasks.FirstOrDefault(x=>x.Id==updated.Id);
+            _hasUnsavedTaskEdits=false;Status=$"{updated.ItemType} updated: {updated.Status}.";await RefreshAsync();SelectedTask=Tasks.FirstOrDefault(x=>x.Id==updated.Id);
         }
         catch(Exception ex){Status="Could not update work item: "+ex.Message;}
     }

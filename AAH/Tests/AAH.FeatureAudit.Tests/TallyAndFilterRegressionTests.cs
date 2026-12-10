@@ -1984,9 +1984,9 @@ internal static class TallyAndFilterRegressionTests
             Check(xmlSale.SalesLedger == "Original XML Sales" && xmlSale.IgstLedger == "Original XML IGST",
                 "Tally Voucher XML row was unexpectedly overwritten on import.");
 
-            // Remove XML IGST row before journal generation so May 2025 compares auto CGST/SGST netting cleanly
-            // (or keep it: Output CGST=180 Dr, Output SGST=180 Dr, Output XML IGST=18 Dr vs Input CGST=90 Cr, Input SGST=90 Cr, Input IGST=90 Cr!).
-            // 5. GstJournalGenerationService netting check on exact shared Tally ledgers ("CGST", "SGST")
+            // May 2025 combines Auto Sales (SAL-1: CGST/SGST=180), XML Sales (SAL-XML-1: IGST=18),
+            // and Manual Sales (MAN-SAL-1: CGST/SGST=90) against PUR-LOC-1 (CGST/SGST=90) & MAN-PUR-1 (IGST=90):
+            // Shared Tally CGST/SGST ledgers net cleanly: (180 + 90) - 90 = 180 Dr.
             var journalService = new GstJournalGenerationService(journalRepo, purchaseRepo, salesRepo);
             var generatedCount = journalService.Generate(client.Id, fy);
             Check(generatedCount == 1, $"Expected 1 monthly GST journal voucher for May 2025, generated {generatedCount}.");
@@ -1998,9 +1998,9 @@ internal static class TallyAndFilterRegressionTests
 
             var cgstLines = voucher.Lines.Where(l => l.LedgerName.Equals("CGST", StringComparison.OrdinalIgnoreCase)).ToArray();
             var sgstLines = voucher.Lines.Where(l => l.LedgerName.Equals("SGST", StringComparison.OrdinalIgnoreCase)).ToArray();
-            Check(cgstLines.Length == 1 && cgstLines[0].DrCr == "Dr" && cgstLines[0].Amount == 90m &&
-                  sgstLines.Length == 1 && sgstLines[0].DrCr == "Dr" && sgstLines[0].Amount == 90m,
-                $"Shared Tally CGST/SGST ledgers were not netted cleanly (180 - 90 = 90 Dr): CGST=[{string.Join(", ", cgstLines.Select(l => l.DrCr + ":" + l.Amount))}].");
+            Check(cgstLines.Length == 1 && cgstLines[0].DrCr == "Dr" && cgstLines[0].Amount == 180m &&
+                  sgstLines.Length == 1 && sgstLines[0].DrCr == "Dr" && sgstLines[0].Amount == 180m,
+                $"Shared Tally CGST/SGST ledgers were not netted cleanly (270 - 90 = 180 Dr): CGST=[{string.Join(", ", cgstLines.Select(l => l.DrCr + ":" + l.Amount))}].");
 
             // 6. MasterSynchronizationService: preserve Live Tally MASTERID, protect user-edited, archive obsolete auto slot ledgers
             masterRepo.Upsert(client.Id, fy,

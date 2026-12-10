@@ -8,6 +8,7 @@
 public static class ApplicationStorageMaintenanceService
 {
     private static readonly TimeSpan TempRetention = TimeSpan.FromHours(2);
+    private static readonly TimeSpan PortalChromeRetention = TimeSpan.FromHours(24);
     private static readonly TimeSpan LogRetention = TimeSpan.FromDays(14);
     private const long LogSoftLimitBytes = 40L * 1024 * 1024;
     private const long LogTargetBytes = 25L * 1024 * 1024;
@@ -29,7 +30,37 @@ public static class ApplicationStorageMaintenanceService
         try { PruneDiagnostics(); } catch { }
         try { PruneLogs(); } catch { }
         try { PruneAahTemp(); } catch { }
+        try { PruneStalePortalChromeProfiles(); } catch { }
         try { Finance.SqliteFinanceControlRepository.PruneExcessAuditEventsSafe(); } catch { }
+    }
+
+    private static void PruneStalePortalChromeProfiles()
+    {
+        var roots = new[]
+        {
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AccountingAutomationHub", "PortalChrome"),
+            Path.Combine(ApplicationDataPaths.RootFolder, "PortalChrome")
+        };
+        foreach (var root in roots.Distinct(StringComparer.OrdinalIgnoreCase))
+            PruneStalePortalChromeProfiles(root, PortalChromeRetention);
+    }
+
+    internal static int PruneStalePortalChromeProfiles(string rootFolder, TimeSpan maxAge)
+    {
+        if (string.IsNullOrWhiteSpace(rootFolder) || !Directory.Exists(rootFolder))
+            return 0;
+
+        var cutoffUtc = DateTime.UtcNow - maxAge;
+        var deleted = 0;
+        foreach (var dir in new DirectoryInfo(rootFolder).EnumerateDirectories("*", SearchOption.TopDirectoryOnly))
+        {
+            if (dir.LastWriteTimeUtc >= cutoffUtc)
+                continue;
+            TryDeleteDirectory(dir.FullName);
+            if (!Directory.Exists(dir.FullName))
+                deleted++;
+        }
+        return deleted;
     }
 
     private static void PruneUpdateBackups()

@@ -296,14 +296,34 @@ public partial class AccountingReportsWindow : Window
 
     private void LoadCashFlow(IEnumerable<LedgerTotalSnapshot> snapshots, IReadOnlyDictionary<string, GroupInfo> groups, DateTime from, DateTime to)
     {
+        var matchedBankIds = _banking.GetTransferMatches(_client.Id, _client.FinancialYear)
+            .SelectMany(m => new[] { m.SourceTransactionId, m.TargetTransactionId })
+            .Where(id => id > 0)
+            .ToHashSet();
+
+        bool IsExcludedTransfer(LedgerMovementDetail movement)
+        {
+            if (movement.VoucherType.Equals("Contra", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (matchedBankIds.Count == 0 || !movement.Source.StartsWith("BANK|", StringComparison.OrdinalIgnoreCase))
+                return false;
+            var parts = movement.Source.Split('|');
+            return parts.Length > 1 && long.TryParse(parts[1], out var bankTxId) && matchedBankIds.Contains(bankTxId);
+        }
+
         var ledgers = snapshots.Where(s => IsInGroup(s.ParentGroup, "Cash-in-Hand", groups) || IsInGroup(s.ParentGroup, "Bank Accounts", groups)).ToArray();
-        var all = ledgers.SelectMany(l => _ledgerTotals.GetMovements(_client.Id, _client.FinancialYear, l.LedgerName, from, to).Select(m => (Ledger: l.LedgerName, Movement: m))).ToArray();
+        var all = ledgers
+            .SelectMany(l => _ledgerTotals.GetMovements(_client.Id, _client.FinancialYear, l.LedgerName, from, to)
+                .Where(m => !IsExcludedTransfer(m))
+                .Select(m => (Ledger: l.LedgerName, Movement: m)))
+            .ToArray();
         foreach (var month in all.GroupBy(x => new DateTime(x.Movement.Date.Year, x.Movement.Date.Month, 1)).OrderBy(x => x.Key))
         {
             var inflow = Round(month.Sum(x => x.Movement.Debit));
             var outflow = Round(month.Sum(x => x.Movement.Credit));
             _rows.Add(new AccountingReportRow { Date = month.Key, Particulars = month.Key.ToString("MMMM yyyy"), Debit = inflow, Credit = outflow, Amount = Round(inflow - outflow), Count = month.Count() });
         }
+        StatusText.Text = "Cash Flow ready (Contra entries and matched inter-bank transfers excluded).";
     }
 
     private void LoadFundsFlow(IEnumerable<LedgerTotalSnapshot> snapshots, IReadOnlyDictionary<string, GroupInfo> groups)
@@ -324,19 +344,42 @@ public partial class AccountingReportsWindow : Window
         var currentLiabilities = Math.Max(0m, -Root("Current Liabilities"));
         var loans = Math.Max(0m, -Root("Loans (Liability)"));
         var capital = Math.Max(0m, -Root("Capital Account"));
+        var reservesStandalone = Math.Max(0m, -Root("Reserves & Surplus")) + Math.Max(0m, -Root("Reserves and Surplus"));
+        var netWorth = capital + reservesStandalone;
+        var fixedAssets = Math.Max(0m, Root("Fixed Assets"));
+        var totalAssets = fixedAssets + currentAssets + Math.Max(0m, Root("Investments")) + Math.Max(0m, Root("Misc. Expenses (ASSET)"));
+        var stockLedgers = list
+            .Where(s => IsInGroup(s.ParentGroup, "Stock-in-Hand", groups) ||
+                        ResolveRootGroup(s.ParentGroup, groups).Equals("Stock-in-Hand", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        var openingStock = Math.Max(0m, stockLedgers.Sum(s => s.OpeningBalance));
+        var closingStock = Math.Max(0m, stockLedgers.Sum(s => s.ClosingBalance));
+        var averageStock = openingStock > 0m && closingStock > 0m ? (openingStock + closingStock) / 2m : Math.Max(openingStock, closingStock);
+        var debtors = Math.Max(0m, list.Where(s => IsInGroup(s.ParentGroup, "Sundry Debtors", groups)).Sum(s => s.ClosingBalance));
+        var creditors = Math.Max(0m, -list.Where(s => IsInGroup(s.ParentGroup, "Sundry Creditors", groups)).Sum(s => s.ClosingBalance));
         var sales = Math.Max(0m, -Root("Sales Accounts"));
         var purchases = Math.Max(0m, Root("Purchase Accounts"));
         var directExpenses = Math.Max(0m, Root("Direct Expenses")) + Math.Max(0m, Root("Direct Expense"));
         var directIncome = Math.Max(0m, -Root("Direct Incomes")) + Math.Max(0m, -Root("Direct Income"));
         var indirectExpenses = Math.Max(0m, Root("Indirect Expenses")) + Math.Max(0m, Root("Indirect Expense"));
         var indirectIncome = Math.Max(0m, -Root("Indirect Incomes")) + Math.Max(0m, -Root("Indirect Income"));
-        var grossProfit = sales + directIncome - purchases - directExpenses;
+        var cogs = Math.Max(0m, openingStock + purchases + directExpenses - closingStock);
+        var grossProfit = sales + directIncome + closingStock - openingStock - purchases - directExpenses;
         var netProfit = grossProfit + indirectIncome - indirectExpenses;
+        var capitalEmployed = netWorth + loans;
+
         AddRatio("Current Ratio", currentLiabilities == 0m ? 0m : currentAssets / currentLiabilities, "Current Assets / Current Liabilities");
-        AddRatio("Debt / Equity", capital == 0m ? 0m : loans / capital, "Loans / Capital");
+        AddRatio("Quick Ratio", currentLiabilities == 0m ? 0m : Math.Max(0m, currentAssets - closingStock) / currentLiabilities, "(Current Assets - Closing Stock) / Current Liabilities");
+        AddRatio("Working Capital", currentAssets - currentLiabilities, "Current Assets - Current Liabilities");
+        AddRatio("Debt / Equity", netWorth == 0m ? 0m : loans / netWorth, "Loans / (Capital + Reserves & Surplus)");
+        AddRatio("Proprietary Ratio %", totalAssets == 0m ? 0m : netWorth / totalAssets * 100m, "(Capital + Reserves & Surplus) / Total Assets × 100");
         AddRatio("Gross Profit %", sales == 0m ? 0m : grossProfit / sales * 100m, "Gross Profit / Sales × 100");
         AddRatio("Net Profit %", sales == 0m ? 0m : netProfit / sales * 100m, "Net Profit / Sales × 100");
-        AddRatio("Working Capital", currentAssets - currentLiabilities, "Current Assets - Current Liabilities");
+        AddRatio("Return on Capital Employed %", capitalEmployed == 0m ? 0m : netProfit / capitalEmployed * 100m, "Net Profit / (Capital + Reserves + Loans) × 100");
+        AddRatio("Inventory Turnover", averageStock == 0m ? 0m : cogs / averageStock, "Cost of Goods Sold / Average Stock");
+        AddRatio("Debtors Turnover", debtors == 0m ? 0m : sales / debtors, "Sales / Sundry Debtors");
+        AddRatio("Creditors Turnover", creditors == 0m ? 0m : purchases / creditors, "Purchases / Sundry Creditors");
+        StatusText.Text = "Ratio Analysis ready (11 standard Accounting ratios).";
     }
 
     private void AddRatio(string name, decimal value, string detail) => _rows.Add(new AccountingReportRow { Particulars = name, Amount = Round(value), Detail = detail });
@@ -357,9 +400,87 @@ public partial class AccountingReportsWindow : Window
 
     private void LoadStockSummary()
     {
-        foreach (var item in _stock.GetStockItems(_client.Id, _client.FinancialYear, includeArchived: false).OrderBy(x => x.StockGroup).ThenBy(x => x.Name))
-            _rows.Add(new AccountingReportRow { Particulars = item.Name, Group = item.StockGroup, Detail = $"Unit: {item.BaseUnit}  HSN: {item.HsnSac}  GST: {(item.GstRate.HasValue ? item.GstRate.Value.ToString("0.##") + "%" : string.Empty)}" });
-        StatusText.Text = "Stock Summary lists AAH Stock Masters. Quantitative closing stock remains authoritative from Tally unless inventory movements are fully available in AAH.";
+        static decimal EffectiveQty(decimal actual, decimal billed) => Math.Abs(actual) > 0.000001m ? actual : billed;
+        static decimal EffectiveAmount(decimal itemAmount, decimal taxable) => Math.Abs(itemAmount) > 0.005m ? itemAmount : taxable;
+
+        var items = _stock.GetStockItems(_client.Id, _client.FinancialYear, includeArchived: false)
+            .OrderBy(x => x.StockGroup)
+            .ThenBy(x => x.Name)
+            .ToArray();
+        var purchasesByItem = _purchases.GetRecords(_client.Id, _client.FinancialYear)
+            .Where(r => !string.IsNullOrWhiteSpace(r.ItemName))
+            .GroupBy(r => TallyMasterIdentity.Key(r.ItemName), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.OrdinalIgnoreCase);
+        var salesByItem = _sales.GetRecords(_client.Id, _client.FinancialYear)
+            .Where(r => !string.IsNullOrWhiteSpace(r.ItemName))
+            .GroupBy(r => TallyMasterIdentity.Key(r.ItemName), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.OrdinalIgnoreCase);
+
+        IReadOnlyDictionary<string, decimal> openingByItem = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            openingByItem = new AccountingAutomationHub.Infrastructure.Finance.SqliteFinanceControlRepository()
+                .GetInventoryPolicies(_client.Id, _client.FinancialYear)
+                .Where(p => !string.IsNullOrWhiteSpace(p.StockItemName))
+                .GroupBy(p => TallyMasterIdentity.Key(p.StockItemName), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().OpeningQuantity, StringComparer.OrdinalIgnoreCase);
+        }
+        catch { }
+
+        foreach (var item in items)
+        {
+            var key = TallyMasterIdentity.Key(item.Name);
+            openingByItem.TryGetValue(key, out var openingQty);
+            var pRows = purchasesByItem.TryGetValue(key, out var pr) ? pr : [];
+            var sRows = salesByItem.TryGetValue(key, out var sr) ? sr : [];
+
+            var inwardQty = pRows.Sum(x => AccountingAutomationHub.Domain.Purchases.PurchaseTreatmentPolicy.IsDebitNote(x)
+                ? -EffectiveQty(x.ActualQuantity, x.BilledQuantity)
+                : EffectiveQty(x.ActualQuantity, x.BilledQuantity));
+            var inwardValue = pRows.Sum(x => AccountingAutomationHub.Domain.Purchases.PurchaseTreatmentPolicy.IsDebitNote(x)
+                ? -EffectiveAmount(x.ItemAmount, x.TaxableValue)
+                : EffectiveAmount(x.ItemAmount, x.TaxableValue));
+            var outwardQty = sRows.Sum(x => x.Destination.Equals("Credit Note", StringComparison.OrdinalIgnoreCase)
+                ? -EffectiveQty(x.ActualQuantity, x.BilledQuantity)
+                : EffectiveQty(x.ActualQuantity, x.BilledQuantity));
+            var outwardValue = sRows.Sum(x => x.Destination.Equals("Credit Note", StringComparison.OrdinalIgnoreCase)
+                ? -EffectiveAmount(x.ItemAmount, x.TaxableValue)
+                : EffectiveAmount(x.ItemAmount, x.TaxableValue));
+
+            var closingQty = openingQty + inwardQty - outwardQty;
+            var avgRate = Math.Abs(inwardQty) > 0.000001m
+                ? inwardValue / inwardQty
+                : Math.Abs(outwardQty) > 0.000001m
+                    ? outwardValue / outwardQty
+                    : 0m;
+            var openingValue = openingQty * avgRate;
+            var closingValue = closingQty * avgRate;
+
+            var detailParts = new List<string>
+            {
+                $"Open {openingQty:0.##}",
+                $"In {inwardQty:0.##}",
+                $"Out {outwardQty:0.##}",
+                $"Close {closingQty:0.##} {item.BaseUnit}".Trim()
+            };
+            if (!string.IsNullOrWhiteSpace(item.HsnSac)) detailParts.Add($"HSN: {item.HsnSac}");
+            if (item.GstRate.HasValue) detailParts.Add($"GST: {item.GstRate.Value:0.##}%");
+
+            _rows.Add(new AccountingReportRow
+            {
+                Particulars = item.Name,
+                Group = item.StockGroup,
+                Detail = string.Join(" • ", detailParts),
+                Opening = Round(openingValue),
+                Debit = Round(inwardValue),
+                Credit = Round(outwardValue),
+                Amount = Round(inwardValue - outwardValue),
+                Closing = Round(closingValue),
+                Quantity = Round(closingQty),
+                Count = pRows.Length + sRows.Length
+            });
+        }
+        StatusText.Text = $"Stock Summary ready • {items.Length:N0} stock item(s) with Opening, Inward, Outward and Closing Qty/Value.";
     }
 
     private static AccountingReportRow MovementRow(string ledgerName, string group, LedgerMovementDetail m) => new()

@@ -40,7 +40,7 @@ public static class AccountingReportExportService
 """);
         Write(archive, "xl/styles.xml", """
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf fontId="0" fillId="0" borderId="0" xfId="0"/><xf fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs></styleSheet>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="#,##0.00"/><numFmt numFmtId="165" formatCode="#,##0"/></numFmts><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="4"><xf fontId="0" fillId="0" borderId="0" xfId="0"/><xf fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>
 """);
 
         var data = rows.ToArray();
@@ -49,7 +49,7 @@ public static class AccountingReportExportService
         WriteRow(sheet, 1, new[] { title }, 1);
         WriteRow(sheet, 2, columns.Select(c => c.Header), 1);
         var r = 3;
-        foreach (var row in data) WriteRow(sheet, r++, columns.Select(c => Format(Read(row, c.Path))), 0);
+        foreach (var row in data) WriteTypedRow(sheet, r++, columns.Select(c => Read(row, c.Path)), 0);
         sheet.Append("</sheetData><autoFilter ref=\"A2:").Append(ColumnName(Math.Max(1, columns.Count))).Append(Math.Max(2, r - 1)).Append("\"/></worksheet>");
         Write(archive, "xl/worksheets/sheet1.xml", sheet.ToString());
     }
@@ -128,6 +128,44 @@ public static class AccountingReportExportService
     private static string Csv(string value) => '"' + (value ?? string.Empty).Replace("\"", "\"\"") + '"';
     private static string Xml(string value) => SecurityElement.Escape(value ?? string.Empty) ?? string.Empty;
     private static void Write(ZipArchive archive, string name, string text) { var entry = archive.CreateEntry(name, CompressionLevel.Optimal); using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false)); writer.Write(text.TrimStart()); }
+    private static void WriteTypedRow(StringBuilder sheet, int row, IEnumerable<object?> values, int style)
+    {
+        sheet.Append("<row r=\"").Append(row).Append("\">");
+        var col = 1;
+        foreach (var value in values)
+        {
+            var reference = ColumnName(col++) + row;
+            switch (value)
+            {
+                case decimal d when Math.Abs(d) >= 0.0000005m:
+                    sheet.Append("<c r=\"").Append(reference).Append("\" t=\"n\" s=\"2\"><v>")
+                        .Append(d.ToString(CultureInfo.InvariantCulture)).Append("</v></c>");
+                    break;
+                case double dbl when !double.IsNaN(dbl) && !double.IsInfinity(dbl) && Math.Abs(dbl) >= 0.0000005:
+                    sheet.Append("<c r=\"").Append(reference).Append("\" t=\"n\" s=\"2\"><v>")
+                        .Append(dbl.ToString(CultureInfo.InvariantCulture)).Append("</v></c>");
+                    break;
+                case float flt when !float.IsNaN(flt) && !float.IsInfinity(flt) && Math.Abs(flt) >= 0.0000005f:
+                    sheet.Append("<c r=\"").Append(reference).Append("\" t=\"n\" s=\"2\"><v>")
+                        .Append(flt.ToString(CultureInfo.InvariantCulture)).Append("</v></c>");
+                    break;
+                case int n when n != 0:
+                    sheet.Append("<c r=\"").Append(reference).Append("\" t=\"n\" s=\"3\"><v>")
+                        .Append(n.ToString(CultureInfo.InvariantCulture)).Append("</v></c>");
+                    break;
+                case long l when l != 0:
+                    sheet.Append("<c r=\"").Append(reference).Append("\" t=\"n\" s=\"3\"><v>")
+                        .Append(l.ToString(CultureInfo.InvariantCulture)).Append("</v></c>");
+                    break;
+                default:
+                    sheet.Append("<c r=\"").Append(reference).Append("\" t=\"inlineStr\" s=\"").Append(style)
+                        .Append("\"><is><t xml:space=\"preserve\">").Append(Xml(Format(value))).Append("</t></is></c>");
+                    break;
+            }
+        }
+        sheet.Append("</row>");
+    }
+
     private static void WriteRow(StringBuilder sheet, int row, IEnumerable<string> values, int style)
     {
         sheet.Append("<row r=\"").Append(row).Append("\">");

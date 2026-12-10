@@ -602,7 +602,20 @@ internal sealed class AutomationFileClassifier
                 content = string.Join(' ', relevant);
             }
 
+            if (fileName.Contains("GSTR 1") || fileName.Contains("GSTR1") || fileName.Contains("GSTR-1"))
+                return new(AutomationFileKind.Sales, 100, "GSTR-1 source name detected.", SalesScore: 10);
+
             var normalized = Normalize(content);
+            var isPurchaseTwoAb = normalized.Contains("GSTR2A") || normalized.Contains("GSTR 2A") ||
+                                  normalized.Contains("GSTR2B") || normalized.Contains("GSTR 2B") ||
+                                  normalized.Contains("ITCSUM") || normalized.Contains("DOCDATA");
+            if (!isPurchaseTwoAb &&
+                (normalized.Contains("GSTR1") || normalized.Contains("GSTR 1") ||
+                 normalized.Contains("B2CS") || normalized.Contains("B2CL") ||
+                 normalized.Contains("DOC_ISSUE") || normalized.Contains("DOCISSUE") ||
+                 (normalized.Contains("EXP") && normalized.Contains("B2B"))))
+                return new(AutomationFileKind.Sales, 92, "GSTR-1 outward supply JSON/ZIP detected.", SalesScore: 9);
+
             if ((normalized.Contains("GSTR") || normalized.Contains("B2B") || normalized.Contains("CDN")) &&
                 (normalized.Contains("CTIN") || normalized.Contains("GSTIN") || normalized.Contains("2A") || normalized.Contains("2B")))
                 return new(AutomationFileKind.Purchase, 90, "GST Purchase/GSTR source structure detected.", PurchaseScore: 9);

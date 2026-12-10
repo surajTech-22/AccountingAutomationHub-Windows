@@ -86,9 +86,10 @@
                 </ListBox>
             </Border>
 
-            <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Top" Width="116">
+            <StackPanel Grid.Column="1" Margin="10,0,0,0" VerticalAlignment="Top" Width="120">
                 <Button x:Name="MoveUpButton" Content="▲ Move Up" Click="MoveUp_Click" Padding="10,7" Margin="0,0,0,6"/>
-                <Button x:Name="MoveDownButton" Content="▼ Move Down" Click="MoveDown_Click" Padding="10,7" Margin="0,0,0,12"/>
+                <Button x:Name="MoveDownButton" Content="▼ Move Down" Click="MoveDown_Click" Padding="10,7" Margin="0,0,0,6"/>
+                <Button x:Name="RotateButton" Content="↻ Rotate 90°" Click="RotateClockwise_Click" Padding="10,7" Margin="0,0,0,12" ToolTip="Rotate selected image 90° clockwise into a temporary scan copy"/>
                 <Button Content="Include All" Click="IncludeAll_Click" Padding="10,6" Margin="0,0,0,6"/>
                 <Button Content="Exclude All" Click="ExcludeAll_Click" Padding="10,6"/>
             </StackPanel>

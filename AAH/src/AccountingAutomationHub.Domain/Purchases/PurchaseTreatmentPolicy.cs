@@ -110,8 +110,17 @@ public static class PurchaseTreatmentPolicy
                normalized.Contains("NOT SHOWN IN 2B", StringComparison.Ordinal);
     }
 
-    public static bool ReconciliationSaysTwoBRejected(string? status) =>
-        Normalize(status).Contains("REJECTED IN 2B", StringComparison.Ordinal);
+    public static bool ReconciliationSaysTwoBRejected(string? status)
+    {
+        var normalized = Normalize(status);
+        return normalized.Contains("REJECTED IN 2B", StringComparison.Ordinal) ||
+               normalized.Contains("INELIGIBLE IN 2B", StringComparison.Ordinal);
+    }
+
+    public static bool IsTwoBItcIneligible(PurchaseImportRecord row) =>
+        row is not null &&
+        ((row.ItcAvailability ?? string.Empty).Trim().Equals("N", StringComparison.OrdinalIgnoreCase) ||
+         Normalize(row.ReconciliationStatus).Contains("INELIGIBLE IN 2B", StringComparison.Ordinal));
 
     public static bool ReconciliationSaysTwoBPresent(string? status)
     {
@@ -132,7 +141,7 @@ public static class PurchaseTreatmentPolicy
                 ? ShownInTwoB
                 : NormalizePurchaseTreatment(row.GstApplicability);
         }
-        if (ReconciliationSaysTwoBRejected(row.ReconciliationStatus))
+        if (ReconciliationSaysTwoBRejected(row.ReconciliationStatus) || IsTwoBItcIneligible(row))
             return GstIncludedInCost;
         if (ReconciliationSaysTwoBMissing(row.ReconciliationStatus))
             return NotShownInTwoB;
@@ -149,7 +158,7 @@ public static class PurchaseTreatmentPolicy
         if (IsMobileLinkImport(row))
             return new[] { ShownInTwoB, NotShownInTwoB, GstIncludedInCost };
 
-        if (ReconciliationSaysTwoBRejected(row.ReconciliationStatus))
+        if (ReconciliationSaysTwoBRejected(row.ReconciliationStatus) || IsTwoBItcIneligible(row))
             return new[] { GstIncludedInCost };
 
         var sourceTreatment = SourceBasedPurchaseTreatment(row);

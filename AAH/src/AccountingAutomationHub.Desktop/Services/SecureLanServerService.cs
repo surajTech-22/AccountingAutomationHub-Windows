@@ -6892,6 +6892,11 @@ public sealed class SecureLanServerService : IDisposable
             return ("auth", 40);
         if (path.StartsWithSegments("/api/v1/remote/assist"))
             return ("assist", 900);
+        if (path.StartsWithSegments("/api/v1/full-ui/status") ||
+            path.StartsWithSegments("/api/v1/remote") ||
+            path.StartsWithSegments("/api/v1/team") ||
+            path.StartsWithSegments("/api/v1/work"))
+            return ("polling", 1200);
         return ("general", 300);
     }
 

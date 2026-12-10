@@ -1602,67 +1602,179 @@ public partial class MainWindow : Window
         return false;
     }
 
-    // Fix137 R46 R9: Ctrl+G is a true application-level Go To surface. The source
-    // window can be any AAH module/owned window; navigation still goes through the shell's
-    // permission-aware MainWindowViewModel.
+    private sealed record AccountingCommandPaletteItem(string Category, string Label, Action Execute)
+    {
+        public string Display => $"[{Category}]  {Label}";
+        public override string ToString() => Display;
+    }
+
+    private void TopClientCombo_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is not ComboBox combo) return;
+        var expected = combo.SelectedItem?.ToString() ?? string.Empty;
+        if (!string.Equals(combo.Text, expected, StringComparison.Ordinal))
+            combo.Text = expected;
+    }
+
+    // Fix137 R46 R9: Ctrl+G opens the Accounting Command Palette across any AAH window.
     private void ShowGoToNavigator(Window? sourceWindow = null)
     {
         if (ViewModel is null) return;
-        var destinations = ViewModel.GetGoToDestinations();
-
-        var picker = new ComboBox
+        Window? window = null;
+        var items = new List<AccountingCommandPaletteItem>();
+        foreach (var destination in ViewModel.GetGoToDestinations())
         {
-            IsEditable = true,
-            IsTextSearchEnabled = true,
-            ItemsSource = destinations,
-            MinWidth = 390,
-            Margin = new Thickness(0, 8, 0, 12)
+            var dest = destination;
+            items.Add(new AccountingCommandPaletteItem("Module", dest, () => ViewModel.NavigateAnywhere(dest)));
+        }
+
+        if (ViewModel.HasActiveWorkspace)
+        {
+            string[] accountingReports =
+            [
+                "Trial Balance",
+                "Profit & Loss",
+                "Balance Sheet",
+                "Day Book",
+                "Cash Book",
+                "Bank Book",
+                "Ledger Vouchers",
+                "Cash Flow",
+                "Funds Flow",
+                "Ratio Analysis",
+                "Statistics",
+                "Stock Summary",
+                "Outstanding Receivables",
+                "Outstanding Payables"
+            ];
+            foreach (var report in accountingReports)
+            {
+                var reportName = report;
+                items.Add(new AccountingCommandPaletteItem("Report", reportName, () => ViewModel.OpenAccountingReports(reportName)));
+            }
+        }
+
+        items.Add(new AccountingCommandPaletteItem("Action", "Universal Calculator (Ctrl+Alt+C)", OpenCalculator));
+        items.Add(new AccountingCommandPaletteItem("Action", "Team Chat", OpenTeamChatPopup));
+        items.Add(new AccountingCommandPaletteItem("Action", "Settings", () => ViewModel.OpenSettingsCommand.Execute(null)));
+        items.Add(new AccountingCommandPaletteItem("Action", "Refresh Tally Connection", () =>
+        {
+            if (ViewModel.RefreshTallyCommand.CanExecute(null))
+                ViewModel.RefreshTallyCommand.Execute(null);
+        }));
+
+        var searchBox = new TextBox
+        {
+            MinWidth = 440,
+            Padding = new Thickness(10, 7, 10, 7),
+            Margin = new Thickness(0, 8, 0, 8),
+            FontSize = 13.5,
+            ToolTip = "Type keywords to filter modules, Accounting reports, or quick workspace actions"
         };
-        var go = new Button { Content = "Go To", MinWidth = 90, Padding = new Thickness(14, 7, 14, 7), HorizontalAlignment = HorizontalAlignment.Right };
+        var resultsList = new ListBox
+        {
+            MinHeight = 160,
+            MaxHeight = 290,
+            Margin = new Thickness(0, 0, 0, 12)
+        };
+        var go = new Button
+        {
+            Content = "Run / Go To",
+            MinWidth = 104,
+            Padding = new Thickness(14, 7, 14, 7),
+            HorizontalAlignment = HorizontalAlignment.Right
+        };
+
+        void ApplyFilter()
+        {
+            var terms = (searchBox.Text ?? string.Empty)
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var filtered = terms.Length == 0
+                ? items
+                : items.Where(item => terms.All(term => item.Display.Contains(term, StringComparison.OrdinalIgnoreCase))).ToList();
+            resultsList.ItemsSource = filtered;
+            if (filtered.Count > 0)
+            {
+                resultsList.SelectedIndex = 0;
+                resultsList.ScrollIntoView(filtered[0]);
+            }
+        }
+
+        void ExecuteSelection()
+        {
+            if (resultsList.SelectedItem is not AccountingCommandPaletteItem selected)
+            {
+                if (resultsList.Items.Count == 0) return;
+                selected = (AccountingCommandPaletteItem)resultsList.Items[0];
+            }
+            window?.Close();
+            selected.Execute();
+        }
+
+        ApplyFilter();
+        searchBox.TextChanged += (_, _) => ApplyFilter();
+
         var panel = new StackPanel { Margin = new Thickness(18) };
-        panel.Children.Add(new TextBlock { Text = "Go To · search any available module/page", FontSize = 16, FontWeight = FontWeights.SemiBold });
-        panel.Children.Add(picker);
+        panel.Children.Add(new TextBlock { Text = "Accounting Command Palette", FontSize = 16, FontWeight = FontWeights.SemiBold });
+        panel.Children.Add(new TextBlock { Text = "Jump to any Accounting module, report, or quick action (Up/Down + Enter).", FontSize = 11.5, Opacity = 0.75, Margin = new Thickness(0, 2, 0, 0) });
+        panel.Children.Add(searchBox);
+        panel.Children.Add(resultsList);
         panel.Children.Add(go);
+
         var owner = sourceWindow is { IsVisible: true } && !ReferenceEquals(sourceWindow, this)
             ? sourceWindow
             : this;
-        var window = new Window
+        window = new Window
         {
-            Title = "AAH Go To",
+            Title = "Accounting Command Palette (Ctrl+G)",
             Tag = "AAH-GoTo",
             Owner = owner,
-            Width = 520,
-            MinWidth = 440,
-            MaxWidth = 680,
+            Width = 560,
+            MinWidth = 480,
+            MaxWidth = 720,
             SizeToContent = SizeToContent.Height,
-            MaxHeight = 320,
+            MaxHeight = 520,
             ResizeMode = ResizeMode.NoResize,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Content = panel
         };
 
-        void NavigateSelection()
+        go.Click += (_, _) => ExecuteSelection();
+        resultsList.MouseDoubleClick += (_, _) => ExecuteSelection();
+        resultsList.KeyDown += (_, args) =>
         {
-            var query = (picker.Text ?? picker.SelectedItem?.ToString() ?? string.Empty).Trim();
-            if (query.Length == 0) return;
-            var target = destinations.FirstOrDefault(x => x.Equals(query, StringComparison.OrdinalIgnoreCase))
-                ?? destinations.FirstOrDefault(x => x.StartsWith(query, StringComparison.OrdinalIgnoreCase))
-                ?? destinations.FirstOrDefault(x => x.Contains(query, StringComparison.OrdinalIgnoreCase));
-            if (target is null) return;
-            if (ViewModel.NavigateAnywhere(target)) window.Close();
-        }
-        go.Click += (_, _) => NavigateSelection();
-        picker.KeyDown += (_, args) =>
+            if (args.Key == Key.Enter)
+            {
+                ExecuteSelection();
+                args.Handled = true;
+            }
+        };
+        searchBox.PreviewKeyDown += (_, args) =>
         {
-            if (args.Key == Key.Escape)
+            if (args.Key == Key.Down && resultsList.Items.Count > 0)
+            {
+                var next = Math.Min(resultsList.Items.Count - 1, Math.Max(0, resultsList.SelectedIndex + 1));
+                resultsList.SelectedIndex = next;
+                resultsList.ScrollIntoView(resultsList.SelectedItem);
+                args.Handled = true;
+            }
+            else if (args.Key == Key.Up && resultsList.Items.Count > 0)
+            {
+                var prev = Math.Max(0, resultsList.SelectedIndex - 1);
+                resultsList.SelectedIndex = prev;
+                resultsList.ScrollIntoView(resultsList.SelectedItem);
+                args.Handled = true;
+            }
+            else if (args.Key == Key.Enter)
+            {
+                ExecuteSelection();
+                args.Handled = true;
+            }
+            else if (args.Key == Key.Escape)
             {
                 window.Close();
                 args.Handled = true;
-                return;
             }
-            if (args.Key != Key.Enter) return;
-            NavigateSelection();
-            args.Handled = true;
         };
         window.PreviewKeyDown += (_, args) =>
         {
@@ -1670,7 +1782,7 @@ public partial class MainWindow : Window
             window.Close();
             args.Handled = true;
         };
-        window.Loaded += (_, _) => { picker.Focus(); picker.IsDropDownOpen = true; };
+        window.Loaded += (_, _) => searchBox.Focus();
         window.ShowDialog();
     }
 
@@ -1743,7 +1855,7 @@ public partial class MainWindow : Window
             $"{_settings.Get(ApplicationSettingKeys.ShortcutRefresh),-12} Refresh the current page",
             $"{_settings.Get(ApplicationSettingKeys.ShortcutHelp),-12} Show this shortcut list",
             "Ctrl+F       Focus search in the active module (Dashboard: All Search)",
-            "Ctrl+G       Go To any module/page available in the current workspace",
+            "Ctrl+G       Accounting Command Palette (modules, reports, quick actions)",
             "Ctrl+Z       Undo the current editor/grid change",
             "Ctrl+Alt+C   Open Universal Calculator",
             "Esc          Cancel the active import operation",

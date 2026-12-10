@@ -91,8 +91,12 @@ public sealed class BankOcrExcelConversionService
         // at the moment this invoice OCR job starts. Mobile Invoice does not maintain a second
         // resolver, hard-coded path, or persistent OCR process; it enters through this Bank OCR
         // service and lets the Bank OCR job resolve/launch its own production runtime directly.
+        var liveSettings = AdvancedBankOcrSettings.Load();
         var runtime = ResolveRuntimeForJob();
-        if (!runtime.IsReady)
+        var canUseRemoteGpu = liveSettings.RemoteGpuEnabled &&
+                              !string.IsNullOrWhiteSpace(liveSettings.RemoteGpuUrl) &&
+                              runtime.IsRemoteGpuClientReady;
+        if (!runtime.IsReady && !canUseRemoteGpu)
         {
             return BankOcrRecognitionBatch.Failed(
                 runtime.FailureMessage.Length > 0
@@ -103,7 +107,6 @@ public sealed class BankOcrExcelConversionService
                 Path.Combine(runRoot, "recognition_result.json"));
         }
 
-        var liveSettings = AdvancedBankOcrSettings.Load();
         progress?.Invoke($"Shared Bank OCR • direct on-demand Banking runtime at {runtime.RootFolder}");
         progress?.Invoke("Shared Bank OCR • production raw document recognition starting");
         return await _recognition.RecognizeAsync(
@@ -209,8 +212,12 @@ public sealed class BankOcrExcelConversionService
 
         // Resolve the production runtime only when an OCR job actually starts. The identical
         // on-demand path is used for Banking image imports and Mobile Invoice raw recognition.
+        var liveSettings = AdvancedBankOcrSettings.Load();
         var runtime = ResolveRuntimeForJob();
-        if (!runtime.IsReady)
+        var canUseRemoteGpu = liveSettings.RemoteGpuEnabled &&
+                              !string.IsNullOrWhiteSpace(liveSettings.RemoteGpuUrl) &&
+                              runtime.IsRemoteGpuClientReady;
+        if (!runtime.IsReady && !canUseRemoteGpu)
             return BankOcrBatchConversionResult.Failed(
                 BankImportErrorCode.O001_OcrUnavailable,
                 runtime.FailureMessage.Length > 0
@@ -231,7 +238,6 @@ public sealed class BankOcrExcelConversionService
                 ? "Bank OCR • recognition stage starting"
                 : $"Bank OCR • {sources.Count:N0} source files collected; recognition stage starting");
 
-        var liveSettings = AdvancedBankOcrSettings.Load();
         BankOcrRecognitionBatch recognition;
         try
         {
@@ -714,10 +720,12 @@ public static class BankAdvancedOcrRuntimeLocator
         var userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
         // Runtime discovery belongs to Banking only. Shared consumers never call Resolve().
+        BankAdvancedOcrRuntimeInfo? bestRemoteClient = null;
         foreach (var candidate in candidates)
         {
             var info = Build(candidate);
             if (info.IsReady) return info;
+            if (bestRemoteClient is null && info.IsRemoteGpuClientReady) bestRemoteClient = info;
         }
 
         BankAdvancedOcrRuntimeInfo? auto = null;
@@ -747,6 +755,8 @@ public static class BankAdvancedOcrRuntimeLocator
 
         var preferred = candidates.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value)) ?? string.Empty;
         var invalid = preferred.Length > 0 ? Build(preferred) : null;
+        if (invalid is not null && invalid.IsRemoteGpuClientReady) return invalid;
+        if (bestRemoteClient is not null) return bestRemoteClient;
         return new BankAdvancedOcrRuntimeInfo
         {
             RootFolder = preferred,
@@ -803,7 +813,8 @@ public static class BankAdvancedOcrRuntimeLocator
         var model = Path.Combine(root, "_llama_models", "PaddleOCR-VL-1.6-GGUF.gguf");
         var mmproj = Path.Combine(root, "_llama_models", "PaddleOCR-VL-1.6-GGUF-mmproj.gguf");
         var missing = new List<string>();
-        if (!File.Exists(python)) missing.Add("_runtime\\Python313\\python.exe");
+        var pythonReady = File.Exists(python);
+        if (!pythonReady) missing.Add("_runtime\\Python313\\python.exe");
         if (!File.Exists(llama)) missing.Add("_llama_runtime\\llama-server.exe");
         if (!File.Exists(model)) missing.Add("_llama_models\\PaddleOCR-VL-1.6-GGUF.gguf");
         if (!File.Exists(mmproj)) missing.Add("_llama_models\\PaddleOCR-VL-1.6-GGUF-mmproj.gguf");
@@ -828,6 +839,7 @@ public static class BankAdvancedOcrRuntimeLocator
             MainModel = model,
             VisionProjector = mmproj,
             IsReady = missing.Count == 0,
+            IsRemoteGpuClientReady = pythonReady,
             FailureMessage = missing.Count == 0
                 ? string.Empty
                 : $"Advanced OCR folder is incomplete. Missing production runtime component(s): {string.Join(", ", missing)}. External OCR worker/verifier scripts are intentionally not required."
@@ -845,6 +857,7 @@ public static class BankAdvancedOcrRuntimeLocator
 public sealed class BankAdvancedOcrRuntimeInfo
 {
     public bool IsReady { get; set; }
+    public bool IsRemoteGpuClientReady { get; set; }
     public string RootFolder { get; set; } = string.Empty;
     public string PythonExecutable { get; set; } = string.Empty;
     public string LlamaServer { get; set; } = string.Empty;

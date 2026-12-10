@@ -89,9 +89,11 @@ public sealed class GstReconciliationService(
             var booksRcmTaxable = rcm.Taxable;
             var booksRcmGst = rcm.Gst;
 
-            // Journal input already includes only RCM ITC claimed in this reporting period.
+            // Journal input already includes only RCM ITC claimed in this reporting period;
+            // cash tax paid via Electronic Cash Ledger (GSTR-3B Table 6.1) reduces remaining books payable.
+            var cashPaid = portal?.AllCashPaidTotal ?? 0m;
             var periodBooksNet = booksItc - booksOutput - booksRcmGst;
-            booksNetWithOpening += periodBooksNet;
+            booksNetWithOpening += periodBooksNet + cashPaid;
 
             var portalOutput = portal?.OutwardGst ?? 0m;
             var portalRcmTaxable = portal?.RcmTaxable ?? 0m;
@@ -100,10 +102,10 @@ public sealed class GstReconciliationService(
             var portalNet = portalItc - portalOutput - portalRcmGst;
 
             var portalOpening =
-                (creditRow?.OpeningTotal ?? 0m) -
+                (creditRow?.OpeningTotal ?? 0m) +
                 (cashRow?.OpeningTotal ?? 0m);
             var portalLedgerBalance =
-                (creditRow?.ClosingTotal ?? 0m) -
+                (creditRow?.ClosingTotal ?? 0m) +
                 (cashRow?.ClosingTotal ?? 0m);
 
             // Main workbook reconciliation includes all Table 6.1 tax heads,
@@ -111,7 +113,6 @@ public sealed class GstReconciliationService(
             // workbook's IGST + CGST + SGST total columns.
             var taxPayable = portal?.AllTaxPayableTotal ?? 0m;
             var itcUsed = portal?.AllCreditUsedTotal ?? 0m;
-            var cashPaid = portal?.AllCashPaidTotal ?? 0m;
             var interest = portal?.PaymentInterest ?? 0m;
             var lateFee = portal?.PaymentLateFee ?? 0m;
             var rcmCash = portal?.RcmCash ?? 0m;

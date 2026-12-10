@@ -41,6 +41,7 @@ public sealed class TopClientWorkspaceChoice
     public string IdentityKey { get; init; } = string.Empty;
     public string DisplayName { get; init; } = string.Empty;
     public IReadOnlyList<ClientProfile> Profiles { get; init; } = Array.Empty<ClientProfile>();
+    public override string ToString() => DisplayName;
 }
 
 public sealed class TopFinancialYearChoice

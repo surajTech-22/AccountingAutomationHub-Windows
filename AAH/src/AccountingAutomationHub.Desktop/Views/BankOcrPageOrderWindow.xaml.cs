@@ -15,6 +15,9 @@ public sealed class BankOcrPageOrderItem : INotifyPropertyChanged
 {
     private int _orderIndex;
     private bool _include = true;
+    private string _filePath = string.Empty;
+    private string _fileName = string.Empty;
+    private ImageSource? _thumbnail;
 
     public int OrderIndex
     {
@@ -39,11 +42,42 @@ public sealed class BankOcrPageOrderItem : INotifyPropertyChanged
         }
     }
 
-    public string FilePath { get; init; } = string.Empty;
-    public string FileName { get; init; } = string.Empty;
+    public string FilePath
+    {
+        get => _filePath;
+        set
+        {
+            if (string.Equals(_filePath, value, StringComparison.Ordinal)) return;
+            _filePath = value ?? string.Empty;
+            OnPropertyChanged();
+        }
+    }
+
+    public string FileName
+    {
+        get => _fileName;
+        set
+        {
+            if (string.Equals(_fileName, value, StringComparison.Ordinal)) return;
+            _fileName = value ?? string.Empty;
+            OnPropertyChanged();
+        }
+    }
+
     public string ScanLabel { get; init; } = string.Empty;
     public string FileKindBadge { get; init; } = "IMG";
-    public ImageSource? Thumbnail { get; init; }
+
+    public ImageSource? Thumbnail
+    {
+        get => _thumbnail;
+        set
+        {
+            if (ReferenceEquals(_thumbnail, value)) return;
+            _thumbnail = value;
+            OnPropertyChanged();
+        }
+    }
+
     public string PageBadge => $"Page {OrderIndex}";
 
     public event PropertyChangedEventHandler? PropertyChanged;
@@ -177,5 +211,45 @@ public partial class BankOcrPageOrderWindow : Window
         var idx = PagesListBox.SelectedIndex;
         MoveUpButton.IsEnabled = idx > 0;
         MoveDownButton.IsEnabled = idx >= 0 && idx < Items.Count - 1;
+        var selectedItem = idx >= 0 && idx < Items.Count ? Items[idx] : null;
+        RotateButton.IsEnabled = selectedItem is not null &&
+                                 !selectedItem.FileKindBadge.Equals("PDF", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void RotateClockwise_Click(object sender, RoutedEventArgs e)
+    {
+        if (PagesListBox.SelectedItem is not BankOcrPageOrderItem item) return;
+        if (item.FileKindBadge.Equals("PDF", StringComparison.OrdinalIgnoreCase)) return;
+        try
+        {
+            var rotatedDir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Accounting Automation Hub", "BankOCR", "Rotated");
+            Directory.CreateDirectory(rotatedDir);
+            var ext = Path.GetExtension(item.FilePath).ToLowerInvariant();
+            var isPng = ext == ".png";
+            var outPath = Path.Combine(rotatedDir, $"{Guid.NewGuid():N}{(isPng ? ".png" : ".jpg")}");
+
+            var src = new BitmapImage();
+            src.BeginInit();
+            src.UriSource = new Uri(item.FilePath, UriKind.Absolute);
+            src.CacheOption = BitmapCacheOption.OnLoad;
+            src.EndInit();
+            src.Freeze();
+
+            var transformed = new TransformedBitmap(src, new RotateTransform(90));
+            transformed.Freeze();
+            BitmapEncoder encoder = isPng ? new PngBitmapEncoder() : new JpegBitmapEncoder { QualityLevel = 95 };
+            encoder.Frames.Add(BitmapFrame.Create(transformed));
+            using (var fs = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                encoder.Save(fs);
+
+            item.FilePath = outPath;
+            item.Thumbnail = TryLoadThumbnail(outPath);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Could not rotate page image: {ex.Message}", "Rotate Page", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 }

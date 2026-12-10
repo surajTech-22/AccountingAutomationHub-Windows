@@ -79,6 +79,24 @@ public partial class CashEntryView : UserControl
         vm.DeleteSelectedCashEntries(selected);
     }
 
+    private void BulkApproveCashEntries_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = ViewModel;
+        if (vm is null) return;
+        var grid = vm.IsDebitCreditLayout ? CashDebitCreditGrid : CashSingleAmountGrid;
+        var selected = AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetSelectedOrCellItems<CashEntryRecord>(grid);
+        vm.ApproveSelectedCashEntries(selected);
+    }
+
+    private void BulkReverseCashEntries_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = ViewModel;
+        if (vm is null) return;
+        var grid = vm.IsDebitCreditLayout ? CashDebitCreditGrid : CashSingleAmountGrid;
+        var selected = AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetSelectedOrCellItems<CashEntryRecord>(grid);
+        vm.ReverseSelectedCashEntries(selected);
+    }
+
     private void AdvancedCloneCash_Click(object sender, RoutedEventArgs e)
     {
         if (ViewModel is not { CanEditAccounting: true }) return;

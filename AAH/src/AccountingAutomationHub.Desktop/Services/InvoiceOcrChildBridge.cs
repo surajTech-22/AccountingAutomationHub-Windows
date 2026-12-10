@@ -162,6 +162,7 @@ internal static class InvoiceOcrChildBridge
                 clientCode = client.ClientCode ?? string.Empty,
                 clientName = client.ClientName ?? string.Empty,
                 clientGstin = client.Gstin ?? string.Empty,
+                clientAdditionalGstins = (client.AdditionalGstins ?? []).Where(g => !string.IsNullOrWhiteSpace(g)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
                 financialYear = client.FinancialYear,
                 directionHint = "Auto",
                 sourceFiles = preHashes.Select(x => x.Path).ToArray(),
@@ -337,6 +338,13 @@ internal static class InvoiceOcrChildBridge
             : (!string.IsNullOrEmpty(sellerPan) && string.IsNullOrEmpty(buyerGstin) && rawBuyerPan == sellerPan ? string.Empty : rawBuyerPan);
 
         var clientGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(client.Gstin ?? string.Empty);
+        var allClientGstins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (clientGstin.Length == 15) allClientGstins.Add(clientGstin);
+        foreach (var branchGstin in client.AdditionalGstins ?? [])
+        {
+            var normalizedBranch = MobileInvoicePartyIdentityResolver.NormalizeGstin(branchGstin);
+            if (normalizedBranch.Length == 15) allClientGstins.Add(normalizedBranch);
+        }
 
         var memoryApplied = src.TryGetProperty("supplierMemory", out var memEl) && memEl.ValueKind == JsonValueKind.Object &&
                             memEl.TryGetProperty("profileFound", out var pfEl) && pfEl.ValueKind == JsonValueKind.True;
@@ -345,7 +353,7 @@ internal static class InvoiceOcrChildBridge
         var confirmedCountFromMemory = memEl.ValueKind == JsonValueKind.Object &&
             memEl.TryGetProperty("confirmedCount", out var ccEl) && ccEl.TryGetInt32(out var ccVal) ? ccVal : 0;
 
-        var identity = MobileInvoicePartyIdentityResolver.Select(clientGstin, sellerName, sellerGstin, buyerName, buyerGstin, S(src, "direction"));
+        var identity = MobileInvoicePartyIdentityResolver.Select(clientGstin, client.AdditionalGstins, sellerName, sellerGstin, buyerName, buyerGstin, S(src, "direction"));
         var direction = identity.Direction;
         var counterpartyName = identity.CounterpartyName;
         var counterpartyGstin = identity.CounterpartyGstin;
@@ -359,12 +367,12 @@ internal static class InvoiceOcrChildBridge
 
         var urpInferredFromMemory = false;
         var urpInfoNote = string.Empty;
-        var clientIsSellerPre = clientGstin.Length == 15 && MobileInvoicePartyIdentityResolver.ValidGstin(sellerGstin) && clientGstin == sellerGstin;
-        var clientIsBuyerPre = clientGstin.Length == 15 && MobileInvoicePartyIdentityResolver.ValidGstin(buyerGstin) && clientGstin == buyerGstin;
+        var clientIsSellerPre = MobileInvoicePartyIdentityResolver.ValidGstin(sellerGstin) && allClientGstins.Contains(sellerGstin);
+        var clientIsBuyerPre = MobileInvoicePartyIdentityResolver.ValidGstin(buyerGstin) && allClientGstins.Contains(buyerGstin);
         if (!clientIsSellerPre && !clientIsBuyerPre &&
             string.IsNullOrEmpty(buyerGstin) &&
             MobileInvoicePartyIdentityResolver.ValidGstin(sellerGstin) &&
-            !sellerGstin.Equals(clientGstin, StringComparison.OrdinalIgnoreCase))
+            !allClientGstins.Contains(sellerGstin))
         {
             if (!memoryApplied || confirmedCountFromMemory <= 0 ||
                 (!preferredDirFromMemory.Equals("Purchase", StringComparison.OrdinalIgnoreCase) &&
@@ -603,8 +611,8 @@ internal static class InvoiceOcrChildBridge
         root["gstSlabs"] = slabs;
 
         var blockingFlags = new List<string>();
-        var clientIsSeller = clientGstin.Length == 15 && MobileInvoicePartyIdentityResolver.ValidGstin(sellerGstin) && clientGstin == sellerGstin;
-        var clientIsBuyer = clientGstin.Length == 15 && MobileInvoicePartyIdentityResolver.ValidGstin(buyerGstin) && clientGstin == buyerGstin;
+        var clientIsSeller = MobileInvoicePartyIdentityResolver.ValidGstin(sellerGstin) && allClientGstins.Contains(sellerGstin);
+        var clientIsBuyer = MobileInvoicePartyIdentityResolver.ValidGstin(buyerGstin) && allClientGstins.Contains(buyerGstin);
         if (clientIsSeller == clientIsBuyer && !urpInferredFromMemory)
             blockingFlags.Add("CLIENT_GSTIN_DIRECTION_REQUIRES_MANUAL_VERIFICATION");
         var netReconOk = Math.Abs(invoiceTotal - (taxableTotal + cgstTotal + sgstTotal + igstTotal + cessTotal + roundOff - creditNoteTotal)) <= 0.25m;

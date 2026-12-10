@@ -109,6 +109,49 @@ public sealed class FixedAssetDiscoveryService
             .ToArray();
     }
 
+    public IReadOnlyList<FixedAssetLedgerOption> GetExpenseLedgerOptions(long clientId, string financialYear)
+    {
+        var allMasters = _masterRepository.Get(clientId, financialYear, includeArchived: false, searchText: string.Empty);
+        var groupParents = allMasters
+            .Where(m => m.Type.Equals("Group", StringComparison.OrdinalIgnoreCase) && !m.IsArchived && !string.IsNullOrWhiteSpace(m.Name))
+            .GroupBy(m => m.Name.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First().Parent.Trim(), StringComparer.OrdinalIgnoreCase);
+
+        bool IsExpenseHierarchy(string? parentName)
+        {
+            var current = (parentName ?? string.Empty).Trim();
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (current.Length > 0 && visited.Add(current))
+            {
+                if (current.Equals("Indirect Expenses", StringComparison.OrdinalIgnoreCase) ||
+                    current.Equals("Indirect Expense", StringComparison.OrdinalIgnoreCase) ||
+                    current.Equals("Direct Expenses", StringComparison.OrdinalIgnoreCase) ||
+                    current.Equals("Direct Expense", StringComparison.OrdinalIgnoreCase) ||
+                    current.Equals("Expenses (Indirect)", StringComparison.OrdinalIgnoreCase) ||
+                    current.Equals("Expenses (Direct)", StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+                if (!groupParents.TryGetValue(current, out var next)) break;
+                current = next;
+            }
+            return false;
+        }
+
+        return allMasters
+            .Where(master => master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !master.IsArchived)
+            .Where(master => IsExpenseHierarchy(master.Parent) || master.Name.Contains("Depreciat", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(master => master.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(master => new FixedAssetLedgerOption
+            {
+                Name = master.Name,
+                MasterId = master.TallyMasterId.Trim(),
+                Parent = master.Parent,
+                IsLiveTally = master.TallyMasterId.Trim().Length > 0
+            })
+            .ToArray();
+    }
+
     public decimal? GetLedgerOpeningBalance(
         long clientId,
         string financialYear,

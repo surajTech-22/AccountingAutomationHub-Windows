@@ -136,8 +136,10 @@ public sealed class JournalViewModel : PageViewModel
         RefreshLedgerMappingsCommand = new RelayCommand(RefreshLedgerMappings, () => CurrentClientId > 0);
         ApplyLedgerMappingCommand = new RelayCommand(
             ApplySelectedLedgerMapping,
-            () => CanEditJournal && SelectedLedgerMapping is not null &&
-                  !string.IsNullOrWhiteSpace(SelectedLedgerMapping.MasterGroup));
+            () => CanEditJournal && IsLedgerMappingReady(SelectedLedgerMapping));
+        ApplyAllLedgerMappingsCommand = new RelayCommand(
+            ApplyAllLedgerMappings,
+            () => CanEditJournal && LedgerMappings.Any(IsLedgerMappingReady));
         ApplyReconciliationCommand = new RelayCommand(
             ApplySelectedReconciliation,
             () => CanEditJournal && SelectedReconciliationIssue is not null &&
@@ -213,6 +215,7 @@ public sealed class JournalViewModel : PageViewModel
     public RelayCommand DeleteLineCommand { get; }
     public RelayCommand RefreshLedgerMappingsCommand { get; }
     public RelayCommand ApplyLedgerMappingCommand { get; }
+    public RelayCommand ApplyAllLedgerMappingsCommand { get; }
     public RelayCommand ApplyReconciliationCommand { get; }
 
     public JournalVoucher? SelectedVoucher
@@ -315,6 +318,7 @@ public sealed class JournalViewModel : PageViewModel
                 _selectedLedgerMapping.PropertyChanged += OnLedgerMappingPropertyChanged;
             }
             ApplyLedgerMappingCommand.RaiseCanExecuteChanged();
+            ApplyAllLedgerMappingsCommand.RaiseCanExecuteChanged();
         }
     }
 
@@ -661,7 +665,7 @@ public sealed class JournalViewModel : PageViewModel
                     UpdatedUtc = DateTime.UtcNow
                 }));
         }
-        LedgerMappings.ReplaceRange(preparedMappings);
+        ReplaceLedgerMappings(preparedMappings);
 
         SelectedLedgerMapping = LedgerMappings.FirstOrDefault();
         QueueLedgerTotalsRefresh(invalidate: false);
@@ -1162,6 +1166,12 @@ public sealed class JournalViewModel : PageViewModel
             return;
         }
 
+        if (!AccountingAutomationHub.Domain.Banking.BankStatementDateClassification.IsInsideFinancialYear(voucher.VoucherDate, client.FinancialYear))
+        {
+            StatusText = $"Voucher not saved: Date {voucher.VoucherDate:dd-MM-yyyy} is outside Financial Year {client.FinancialYear}.";
+            return;
+        }
+
         var masterLedgerGroups = _masterRepository.Get(client.Id, client.FinancialYear, false, string.Empty)
             .Where(item => item.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !item.IsArchived && !string.IsNullOrWhiteSpace(item.Name))
             .GroupBy(item => AccountingText.DuplicateKey(item.Name), StringComparer.OrdinalIgnoreCase)
@@ -1580,6 +1590,7 @@ public sealed class JournalViewModel : PageViewModel
         if (CanEditJournal)
             _repository.UpsertPendingLedgerMappings(client.Id, client.FinancialYear, unknownManualLedgers);
 
+        var items = new List<JournalLedgerMapping>();
         var persistedMappings = _repository.GetLedgerMappings(client.Id, client.FinancialYear);
         foreach (var mapping in persistedMappings)
         {
@@ -1594,7 +1605,7 @@ public sealed class JournalViewModel : PageViewModel
                 }
                 continue;
             }
-            LedgerMappings.Add(mapping);
+            items.Add(mapping);
         }
 
         if (!CanEditJournal)
@@ -1602,7 +1613,7 @@ public sealed class JournalViewModel : PageViewModel
             var persistedNames = persistedMappings.Select(x => x.LedgerName).ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var ledgerName in unknownManualLedgers.Where(name => !persistedNames.Contains(name)))
             {
-                LedgerMappings.Add(new JournalLedgerMapping
+                items.Add(new JournalLedgerMapping
                 {
                     ClientId = client.Id,
                     FinancialYear = client.FinancialYear,
@@ -1613,9 +1624,33 @@ public sealed class JournalViewModel : PageViewModel
                 });
             }
         }
+        ReplaceLedgerMappings(items);
         SelectedLedgerMapping = LedgerMappings.FirstOrDefault();
         QueueLedgerTotalsRefresh(invalidate: false);
     }
+
+    private void ReplaceLedgerMappings(IEnumerable<JournalLedgerMapping> items)
+    {
+        foreach (var existing in LedgerMappings)
+        {
+            existing.PropertyChanged -= OnLedgerMappingPropertyChanged;
+        }
+
+        var list = items.ToList();
+        foreach (var item in list)
+        {
+            item.PropertyChanged += OnLedgerMappingPropertyChanged;
+        }
+
+        LedgerMappings.ReplaceRange(list);
+        ApplyLedgerMappingCommand.RaiseCanExecuteChanged();
+        ApplyAllLedgerMappingsCommand.RaiseCanExecuteChanged();
+    }
+
+    private static bool IsLedgerMappingReady(JournalLedgerMapping? mapping) =>
+        mapping is not null &&
+        (string.IsNullOrWhiteSpace(mapping.Status) || mapping.Status.Equals("Pending", StringComparison.OrdinalIgnoreCase)) &&
+        (!string.IsNullOrWhiteSpace(mapping.MasterGroup) || !string.IsNullOrWhiteSpace(mapping.TargetLedger));
 
     private void ApplySelectedLedgerMapping()
     {
@@ -1627,45 +1662,151 @@ public sealed class JournalViewModel : PageViewModel
 
         var client = _clientContext.CurrentClient;
         var mapping = SelectedLedgerMapping;
-        if (client is null || mapping is null || string.IsNullOrWhiteSpace(mapping.MasterGroup))
+        if (client is null || mapping is null ||
+            (string.IsNullOrWhiteSpace(mapping.MasterGroup) && string.IsNullOrWhiteSpace(mapping.TargetLedger)))
         {
-            StatusText = "Choose a Master Group before applying the ledger mapping.";
+            StatusText = "Choose a Master Group or an existing Master Ledger before applying the ledger mapping.";
             return;
         }
 
-        var company = !string.IsNullOrWhiteSpace(client.LegalName)
-            ? client.LegalName
-            : !string.IsNullOrWhiteSpace(client.TradeName)
-                ? client.TradeName
-                : client.ClientName;
+        var company = ResolveClientCompanyName(client);
         try
         {
-            _masterRepository.Upsert(
-                client.Id,
-                client.FinancialYear,
-                [
-                    new MasterRecord
-                    {
-                        ClientId = client.Id,
-                        FinancialYear = client.FinancialYear,
-                        Name = mapping.LedgerName,
-                        Parent = mapping.MasterGroup,
-                        Type = "Ledger",
-                        Company = company,
-                        Source = "Journal Ledger Mapping",
-                        IsUserEdited = true
-                    }
-                ],
-                true);
-            _repository.ResolveLedgerMapping(mapping.PersistentId, mapping.MasterGroup);
+            var (remapped, summary) = ApplySingleLedgerMapping(client, mapping, company);
             _ledgerTotalService.Invalidate(client.Id, client.FinancialYear);
-            StatusText = $"Ledger '{mapping.LedgerName}' added to Master under '{mapping.MasterGroup}'.";
-            RefreshLedgerMappings();
+            StatusText = summary;
+            if (remapped)
+                Refresh();
+            else
+                RefreshLedgerMappings();
         }
         catch (Exception exception)
         {
             StatusText = $"Ledger mapping was not applied: {exception.Message}";
         }
+    }
+
+    private void ApplyAllLedgerMappings()
+    {
+        if (!CanEditJournal)
+        {
+            StatusText = DesktopPermissionService.DeniedMessage(_governanceRepository, "apply Journal Ledger Mapping", accountingMutation: true);
+            return;
+        }
+
+        var client = _clientContext.CurrentClient;
+        if (client is null)
+        {
+            return;
+        }
+
+        var ready = LedgerMappings.Where(IsLedgerMappingReady).ToArray();
+        if (ready.Length == 0)
+        {
+            StatusText = "No pending ledger mappings have a Master Group or existing Master Ledger selected.";
+            return;
+        }
+
+        var company = ResolveClientCompanyName(client);
+        var applied = 0;
+        var remappedAny = false;
+        var errors = new List<string>();
+        foreach (var mapping in ready)
+        {
+            try
+            {
+                var (remapped, _) = ApplySingleLedgerMapping(client, mapping, company);
+                if (remapped) remappedAny = true;
+                applied++;
+            }
+            catch (Exception exception)
+            {
+                errors.Add($"{mapping.LedgerName}: {exception.Message}");
+            }
+        }
+
+        _ledgerTotalService.Invalidate(client.Id, client.FinancialYear);
+        if (remappedAny)
+            Refresh();
+        else
+            RefreshLedgerMappings();
+
+        StatusText = errors.Count == 0
+            ? $"Applied {applied:N0} ledger mapping(s)."
+            : $"Applied {applied:N0} ledger mapping(s); {errors.Count:N0} failed: {string.Join(" | ", errors.Take(3))}";
+    }
+
+    private static string ResolveClientCompanyName(AccountingAutomationHub.Domain.Clients.ClientProfile client) =>
+        !string.IsNullOrWhiteSpace(client.LegalName)
+            ? client.LegalName
+            : !string.IsNullOrWhiteSpace(client.TradeName)
+                ? client.TradeName
+                : client.ClientName;
+
+    private (bool RemappedVoucherLines, string Summary) ApplySingleLedgerMapping(
+        AccountingAutomationHub.Domain.Clients.ClientProfile client,
+        JournalLedgerMapping mapping,
+        string company)
+    {
+        if (!string.IsNullOrWhiteSpace(mapping.TargetLedger))
+        {
+            var resolvedTarget = ResolveManualLedgerName(client.Id, client.FinancialYear, mapping.TargetLedger);
+            var targetKey = AccountingText.DuplicateKey(resolvedTarget);
+            var targetGroup = _masterRepository.Get(client.Id, client.FinancialYear, false, string.Empty)
+                .FirstOrDefault(item =>
+                    item.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
+                    !item.IsArchived &&
+                    AccountingText.DuplicateKey(item.Name) == targetKey)?.Parent ?? string.Empty;
+
+            var oldKey = AccountingText.DuplicateKey(mapping.LedgerName);
+            var remappedVouchers = 0;
+            foreach (var voucher in Vouchers.Where(item => item.GenerationMode.Equals("Manual", StringComparison.OrdinalIgnoreCase)))
+            {
+                var changed = false;
+                foreach (var line in voucher.Lines)
+                {
+                    if (AccountingText.DuplicateKey(line.LedgerName) == oldKey)
+                    {
+                        line.LedgerName = resolvedTarget;
+                        changed = true;
+                    }
+                }
+                if (!changed) continue;
+                voucher.IsUserEdited = true;
+                _repository.SaveVoucher(voucher);
+                remappedVouchers++;
+            }
+
+            if (mapping.PersistentId > 0)
+            {
+                _repository.ResolveLedgerMapping(
+                    mapping.PersistentId,
+                    targetGroup.Length > 0 ? targetGroup : $"Mapped -> {resolvedTarget}");
+            }
+
+            return (true, $"Ledger '{mapping.LedgerName}' remapped to existing Master '{resolvedTarget}' across {remappedVouchers:N0} manual voucher(s).");
+        }
+
+        _masterRepository.Upsert(
+            client.Id,
+            client.FinancialYear,
+            [
+                new MasterRecord
+                {
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Name = mapping.LedgerName,
+                    Parent = mapping.MasterGroup,
+                    Type = "Ledger",
+                    Company = company,
+                    Source = "Journal Ledger Mapping",
+                    IsUserEdited = true
+                }
+            ],
+            true);
+        if (mapping.PersistentId > 0)
+            _repository.ResolveLedgerMapping(mapping.PersistentId, mapping.MasterGroup);
+        return (false, $"Ledger '{mapping.LedgerName}' added to Master under '{mapping.MasterGroup}'.");
     }
 
     private void BuildReconciliationIssues()
@@ -2207,8 +2348,11 @@ public sealed class JournalViewModel : PageViewModel
         }
     }
 
-    private void OnLedgerMappingPropertyChanged(object? sender, PropertyChangedEventArgs e) =>
+    private void OnLedgerMappingPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
         ApplyLedgerMappingCommand.RaiseCanExecuteChanged();
+        ApplyAllLedgerMappingsCommand.RaiseCanExecuteChanged();
+    }
 
     private void OnReconciliationIssuePropertyChanged(object? sender, PropertyChangedEventArgs e) =>
         ApplyReconciliationCommand.RaiseCanExecuteChanged();

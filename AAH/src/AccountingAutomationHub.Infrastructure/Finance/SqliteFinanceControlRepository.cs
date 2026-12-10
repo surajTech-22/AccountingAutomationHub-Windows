@@ -3,8 +3,10 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Finance;
+using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Domain.Sales;
 using AccountingAutomationHub.Infrastructure.Persistence;
+using AccountingAutomationHub.Infrastructure.Purchases;
 using AccountingAutomationHub.Infrastructure.Sales;
 using Microsoft.Data.Sqlite;
 
@@ -19,17 +21,24 @@ namespace AccountingAutomationHub.Infrastructure.Finance;
 public sealed class SqliteFinanceControlRepository
 {
     private readonly string _connectionString;
-    private readonly SqliteSalesRecordRepository _salesRepository = new();
+    private readonly SqliteSalesRecordRepository _salesRepository;
+    private readonly SqlitePurchaseRecordRepository _purchaseRepository;
 
-    public SqliteFinanceControlRepository()
+    public SqliteFinanceControlRepository() : this(ApplicationDataPaths.DatabasePath) { }
+
+    public SqliteFinanceControlRepository(string databasePath)
     {
+        if (string.IsNullOrWhiteSpace(databasePath))
+            throw new ArgumentException("Database path is required.", nameof(databasePath));
         ApplicationDataPaths.EnsureFolders();
         _connectionString = new SqliteConnectionStringBuilder
         {
-            DataSource = ApplicationDataPaths.DatabasePath,
+            DataSource = databasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Cache = SqliteCacheMode.Private
         }.ToString();
+        _salesRepository = new SqliteSalesRecordRepository(databasePath);
+        _purchaseRepository = new SqlitePurchaseRecordRepository(databasePath);
     }
 
     public void Initialize() =>
@@ -409,36 +418,126 @@ public sealed class SqliteFinanceControlRepository
         var start = FinancialYearStart(financialYear) ?? new DateTime(DateTime.Today.Year, 4, 1);
         var end = start.AddYears(1).AddMonths(Math.Clamp(monthsForward, 0, 12));
         var actual = new Dictionary<string, (decimal Inflow, decimal Outflow)>(StringComparer.OrdinalIgnoreCase);
+        decimal running = 0m;
+
         using (var connection = OpenConnection())
-        using (var command = connection.CreateCommand())
         {
-            command.CommandText =
-                """
-                SELECT substr(TransactionDate,1,7) Period,COALESCE(SUM(Credit),0),COALESCE(SUM(Debit),0)
-                FROM BankTransactions
-                WHERE ClientId=$ClientId AND FinancialYear=$FinancialYear AND RecordStatus='Active' COLLATE NOCASE
-                GROUP BY substr(TransactionDate,1,7);
-                """;
-            AddScope(command, clientId, financialYear);
-            using var reader = command.ExecuteReader();
-            while (reader.Read())
-                actual[reader.GetString(0)] = (ToDecimal(reader.GetValue(1)), ToDecimal(reader.GetValue(2)));
+            if (TableExists(connection, "BankStatements"))
+            {
+                using var bankObCmd = connection.CreateCommand();
+                bankObCmd.CommandText =
+                    """
+                    SELECT COALESCE(SUM(OpeningBalance),0)
+                    FROM (
+                        SELECT OpeningBalance,
+                               ROW_NUMBER() OVER (PARTITION BY BankAccountId ORDER BY COALESCE(NULLIF(PeriodFrom,''),'9999-12-31'), Id) rn
+                        FROM BankStatements
+                        WHERE ClientId=$ClientId AND FinancialYear=$FinancialYear AND OpeningBalance IS NOT NULL
+                    )
+                    WHERE rn = 1;
+                    """;
+                AddScope(bankObCmd, clientId, financialYear);
+                running += ToDecimal(bankObCmd.ExecuteScalar());
+            }
+
+            if (TableExists(connection, "CashEntrySettings"))
+            {
+                using var cashObCmd = connection.CreateCommand();
+                cashObCmd.CommandText =
+                    "SELECT COALESCE(OpeningBalance,0) FROM CashEntrySettings WHERE ClientId=$ClientId AND FinancialYear=$FinancialYear;";
+                AddScope(cashObCmd, clientId, financialYear);
+                running += ToDecimal(cashObCmd.ExecuteScalar());
+            }
+
+            var matchedTransferTxIds = new HashSet<long>();
+            if (TableExists(connection, "BankTransferMatches"))
+            {
+                using var matchCmd = connection.CreateCommand();
+                matchCmd.CommandText =
+                    """
+                    SELECT SourceTransactionId, TargetTransactionId
+                    FROM BankTransferMatches
+                    WHERE ClientId=$ClientId AND FinancialYear=$FinancialYear
+                      AND Status IN ('Matched','Reconciled','Completed') COLLATE NOCASE;
+                    """;
+                AddScope(matchCmd, clientId, financialYear);
+                using var matchReader = matchCmd.ExecuteReader();
+                while (matchReader.Read())
+                {
+                    if (!matchReader.IsDBNull(0)) matchedTransferTxIds.Add(matchReader.GetInt64(0));
+                    if (!matchReader.IsDBNull(1)) matchedTransferTxIds.Add(matchReader.GetInt64(1));
+                }
+            }
+
+            if (TableExists(connection, "BankTransactions"))
+            {
+                using var bankCmd = connection.CreateCommand();
+                bankCmd.CommandText =
+                    """
+                    SELECT Id, substr(TransactionDate,1,7) Period, COALESCE(Credit,0), COALESCE(Debit,0)
+                    FROM BankTransactions
+                    WHERE ClientId=$ClientId AND FinancialYear=$FinancialYear AND RecordStatus='Active' COLLATE NOCASE;
+                    """;
+                AddScope(bankCmd, clientId, financialYear);
+                using var reader = bankCmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    var txId = reader.GetInt64(0);
+                    if (matchedTransferTxIds.Contains(txId)) continue;
+                    var period = reader.GetString(1);
+                    if (string.IsNullOrWhiteSpace(period)) continue;
+                    var credit = ToDecimal(reader.GetValue(2));
+                    var debit = ToDecimal(reader.GetValue(3));
+                    actual.TryGetValue(period, out var prev);
+                    actual[period] = (prev.Inflow + credit, prev.Outflow + debit);
+                }
+            }
+
+            if (TableExists(connection, "CashEntries"))
+            {
+                using var cashCmd = connection.CreateCommand();
+                cashCmd.CommandText =
+                    """
+                    SELECT substr(EntryDate,1,7) Period, VoucherType, COALESCE(Credit,0), COALESCE(Debit,0)
+                    FROM CashEntries
+                    WHERE ClientId=$ClientId AND FinancialYear=$FinancialYear
+                      AND VoucherType IN ('Receipt','Payment') COLLATE NOCASE;
+                    """;
+                AddScope(cashCmd, clientId, financialYear);
+                using var cashReader = cashCmd.ExecuteReader();
+                while (cashReader.Read())
+                {
+                    var period = cashReader.GetString(0);
+                    if (string.IsNullOrWhiteSpace(period)) continue;
+                    var vType = cashReader.IsDBNull(1) ? string.Empty : cashReader.GetString(1);
+                    var credit = ToDecimal(cashReader.GetValue(2));
+                    var debit = ToDecimal(cashReader.GetValue(3));
+                    actual.TryGetValue(period, out var prev);
+                    if (vType.Equals("Receipt", StringComparison.OrdinalIgnoreCase))
+                        actual[period] = (prev.Inflow + Math.Max(credit, debit), prev.Outflow);
+                    else
+                        actual[period] = (prev.Inflow, prev.Outflow + Math.Max(debit, credit));
+                }
+            }
         }
 
         var templates = GetRecurringTemplates(clientId, financialYear).Where(x => x.IsActive).ToArray();
         var rows = new List<FinanceCashFlowRow>();
-        decimal running = 0m;
+        var today = DateTime.Today;
         for (var cursor = new DateTime(start.Year, start.Month, 1); cursor < end; cursor = cursor.AddMonths(1))
         {
             var key = cursor.ToString("yyyy-MM", CultureInfo.InvariantCulture);
             actual.TryGetValue(key, out var a);
             decimal plannedIn = 0m, plannedOut = 0m;
-            foreach (var template in templates)
+            var monthEnd = cursor.AddMonths(1).AddDays(-1);
+            if (monthEnd >= today)
             {
-                var monthEnd = cursor.AddMonths(1).AddDays(-1);
-                if (template.StartDate > monthEnd || (template.EndDate.HasValue && template.EndDate.Value < cursor)) continue;
-                if (template.Direction.Equals("Inflow", StringComparison.OrdinalIgnoreCase)) plannedIn += template.Amount;
-                else plannedOut += template.Amount;
+                foreach (var template in templates)
+                {
+                    if (template.StartDate > monthEnd || (template.EndDate.HasValue && template.EndDate.Value < cursor)) continue;
+                    if (template.Direction.Equals("Inflow", StringComparison.OrdinalIgnoreCase)) plannedIn += template.Amount;
+                    else plannedOut += template.Amount;
+                }
             }
             running += a.Inflow - a.Outflow + plannedIn - plannedOut;
             rows.Add(new FinanceCashFlowRow
@@ -819,23 +918,77 @@ public sealed class SqliteFinanceControlRepository
 
     public IReadOnlyList<InventoryIntelligenceRow> GetInventoryIntelligence(long clientId,string financialYear)
     {
-        var policies=GetInventoryPolicies(clientId,financialYear).ToDictionary(x=>x.StockItemName,StringComparer.OrdinalIgnoreCase);
-        var sales=_salesRepository.GetRecords(clientId,financialYear);
-        var groups=sales.Where(x=>!string.IsNullOrWhiteSpace(x.ItemName)).GroupBy(x=>x.ItemName,StringComparer.OrdinalIgnoreCase);
-        var result=new List<InventoryIntelligenceRow>();
-        foreach(var group in groups)
+        var policies=GetInventoryPolicies(clientId,financialYear).ToDictionary(x=>x.StockItemName.Trim(),StringComparer.OrdinalIgnoreCase);
+        IReadOnlyList<SalesImportRecord> sales;
+        IReadOnlyList<PurchaseImportRecord> purchases;
+        try{sales=_salesRepository.GetRecords(clientId,financialYear);}catch{sales=[];}
+        try{purchases=_purchaseRepository.GetRecords(clientId,financialYear);}catch{purchases=[];}
+
+        var salesByItem=sales
+            .Where(x=>!string.IsNullOrWhiteSpace(x.ItemName)&&!x.Destination.Equals("2B Only",StringComparison.OrdinalIgnoreCase))
+            .GroupBy(x=>x.ItemName.Trim(),StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g=>g.Key,g=>g.ToArray(),StringComparer.OrdinalIgnoreCase);
+        var purchasesByItem=purchases
+            .Where(x=>!string.IsNullOrWhiteSpace(x.ItemName)&&!x.Destination.Equals("2B Only",StringComparison.OrdinalIgnoreCase))
+            .GroupBy(x=>x.ItemName.Trim(),StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g=>g.Key,g=>g.ToArray(),StringComparer.OrdinalIgnoreCase);
+
+        static decimal EffectiveQty(decimal actual,decimal billed)=>Math.Abs(actual)>0.000001m?Math.Abs(actual):Math.Abs(billed);
+
+        var allItemNames=policies.Keys
+            .Concat(salesByItem.Keys)
+            .Concat(purchasesByItem.Keys)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var result=new List<InventoryIntelligenceRow>(allItemNames.Length);
+        foreach(var itemName in allItemNames)
         {
-            policies.TryGetValue(group.Key,out var policy);
-            var sold=group.Sum(x=>Math.Abs(x.ActualQuantity));
-            var opening=policy?.OpeningQuantity??0m;var available=opening-sold;
-            var expiry=group.Where(x=>x.ExpiryDate.HasValue).Select(x=>x.ExpiryDate!.Value).OrderBy(x=>x).FirstOrDefault();
-            DateTime? nearest=expiry==default?null:expiry;
+            policies.TryGetValue(itemName,out var policy);
+            salesByItem.TryGetValue(itemName,out var sRows);
+            purchasesByItem.TryGetValue(itemName,out var pRows);
+            sRows??=[];
+            pRows??=[];
+
+            var purchased=pRows.Sum(x=>PurchaseTreatmentPolicy.IsDebitNote(x)
+                ?-EffectiveQty(x.ActualQuantity,x.BilledQuantity)
+                :EffectiveQty(x.ActualQuantity,x.BilledQuantity));
+            var sold=sRows.Sum(x=>x.Destination.Equals("Credit Note",StringComparison.OrdinalIgnoreCase)
+                ?-EffectiveQty(x.ActualQuantity,x.BilledQuantity)
+                :EffectiveQty(x.ActualQuantity,x.BilledQuantity));
+            var opening=policy?.OpeningQuantity??0m;
+            var available=opening+purchased-sold;
+
+            var expiryDates=sRows.Where(x=>x.ExpiryDate.HasValue).Select(x=>x.ExpiryDate!.Value)
+                .Concat(pRows.Where(x=>x.ExpiryDate.HasValue).Select(x=>x.ExpiryDate!.Value))
+                .OrderBy(x=>x)
+                .ToArray();
+            DateTime? nearest=expiryDates.Length>0?expiryDates[0]:null;
+
             var alert=string.Empty;
-            if(policy is not null&&policy.ReorderLevel>0&&available<=policy.ReorderLevel)alert="Reorder";
-            if(nearest.HasValue&&nearest.Value<=DateTime.Today.AddDays(policy?.ExpiryWarningDays??60))alert=alert.Length==0?"Expiry warning":alert+" + Expiry";
-            result.Add(new InventoryIntelligenceRow{StockItemName=group.Key,Unit=group.Select(x=>x.Unit).FirstOrDefault(x=>!string.IsNullOrWhiteSpace(x))??string.Empty,OpeningQuantity=opening,SalesQuantity=sold,EstimatedAvailable=available,ReorderLevel=policy?.ReorderLevel??0m,Alert=alert,NearestExpiry=nearest});
+            if(available<-0.000001m)alert="Negative stock";
+            else if(policy is not null&&policy.ReorderLevel>0m&&available<=policy.ReorderLevel)alert="Reorder";
+
+            if(nearest.HasValue&&nearest.Value<=DateTime.Today.AddDays(policy?.ExpiryWarningDays??60))
+                alert=alert.Length==0?"Expiry warning":alert+" + Expiry";
+
+            var unit=pRows.Select(x=>x.Unit).FirstOrDefault(x=>!string.IsNullOrWhiteSpace(x))
+                     ??sRows.Select(x=>x.Unit).FirstOrDefault(x=>!string.IsNullOrWhiteSpace(x))
+                     ??string.Empty;
+
+            result.Add(new InventoryIntelligenceRow
+            {
+                StockItemName=itemName,
+                Unit=unit,
+                OpeningQuantity=opening,
+                PurchaseQuantity=purchased,
+                SalesQuantity=sold,
+                EstimatedAvailable=available,
+                ReorderLevel=policy?.ReorderLevel??0m,
+                Alert=alert,
+                NearestExpiry=nearest
+            });
         }
-        foreach(var policy in policies.Values.Where(p=>!result.Any(r=>r.StockItemName.Equals(p.StockItemName,StringComparison.OrdinalIgnoreCase))))result.Add(new InventoryIntelligenceRow{StockItemName=policy.StockItemName,OpeningQuantity=policy.OpeningQuantity,EstimatedAvailable=policy.OpeningQuantity,ReorderLevel=policy.ReorderLevel,Alert=policy.ReorderLevel>0&&policy.OpeningQuantity<=policy.ReorderLevel?"Reorder":string.Empty});
         return result.OrderByDescending(x=>x.Alert.Length>0).ThenBy(x=>x.StockItemName,StringComparer.OrdinalIgnoreCase).ToArray();
     }
 

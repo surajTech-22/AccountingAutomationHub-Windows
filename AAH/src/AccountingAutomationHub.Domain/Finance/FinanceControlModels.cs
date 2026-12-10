@@ -257,6 +257,7 @@ public sealed class InventoryIntelligenceRow
     public string StockItemName { get; set; } = string.Empty;
     public string Unit { get; set; } = string.Empty;
     public decimal OpeningQuantity { get; set; }
+    public decimal PurchaseQuantity { get; set; }
     public decimal SalesQuantity { get; set; }
     public decimal EstimatedAvailable { get; set; }
     public decimal ReorderLevel { get; set; }

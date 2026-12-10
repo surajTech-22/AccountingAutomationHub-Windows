@@ -28,7 +28,7 @@ public sealed class AdvancedBankReconciliationService(SqliteGovernanceRepository
         var refs = bookReferences.Select(x => x.Trim()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (refs.Length == 0) refs = ["Manual Book Reference"];
         var bankAmount = bankTransactions.Sum(x => Math.Abs(x.Amount));
-        var effectiveBook = Math.Abs(bookAmount) + Math.Abs(adjustmentAmount);
+        var effectiveBook = Math.Abs(bookAmount) + adjustmentAmount;
         var difference = bankAmount - effectiveBook;
         var type = bankTransactions.Count > 1 && refs.Length == 1 ? "Many → One"
             : bankTransactions.Count == 1 && refs.Length > 1 ? "One → Many"
@@ -54,7 +54,7 @@ public sealed class AdvancedBankReconciliationService(SqliteGovernanceRepository
     {
         if (!governance.HasPermission(Environment.UserName, GovernancePermissions.EditAccounting))
             throw new UnauthorizedAccessException("The current user does not have Edit Accounting permission.");
-        var remaining = preview.BankAmount - preview.BookAmount - Math.Abs(preview.AdjustmentAmount);
+        var remaining = preview.BankAmount - preview.BookAmount - preview.AdjustmentAmount;
         if (Math.Abs(remaining) > 0.005m)
             throw new InvalidOperationException($"The match is not balanced. Remaining difference: {remaining:N2}.");
         if (preview.AdjustmentAmount != 0m && string.IsNullOrWhiteSpace(preview.AdjustmentLedger))

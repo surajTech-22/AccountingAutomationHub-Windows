@@ -336,7 +336,7 @@ public sealed class ManualJournalBulkImportService
                 .ToArray();
         }
 
-        var workbook = new OpenXmlWorkbookReader().Read(path, CancellationToken.None);
+        var workbook = new FlexibleWorkbookReader().Read(path, CancellationToken.None);
         var worksheet = workbook.Worksheets.Values
             .Select(sheet => new
             {

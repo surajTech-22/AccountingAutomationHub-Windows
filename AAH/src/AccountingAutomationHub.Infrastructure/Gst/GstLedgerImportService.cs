@@ -146,7 +146,7 @@ public sealed class GstLedgerImportService(SqliteGstRepository repository)
                 $"No dated {normalizedType} transactions for FY {financialYear} were found.");
         }
 
-        return transactions
+        var parsedPeriods = transactions
             .OrderBy(transaction => transaction.Date)
             .GroupBy(transaction => $"{transaction.Date.Year:0000}{transaction.Date.Month:00}")
             .Select(group => BuildPeriod(
@@ -156,8 +156,96 @@ public sealed class GstLedgerImportService(SqliteGstRepository repository)
                 clientId,
                 financialYear,
                 path))
+            .OrderBy(period => period.PeriodKey, StringComparer.Ordinal)
             .ToArray();
+
+        return FillZeroMovementGapMonths(parsedPeriods, rows, normalizedType, clientId, financialYear, path);
     }
+
+    private static GstLedgerPeriodBalance[] FillZeroMovementGapMonths(
+        GstLedgerPeriodBalance[] parsedPeriods,
+        IReadOnlyList<string[]> rows,
+        string ledgerType,
+        long clientId,
+        string financialYear,
+        string path)
+    {
+        if (parsedPeriods.Length == 0) return parsedPeriods;
+
+        DateTime? statementTo = null;
+        foreach (var row in rows.Take(30))
+        {
+            for (var index = 0; index < row.Length; index++)
+            {
+                if (NormalizeHeader(row[index]) == "TO" && index + 1 < row.Length)
+                {
+                    var parsed = ParseDate(row[index + 1]);
+                    if (parsed.HasValue) statementTo = parsed.Value;
+                }
+            }
+        }
+
+        var byKey = parsedPeriods.ToDictionary(p => p.PeriodKey, StringComparer.OrdinalIgnoreCase);
+        var startMonth = ParsePeriodMonth(parsedPeriods[0].PeriodKey);
+        var endMonth = ParsePeriodMonth(parsedPeriods[^1].PeriodKey);
+        if (statementTo.HasValue)
+        {
+            var statementToMonth = new DateTime(statementTo.Value.Year, statementTo.Value.Month, 1);
+            if (TryFinancialYearDates(financialYear, out _, out var fyEnd))
+            {
+                var fyEndMonth = new DateTime(fyEnd.Year, fyEnd.Month, 1);
+                if (statementToMonth > fyEndMonth) statementToMonth = fyEndMonth;
+            }
+            if (statementToMonth > endMonth) endMonth = statementToMonth;
+        }
+
+        if (startMonth == default || endMonth <= startMonth)
+            return parsedPeriods;
+
+        var result = new List<GstLedgerPeriodBalance>();
+        GstLedgerPeriodBalance? last = null;
+        for (var cursor = startMonth; cursor <= endMonth; cursor = cursor.AddMonths(1))
+        {
+            var key = $"{cursor.Year:0000}{cursor.Month:00}";
+            if (byKey.TryGetValue(key, out var existing))
+            {
+                result.Add(existing);
+                last = existing;
+            }
+            else if (last is not null)
+            {
+                var carried = new GstLedgerPeriodBalance
+                {
+                    ClientId = clientId,
+                    FinancialYear = financialYear,
+                    LedgerType = ledgerType,
+                    PeriodKey = key,
+                    PeriodLabel = GstJournalGenerationService.PeriodLabel(key, "Monthly"),
+                    OpeningIgst = last.ClosingIgst,
+                    OpeningCgst = last.ClosingCgst,
+                    OpeningSgst = last.ClosingSgst,
+                    OpeningCess = last.ClosingCess,
+                    ClosingIgst = last.ClosingIgst,
+                    ClosingCgst = last.ClosingCgst,
+                    ClosingSgst = last.ClosingSgst,
+                    ClosingCess = last.ClosingCess,
+                    SourcePath = path,
+                    ImportedUtc = DateTime.UtcNow
+                };
+                result.Add(carried);
+                last = carried;
+            }
+        }
+        return result.ToArray();
+    }
+
+    private static DateTime ParsePeriodMonth(string periodKey) =>
+        periodKey.Length == 6 &&
+        int.TryParse(periodKey[..4], CultureInfo.InvariantCulture, out var year) &&
+        int.TryParse(periodKey[4..], CultureInfo.InvariantCulture, out var month) &&
+        month is >= 1 and <= 12
+            ? new DateTime(year, month, 1)
+            : default;
 
 
     private static List<LedgerTransaction> ParseMappedTransactions(

@@ -53,10 +53,40 @@ internal static partial class PurchaseImportUtilities
             .ToUpperInvariant();
     }
 
-    public static bool IsValidGstin(
-        string value) =>
-        GstinRegex().IsMatch(
-            NormalizeGstin(value));
+    public static bool IsValidGstin(string value)
+    {
+        var normalized = NormalizeGstin(value);
+        return GstinRegex().IsMatch(normalized) && !normalized.StartsWith("00", StringComparison.Ordinal);
+    }
+
+    private const string GstinChecksumAlphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+    /// <summary>
+    /// Strict Indian GSTIN validation: valid state code (01-38, 96, 97, 99),
+    /// structural pattern, and official Mod-36 Luhn check digit on character 15.
+    /// </summary>
+    public static bool HasValidGstinChecksum(string? value)
+    {
+        var normalized = NormalizeGstin(value);
+        if (!GstinRegex().IsMatch(normalized)) return false;
+        if (!int.TryParse(normalized.AsSpan(0, 2), NumberStyles.None, CultureInfo.InvariantCulture, out var stateCode))
+            return false;
+        if (!((stateCode is >= 1 and <= 38) || stateCode is 96 or 97 or 99))
+            return false;
+
+        var sum = 0;
+        for (var i = 0; i < 14; i++)
+        {
+            var codePoint = GstinChecksumAlphabet.IndexOf(normalized[i]);
+            if (codePoint < 0) return false;
+            var factor = (i % 2 == 0) ? 1 : 2;
+            var product = codePoint * factor;
+            sum += (product / 36) + (product % 36);
+        }
+
+        var checkCodePoint = (36 - (sum % 36)) % 36;
+        return GstinChecksumAlphabet[checkCodePoint] == normalized[14];
+    }
 
     public static string NormalizeDocumentNumber(
         string value) =>

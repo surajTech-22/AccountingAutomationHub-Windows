@@ -2681,10 +2681,11 @@ public sealed class PurchaseAutoImportService :
             };
         }
 
+        var isIneligible = NormalizeFlag(twoB.ItcAvailability) == "N";
         var result =
             new ReconciliationResult
             {
-                Applicability = twoB.Acceptance == "Rejected"
+                Applicability = twoB.Acceptance == "Rejected" || isIneligible
                     ? GstIncludedInCost
                     : ShownInTwoB,
                 MatchType = matchType,
@@ -2761,7 +2762,9 @@ public sealed class PurchaseAutoImportService :
 
         result.Status = twoB.Acceptance == "Rejected"
             ? "Rejected in 2B"
-            : dateDifference ||
+            : isIneligible
+                ? "Ineligible in 2B"
+                : dateDifference ||
               matchType == "Invoice Date Difference"
                 ? prefix + " - Date Difference"
                 : invoiceValueDifference
@@ -2821,6 +2824,11 @@ public sealed class PurchaseAutoImportService :
         if (invoiceTypeDifference)
         {
             details.Add("Invoice/note type differs.");
+        }
+
+        if (isIneligible)
+        {
+            details.Add("GSTR-2B marks ITC unavailable (itcavl=N); treated as GST included in cost.");
         }
 
         result.DifferenceDetails =

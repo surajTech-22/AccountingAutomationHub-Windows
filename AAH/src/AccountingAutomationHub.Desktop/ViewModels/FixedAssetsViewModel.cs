@@ -72,6 +72,7 @@ public sealed class FixedAssetsViewModel : PageViewModel
         CloseDepreciationDetailsCommand = new RelayCommand(() => IsDepreciationDetailOpen = false);
         SaveDepreciationSettingsCommand = new RelayCommand(SaveDepreciationSettings, HasClient);
         GenerateVoucherCommand = new RelayCommand(GenerateDepreciationVoucher, () => HasClient() && FixedAssets.Any(row => row.CurrentDepreciation - row.PostedDepreciation > 0.005m));
+        ExportRegisterCommand = new RelayCommand(ExportRegister, () => HasClient() && FixedAssets.Count > 0);
         CreateExpenseLedgerCommand = new RelayCommand(CreateExpenseLedger, HasClient);
         CreateAccumulatedLedgerCommand = new RelayCommand(CreateAccumulatedLedger, () => HasClient() && SelectedPostingMapping is not null);
 
@@ -103,6 +104,7 @@ public sealed class FixedAssetsViewModel : PageViewModel
     public RelayCommand CloseDepreciationDetailsCommand { get; }
     public RelayCommand SaveDepreciationSettingsCommand { get; }
     public RelayCommand GenerateVoucherCommand { get; }
+    public RelayCommand ExportRegisterCommand { get; }
     public RelayCommand CreateExpenseLedgerCommand { get; }
     public RelayCommand CreateAccumulatedLedgerCommand { get; }
 
@@ -207,6 +209,22 @@ public sealed class FixedAssetsViewModel : PageViewModel
     {
         get => _editingPreviewClosing;
         private set => SetProperty(ref _editingPreviewClosing, value);
+    }
+
+    public bool HasEditingDisposalGainLoss =>
+        EditingAsset.DisposalValue.HasValue && EditingAsset.DisposalValue.Value > 0m;
+
+    public string EditingPreviewDisposalGainLossText
+    {
+        get
+        {
+            if (!EditingAsset.DisposalValue.HasValue || EditingAsset.DisposalValue.Value <= 0m)
+                return string.Empty;
+            var gainLoss = Math.Round(EditingAsset.DisposalValue.Value - EditingPreviewClosing, 2, MidpointRounding.AwayFromZero);
+            return gainLoss >= 0m
+                ? $"Profit on Disposal: +{gainLoss:N2}"
+                : $"Loss on Disposal: -{Math.Abs(gainLoss):N2}";
+        }
     }
 
     public string NewExpenseLedgerName
@@ -585,13 +603,16 @@ public sealed class FixedAssetsViewModel : PageViewModel
         _ledgerOptions.Clear();
         AvailableLedgerNames.Clear();
         ExpenseLedgerNames.Clear();
+        var expenseLedgers = new HashSet<string>(
+            _discoveryService.GetExpenseLedgerOptions(clientId, financialYear).Select(o => o.Name),
+            StringComparer.OrdinalIgnoreCase);
         foreach (var option in _discoveryService.GetLedgerOptions(clientId, financialYear))
         {
             var key = LedgerNameKey(option.Name);
             if (key.Length == 0 || _ledgerOptions.ContainsKey(key)) continue;
             _ledgerOptions[key] = option;
             AvailableLedgerNames.Add(option.Name);
-            if (option.Parent.Equals("Indirect Expenses", StringComparison.OrdinalIgnoreCase))
+            if (expenseLedgers.Contains(option.Name) || option.Parent.Equals("Indirect Expenses", StringComparison.OrdinalIgnoreCase))
                 ExpenseLedgerNames.Add(option.Name);
         }
     }
@@ -1187,9 +1208,7 @@ public sealed class FixedAssetsViewModel : PageViewModel
             existingFactor = DecimalDays(fyStart, asset.DisposalDate.Value.Date, yearDays);
         }
 
-        var existingBase = method.Equals("SLM", StringComparison.OrdinalIgnoreCase) && asset.PurchaseCost > 0m && !asset.IsTransientTallyRow
-            ? Math.Max(0m, asset.PurchaseCost - asset.ResidualValue)
-            : Math.Max(0m, opening - Math.Min(asset.ResidualValue, opening));
+        var existingBase = ComputeDepreciableExistingBase(method, opening, asset.PurchaseCost, deletions, asset.ResidualValue, asset.IsTransientTallyRow);
         var existingDep = existingBase * rate / 100m * existingFactor;
 
         decimal additionDep = 0m;
@@ -1340,6 +1359,64 @@ public sealed class FixedAssetsViewModel : PageViewModel
     private static decimal RoundDepreciationAmount(decimal amount, int digits) =>
         Math.Round(Math.Max(0m, amount), digits, MidpointRounding.AwayFromZero);
 
+    internal static decimal ComputeDepreciableExistingBase(
+        string method,
+        decimal opening,
+        decimal purchaseCost,
+        decimal deletions,
+        decimal residualValue,
+        bool isTransientTallyRow)
+    {
+        var positiveDeletions = Math.Max(0m, deletions);
+        if (method.Equals("SLM", StringComparison.OrdinalIgnoreCase) && purchaseCost > 0m && !isTransientTallyRow)
+        {
+            var netCost = Math.Max(0m, purchaseCost - positiveDeletions);
+            return Math.Max(0m, netCost - Math.Min(Math.Max(0m, residualValue), netCost));
+        }
+        var netOpening = Math.Max(0m, Math.Max(0m, opening) - positiveDeletions);
+        return Math.Max(0m, netOpening - Math.Min(Math.Max(0m, residualValue), netOpening));
+    }
+
+    private void ExportRegister()
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null || FixedAssets.Count == 0) return;
+        var safeName = string.Concat((client.ClientName ?? "Client").Select(ch => Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch)).Trim();
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Export Fixed Asset Register",
+            Filter = "Excel Workbook (*.xlsx)|*.xlsx|CSV (*.csv)|*.csv",
+            DefaultExt = "xlsx",
+            AddExtension = true,
+            FileName = $"{safeName}-{client.FinancialYear}-Fixed-Assets.xlsx"
+        };
+        if (dialog.ShowDialog() != true) return;
+
+        var columns = new AccountingReportExportService.Column[]
+        {
+            new("Asset Code", nameof(FixedAssetRecord.AssetCode)),
+            new("Fixed Asset", nameof(FixedAssetRecord.AssetName)),
+            new("Group", nameof(FixedAssetRecord.AssetGroup)),
+            new("Tally Ledger", nameof(FixedAssetRecord.TallyLedgerName)),
+            new("Opening Balance", nameof(FixedAssetRecord.OpeningBalance)),
+            new("Additions", nameof(FixedAssetRecord.CurrentAdditions)),
+            new("Deletions", nameof(FixedAssetRecord.CurrentDeletions)),
+            new("Method", nameof(FixedAssetRecord.DepreciationMethod)),
+            new("Rate %", nameof(FixedAssetRecord.DepreciationRate)),
+            new("Depreciation", nameof(FixedAssetRecord.CurrentDepreciation)),
+            new("Closing Balance", nameof(FixedAssetRecord.CurrentBookValue)),
+            new("Disposal Date", nameof(FixedAssetRecord.DisposalDate)),
+            new("Disposal Value", nameof(FixedAssetRecord.DisposalValue))
+        };
+
+        var ext = Path.GetExtension(dialog.FileName).ToLowerInvariant();
+        if (ext == ".csv")
+            AccountingReportExportService.ExportCsv(dialog.FileName, FixedAssets, columns);
+        else
+            AccountingReportExportService.ExportXlsx(dialog.FileName, $"{client.ClientName} · FY {client.FinancialYear} Fixed Asset Register", FixedAssets, columns);
+        StatusText = $"Fixed Asset register exported: {dialog.FileName}";
+    }
+
     private void RecalculateEditingPreview()
     {
         var clone = CloneAsset(EditingAsset);
@@ -1348,6 +1425,8 @@ public sealed class FixedAssetsViewModel : PageViewModel
         Recalculate(clone);
         EditingPreviewDepreciation = clone.CurrentDepreciation;
         EditingPreviewClosing = clone.CurrentBookValue;
+        OnPropertyChanged(nameof(HasEditingDisposalGainLoss));
+        OnPropertyChanged(nameof(EditingPreviewDisposalGainLossText));
     }
 
     private (string Method, decimal Rate) ResolveMethodAndRate(FixedAssetRecord asset)
@@ -1436,6 +1515,7 @@ public sealed class FixedAssetsViewModel : PageViewModel
         DeleteAssetCommand.RaiseCanExecuteChanged();
         SaveDepreciationSettingsCommand.RaiseCanExecuteChanged();
         GenerateVoucherCommand.RaiseCanExecuteChanged();
+        ExportRegisterCommand.RaiseCanExecuteChanged();
         CreateExpenseLedgerCommand.RaiseCanExecuteChanged();
         CreateAccumulatedLedgerCommand.RaiseCanExecuteChanged();
     }

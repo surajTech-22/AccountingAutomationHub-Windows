@@ -98,25 +98,33 @@ public sealed class NetworkReadOnlySnapshotService
 {
     private sealed class CachedSnapshotEntry
     {
-        public CachedSnapshotEntry(string key, string filePath, NetworkSnapshotDiagnosticInfo diagnostic)
+        public CachedSnapshotEntry(string key, string scopeKey, string filePath, NetworkSnapshotDiagnosticInfo diagnostic)
         {
             Key = key;
+            ScopeKey = scopeKey;
             FilePath = filePath;
             Diagnostic = diagnostic;
         }
 
         public string Key { get; }
+        public string ScopeKey { get; }
         public string FilePath { get; }
         public NetworkSnapshotDiagnosticInfo Diagnostic { get; }
         public int ActiveReaders;
         public bool Superseded;
     }
 
+    private const int MaxCachedSnapshots = 8;
     private readonly object _diagnosticSync = new();
     private readonly SemaphoreSlim _buildGate = new(1, 1);
     private readonly object _cacheSync = new();
-    private CachedSnapshotEntry? _cachedEntry;
+    private readonly LinkedList<CachedSnapshotEntry> _cachedEntries = new();
     private NetworkSnapshotDiagnosticInfo? _lastDiagnostic;
+
+    internal int CachedSnapshotCount
+    {
+        get { lock (_cacheSync) return _cachedEntries.Count; }
+    }
 
     public NetworkSnapshotDiagnosticInfo? LastDiagnostic
     {
@@ -132,6 +140,7 @@ public sealed class NetworkReadOnlySnapshotService
     public DisposableSnapshotFile BuildToFile(IReadOnlyCollection<long> allowedClientIds, long revision = 0)
     {
         var ids = allowedClientIds.Distinct().OrderBy(x => x).ToArray();
+        var scopeKey = $"{ApplicationDataPaths.DatabasePath}|{string.Join(",", ids)}";
         var cacheKey = revision > 0
             ? $"{ApplicationDataPaths.DatabasePath}|{revision}|{string.Join(",", ids)}"
             : string.Empty;
@@ -259,7 +268,7 @@ public sealed class NetworkReadOnlySnapshotService
                     Stage(diagnostic, "Snapshot ready", $"File {SafeFileSize(temp):N0} bytes.");
                     Complete(diagnostic, true);
                     if (cacheKey.Length > 0)
-                        return StoreAndAcquireCachedSnapshot(cacheKey, temp, diagnostic);
+                        return StoreAndAcquireCachedSnapshot(cacheKey, scopeKey, temp, diagnostic);
                     return new DisposableSnapshotFile(temp, diagnostic, () => DeleteQuietly(temp));
                 }
                 catch
@@ -426,19 +435,29 @@ public sealed class NetworkReadOnlySnapshotService
 
     private bool TryAcquireCachedSnapshot(string cacheKey, out DisposableSnapshotFile? snapshot)
     {
+        LinkedListNode<CachedSnapshotEntry>? missingNode = null;
         lock (_cacheSync)
         {
-            if (_cachedEntry is not null &&
-                !_cachedEntry.Superseded &&
-                string.Equals(_cachedEntry.Key, cacheKey, StringComparison.Ordinal) &&
-                File.Exists(_cachedEntry.FilePath))
+            for (var node = _cachedEntries.First; node is not null; node = node.Next)
             {
-                var entry = _cachedEntry;
+                var entry = node.Value;
+                if (entry.Superseded || !string.Equals(entry.Key, cacheKey, StringComparison.Ordinal))
+                    continue;
+                if (!File.Exists(entry.FilePath))
+                {
+                    entry.Superseded = true;
+                    missingNode = node;
+                    break;
+                }
+                _cachedEntries.Remove(node);
+                _cachedEntries.AddFirst(node);
                 entry.ActiveReaders++;
                 SetLastDiagnostic(entry.Diagnostic);
                 snapshot = new DisposableSnapshotFile(entry.FilePath, entry.Diagnostic, () => ReleaseCachedEntry(entry));
                 return true;
             }
+            if (missingNode is not null)
+                _cachedEntries.Remove(missingNode);
         }
         snapshot = null;
         return false;
@@ -446,23 +465,40 @@ public sealed class NetworkReadOnlySnapshotService
 
     private DisposableSnapshotFile StoreAndAcquireCachedSnapshot(
         string cacheKey,
+        string scopeKey,
         string filePath,
         NetworkSnapshotDiagnosticInfo diagnostic)
     {
-        var newEntry = new CachedSnapshotEntry(cacheKey, filePath, diagnostic) { ActiveReaders = 1 };
-        CachedSnapshotEntry? oldToDelete = null;
+        var newEntry = new CachedSnapshotEntry(cacheKey, scopeKey, filePath, diagnostic) { ActiveReaders = 1 };
+        var toDelete = new List<string>();
         lock (_cacheSync)
         {
-            if (_cachedEntry is not null)
+            var existingNode = _cachedEntries.First;
+            while (existingNode is not null)
             {
-                _cachedEntry.Superseded = true;
-                if (_cachedEntry.ActiveReaders <= 0)
-                    oldToDelete = _cachedEntry;
+                var next = existingNode.Next;
+                if (string.Equals(existingNode.Value.ScopeKey, scopeKey, StringComparison.Ordinal))
+                {
+                    existingNode.Value.Superseded = true;
+                    if (existingNode.Value.ActiveReaders <= 0)
+                        toDelete.Add(existingNode.Value.FilePath);
+                    _cachedEntries.Remove(existingNode);
+                }
+                existingNode = next;
             }
-            _cachedEntry = newEntry;
+
+            _cachedEntries.AddFirst(newEntry);
+
+            while (_cachedEntries.Count > MaxCachedSnapshots && _cachedEntries.Last is { } lruNode)
+            {
+                lruNode.Value.Superseded = true;
+                if (lruNode.Value.ActiveReaders <= 0)
+                    toDelete.Add(lruNode.Value.FilePath);
+                _cachedEntries.RemoveLast();
+            }
         }
-        if (oldToDelete is not null)
-            DeleteQuietly(oldToDelete.FilePath);
+        foreach (var path in toDelete)
+            DeleteQuietly(path);
         return new DisposableSnapshotFile(newEntry.FilePath, diagnostic, () => ReleaseCachedEntry(newEntry));
     }
 
@@ -485,15 +521,18 @@ public sealed class NetworkReadOnlySnapshotService
         {
             var folder = Path.Combine(Path.GetTempPath(), "AccountingAutomationHub", "LanSnapshots");
             if (!Directory.Exists(folder)) return;
-            string? activePath;
-            lock (_cacheSync) activePath = _cachedEntry?.FilePath;
+            HashSet<string> activePaths;
+            lock (_cacheSync)
+                activePaths = _cachedEntries
+                    .Select(entry => entry.FilePath)
+                    .Where(path => !string.IsNullOrWhiteSpace(path))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var cutoff = DateTime.UtcNow.AddHours(-1);
             foreach (var file in Directory.EnumerateFiles(folder, "AAH-LAN-*.db*"))
             {
                 try
                 {
-                    if (!string.IsNullOrWhiteSpace(activePath) &&
-                        file.Equals(activePath, StringComparison.OrdinalIgnoreCase))
+                    if (activePaths.Contains(file))
                         continue;
                     if (File.GetLastWriteTimeUtc(file) < cutoff)
                         File.Delete(file);

@@ -79,140 +79,171 @@ public sealed class BankTransferReconciliationService(
         var normalMatches = new List<BankTransferMatch>(manualMatches);
         var tallyMatches = new List<BankTransferMatch>(persistedTallyMatches);
 
-        foreach (var dateGroup in pool.GroupBy(item => item.TransactionDate.Date).OrderBy(group => group.Key))
+        var orderedSources = pool
+            .Where(item => item.Debit > Tolerance)
+            .OrderBy(item => item.TransactionDate.Date)
+            .ThenBy(item => item.IsTally ? 0 : 1)
+            .ThenBy(item => item.Key, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var creditsByDate = pool
+            .Where(item => item.Credit > Tolerance)
+            .GroupBy(item => item.TransactionDate.Date)
+            .ToDictionary(group => group.Key, group => group.ToList());
+
+        foreach (var source in orderedSources)
         {
-            var credits = dateGroup.Where(item => item.Credit > Tolerance).ToList();
-            // Tally is existing-book authority, so process protected Tally debit rows first.
-            // This prevents a newly imported opposite-side row from being paired to another
-            // imported row when the corresponding transfer already exists in Tally.
-            foreach (var source in dateGroup.Where(item => item.Debit > Tolerance)
-                         .OrderBy(item => item.IsTally ? 0 : 1)
-                         .ThenBy(item => item.Key, StringComparer.OrdinalIgnoreCase))
+            if (used.Contains(source.Key)) continue;
+
+            var credits = Enumerable.Range(0, 3)
+                .Select(offset => source.TransactionDate.Date.AddDays(offset))
+                .Where(creditsByDate.ContainsKey)
+                .SelectMany(date => creditsByDate[date])
+                .ToList();
+            if (credits.Count == 0) continue;
+
+            var sourceMethod = BankNarrationParser.DetectExplicitMethod(source.Narration);
+            var sourceReferences = BankNarrationParser.ExtractReferenceGroups(
+                source.ReferenceNumber.Length > 0 ? source.ReferenceNumber + " " + source.Narration : source.Narration,
+                sourceMethod,
+                source.Debit,
+                source.TransactionDate);
+            if (sourceReferences.Count == 0) continue;
+
+            var exactAmountCandidates = new List<Candidate>();
+            var tariffCandidates = new List<Candidate>();
+            foreach (var creditCandidate in credits)
             {
-                if (used.Contains(source.Key)) continue;
+                if (used.Contains(creditCandidate.Key) || creditCandidate.Key.Equals(source.Key, StringComparison.OrdinalIgnoreCase)) continue;
+                // Two live Tally postings are already accounting entries. Inter-Bank reconciliation
+                // never deletes or rewrites them and therefore has nothing to do with a Tally-Tally pair.
+                if (source.IsTally && creditCandidate.IsTally) continue;
+                if (SameFinancialAccount(source, creditCandidate)) continue;
 
-                var sourceMethod = BankNarrationParser.DetectExplicitMethod(source.Narration);
-                var sourceReferences = BankNarrationParser.ExtractReferenceGroups(
-                    source.ReferenceNumber.Length > 0 ? source.ReferenceNumber + " " + source.Narration : source.Narration,
-                    sourceMethod,
-                    source.Debit,
+                var targetMethod = BankNarrationParser.DetectExplicitMethod(creditCandidate.Narration);
+                if (sourceMethod.Length > 0 && targetMethod.Length > 0 &&
+                    !sourceMethod.Equals(targetMethod, StringComparison.OrdinalIgnoreCase)) continue;
+
+                var targetReferences = BankNarrationParser.ExtractReferenceGroups(
+                    creditCandidate.ReferenceNumber.Length > 0 ? creditCandidate.ReferenceNumber + " " + creditCandidate.Narration : creditCandidate.Narration,
+                    targetMethod,
+                    creditCandidate.Credit,
+                    creditCandidate.TransactionDate);
+                var methodHint = sourceMethod.Length > 0 ? sourceMethod : targetMethod;
+                var sharedReference = BankNarrationParser.SelectSharedReference(
+                    sourceReferences,
+                    targetReferences,
+                    methodHint,
                     source.TransactionDate);
-                if (sourceReferences.Count == 0) continue;
-
-                var exactAmountCandidates = new List<Candidate>();
-                var tariffCandidates = new List<Candidate>();
-                foreach (var creditCandidate in credits)
+                if (sharedReference.Length == 0 && creditCandidate.TransactionDate.Date != source.TransactionDate.Date)
                 {
-                    if (used.Contains(creditCandidate.Key) || creditCandidate.Key.Equals(source.Key, StringComparison.OrdinalIgnoreCase)) continue;
-                    // Two live Tally postings are already accounting entries. Inter-Bank reconciliation
-                    // never deletes or rewrites them and therefore has nothing to do with a Tally-Tally pair.
-                    if (source.IsTally && creditCandidate.IsTally) continue;
-                    if (SameFinancialAccount(source, creditCandidate)) continue;
-
-                    var targetMethod = BankNarrationParser.DetectExplicitMethod(creditCandidate.Narration);
-                    if (sourceMethod.Length > 0 && targetMethod.Length > 0 &&
-                        !sourceMethod.Equals(targetMethod, StringComparison.OrdinalIgnoreCase)) continue;
-
-                    var targetReferences = BankNarrationParser.ExtractReferenceGroups(
-                        creditCandidate.ReferenceNumber.Length > 0 ? creditCandidate.ReferenceNumber + " " + creditCandidate.Narration : creditCandidate.Narration,
-                        targetMethod,
-                        creditCandidate.Credit,
-                        creditCandidate.TransactionDate);
-                    var sharedReference = BankNarrationParser.SelectSharedReference(
+                    sharedReference = BankNarrationParser.SelectSharedReference(
                         sourceReferences,
                         targetReferences,
-                        sourceMethod.Length > 0 ? sourceMethod : targetMethod,
-                        source.TransactionDate);
-                    if (sharedReference.Length == 0) continue;
-
-                    var difference = Math.Round(source.Debit - creditCandidate.Credit, 2);
-                    if (Math.Abs(difference) <= Tolerance)
-                    {
-                        exactAmountCandidates.Add(new Candidate(creditCandidate, sharedReference, 0m, "EXACT AMOUNT"));
-                        continue;
-                    }
-
-                    // Existing transfer-charge generation is retained only when BOTH rows came
-                    // from imported statements. If Tally is one side, Tally is already the books
-                    // authority and AAH must not invent an additional Bank Charges posting.
-                    if (!source.IsTally && !creditCandidate.IsTally && difference > Tolerance && source.KnownAccount is not null &&
-                        BankTransferChargeRules.TryMatch(
-                            source.KnownAccount.BankName,
-                            sourceMethod.Length > 0 ? sourceMethod : targetMethod,
-                            creditCandidate.Credit,
-                            source.Narration,
-                            difference,
-                            out var charge,
-                            out var rule))
-                    {
-                        tariffCandidates.Add(new Candidate(creditCandidate, sharedReference, charge, rule));
-                    }
+                        methodHint,
+                        creditCandidate.TransactionDate);
                 }
+                if (sharedReference.Length == 0) continue;
 
-                Candidate? selected = exactAmountCandidates.Count == 1
-                    ? exactAmountCandidates[0]
-                    : exactAmountCandidates.Count == 0 && tariffCandidates.Count == 1
-                        ? tariffCandidates[0]
-                        : null;
-                if (selected is null) continue;
-
-                var target = selected.Target;
-                used.Add(source.Key);
-                used.Add(target.Key);
-
-                if (source.IsTally || target.IsTally)
+                var difference = Math.Round(source.Debit - creditCandidate.Credit, 2);
+                if (Math.Abs(difference) <= Tolerance)
                 {
-                    var imported = source.Imported ?? target.Imported;
-                    var tally = source.Tally ?? target.Tally;
-                    if (imported is null || tally is null) continue;
-
-                    var match = new BankTransferMatch
-                    {
-                        ClientId = clientId,
-                        FinancialYear = financialYear,
-                        SourceTransactionId = imported.Id,
-                        TargetTransactionId = 0,
-                        MatchId = $"TALLYTRF|{tally.ConversionId}|I{imported.Id}",
-                        MatchDate = source.TransactionDate.Date,
-                        Amount = target.Credit,
-                        ChargeAmount = 0m,
-                        ChargeRule = "TALLY AUTHORITY",
-                        ReferenceNumber = selected.Reference,
-                        Status = "Tally Inter-Bank Matched - Awaiting Contra Apply",
-                        Reason = $"Exact date, amount, different financial accounts and exact shared reference: {source.DisplayName} -> {target.DisplayName}; existing Tally voucher must be applied/verified as Contra before the imported Bank Statement duplicate can be retired",
-                        MatchOrigin = "Tally Converted Bank Transaction",
-                        TallyConversionId = tally.ConversionId,
-                        TallyMasterId = tally.TallyMasterId,
-                        TallyAlterId = tally.TallyAlterId,
-                        TallyVoucherType = tally.VoucherType,
-                        TallyVoucherNumber = tally.VoucherNumber,
-                        TallyBankLedger = tally.BankLedgerName,
-                        TallyBankLedgerMasterId = tally.BankLedgerMasterId,
-                        ImportedBankLedgerMasterId = (source.Imported ?? target.Imported) is not null
-                            ? (source.Imported is not null ? source.KnownAccount?.TallyLedgerMasterId : target.KnownAccount?.TallyLedgerMasterId) ?? string.Empty
-                            : string.Empty,
-                        SourceBankLedgerMasterId = source.IsTally
-                            ? tally.BankLedgerMasterId
-                            : (source.KnownAccount?.TallyLedgerMasterId ?? string.Empty),
-                        TargetBankLedgerMasterId = target.IsTally
-                            ? tally.BankLedgerMasterId
-                            : (target.KnownAccount?.TallyLedgerMasterId ?? string.Empty),
-                        TallyNarration = tally.Narration,
-                        TallyReference = tally.ReferenceNumber,
-                        TallySignedAmount = tally.TallySignedAmount,
-                        TallyIsDebit = tally.TallyIsDebit,
-                        CreatedUtc = DateTime.UtcNow
-                    };
-                    tallyMatches.Add(match);
+                    exactAmountCandidates.Add(new Candidate(creditCandidate, sharedReference, 0m, "EXACT AMOUNT"));
                     continue;
                 }
 
-                var sourceImported = source.Imported!;
-                var targetImported = target.Imported!;
-                var matchId = $"TRF-{source.TransactionDate:yyyyMMdd}-{sourceImported.Id}-{targetImported.Id}";
-                var reason = selected.ChargeAmount > Tolerance
-                    ? $"Exact date, different account, exact shared reference and configured transfer-charge difference ({selected.ChargeRule}): {source.DisplayName} -> {target.DisplayName}"
-                    : $"Exact date, amount, different account and exact shared reference: {source.DisplayName} -> {target.DisplayName}";
+                // Existing transfer-charge generation is retained only when BOTH rows came
+                // from imported statements. If Tally is one side, Tally is already the books
+                // authority and AAH must not invent an additional Bank Charges posting.
+                if (!source.IsTally && !creditCandidate.IsTally && difference > Tolerance && source.KnownAccount is not null &&
+                    BankTransferChargeRules.TryMatch(
+                        source.KnownAccount.BankName,
+                        methodHint,
+                        creditCandidate.Credit,
+                        source.Narration,
+                        difference,
+                        out var charge,
+                        out var rule))
+                {
+                    tariffCandidates.Add(new Candidate(creditCandidate, sharedReference, charge, rule));
+                }
+            }
+
+            static Candidate? SelectBestByDate(IReadOnlyList<Candidate> candidates, DateTime sourceDate)
+            {
+                if (candidates.Count == 0) return null;
+                var minLag = candidates.Min(c => (c.Target.TransactionDate.Date - sourceDate.Date).Days);
+                var earliest = candidates
+                    .Where(c => (c.Target.TransactionDate.Date - sourceDate.Date).Days == minLag)
+                    .ToList();
+                return earliest.Count == 1 ? earliest[0] : null;
+            }
+
+            Candidate? selected = exactAmountCandidates.Count > 0
+                ? SelectBestByDate(exactAmountCandidates, source.TransactionDate)
+                : SelectBestByDate(tariffCandidates, source.TransactionDate);
+            if (selected is null) continue;
+
+            var target = selected.Target;
+            var clearingLagDays = (target.TransactionDate.Date - source.TransactionDate.Date).Days;
+            var dateLagSummary = clearingLagDays == 0
+                ? "Exact date"
+                : $"Clearing lag T+{clearingLagDays} ({source.TransactionDate:dd-MM} -> {target.TransactionDate:dd-MM})";
+            used.Add(source.Key);
+            used.Add(target.Key);
+
+            if (source.IsTally || target.IsTally)
+            {
+                var imported = source.Imported ?? target.Imported;
+                var tally = source.Tally ?? target.Tally;
+                if (imported is null || tally is null) continue;
+
+                var match = new BankTransferMatch
+                {
+                    ClientId = clientId,
+                    FinancialYear = financialYear,
+                    SourceTransactionId = imported.Id,
+                    TargetTransactionId = 0,
+                    MatchId = $"TALLYTRF|{tally.ConversionId}|I{imported.Id}",
+                    MatchDate = source.TransactionDate.Date,
+                    Amount = target.Credit,
+                    ChargeAmount = 0m,
+                    ChargeRule = "TALLY AUTHORITY",
+                    ReferenceNumber = selected.Reference,
+                    Status = "Tally Inter-Bank Matched - Awaiting Contra Apply",
+                    Reason = $"{dateLagSummary}, amount, different financial accounts and exact shared reference: {source.DisplayName} -> {target.DisplayName}; existing Tally voucher must be applied/verified as Contra before the imported Bank Statement duplicate can be retired",
+                    MatchOrigin = "Tally Converted Bank Transaction",
+                    TallyConversionId = tally.ConversionId,
+                    TallyMasterId = tally.TallyMasterId,
+                    TallyAlterId = tally.TallyAlterId,
+                    TallyVoucherType = tally.VoucherType,
+                    TallyVoucherNumber = tally.VoucherNumber,
+                    TallyBankLedger = tally.BankLedgerName,
+                    TallyBankLedgerMasterId = tally.BankLedgerMasterId,
+                    ImportedBankLedgerMasterId = (source.Imported ?? target.Imported) is not null
+                        ? (source.Imported is not null ? source.KnownAccount?.TallyLedgerMasterId : target.KnownAccount?.TallyLedgerMasterId) ?? string.Empty
+                        : string.Empty,
+                    SourceBankLedgerMasterId = source.IsTally
+                        ? tally.BankLedgerMasterId
+                        : (source.KnownAccount?.TallyLedgerMasterId ?? string.Empty),
+                    TargetBankLedgerMasterId = target.IsTally
+                        ? tally.BankLedgerMasterId
+                        : (target.KnownAccount?.TallyLedgerMasterId ?? string.Empty),
+                    TallyNarration = tally.Narration,
+                    TallyReference = tally.ReferenceNumber,
+                    TallySignedAmount = tally.TallySignedAmount,
+                    TallyIsDebit = tally.TallyIsDebit,
+                    CreatedUtc = DateTime.UtcNow
+                };
+                tallyMatches.Add(match);
+                continue;
+            }
+
+            var sourceImported = source.Imported!;
+            var targetImported = target.Imported!;
+            var matchId = $"TRF-{source.TransactionDate:yyyyMMdd}-{sourceImported.Id}-{targetImported.Id}";
+            var reason = selected.ChargeAmount > Tolerance
+                ? $"{dateLagSummary}, different account, exact shared reference and configured transfer-charge difference ({selected.ChargeRule}): {source.DisplayName} -> {target.DisplayName}"
+                : $"{dateLagSummary}, amount, different account and exact shared reference: {source.DisplayName} -> {target.DisplayName}";
 
                 normalMatches.Add(new BankTransferMatch
                 {
@@ -230,7 +261,6 @@ public sealed class BankTransferReconciliationService(
                     Reason = reason,
                     CreatedUtc = DateTime.UtcNow
                 });
-            }
         }
 
         var matchesToPersist = normalMatches.Concat(tallyMatches).ToArray();
@@ -492,8 +522,9 @@ public sealed class BankTransferReconciliationService(
             throw new InvalidOperationException("Select exactly two different Bank Statement transactions.");
         if (first.BankAccountId == second.BankAccountId)
             throw new InvalidOperationException("Manual inter-bank linking requires two different bank accounts.");
-        if (first.TransactionDate.Date != second.TransactionDate.Date)
-            throw new InvalidOperationException("Manual inter-bank linking requires the same transaction date.");
+        var dayDiff = Math.Abs((first.TransactionDate.Date - second.TransactionDate.Date).Days);
+        if (dayDiff > 7)
+            throw new InvalidOperationException($"Manual inter-bank linking requires transaction dates within 7 days (selected dates are {dayDiff} days apart).");
 
         var source = first.Debit > 0 && second.Credit > 0 ? first :
                      second.Debit > 0 && first.Credit > 0 ? second : null;
@@ -521,6 +552,9 @@ public sealed class BankTransferReconciliationService(
                            item.SourceTransactionId != target.Id &&
                            item.TargetTransactionId != target.Id)
             .ToList();
+        var dateNote = dayDiff == 0
+            ? "same date"
+            : $"cleared within {dayDiff}d ({source.TransactionDate:dd-MM} -> {target.TransactionDate:dd-MM})";
         var match = new BankTransferMatch
         {
             ClientId = clientId,
@@ -534,7 +568,7 @@ public sealed class BankTransferReconciliationService(
             ChargeRule = "MANUAL",
             ReferenceNumber = string.Empty,
             Status = "Matched",
-            Reason = $"MANUAL: same date, exact amount, different bank accounts; narration ignored: {sourceAccount.DisplayName} → {targetAccount.DisplayName}",
+            Reason = $"MANUAL: {dateNote}, exact amount, different bank accounts; narration ignored: {sourceAccount.DisplayName} → {targetAccount.DisplayName}",
             CreatedUtc = DateTime.UtcNow
         };
         existing.Add(match);

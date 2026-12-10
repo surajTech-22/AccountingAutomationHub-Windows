@@ -215,13 +215,28 @@ internal static class MobileInvoicePartyIdentityResolver
     }
 
     internal static PartySelection Select(string? clientGstin, string? supplierName, string? supplierGstin,
-        string? buyerName, string? buyerGstin, string? requestedDirection = null)
+        string? buyerName, string? buyerGstin, string? requestedDirection = null) =>
+        Select(clientGstin, null, supplierName, supplierGstin, buyerName, buyerGstin, requestedDirection);
+
+    internal static PartySelection Select(string? clientGstin, IEnumerable<string>? additionalClientGstins,
+        string? supplierName, string? supplierGstin, string? buyerName, string? buyerGstin,
+        string? requestedDirection = null)
     {
-        var client = NormalizeGstin(clientGstin);
+        var clientSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var primary = NormalizeGstin(clientGstin);
+        if (ValidGstin(primary)) clientSet.Add(primary);
+        if (additionalClientGstins is not null)
+        {
+            foreach (var extra in additionalClientGstins)
+            {
+                var norm = NormalizeGstin(extra);
+                if (ValidGstin(norm)) clientSet.Add(norm);
+            }
+        }
         var supplier = NormalizeGstin(supplierGstin);
         var buyer = NormalizeGstin(buyerGstin);
-        var clientIsSupplier = ValidGstin(client) && ValidGstin(supplier) && client == supplier;
-        var clientIsBuyer = ValidGstin(client) && ValidGstin(buyer) && client == buyer;
+        var clientIsSupplier = ValidGstin(supplier) && clientSet.Contains(supplier);
+        var clientIsBuyer = ValidGstin(buyer) && clientSet.Contains(buyer);
         var uniqueClientMatch = clientIsSupplier != clientIsBuyer;
         // A uniquely recognized registered tax identity overrides stale OCR/phone direction.
         var direction = uniqueClientMatch ? clientIsBuyer ? "Purchase" : "Sales" :
@@ -234,7 +249,12 @@ internal static class MobileInvoicePartyIdentityResolver
     }
 
     internal static PartySelection Select(JsonObject root, string? clientGstin, string? requestedDirection = null) =>
-        Select(clientGstin, root["seller"]?["name"]?.ToString(), root["seller"]?["gstin"]?.ToString(),
+        Select(clientGstin, null, root["seller"]?["name"]?.ToString(), root["seller"]?["gstin"]?.ToString(),
+            root["buyer"]?["name"]?.ToString(), root["buyer"]?["gstin"]?.ToString(), requestedDirection);
+
+    internal static PartySelection Select(JsonObject root, string? clientGstin, IEnumerable<string>? additionalClientGstins,
+        string? requestedDirection = null) =>
+        Select(clientGstin, additionalClientGstins, root["seller"]?["name"]?.ToString(), root["seller"]?["gstin"]?.ToString(),
             root["buyer"]?["name"]?.ToString(), root["buyer"]?["gstin"]?.ToString(), requestedDirection);
 
 

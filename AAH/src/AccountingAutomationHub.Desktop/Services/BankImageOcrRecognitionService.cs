@@ -1133,6 +1133,9 @@ except Exception as exc:
             var serverSignature = $"{runtime.LlamaServer}|{runtime.MainModel}|{runtime.VisionProjector}|{threads}|{effective.LocalGpuLayers}|{isEcoProfile}";
             if (!usingRemoteGpu)
             {
+                if (!runtime.IsReady)
+                    throw new InvalidOperationException(
+                        "Remote GPU OCR server is unreachable and local PaddleOCR-VL llama-server/GGUF models are not installed on this PC.");
                 if (keepWarmRequested)
                     leasedWarmServer = TryAcquireWarmServer(serverSignature);
                 else

@@ -72,16 +72,30 @@ public sealed class ApplicationPreferenceService
     public void Set(string key, int value) =>
         Set(key, value.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
+    private static readonly HashSet<string> SensitiveExportExcludedKeys = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ApplicationSettingKeys.BankOcrRemoteGpuApiKey,
+        ApplicationSettingKeys.SecurityLanCertificateThumbprint,
+        ApplicationSettingKeys.SecurityLanCaCertificateThumbprint,
+        ApplicationSettingKeys.SecurityServerSecretCertificateThumbprint
+    };
+
+    public static bool IsSensitiveSettingKey(string? key) =>
+        !string.IsNullOrWhiteSpace(key) && SensitiveExportExcludedKeys.Contains(key.Trim());
+
     public IReadOnlyDictionary<string, string> ExportKnownSettings() =>
-        ApplicationSettingKeys.Defaults.Keys.ToDictionary(
-            key => key,
-            Get,
-            StringComparer.OrdinalIgnoreCase);
+        ApplicationSettingKeys.Defaults.Keys
+            .Where(key => !SensitiveExportExcludedKeys.Contains(key))
+            .ToDictionary(
+                key => key,
+                Get,
+                StringComparer.OrdinalIgnoreCase);
 
     public void ImportKnownSettings(IReadOnlyDictionary<string, string> values)
     {
         var accepted = values
-            .Where(pair => ApplicationSettingKeys.Defaults.ContainsKey(pair.Key))
+            .Where(pair => ApplicationSettingKeys.Defaults.ContainsKey(pair.Key) &&
+                           !SensitiveExportExcludedKeys.Contains(pair.Key))
             .ToDictionary(pair => pair.Key, pair => pair.Value ?? string.Empty, StringComparer.OrdinalIgnoreCase);
         if (accepted.Count > 0)
         {

@@ -25,6 +25,8 @@ public sealed class TeamViewModel : PageViewModel, IDisposable
     private string _myAvailability="Available",_myStatusMessage=string.Empty,_composeContextText=string.Empty;
     private long _replyToMessageId,_editingMessageId;
     private bool _refreshing;
+    private bool _hydratingMyStatus;
+    private bool _myStatusDirty;
     private bool _disposed;
     private int _onlineCount,_awayCount,_offlineCount,_unreadCount;
     private bool _isCompactMiniMode;
@@ -124,8 +126,8 @@ public sealed class TeamViewModel : PageViewModel, IDisposable
     public string MessageText{get=>_messageText;set{if(SetProperty(ref _messageText,value))SendCommand.RaiseCanExecuteChanged();}}
     public string Priority{get=>_priority;set=>SetProperty(ref _priority,value);}
     public string SearchText{get=>_searchText;set{if(SetProperty(ref _searchText,value))ApplyMessageFilter();}}
-    public string MyAvailability{get=>_myAvailability;set=>SetProperty(ref _myAvailability,value);}
-    public string MyStatusMessage{get=>_myStatusMessage;set=>SetProperty(ref _myStatusMessage,value);}
+    public string MyAvailability{get=>_myAvailability;set{if(SetProperty(ref _myAvailability,value)&&!_hydratingMyStatus)_myStatusDirty=true;}}
+    public string MyStatusMessage{get=>_myStatusMessage;set{if(SetProperty(ref _myStatusMessage,value)&&!_hydratingMyStatus)_myStatusDirty=true;}}
     public string ComposeContextText{get=>_composeContextText;private set=>SetProperty(ref _composeContextText,value);}
     public bool HasComposeContext=>_replyToMessageId>0||_editingMessageId>0;
     public string Status{get=>_status;private set=>SetProperty(ref _status,value);}
@@ -157,7 +159,13 @@ public sealed class TeamViewModel : PageViewModel, IDisposable
             }
 
             var me=directory.FirstOrDefault(x=>x.UserId.Equals(currentUser,StringComparison.OrdinalIgnoreCase));
-            if(me is not null){MyAvailability=me.Availability.Equals("Offline",StringComparison.OrdinalIgnoreCase)?"Available":me.Availability;MyStatusMessage=me.StatusMessage;}
+            if(me is not null&&(!silent||!_myStatusDirty))
+            {
+                _hydratingMyStatus=true;
+                try{MyAvailability=me.Availability.Equals("Offline",StringComparison.OrdinalIgnoreCase)?"Available":me.Availability;MyStatusMessage=me.StatusMessage;}
+                finally{_hydratingMyStatus=false;}
+                if(!silent)_myStatusDirty=false;
+            }
             Users.ReplaceWith(directory.Where(x=>!x.UserId.Equals(currentUser,StringComparison.OrdinalIgnoreCase)).OrderBy(x=>PresenceRank(x.Presence)).ThenBy(x=>x.DisplayName));
             OnlineCount=directory.Count(x=>x.Presence.Equals("Online",StringComparison.OrdinalIgnoreCase));AwayCount=directory.Count(x=>x.Presence.Equals("Away",StringComparison.OrdinalIgnoreCase));OfflineCount=directory.Count(x=>x.Presence.Equals("Offline",StringComparison.OrdinalIgnoreCase));
             BuildConversations();ApplyMessageFilter();UnreadCount=Messages.Count(x=>x.IsUnreadForCurrentUser);
@@ -247,7 +255,7 @@ public sealed class TeamViewModel : PageViewModel, IDisposable
 
     private async Task SaveMyStatusAsync()
     {
-        try{UserChatStatusRecord status;if(NetworkClientRuntime.IsNetworkClient){using var api=CreateApi();status=await api.SetUserChatStatusAsync(MyAvailability,MyStatusMessage);}else status=_local!.SetUserChatStatus(CurrentUser,MyAvailability,MyStatusMessage);MyAvailability=status.Availability;MyStatusMessage=status.StatusMessage;Status="Your collaboration status was updated.";await RefreshAsync(silent:true);}catch(Exception ex){Status="Status update failed: "+ex.Message;}
+        try{UserChatStatusRecord status;if(NetworkClientRuntime.IsNetworkClient){using var api=CreateApi();status=await api.SetUserChatStatusAsync(MyAvailability,MyStatusMessage);}else status=_local!.SetUserChatStatus(CurrentUser,MyAvailability,MyStatusMessage);_hydratingMyStatus=true;try{MyAvailability=status.Availability;MyStatusMessage=status.StatusMessage;}finally{_hydratingMyStatus=false;}_myStatusDirty=false;Status="Your collaboration status was updated.";await RefreshAsync(silent:true);}catch(Exception ex){Status="Status update failed: "+ex.Message;}
     }
 
     private async Task AttachFileAsync()

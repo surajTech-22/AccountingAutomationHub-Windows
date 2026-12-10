@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.720)"
+        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.721)"
         required: true
-        default: "v4.0.0.720"
+        default: "v4.0.0.721"
         type: string
       publish_signed_draft:
         description: "Legacy signed DRAFT mode; requires PFX secrets"
@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   build-android-signed:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.720]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.721]') }}
     name: Build signed AAHMobile APK (optional if secrets configured)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -120,16 +120,16 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/aah-upload.jks"
 
-  # v4.0.0.720: Global DataGrid Cell/Row Selection (CellOrRowHeader + Selection-Dependent Navigation + Cell Ctrl+C) and Suspense Sheet Unknown Ledger 'Ledger Master' Sheet + Alias Auto-Resolve + Ledger Mapping Routing (Android remains 4.0.0.719-mobile48).
+  # v4.0.0.721: Accounting-module fixes & UX upgrades (GST Journal/Recon/2B, Cash Contra, Fixed Assets, Control Center, Bank OCR Remote GPU & rotation, T+0..T+2 Recon, Journal FY & batch mapping, Multi-GSTIN Mobile Link, Numeric Excel & Reports, Command Palette, LRU snapshot cache, LAN polling bucket). Android remains 4.0.0.719-mobile48.
   build-channel:
     needs: [build-android-signed]
     # pull requests, branch drift, failed builds, or unrelated commits.
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.720]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.721]') }}
     name: Build AAH Setup and verified auto-update release
     runs-on: windows-latest
     timeout-minutes: 85
     env:
-      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.720' }}
+      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.721' }}
       PUBLISH_DRAFT: ${{ inputs.publish_signed_draft }}
       PUBLISH_CHECKSUM: ${{ inputs.publish_checksum_release || github.event_name == 'workflow_run' }}
       AAH_CODESIGN_PFX_B64: ${{ secrets.AAH_CODESIGN_PFX_B64 }}
@@ -439,7 +439,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.720: Global DataGrid Cell/Row Selection (CellOrRowHeader, selection-dependent navigation, single-cell Ctrl+C) and Suspense Sheet Unknown Ledger 'Ledger Master' sheet with AAH Ledger & Tally Group dropdowns, Ledger Mapping routing, and alias auto-resolve (AAHMobile 4.0.0.719-mobile48)."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.721: Accounting-module accuracy, workflow & UX release (GST Journal/Recon/2B, Cash Contra, Fixed Assets, Control Center, Bank OCR Remote GPU & page rotation, T+0..T+2 Bank Recon, Journal FY & batch mapping, Multi-GSTIN Mobile Link, Numeric Excel & Cash Flow/Ratios/Stock Summary, Command Palette, Redacted Prefs, LRU Snapshot Cache, LAN Polling Bucket; AAHMobile 4.0.0.719-mobile48)."
           if ($LASTEXITCODE -ne 0) { throw 'Draft release publishing failed.' }
           Write-Host "Signed DRAFT created. No end-user device was updated. Stable release remains disabled."
 
@@ -473,7 +473,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.720: Global DataGrid Cell/Row Selection (CellOrRowHeader, selection-dependent navigation, single-cell Ctrl+C) and Suspense Sheet Unknown Ledger 'Ledger Master' sheet with AAH Ledger & Tally Group dropdowns, Ledger Mapping routing, and alias auto-resolve (AAHMobile 4.0.0.719-mobile48)."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.721: Accounting-module accuracy, workflow & UX release (GST Journal/Recon/2B, Cash Contra, Fixed Assets, Control Center, Bank OCR Remote GPU & page rotation, T+0..T+2 Bank Recon, Journal FY & batch mapping, Multi-GSTIN Mobile Link, Numeric Excel & Cash Flow/Ratios/Stock Summary, Command Palette, Redacted Prefs, LRU Snapshot Cache, LAN Polling Bucket; AAHMobile 4.0.0.719-mobile48)."
           if ($LASTEXITCODE -ne 0) { throw 'Verified GitHub checksum release creation failed.' }
           $release=gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
           if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or

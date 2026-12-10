@@ -522,8 +522,9 @@
                     </Grid.RowDefinitions>
                     <DockPanel Margin="0,0,0,8">
                         <Button DockPanel.Dock="Right" Content="Refresh Mapping Queue" Command="{Binding RefreshLedgerMappingsCommand}" Padding="12,7" Margin="8,0,0,0" />
+                        <Button DockPanel.Dock="Right" Content="Apply All Ready" Command="{Binding ApplyAllLedgerMappingsCommand}" Padding="12,7" Margin="8,0,0,0" Visibility="{Binding CanEditJournal, Converter={StaticResource BooleanToVisibilityConverter}}" />
                         <Button DockPanel.Dock="Right" Content="Apply Selected Mapping" Command="{Binding ApplyLedgerMappingCommand}" Style="{StaticResource PrimaryButtonStyle}" Margin="8,0,0,0" Visibility="{Binding CanEditJournal, Converter={StaticResource BooleanToVisibilityConverter}}" />
-                        <TextBlock Text="Unknown manual Journal ledgers are not silently added to Master. Choose the same Master Group used in Tally/Excel, then apply."
+                        <TextBlock Text="Unknown manual Journal ledgers are not silently added to Master. Pick a Master Group to create in Master or map directly to an existing Master Ledger, then apply."
                                    Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" VerticalAlignment="Center" />
                     </DockPanel>
                     <DataGrid Grid.Row="1"
@@ -541,6 +542,17 @@
                                         <controls:SearchableComboBox IsEnabled="{Binding DataContext.CanEditJournal, RelativeSource={RelativeSource AncestorType=DataGrid}}" OpenOnFocus="True" SourceItems="{Binding DataContext.MasterGroupOptions, RelativeSource={RelativeSource AncestorType=DataGrid}}"
                                                                          Text="{Binding MasterGroup, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                                                          AllowCustomText="True"
+                                                                         HandleEnterKey="False"
+                                                                         EnableMouseWheelSelection="False" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="Map to Existing Master" Width="2*">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <controls:SearchableComboBox IsEnabled="{Binding DataContext.CanEditJournal, RelativeSource={RelativeSource AncestorType=DataGrid}}" OpenOnFocus="True" SourceItems="{Binding DataContext.MasterLedgerOptions, RelativeSource={RelativeSource AncestorType=DataGrid}}"
+                                                                         Text="{Binding TargetLedger, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                         AllowCustomText="False"
                                                                          HandleEnterKey="False"
                                                                          EnableMouseWheelSelection="False" />
                                     </DataTemplate>

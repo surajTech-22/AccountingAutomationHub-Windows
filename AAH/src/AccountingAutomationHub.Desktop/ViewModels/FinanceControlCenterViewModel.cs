@@ -572,8 +572,67 @@ public sealed class FinanceControlCenterViewModel : PageViewModel, IDisposable
 
     private void NewApproval(){var c=_clientContext.CurrentClient;if(c is null)return;EditingApproval=new FinanceApprovalItem{ClientId=c.Id,FinancialYear=c.FinancialYear,Status="Pending",CreatedUtc=DateTime.UtcNow,UpdatedUtc=DateTime.UtcNow};}
     private void EditSelectedApproval(){if(SelectedApproval is null)return;var r=SelectedApproval;EditingApproval=new FinanceApprovalItem{Id=r.Id,ClientId=r.ClientId,FinancialYear=r.FinancialYear,Module=r.Module,ActionType=r.ActionType,Reference=r.Reference,Amount=r.Amount,RequestedBy=r.RequestedBy,Status=r.Status,DecisionNote=r.DecisionNote,CreatedUtc=r.CreatedUtc,UpdatedUtc=r.UpdatedUtc};}
-    private void SaveApproval(){var c=_clientContext.CurrentClient;if(c is null)return;try{EditingApproval.ClientId=c.Id;EditingApproval.FinancialYear=c.FinancialYear;EditingApproval.Module=AccountingText.DisplayName(EditingApproval.Module);EditingApproval.ActionType=AccountingText.DisplayName(EditingApproval.ActionType);EditingApproval.RequestedBy=AccountingText.DisplayName(EditingApproval.RequestedBy);_repository.SaveApproval(EditingApproval);_repository.RecordAudit(c.Id,c.FinancialYear,"Finance Center","Approval",EditingApproval.Reference,"Save","",EditingApproval.Status);StatusText="Approval item saved.";RefreshAll();}catch(Exception ex){StatusText=$"Approval save failed: {ex.Message}";}}
-    private void DecideApproval(string status){var c=_clientContext.CurrentClient;var row=SelectedApproval;if(c is null||row is null)return;if(!_governanceRepository.HasPermission(Environment.UserName, GovernancePermissions.Approve)){StatusText="Your role does not have permission to approve or reject accounting actions.";return;}try{row.Status=status;_repository.SaveApproval(row);_repository.RecordAudit(c.Id,c.FinancialYear,"Finance Center","Approval",row.Reference,status,"Pending",row.DecisionNote);StatusText=$"Approval marked {status}.";RefreshAll();}catch(Exception ex){StatusText=$"Approval update failed: {ex.Message}";}}
+    private void SaveApproval()
+    {
+        var c=_clientContext.CurrentClient;
+        if(c is null)return;
+        try
+        {
+            EditingApproval.ClientId=c.Id;
+            EditingApproval.FinancialYear=c.FinancialYear;
+            EditingApproval.Module=AccountingText.DisplayName(EditingApproval.Module);
+            EditingApproval.ActionType=AccountingText.DisplayName(EditingApproval.ActionType);
+            EditingApproval.RequestedBy=string.IsNullOrWhiteSpace(EditingApproval.RequestedBy)
+                ? Environment.UserName
+                : AccountingText.DisplayName(EditingApproval.RequestedBy);
+            if (!EditingApproval.Status.Equals("Pending", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!_governanceRepository.HasPermission(Environment.UserName, GovernancePermissions.Approve))
+                {
+                    StatusText = "Your role does not have permission to approve or reject requests.";
+                    return;
+                }
+                if (EditingApproval.RequestedBy.Equals(Environment.UserName, StringComparison.OrdinalIgnoreCase))
+                {
+                    StatusText = "Maker-checker separation: you cannot approve or reject your own request.";
+                    return;
+                }
+            }
+            _repository.SaveApproval(EditingApproval);
+            _repository.RecordAudit(c.Id,c.FinancialYear,"Finance Center","Approval",EditingApproval.Reference,"Save","",EditingApproval.Status);
+            StatusText="Approval item saved.";
+            RefreshAll();
+        }
+        catch(Exception ex){StatusText=$"Approval save failed: {ex.Message}";}
+    }
+
+    private void DecideApproval(string status)
+    {
+        var c=_clientContext.CurrentClient;
+        var row=SelectedApproval;
+        if(c is null||row is null)return;
+        if(!_governanceRepository.HasPermission(Environment.UserName, GovernancePermissions.Approve))
+        {
+            StatusText="Your role does not have permission to approve or reject accounting actions.";
+            return;
+        }
+        if(!string.IsNullOrWhiteSpace(row.RequestedBy)&&row.RequestedBy.Equals(Environment.UserName,StringComparison.OrdinalIgnoreCase))
+        {
+            StatusText="Maker-checker separation: you cannot decide an approval request submitted by yourself.";
+            return;
+        }
+        try
+        {
+            var note = !string.IsNullOrWhiteSpace(EditingApproval.DecisionNote) ? EditingApproval.DecisionNote : row.DecisionNote;
+            row.Status=status;
+            row.DecisionNote=note;
+            _repository.SaveApproval(row);
+            _repository.RecordAudit(c.Id,c.FinancialYear,"Finance Center","Approval",row.Reference,status,"Pending",row.DecisionNote);
+            StatusText=$"Approval marked {status}.";
+            RefreshAll();
+        }
+        catch(Exception ex){StatusText=$"Approval update failed: {ex.Message}";}
+    }
     private void DeleteApproval(){var c=_clientContext.CurrentClient;var row=SelectedApproval;if(c is null||row is null)return;try{_repository.DeleteApproval(row.Id,c.Id,c.FinancialYear);_repository.RecordAudit(c.Id,c.FinancialYear,"Finance Center","Approval",row.Reference,"Delete",row.Status,"");RefreshAll();}catch(Exception ex){StatusText=$"Delete failed: {ex.Message}";}}
 
     private void NewInventoryPolicy(){var c=_clientContext.CurrentClient;if(c is null)return;EditingInventoryPolicy=new InventoryPolicyRecord{ClientId=c.Id,FinancialYear=c.FinancialYear,ExpiryWarningDays=60};}
@@ -623,6 +682,7 @@ public sealed class FinanceControlCenterViewModel : PageViewModel, IDisposable
                 FileName = $"{SafeFileName(client.ClientName)}-{client.FinancialYear}-Finance-Control-Pack-{DateTime.Now:yyyyMMdd}.zip"
             };
             if (dialog.ShowDialog() != true) return;
+            if (File.Exists(dialog.FileName)) File.Delete(dialog.FileName);
             using var archive = ZipFile.Open(dialog.FileName, ZipArchiveMode.Create);
             WriteCsv(archive,"Month-End-Close.csv",new[]{"Area","Check","Status","Count","Detail"},CloseChecks.Select(x=>new[]{x.Area,x.Check,x.Status,x.Count.ToString(CultureInfo.InvariantCulture),x.Detail}));
             WriteCsv(archive,"Data-Integrity.csv",new[]{"Check","Status","Detail"},IntegrityChecks.Select(x=>new[]{x.Check,x.Status,x.Detail}));
@@ -631,7 +691,7 @@ public sealed class FinanceControlCenterViewModel : PageViewModel, IDisposable
             WriteCsv(archive,"AR-AP-Ageing.csv",new[]{"Side","Party","DocumentNumber","DocumentDate","OriginalAmount","SettledAmount","OutstandingAmount","AgeDays","Bucket","Status"},Aging.Select(x=>new[]{x.Side,x.Party,x.DocumentNumber,x.DocumentDate?.ToString("yyyy-MM-dd")??string.Empty,F(x.OriginalAmount),F(x.SettledAmount),F(x.OutstandingAmount),x.AgeDays.ToString(CultureInfo.InvariantCulture),x.Bucket,x.Status}));
             WriteCsv(archive,"Fixed-Assets.csv",new[]{"AssetCode","AssetName","AssetGroup","PurchaseDate","PurchaseCost","Method","Rate","BookValue","Location","SerialNumber"},FixedAssets.Select(x=>new[]{x.AssetCode,x.AssetName,x.AssetGroup,x.PurchaseDate?.ToString("yyyy-MM-dd")??string.Empty,F(x.PurchaseCost),x.DepreciationMethod,F(x.DepreciationRate),F(x.CurrentBookValue),x.Location,x.SerialNumber}));
             WriteCsv(archive,"Budgets.csv",new[]{"Period","Category","Budget","Actual","Variance"},Budgets.Select(x=>new[]{x.Period,x.Category,F(x.BudgetAmount),F(x.ActualAmount),F(x.Variance)}));
-            WriteCsv(archive,"Inventory-Intelligence.csv",new[]{"StockItem","Unit","Opening","SalesQty","EstimatedAvailable","ReorderLevel","NearestExpiry","Alert"},InventoryIntelligence.Select(x=>new[]{x.StockItemName,x.Unit,F(x.OpeningQuantity),F(x.SalesQuantity),F(x.EstimatedAvailable),F(x.ReorderLevel),x.NearestExpiry?.ToString("yyyy-MM-dd")??string.Empty,x.Alert}));
+            WriteCsv(archive,"Inventory-Intelligence.csv",new[]{"StockItem","Unit","Opening","PurchaseQty","SalesQty","EstimatedAvailable","ReorderLevel","NearestExpiry","Alert"},InventoryIntelligence.Select(x=>new[]{x.StockItemName,x.Unit,F(x.OpeningQuantity),F(x.PurchaseQuantity),F(x.SalesQuantity),F(x.EstimatedAvailable),F(x.ReorderLevel),x.NearestExpiry?.ToString("yyyy-MM-dd")??string.Empty,x.Alert}));
             WriteCsv(archive,"Document-Inbox.csv",new[]{"ProcessedUtc","FileName","FileType","Status","Detail","FilePath"},DocumentInbox.Select(x=>new[]{x.ProcessedUtc.ToString("O"),x.FileName,x.FileType,x.Status,x.Detail,x.FilePath}));
             _repository.RecordAudit(client.Id,client.FinancialYear,"Finance Center","Control Pack",Path.GetFileName(dialog.FileName),"Export","",dialog.FileName);
             StatusText = $"Finance Control Pack exported: {dialog.FileName}";

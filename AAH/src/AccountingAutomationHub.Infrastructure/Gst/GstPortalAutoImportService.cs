@@ -705,6 +705,7 @@ public sealed class GstPortalAutoImportService(
 
     private static bool IsCreditLedgerCandidate(string path)
     {
+        if (Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase)) return false;
         var normalized = Normalize(path);
         return !normalized.Contains("CASHLEDGER", StringComparison.Ordinal) &&
                (normalized.Contains("ELECTRONICCREDITLEDGER", StringComparison.Ordinal) ||
@@ -713,6 +714,7 @@ public sealed class GstPortalAutoImportService(
 
     private static bool IsCashLedgerCandidate(string path)
     {
+        if (Path.GetExtension(path).Equals(".pdf", StringComparison.OrdinalIgnoreCase)) return false;
         var normalized = Normalize(path);
         return normalized.Contains("ELECTRONICCASHLEDGER", StringComparison.Ordinal) ||
                normalized.Contains("CASHLEDGER", StringComparison.Ordinal);
