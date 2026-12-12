@@ -139,14 +139,15 @@ def _has_summary_clue(data):
         return True
     return False
 
-def _needs_neural_unwarp(image_path):
-    # Fast (<15ms) flatness detector: skip expensive CPU UVDoc dewarp on
-    # flat screenshots/straight WhatsApp scans while keeping it for curved photos.
+def _needs_neural_unwarp_gray(img):
+    # Fast (<15ms) flatness detector: skip expensive CPU UVDoc dewarp ONLY on
+    # genuinely flat screenshots/flatbed scans (median skew <= 1.0 deg and >= 75%
+    # lines within 1.5 deg of horizontal/vertical). Keeps UVDoc for tilted/curved
+    # mobile camera scans (even when wrapped in OKEN/CamScanner PDFs).
     try:
         import math
         import cv2
         import numpy as np
-        img = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
         if img is None or img.size == 0:
             return True
         h, w = img.shape[:2]
@@ -162,27 +163,53 @@ def _needs_neural_unwarp(image_path):
             maxLineGap=15,
         )
         if lines is None or len(lines) < 4:
-            # Uniform digital border check (screenshots / flat exports)
             border_std = float(np.mean([
                 np.std(img[:8, :]), np.std(img[-8:, :]),
                 np.std(img[:, :8]), np.std(img[:, -8:])
             ]))
-            return border_std > 18.0
+            return border_std > 12.0
+        devs = []
         ortho = 0
         skewed = 0
         for x1, y1, x2, y2 in lines[:, 0]:
             ang = abs(math.degrees(math.atan2(float(y2 - y1), float(x2 - x1))))
             dev = min(ang, abs(90.0 - ang), abs(180.0 - ang))
-            if dev <= 2.5:
-                ortho += 1
-            elif dev <= 15.0:
-                skewed += 1
+            if dev <= 15.0:
+                devs.append(dev)
+                if dev <= 1.5:
+                    ortho += 1
+                else:
+                    skewed += 1
         total_l = ortho + skewed
-        if total_l >= 4 and (ortho / float(total_l)) >= 0.65:
+        if total_l >= 4 and float(np.median(devs)) <= 1.0 and (ortho / float(total_l)) >= 0.75:
             return False
         return True
     except Exception:
         return True
+
+def _needs_neural_unwarp(image_path):
+    try:
+        import cv2
+        img = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+        return _needs_neural_unwarp_gray(img)
+    except Exception:
+        return True
+
+def _pdf_needs_neural_unwarp(pdf_path):
+    try:
+        import numpy as np
+        import pypdfium2 as pdfium
+        pdf = pdfium.PdfDocument(str(pdf_path))
+        try:
+            if len(pdf) == 0:
+                return False
+            pil_im = pdf[0].render(scale=1.5).to_pil().convert('L')
+            arr = np.asarray(pil_im)
+            return _needs_neural_unwarp_gray(arr)
+        finally:
+            pdf.close()
+    except Exception:
+        return False
 
 def _prepare_source_image(source, prep_dir, max_edge):
     if max_edge <= 0:
@@ -301,16 +328,6 @@ def _recheck_printed_summary(source, page_num, original, raw_root, pipeline, pag
                 except Exception:
                     return True
 
-            def _parsed_has_hint(parsed_obj):
-                import re
-                if not isinstance(parsed_obj, dict):
-                    return False
-                blks = parsed_obj.get('parsing_res_list', [])
-                txt = re.sub(r'<[^>]+>', ' ', '\n'.join(str(b.get('block_content', '')) for b in blks if isinstance(b, dict)))
-                up = re.sub(r'\s+', ' ', txt).upper()
-                return bool(re.search(r'(?:SUMMARY|OPENING|CLOSING|DR\s+COUNT|CR\s+COUNT|TOTAL\s+DEBIT|TOTAL\s+CREDIT|OPE\s+BAL|CLO\s+BAL)', up))
-
-            saw_any_summary_hint = False
             for attempt, (top, bottom) in enumerate(regions[:2], 1):
                 crop_file = raw_root / f'summary_source_{page_num:03d}_{attempt:02d}.png'
                 save_region(top, bottom, crop_file)
@@ -328,16 +345,13 @@ def _recheck_printed_summary(source, page_num, original, raw_root, pipeline, pag
                         # The verifier independently parses the source fields
                         # and requires every control to reconcile exactly.
                         return original, True
-                    if parsed and _parsed_has_hint(parsed):
-                        saw_any_summary_hint = True
             # Fallback when PP-DocLayoutV3 drops unboxed borderless footer summaries:
             # run direct VLM on a tight below-table crop with layout detection off.
             tight_crop = raw_root / f'summary_source_{page_num:03d}_03.png'
             save_region(tight_top, tight_bot, tight_crop)
             if not _crop_has_ink(tight_crop):
                 return original, False
-            prompts = ('table', 'ocr') if (saw_any_summary_hint or not bottoms) else ('table',)
-            for prompt in prompts:
+            for prompt in ('table', 'ocr'):
                 try:
                     outputs = pipeline.predict_iter(
                         input=str(tight_crop),
@@ -888,7 +902,7 @@ try:
         return preproc_img, json_path
 
     def _finalize_source_summary(source, source_index, page_count, last_preproc_image, is_last_source):
-        nonlocal batch_summary_found
+        global batch_summary_found
         if not page_count or not (source.suffix.lower() == '.pdf' or last_preproc_image is not None):
             return
         last_record = records[-1]
@@ -943,7 +957,7 @@ try:
         is_raster = source.suffix.lower() in RASTER_EXTS
         effective_input = _prepare_source_image(source, prep_dir, max_image_edge) if is_raster else source
         if is_pdf:
-            use_unwarp = not skip_pdf_unwarp
+            use_unwarp = _pdf_needs_neural_unwarp(source) if skip_pdf_unwarp else True
         elif is_raster and skip_flat_image_unwarp:
             use_unwarp = _needs_neural_unwarp(effective_input)
         else:

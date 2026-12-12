@@ -15,6 +15,7 @@ start = 'private const string RecognitionPython = """'
 assert source.count(start) == 1
 python_source = source.split(start, 1)[1].split('\n""";', 1)[0]
 tree = ast.parse(python_source)
+compile(python_source, "<production-bank-ocr>", "exec")
 targets = {"result_json", "_summary_visible", "_recheck_printed_summary", "_analyze_table_alignment"}
 funcs = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in targets]
 assert len(funcs) == len(targets), "Source crop helper missing."
