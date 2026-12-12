@@ -791,9 +791,11 @@
                                                         <TextBlock Grid.Row="2" Text="Keep server warm" VerticalAlignment="Center" Margin="0,4" />
                                                         <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{Binding BankOcrKeepWarmOptions}" SelectedItem="{Binding BankOcrKeepWarmMode}" Margin="0,3" ToolTip="Keep local llama-server loaded across back-to-back OCR batches and auto-stop after idle timeout (always stops cleanly on AAH exit)." />
                                                     </Grid>
-                                                    <CheckBox Content="Skip neural document unwarping on flat PDF scans (faster PDF OCR; keeps full dewarp for camera photos)" IsChecked="{Binding BankOcrSkipPdfUnwarping}" Margin="0,8,0,0" />
-                                                    <CheckBox Content="Use Remote GPU PC for PaddleOCR-VL Vision Model (automatic local fallback if offline)" IsChecked="{Binding BankOcrRemoteGpuEnabled}" Margin="0,10,0,0" FontWeight="SemiBold" />
-                                                    <CheckBox Content="Use same Remote GPU server for InvoiceVision (syncs local remote_gpu.json on Save)" IsChecked="{Binding BankOcrShareRemoteGpuWithInvoiceVision}" Margin="0,5,0,0" />
+                                                    <CheckBox Content="Skip neural document unwarping on flat PDF scans (faster PDF OCR)" IsChecked="{Binding BankOcrSkipPdfUnwarping}" Margin="0,8,0,0" />
+                                                    <CheckBox Content="Smart photo dewarp: skip heavy CPU unwarping on flat screenshots/straight photos (keeps full dewarp for curved photos)" IsChecked="{Binding BankOcrSkipFlatImageUnwarping}" Margin="0,5,0,0" />
+                                                    <CheckBox Content="Automatically share InvoiceVision's unified Remote GPU PC (port 8081) for Bank OCR when configured" IsChecked="{Binding BankOcrAutoUseInvoiceVisionGpu}" Margin="0,10,0,0" FontWeight="SemiBold" />
+                                                    <CheckBox Content="Use custom Remote GPU PC URL for PaddleOCR-VL Vision Model (automatic local fallback if offline)" IsChecked="{Binding BankOcrRemoteGpuEnabled}" Margin="0,5,0,0" />
+                                                    <CheckBox Content="Also write this custom URL into InvoiceVision remote_gpu.json on Save" IsChecked="{Binding BankOcrShareRemoteGpuWithInvoiceVision}" Margin="0,5,0,0" />
                                                     <Grid Margin="0,8,0,0">
                                                         <Grid.ColumnDefinitions>
                                                             <ColumnDefinition Width="170" />
@@ -802,7 +804,7 @@
                                                             <ColumnDefinition Width="Auto" />
                                                         </Grid.ColumnDefinitions>
                                                         <TextBlock Text="Remote GPU server URL" VerticalAlignment="Center" />
-                                                        <TextBox Grid.Column="1" Text="{Binding BankOcrRemoteGpuUrl, UpdateSourceTrigger=PropertyChanged}" Padding="8,6" ToolTip="e.g. http://192.168.1.50:8082/v1" />
+                                                        <TextBox Grid.Column="1" Text="{Binding BankOcrRemoteGpuUrl, UpdateSourceTrigger=PropertyChanged}" Padding="8,6" ToolTip="Unified GPU Worker (e.g. http://192.168.1.17:8081) or standalone llama-server (e.g. http://192.168.1.50:8082/v1)" />
                                                         <Button Grid.Column="2" Content="Test Connection" Command="{Binding TestBankOcrRemoteGpuCommand}" Padding="10,6" Margin="8,0,0,0" />
                                                         <Button Grid.Column="3" Content="Generate GPU Server .bat" Command="{Binding GenerateBankOcrRemoteGpuBatCommand}" Padding="10,6" Margin="6,0,0,0" ToolTip="Save a ready-to-run Windows .bat launcher for your GPU PC" />
                                                     </Grid>

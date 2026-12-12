@@ -874,9 +874,11 @@ internal sealed class AdvancedBankOcrSettings
     public bool RemoteGpuEnabled { get; set; }
     public string RemoteGpuUrl { get; set; } = string.Empty;
     public string RemoteGpuApiKey { get; set; } = string.Empty;
+    public bool AutoUseInvoiceVisionGpu { get; set; } = true;
     public string PerformanceProfile { get; set; } = "Balanced";
     public int LocalGpuLayers { get; set; }
     public bool SkipPdfUnwarping { get; set; } = true;
+    public bool SkipFlatImageUnwarping { get; set; } = true;
     public int KeepWarmMinutes { get; set; }
 
     public BankOcrExecutionOptions ToExecutionOptions() => new()
@@ -887,6 +889,7 @@ internal sealed class AdvancedBankOcrSettings
         PerformanceProfile = PerformanceProfile,
         LocalGpuLayers = LocalGpuLayers,
         SkipPdfUnwarping = SkipPdfUnwarping,
+        SkipFlatImageUnwarping = SkipFlatImageUnwarping,
         KeepWarmMinutes = KeepWarmMinutes
     };
 
@@ -903,10 +906,24 @@ internal sealed class AdvancedBankOcrSettings
             settings.RemoteGpuEnabled = preferences.GetBool(ApplicationSettingKeys.BankOcrRemoteGpuEnabled);
             settings.RemoteGpuUrl = preferences.Get(ApplicationSettingKeys.BankOcrRemoteGpuUrl).Trim();
             settings.RemoteGpuApiKey = preferences.Get(ApplicationSettingKeys.BankOcrRemoteGpuApiKey).Trim();
+            settings.AutoUseInvoiceVisionGpu = preferences.GetBool(ApplicationSettingKeys.BankOcrAutoUseInvoiceVisionGpu);
+            if ((!settings.RemoteGpuEnabled || string.IsNullOrWhiteSpace(settings.RemoteGpuUrl)) &&
+                settings.AutoUseInvoiceVisionGpu)
+            {
+                var ivGpu = BankImageOcrRecognitionService.TryReadInvoiceVisionRemoteGpuConfig();
+                if (ivGpu.Enabled && !string.IsNullOrWhiteSpace(ivGpu.BaseUrl))
+                {
+                    settings.RemoteGpuEnabled = true;
+                    settings.RemoteGpuUrl = ivGpu.BaseUrl;
+                    if (string.IsNullOrWhiteSpace(settings.RemoteGpuApiKey) && !string.IsNullOrWhiteSpace(ivGpu.ApiKey))
+                        settings.RemoteGpuApiKey = ivGpu.ApiKey;
+                }
+            }
             var profile = preferences.Get(ApplicationSettingKeys.BankOcrPerformanceProfile).Trim();
             settings.PerformanceProfile = profile.Length > 0 ? profile : "Balanced";
             settings.LocalGpuLayers = Math.Clamp(preferences.GetInt(ApplicationSettingKeys.BankOcrLocalGpuLayers, 0), 0, 999);
             settings.SkipPdfUnwarping = preferences.GetBool(ApplicationSettingKeys.BankOcrSkipPdfUnwarping);
+            settings.SkipFlatImageUnwarping = preferences.GetBool(ApplicationSettingKeys.BankOcrSkipFlatImageUnwarping);
             settings.KeepWarmMinutes = Math.Clamp(preferences.GetInt(ApplicationSettingKeys.BankOcrKeepWarmMinutes, 0), 0, 30);
         }
         catch { }

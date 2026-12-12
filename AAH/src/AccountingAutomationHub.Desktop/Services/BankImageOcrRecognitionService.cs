@@ -104,6 +104,107 @@ def _summary_visible(data):
     decs = re.findall(r'\d+(?:,\d+)*\.\d{1,2}', tail)
     return len(nums) >= 4 and len(decs) >= 2
 
+def _has_non_blank_ink(image_path, min_ratio=0.003):
+    try:
+        from PIL import Image
+        import numpy as np
+        with Image.open(str(image_path)) as im:
+            g = np.asarray(im.convert('L'))
+        if g.size == 0:
+            return False
+        dark_ratio = float((g < 210).mean())
+        return dark_ratio >= min_ratio
+    except Exception:
+        return True
+
+def _has_summary_clue(data):
+    import re
+    if not isinstance(data, dict):
+        return False
+    blocks = data.get('parsing_res_list', [])
+    raw_text = '\n'.join(str(b.get('block_content', '')) for b in blocks if isinstance(b, dict))
+    plain_text = re.sub(r'<[^>]+>', ' ', raw_text)
+    upper_text = re.sub(r'\s+', ' ', plain_text).upper()
+    if re.search(r'(?:STATEMENT\s+SUMMARY|END\s+OF\s+STATEMENT|\bCLOSING\s+BAL|\bOPENING\s+BAL|\bDR\s+COUNT|\bCR\s+COUNT|\bTOTAL\s+DEBIT|\bTOTAL\s+CREDIT)', upper_text):
+        return True
+    detector = data.get('layout_det_res', {})
+    layout_h = max(1, int(data.get('height', 0) or 0))
+    bottoms = [
+        box.get('coordinate', [0, 0, 0, 0])[3] / layout_h
+        for box in detector.get('boxes', [])
+        if isinstance(box, dict) and box.get('label') == 'table'
+        and len(box.get('coordinate', [])) == 4
+    ]
+    if bottoms and max(bottoms) < 0.84:
+        return True
+    return False
+
+def _needs_neural_unwarp(image_path):
+    # Fast (<15ms) flatness detector: skip expensive CPU UVDoc dewarp on
+    # flat screenshots/straight WhatsApp scans while keeping it for curved photos.
+    try:
+        import math
+        import cv2
+        import numpy as np
+        img = cv2.imread(str(image_path), cv2.IMREAD_GRAYSCALE)
+        if img is None or img.size == 0:
+            return True
+        h, w = img.shape[:2]
+        scale = min(1.0, 900.0 / float(max(h, w, 1)))
+        if scale < 1.0:
+            img = cv2.resize(img, (max(1, int(round(w * scale))), max(1, int(round(h * scale)))), interpolation=cv2.INTER_AREA)
+        sh, sw = img.shape[:2]
+        edges = cv2.Canny(img, 50, 150)
+        lines = cv2.HoughLinesP(
+            edges, 1, np.pi / 180.0,
+            threshold=max(40, int(min(sh, sw) * 0.08)),
+            minLineLength=max(40, int(min(sh, sw) * 0.12)),
+            maxLineGap=15,
+        )
+        if lines is None or len(lines) < 4:
+            # Uniform digital border check (screenshots / flat exports)
+            border_std = float(np.mean([
+                np.std(img[:8, :]), np.std(img[-8:, :]),
+                np.std(img[:, :8]), np.std(img[:, -8:])
+            ]))
+            return border_std > 18.0
+        ortho = 0
+        skewed = 0
+        for x1, y1, x2, y2 in lines[:, 0]:
+            ang = abs(math.degrees(math.atan2(float(y2 - y1), float(x2 - x1))))
+            dev = min(ang, abs(90.0 - ang), abs(180.0 - ang))
+            if dev <= 2.5:
+                ortho += 1
+            elif dev <= 15.0:
+                skewed += 1
+        total_l = ortho + skewed
+        if total_l >= 4 and (ortho / float(total_l)) >= 0.65:
+            return False
+        return True
+    except Exception:
+        return True
+
+def _prepare_source_image(source, prep_dir, max_edge):
+    if max_edge <= 0:
+        return source
+    try:
+        from PIL import Image, ImageOps
+        with Image.open(str(source)) as im:
+            im = ImageOps.exif_transpose(im)
+            w, h = im.size
+            if max(w, h) <= max_edge:
+                return source
+            ratio = float(max_edge) / float(max(w, h))
+            nw = max(1, int(round(w * ratio)))
+            nh = max(1, int(round(h * ratio)))
+            prep_dir.mkdir(parents=True, exist_ok=True)
+            out_p = prep_dir / f'{source.stem}_{abs(hash(str(source))) % 100000:05d}.png'
+            resized = im.resize((nw, nh), Image.Resampling.LANCZOS)
+            resized.save(str(out_p))
+            return out_p
+    except Exception:
+        return source
+
 def _recheck_printed_summary(source, page_num, original, raw_root, pipeline, page_image=None):
     # First-pass page layout frequently omits a printed summary directly below
     # the last transaction table. Re-read an enlarged SOURCE-PDF crop with the
@@ -190,9 +291,12 @@ def _recheck_printed_summary(source, page_num, original, raw_root, pipeline, pag
             else:
                 regions = [(.42, .85), (.65, .98)]
                 tight_top, tight_bot = 0.55, 0.95
+            saw_any_summary_hint = False
             for attempt, (top, bottom) in enumerate(regions[:2], 1):
                 crop_file = raw_root / f'summary_source_{page_num:03d}_{attempt:02d}.png'
                 save_region(top, bottom, crop_file)
+                if not _has_non_blank_ink(crop_file):
+                    continue
                 for output in pipeline.predict_iter(
                     input=str(crop_file),
                     use_doc_orientation_classify=True,
@@ -205,11 +309,16 @@ def _recheck_printed_summary(source, page_num, original, raw_root, pipeline, pag
                         # The verifier independently parses the source fields
                         # and requires every control to reconcile exactly.
                         return original, True
+                    if parsed and _has_summary_clue(parsed):
+                        saw_any_summary_hint = True
             # Fallback when PP-DocLayoutV3 drops unboxed borderless footer summaries:
             # run direct VLM on a tight below-table crop with layout detection off.
             tight_crop = raw_root / f'summary_source_{page_num:03d}_03.png'
             save_region(tight_top, tight_bot, tight_crop)
-            for prompt in ('table', 'ocr'):
+            if not _has_non_blank_ink(tight_crop):
+                return original, False
+            prompts = ('table', 'ocr') if (saw_any_summary_hint or not bottoms) else ('table',)
+            for prompt in prompts:
                 try:
                     outputs = pipeline.predict_iter(
                         input=str(tight_crop),
@@ -662,6 +771,10 @@ try:
 
     enable_mkldnn = os.environ.get('AAH_BANK_OCR_MKLDNN', '0').strip() == '1'
     skip_pdf_unwarp = os.environ.get('AAH_BANK_OCR_SKIP_PDF_UNWARP', '1').strip() == '1'
+    skip_flat_image_unwarp = os.environ.get('AAH_BANK_OCR_SKIP_FLAT_IMAGE_UNWARP', '1').strip() == '1'
+    use_remote_gpu = os.environ.get('AAH_BANK_OCR_USE_REMOTE_GPU', '0').strip() == '1'
+    use_queues_enabled = use_remote_gpu and os.environ.get('AAH_BANK_OCR_USE_QUEUES', '1').strip() == '1'
+    max_image_edge = int(os.environ.get('AAH_BANK_OCR_MAX_IMAGE_EDGE', '2400').strip() or '2400')
     remote_api_key = os.environ.get('AAH_BANK_OCR_API_KEY', '').strip()
 
     vl_kwargs = dict(
@@ -671,7 +784,7 @@ try:
         use_doc_unwarping=True,
         use_layout_detection=True,
         format_block_content=True,
-        use_queues=False,
+        use_queues=use_queues_enabled,
         enable_mkldnn=enable_mkldnn,
         cpu_threads=max(1, cpu_threads),
         vl_rec_backend='llama-cpp-server',
@@ -685,16 +798,148 @@ try:
         vl_kwargs.pop('vl_rec_api_key', None)
         pipeline = PaddleOCRVL(**vl_kwargs)
 
+    RASTER_EXTS = {'.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff', '.webp'}
     records = []
     source_errors = []
     total = len(sources)
+    raster_source_count = sum(1 for s in sources if Path(s).suffix.lower() in RASTER_EXTS)
+    is_multi_image_batch = total > 1 and raster_source_count >= 2
+    batch_summary_found = False
+    deferred_summary_candidates = []
+    prep_dir = raw_root / '_prepped'
+    summary_cand_dir = raw_root / '_summary_candidates'
 
+    def _extract_preproc_img(res_obj):
+        try:
+            dp = res_obj['doc_preprocessor_res'] if hasattr(res_obj, '__getitem__') else None
+            if isinstance(dp, dict):
+                out_arr = dp.get('output_img')
+                if out_arr is not None and hasattr(out_arr, 'shape'):
+                    return out_arr.copy()
+        except Exception:
+            pass
+        return None
+
+    def _save_candidate_png(preproc_arr, src_idx):
+        if preproc_arr is None or not hasattr(preproc_arr, 'shape'):
+            return None
+        try:
+            from PIL import Image
+            summary_cand_dir.mkdir(parents=True, exist_ok=True)
+            out_p = summary_cand_dir / f'cand_{src_idx:03d}.png'
+            arr_rgb = preproc_arr[:, :, :3][:, :, ::-1] if preproc_arr.ndim == 3 and preproc_arr.shape[2] >= 3 else preproc_arr
+            Image.fromarray(arr_rgb).save(str(out_p))
+            return out_p
+        except Exception:
+            return None
+
+    def _handle_page_result(source, source_index, page_index, res):
+        page_dir = raw_root / f'{source_index:03d}'
+        page_dir.mkdir(parents=True, exist_ok=True)
+        json_path = page_dir / f'page_{page_index:03d}.json'
+        preproc_img = _extract_preproc_img(res)
+        data = result_json(res)
+        if data is not None:
+            _recheck_misaligned_borderless_tables(
+                data, preproc_img, raw_root, source_index, page_index, pipeline)
+            json_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+        else:
+            saver = getattr(res, 'save_to_json', None)
+            if not callable(saver):
+                raise RuntimeError('PaddleOCR result does not expose JSON output.')
+            saver(save_path=str(json_path))
+            if not json_path.exists():
+                raise RuntimeError('PaddleOCR did not save raw page JSON.')
+        records.append({
+            'id': f'S{source_index:03d}P{page_index:03d}',
+            'source': str(source),
+            'source_index': source_index,
+            'source_page': page_index,
+            'json_path': str(json_path),
+        })
+        status(
+            'PAGE_OCR_COMPLETE',
+            f'Recognized source {source_index} of {total}, page {page_index}.',
+            source=str(source),
+            source_index=source_index,
+            source_total=total,
+            source_page=page_index,
+            raw_json=str(json_path),
+        )
+        return preproc_img, json_path
+
+    def _finalize_source_summary(source, source_index, page_count, last_preproc_image, is_last_source):
+        nonlocal batch_summary_found
+        if not page_count or not (source.suffix.lower() == '.pdf' or last_preproc_image is not None):
+            return
+        last_record = records[-1]
+        last_page_file = Path(last_record['json_path'])
+        last_page = json.loads(last_page_file.read_text(encoding='utf-8'))
+        original_page = last_page['res'] if isinstance(last_page.get('res'), dict) else last_page
+        if _summary_visible(original_page):
+            batch_summary_found = True
+            return
+        is_raster_single = is_multi_image_batch and source.suffix.lower() in RASTER_EXTS and page_count == 1
+        if is_raster_single:
+            clue = _has_summary_clue(original_page)
+            if clue or is_last_source:
+                cand_png = _save_candidate_png(last_preproc_image, source_index)
+                deferred_summary_candidates.append({
+                    'source': source,
+                    'source_index': source_index,
+                    'page_count': page_count,
+                    'page_file': last_page_file,
+                    'cand_png': cand_png,
+                    'has_clue': clue,
+                    'is_last': is_last_source,
+                })
+            return
+        status('SUMMARY_REGION_RECHECK',
+               'Printed summary not in OCR output; checking the original last-page region.',
+               source=str(source), page=page_count)
+        _, recovered = _recheck_printed_summary(
+            source, page_count, original_page, raw_root, pipeline,
+            page_image=last_preproc_image)
+        if recovered:
+            batch_summary_found = True
+            last_page_file.write_text(
+                json.dumps(last_page, ensure_ascii=False, indent=2),
+                encoding='utf-8')
+            status('SUMMARY_REGION_RECOVERED',
+                   'Additional source-backed summary blocks saved for verifier.',
+                   source=str(source), page=page_count)
+        else:
+            status('SUMMARY_REGION_UNREADABLE',
+                   'Printed summary not recovered; normal AAH review gate remains active.',
+                   source=str(source), page=page_count)
+
+    # Precompute effective input path + smart unwarp decision per source
+    prepared_items = []
     for source_index, source_text in enumerate(sources, 1):
         source = Path(source_text)
         if not source.exists():
             source_errors.append({'source': str(source), 'error': 'Source file no longer exists.'})
             continue
+        is_pdf = source.suffix.lower() == '.pdf'
+        is_raster = source.suffix.lower() in RASTER_EXTS
+        effective_input = _prepare_source_image(source, prep_dir, max_image_edge) if is_raster else source
+        if is_pdf:
+            use_unwarp = not skip_pdf_unwarp
+        elif is_raster and skip_flat_image_unwarp:
+            use_unwarp = _needs_neural_unwarp(effective_input)
+        else:
+            use_unwarp = True
+        prepared_items.append({
+            'source': source,
+            'source_index': source_index,
+            'effective_input': effective_input,
+            'is_raster': is_raster,
+            'use_unwarp': use_unwarp,
+        })
 
+    def _run_single_item(item, is_last_source):
+        source = item['source']
+        source_index = item['source_index']
         status(
             'SOURCE_OCR',
             f'Recognizing source {source_index} of {total}: {source.name}',
@@ -702,107 +947,30 @@ try:
             source_index=source_index,
             source_total=total,
         )
-
         try:
             page_count = 0
             last_preproc_image = None
-            use_unwarp = not (skip_pdf_unwarp and source.suffix.lower() == '.pdf')
             generator = pipeline.predict_iter(
-                input=str(source),
+                input=str(item['effective_input']),
                 use_doc_orientation_classify=True,
-                use_doc_unwarping=use_unwarp,
+                use_doc_unwarping=item['use_unwarp'],
                 use_layout_detection=True,
             )
-
             for page_index, res in enumerate(generator, 1):
                 page_count += 1
-                page_dir = raw_root / f'{source_index:03d}'
-                page_dir.mkdir(parents=True, exist_ok=True)
-                json_path = page_dir / f'page_{page_index:03d}.json'
-
-                preproc_img = None
-                try:
-                    dp = res['doc_preprocessor_res'] if hasattr(res, '__getitem__') else None
-                    if isinstance(dp, dict):
-                        out_arr = dp.get('output_img')
-                        if out_arr is not None and hasattr(out_arr, 'shape'):
-                            preproc_img = out_arr.copy()
-                except Exception:
-                    preproc_img = None
+                preproc_img, _ = _handle_page_result(source, source_index, page_index, res)
                 last_preproc_image = preproc_img
-
-                data = result_json(res)
-                if data is not None:
-                    _recheck_misaligned_borderless_tables(
-                        data, preproc_img, raw_root, source_index, page_index, pipeline)
-                    json_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-                else:
-                    saver = getattr(res, 'save_to_json', None)
-                    if not callable(saver):
-                        raise RuntimeError('PaddleOCR result does not expose JSON output.')
-                    saver(save_path=str(json_path))
-                    if not json_path.exists():
-                        raise RuntimeError('PaddleOCR did not save raw page JSON.')
-
-                records.append({
-                    'id': f'S{source_index:03d}P{page_index:03d}',
-                    'source': str(source),
-                    'source_index': source_index,
-                    'source_page': page_index,
-                    'json_path': str(json_path),
-                })
-                status(
-                    'PAGE_OCR_COMPLETE',
-                    f'Recognized source {source_index} of {total}, page {page_index}.',
-                    source=str(source),
-                    source_index=source_index,
-                    source_total=total,
-                    source_page=page_index,
-                    raw_json=str(json_path),
-                )
-                # Release per-page result/layout objects immediately. The model stays
-                # loaded for this batch, but page tensors/images must not accumulate.
                 try:
-                    del preproc_img
-                    del data
                     del res
                 except Exception:
                     pass
                 gc.collect()
-
             try:
                 del generator
             except Exception:
                 pass
             gc.collect()
-            if page_count and (source.suffix.lower() == '.pdf' or last_preproc_image is not None):
-                # Amend the original last-page result, never create a phantom
-                # physical page or an independent accounting document.
-                last_record = records[-1]
-                last_page_file = Path(last_record['json_path'])
-                last_page = json.loads(last_page_file.read_text(encoding='utf-8'))
-                if isinstance(last_page.get('res'), dict):
-                    original_page = last_page['res']
-                else:
-                    original_page = last_page
-                if not _summary_visible(original_page):
-                    status('SUMMARY_REGION_RECHECK',
-                           'Printed summary not in OCR output; checking the original last-page region.',
-                           source=str(source), page=page_count)
-                    recovered_page, recovered = _recheck_printed_summary(
-                        source, page_count, original_page, raw_root, pipeline,
-                        page_image=last_preproc_image)
-                    if recovered:
-                        last_page_file.write_text(
-                            json.dumps(last_page, ensure_ascii=False, indent=2),
-                            encoding='utf-8')
-                        status('SUMMARY_REGION_RECOVERED',
-                               'Additional source-backed summary blocks saved for verifier.',
-                               source=str(source), page=page_count)
-                    else:
-                        status('SUMMARY_REGION_UNREADABLE',
-                               'Printed summary not recovered; normal AAH review gate remains active.',
-                               source=str(source), page=page_count)
+            _finalize_source_summary(source, source_index, page_count, last_preproc_image, is_last_source)
             last_preproc_image = None
             gc.collect()
             if page_count == 0:
@@ -813,6 +981,102 @@ try:
                 'error': f'{type(exc).__name__}: {exc}',
                 'traceback': traceback.format_exc(),
             })
+
+    # When Remote GPU + queues are enabled, group consecutive raster images sharing
+    # the same unwarp flag into one predict_iter([...]) call so CPU layout prep overlaps
+    # with Remote GPU VLM inference across pages!
+    idx_pos = 0
+    while idx_pos < len(prepared_items):
+        cur = prepared_items[idx_pos]
+        if use_queues_enabled and cur['is_raster']:
+            group = [cur]
+            j = idx_pos + 1
+            while j < len(prepared_items) and prepared_items[j]['is_raster'] and prepared_items[j]['use_unwarp'] == cur['use_unwarp']:
+                group.append(prepared_items[j])
+                j += 1
+            if len(group) >= 2:
+                status(
+                    'SOURCE_OCR',
+                    f'Recognizing {len(group)} image page(s) in overlapped GPU pipeline ({group[0]["source"].name} ... {group[-1]["source"].name})',
+                    source=str(group[0]['source']),
+                    source_index=group[0]['source_index'],
+                    source_total=total,
+                )
+                try:
+                    batch_inputs = [str(it['effective_input']) for it in group]
+                    gen = pipeline.predict_iter(
+                        input=batch_inputs,
+                        use_doc_orientation_classify=True,
+                        use_doc_unwarping=cur['use_unwarp'],
+                        use_layout_detection=True,
+                    )
+                    processed_in_group = 0
+                    for g_idx, res in enumerate(gen):
+                        if g_idx >= len(group):
+                            break
+                        it = group[g_idx]
+                        preproc_img, _ = _handle_page_result(it['source'], it['source_index'], 1, res)
+                        is_last = (idx_pos + g_idx) == (len(prepared_items) - 1)
+                        _finalize_source_summary(it['source'], it['source_index'], 1, preproc_img, is_last)
+                        processed_in_group += 1
+                        try:
+                            del preproc_img, res
+                        except Exception:
+                            pass
+                        gc.collect()
+                    try:
+                        del gen
+                    except Exception:
+                        pass
+                    gc.collect()
+                    if processed_in_group < len(group):
+                        for rem_idx in range(processed_in_group, len(group)):
+                            _run_single_item(group[rem_idx], (idx_pos + rem_idx) == (len(prepared_items) - 1))
+                    idx_pos = j
+                    continue
+                except Exception:
+                    # Clean per-image fallback if grouped predict_iter encounters an error
+                    pass
+        _run_single_item(cur, idx_pos == (len(prepared_items) - 1))
+        idx_pos += 1
+
+    # Deferred batch-level summary recheck: only runs for multi-image batches when
+    # NO page already contained a visible summary, and only checks candidate end pages.
+    if is_multi_image_batch and not batch_summary_found and deferred_summary_candidates:
+        ordered_cands = sorted(
+            deferred_summary_candidates,
+            key=lambda c: (0 if c['has_clue'] else 1, 0 if c['is_last'] else 1, -c['source_index']),
+        )[:2]
+        for cand in ordered_cands:
+            page_file = cand['page_file']
+            last_page = json.loads(page_file.read_text(encoding='utf-8'))
+            original_page = last_page['res'] if isinstance(last_page.get('res'), dict) else last_page
+            status('SUMMARY_REGION_RECHECK',
+                   f'Printed summary not in OCR output; checking candidate end page ({cand["source"].name}).',
+                   source=str(cand['source']), page=cand['page_count'])
+            _, recovered = _recheck_printed_summary(
+                cand['source'], cand['page_count'], original_page, raw_root, pipeline,
+                page_image=cand['cand_png'] or cand['source'])
+            if recovered:
+                batch_summary_found = True
+                page_file.write_text(
+                    json.dumps(last_page, ensure_ascii=False, indent=2),
+                    encoding='utf-8')
+                status('SUMMARY_REGION_RECOVERED',
+                       'Additional source-backed summary blocks saved for verifier.',
+                       source=str(cand['source']), page=cand['page_count'])
+                break
+            status('SUMMARY_REGION_UNREADABLE',
+                   'Printed summary not recovered; normal AAH review gate remains active.',
+                   source=str(cand['source']), page=cand['page_count'])
+
+    import shutil
+    for tmp_dir in (prep_dir, summary_cand_dir):
+        try:
+            if tmp_dir.exists():
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+        except Exception:
+            pass
 
     try:
         del pipeline
@@ -870,12 +1134,50 @@ except Exception as exc:
 
     internal static string NormalizeRemoteGpuBaseUrl(string? rawUrl)
     {
-        var v1 = NormalizeRemoteGpuV1Url(rawUrl ?? string.Empty);
-        if (v1.Length == 0) return string.Empty;
-        var baseUrl = v1.EndsWith("/v1", StringComparison.OrdinalIgnoreCase) ? v1[..^3] : v1;
-        if (baseUrl.EndsWith("/health", StringComparison.OrdinalIgnoreCase))
-            baseUrl = baseUrl[..^7];
-        return baseUrl.TrimEnd('/');
+        var trimmed = (rawUrl ?? string.Empty).Trim().TrimEnd('/');
+        if (trimmed.Length == 0) return string.Empty;
+        if (!trimmed.Contains("://", StringComparison.Ordinal))
+            trimmed = "http://" + trimmed;
+        foreach (var suffix in new[] { "/bank-ocr/v1", "/v1/bank-ocr", "/v1", "/health" })
+        {
+            if (trimmed.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                trimmed = trimmed[..^suffix.Length].TrimEnd('/');
+                break;
+            }
+        }
+        return trimmed;
+    }
+
+    internal static (bool Enabled, string BaseUrl, string ApiKey, string ConfigPath) TryReadInvoiceVisionRemoteGpuConfig(
+        string? overrideConfigPath = null)
+    {
+        var targetPath = string.IsNullOrWhiteSpace(overrideConfigPath)
+            ? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "InvoiceVisionChild",
+                "remote_gpu.json")
+            : Path.GetFullPath(overrideConfigPath);
+        try
+        {
+            if (!File.Exists(targetPath))
+                return (false, string.Empty, string.Empty, targetPath);
+            using var doc = JsonDocument.Parse(File.ReadAllText(targetPath, Encoding.UTF8));
+            var root = doc.RootElement;
+            var enabled = root.TryGetProperty("enabled", out var enEl) && enEl.ValueKind == JsonValueKind.True;
+            var rawUrl = root.TryGetProperty("url", out var urlEl) && urlEl.ValueKind == JsonValueKind.String
+                ? urlEl.GetString() ?? string.Empty
+                : string.Empty;
+            var apiKey = root.TryGetProperty("apiKey", out var keyEl) && keyEl.ValueKind == JsonValueKind.String
+                ? keyEl.GetString() ?? string.Empty
+                : string.Empty;
+            var baseUrl = NormalizeRemoteGpuBaseUrl(rawUrl);
+            return (enabled && baseUrl.Length > 0, baseUrl, apiKey.Trim(), targetPath);
+        }
+        catch
+        {
+            return (false, string.Empty, string.Empty, targetPath);
+        }
     }
 
     internal static string BuildRemoteGpuLauncherBatchScript(
@@ -938,11 +1240,29 @@ except Exception as exc:
             if (!string.IsNullOrWhiteSpace(dir))
                 Directory.CreateDirectory(dir);
 
+            var healthTimeoutSec = 1.5;
+            var fallbackToLocalCpu = true;
+            if (File.Exists(targetPath))
+            {
+                try
+                {
+                    using var existing = JsonDocument.Parse(File.ReadAllText(targetPath, Encoding.UTF8));
+                    if (existing.RootElement.TryGetProperty("healthTimeoutSec", out var ht) && ht.TryGetDouble(out var htv) && htv > 0)
+                        healthTimeoutSec = htv;
+                    if (existing.RootElement.TryGetProperty("fallbackToLocalCpu", out var fb) &&
+                        (fb.ValueKind == JsonValueKind.True || fb.ValueKind == JsonValueKind.False))
+                        fallbackToLocalCpu = fb.GetBoolean();
+                }
+                catch { }
+            }
+
             var payload = new
             {
                 enabled,
                 url = baseUrl,
-                apiKey = (apiKey ?? string.Empty).Trim()
+                apiKey = (apiKey ?? string.Empty).Trim(),
+                healthTimeoutSec,
+                fallbackToLocalCpu
             };
             var json = JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(targetPath, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
@@ -978,43 +1298,129 @@ except Exception as exc:
         return Math.Clamp(cpu / 2, 2, 6);
     }
 
+    internal static int ResolveRemoteClientCpuThreads(string? performanceProfile, int processorCount)
+    {
+        var cpu = Math.Max(1, processorCount);
+        var normalized = (performanceProfile ?? string.Empty).Trim();
+        if (normalized.Equals("Eco", StringComparison.OrdinalIgnoreCase))
+            return Math.Clamp(cpu / 4, 2, 4);
+        if (normalized.Equals("Turbo", StringComparison.OrdinalIgnoreCase))
+            return Math.Clamp(cpu - 1, 4, 12);
+        return Math.Clamp(cpu - 2, 4, 10);
+    }
+
+    internal sealed record RemoteGpuProbeResult(
+        bool IsHealthy,
+        string NormalizedV1Url,
+        string BaseUrl,
+        string Detail,
+        bool IsUnifiedGpuWorker,
+        string WorkerVersion,
+        string GpuName,
+        bool BankOcrModelReady,
+        bool BankOcrDownloading);
+
     internal static async Task<(bool IsHealthy, string NormalizedV1Url, string Detail)> ProbeRemoteGpuAsync(
         string rawUrl,
         string apiKey,
         CancellationToken cancellationToken)
     {
-        var normalizedV1 = NormalizeRemoteGpuV1Url(rawUrl);
-        if (normalizedV1.Length == 0)
-            return (false, string.Empty, "Remote GPU server URL is empty.");
+        var detailed = await ProbeRemoteGpuDetailedAsync(rawUrl, apiKey, cancellationToken).ConfigureAwait(false);
+        return (detailed.IsHealthy, detailed.NormalizedV1Url, detailed.Detail);
+    }
 
-        var baseUrl = normalizedV1[..^3];
+    internal static async Task<RemoteGpuProbeResult> ProbeRemoteGpuDetailedAsync(
+        string rawUrl,
+        string apiKey,
+        CancellationToken cancellationToken)
+    {
+        var baseUrl = NormalizeRemoteGpuBaseUrl(rawUrl);
+        if (baseUrl.Length == 0)
+            return new(false, string.Empty, string.Empty, "Remote GPU server URL is empty.", false, string.Empty, string.Empty, false, false);
+
+        var defaultV1 = baseUrl + "/v1";
         try
         {
             using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
             using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
-            if (!string.IsNullOrWhiteSpace(apiKey))
-                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey.Trim());
-
-            foreach (var candidate in new[] { baseUrl + "/health", normalizedV1 + "/models" })
+            var cleanKey = (apiKey ?? string.Empty).Trim();
+            if (cleanKey.Length > 0)
             {
-                try
-                {
-                    using var response = await http.GetAsync(candidate, linkedCts.Token).ConfigureAwait(false);
-                    if (response.IsSuccessStatusCode)
-                        return (true, normalizedV1, $"HTTP {(int)response.StatusCode} OK");
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch
-                {
-                    // Try the next endpoint probe (/v1/models after /health).
-                }
+                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", cleanKey);
+                http.DefaultRequestHeaders.TryAddWithoutValidation("X-API-Key", cleanKey);
             }
 
-            return (false, normalizedV1, "Health and /v1/models endpoints did not respond within 3s.");
+            try
+            {
+                using var healthResp = await http.GetAsync(baseUrl + "/health", linkedCts.Token).ConfigureAwait(false);
+                if (healthResp.IsSuccessStatusCode)
+                {
+                    var body = await healthResp.Content.ReadAsStringAsync(linkedCts.Token).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(body) && body.TrimStart().StartsWith("{", StringComparison.Ordinal))
+                    {
+                        try
+                        {
+                            using var doc = JsonDocument.Parse(body);
+                            var root = doc.RootElement;
+                            if (root.TryGetProperty("workerVersion", out var verEl) && verEl.ValueKind == JsonValueKind.String)
+                            {
+                                var workerVer = verEl.GetString() ?? string.Empty;
+                                var gpuName = root.TryGetProperty("gpuName", out var gEl) && gEl.ValueKind == JsonValueKind.String
+                                    ? gEl.GetString() ?? string.Empty
+                                    : string.Empty;
+                                var bankReady = root.TryGetProperty("bankOcrModelReady", out var brEl) && brEl.ValueKind == JsonValueKind.True;
+                                var bankDl = root.TryGetProperty("bankOcrDownloading", out var bdEl) && bdEl.ValueKind == JsonValueKind.True;
+                                var gpuLabel = string.IsNullOrWhiteSpace(gpuName) ? "GPU" : gpuName;
+                                var bankV1Url = baseUrl + "/bank-ocr/v1";
+
+                                if (bankReady)
+                                {
+                                    return new(true, bankV1Url, baseUrl,
+                                        $"Unified GPU Worker v{workerVer} ready ({gpuLabel}, PaddleOCR-VL-1.6)",
+                                        true, workerVer, gpuName, true, false);
+                                }
+                                if (bankDl)
+                                {
+                                    return new(false, bankV1Url, baseUrl,
+                                        $"Unified GPU Worker v{workerVer} ({gpuLabel}) is downloading PaddleOCR-VL-1.6 in background; using local CPU until ready.",
+                                        true, workerVer, gpuName, false, true);
+                                }
+                                return new(false, bankV1Url, baseUrl,
+                                    $"Unified GPU Worker v{workerVer} ({gpuLabel}) does not have PaddleOCR-VL-1.6 ready yet (update GPU worker to v2.10.19+); using local CPU.",
+                                    true, workerVer, gpuName, false, false);
+                            }
+                        }
+                        catch
+                        {
+                            // Non-worker /health JSON (e.g. raw llama-server {"status":"ok"}).
+                        }
+                    }
+                    return new(true, defaultV1, baseUrl, $"HTTP {(int)healthResp.StatusCode} OK", false, string.Empty, string.Empty, true, false);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                // Fall through to /v1/models check for standalone OpenAI-compatible servers.
+            }
+
+            try
+            {
+                using var modelsResp = await http.GetAsync(defaultV1 + "/models", linkedCts.Token).ConfigureAwait(false);
+                if (modelsResp.IsSuccessStatusCode)
+                    return new(true, defaultV1, baseUrl, $"HTTP {(int)modelsResp.StatusCode} OK", false, string.Empty, string.Empty, true, false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch { }
+
+            return new(false, defaultV1, baseUrl, "Health and /v1/models endpoints did not respond within 3s.", false, string.Empty, string.Empty, false, false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1022,7 +1428,33 @@ except Exception as exc:
         }
         catch (Exception ex)
         {
-            return (false, normalizedV1, ex.Message);
+            return new(false, defaultV1, baseUrl, ex.Message, false, string.Empty, string.Empty, false, false);
+        }
+    }
+
+    internal static async Task TriggerRemoteWarmupAsync(
+        string baseUrl,
+        string apiKey,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(baseUrl)) return;
+        try
+        {
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+            var cleanKey = (apiKey ?? string.Empty).Trim();
+            if (cleanKey.Length > 0)
+            {
+                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", cleanKey);
+                http.DefaultRequestHeaders.TryAddWithoutValidation("X-API-Key", cleanKey);
+            }
+            using var content = new StringContent("{\"role\":\"bank_ocr\"}", Encoding.UTF8, "application/json");
+            using var _ = await http.PostAsync(baseUrl.TrimEnd('/') + "/warmup", content, linkedCts.Token).ConfigureAwait(false);
+        }
+        catch
+        {
+            // Best-effort prewarm only; never block or fail OCR.
         }
     }
 
@@ -1112,22 +1544,34 @@ except Exception as exc:
         try
         {
             var usingRemoteGpu = false;
+            var usingUnifiedGpuWorker = false;
+            var remoteGpuName = string.Empty;
             var serverUrl = string.Empty;
             if (effective.RemoteGpuEnabled && !string.IsNullOrWhiteSpace(effective.RemoteGpuUrl))
             {
                 progress?.Invoke("Bank OCR • checking Remote GPU server availability");
-                var probe = await ProbeRemoteGpuAsync(effective.RemoteGpuUrl, effective.RemoteGpuApiKey, linked.Token);
+                var probe = await ProbeRemoteGpuDetailedAsync(effective.RemoteGpuUrl, effective.RemoteGpuApiKey, linked.Token);
                 if (probe.IsHealthy)
                 {
                     usingRemoteGpu = true;
+                    usingUnifiedGpuWorker = probe.IsUnifiedGpuWorker;
+                    remoteGpuName = probe.GpuName;
                     serverUrl = probe.NormalizedV1Url;
-                    progress?.Invoke($"Bank OCR • connected to Remote GPU server ({serverUrl})");
+                    progress?.Invoke($"Bank OCR • connected to Remote GPU server ({serverUrl} • {probe.Detail})");
+                    if (probe.IsUnifiedGpuWorker)
+                    {
+                        // Pre-load PaddleOCR-VL-1.6 in RTX VRAM while Python loads local layout models.
+                        await TriggerRemoteWarmupAsync(probe.BaseUrl, effective.RemoteGpuApiKey, linked.Token);
+                    }
                 }
                 else
                 {
-                    progress?.Invoke($"Bank OCR • Remote GPU unreachable ({probe.Detail}); falling back to local engine");
+                    progress?.Invoke($"Bank OCR • Remote GPU unavailable ({probe.Detail}); falling back to local engine");
                 }
             }
+
+            if (usingRemoteGpu)
+                threads = ResolveRemoteClientCpuThreads(effective.PerformanceProfile, Environment.ProcessorCount);
 
             var serverJobOwned = false;
             var serverSignature = $"{runtime.LlamaServer}|{runtime.MainModel}|{runtime.VisionProjector}|{threads}|{effective.LocalGpuLayers}|{isEcoProfile}";
@@ -1227,6 +1671,10 @@ except Exception as exc:
             };
             pythonInfo.Environment["AAH_BANK_OCR_MKLDNN"] = enableMkldnn ? "1" : "0";
             pythonInfo.Environment["AAH_BANK_OCR_SKIP_PDF_UNWARP"] = effective.SkipPdfUnwarping ? "1" : "0";
+            pythonInfo.Environment["AAH_BANK_OCR_SKIP_FLAT_IMAGE_UNWARP"] = effective.SkipFlatImageUnwarping ? "1" : "0";
+            pythonInfo.Environment["AAH_BANK_OCR_USE_REMOTE_GPU"] = usingRemoteGpu ? "1" : "0";
+            pythonInfo.Environment["AAH_BANK_OCR_USE_QUEUES"] = usingRemoteGpu ? "1" : "0";
+            pythonInfo.Environment["AAH_BANK_OCR_MAX_IMAGE_EDGE"] = "2400";
             if (usingRemoteGpu && !string.IsNullOrWhiteSpace(effective.RemoteGpuApiKey))
                 pythonInfo.Environment["AAH_BANK_OCR_API_KEY"] = effective.RemoteGpuApiKey.Trim();
             pythonInfo.ArgumentList.Add(scriptPath);
@@ -1244,8 +1692,11 @@ except Exception as exc:
             if (isEcoProfile) TrySetBelowNormal(python);
             var pythonJobOwned = processJob?.TryAssign(python) ?? false;
             var allOwned = usingRemoteGpu ? pythonJobOwned : (serverJobOwned && pythonJobOwned);
+            var remoteTag = usingRemoteGpu
+                ? (string.IsNullOrWhiteSpace(remoteGpuName) ? "Remote GPU" : $"Remote GPU ({remoteGpuName})")
+                : $"llama PID {server!.Id}";
             progress?.Invoke(
-                $"Bank OCR • engine running • Python PID {python.Id} • {(usingRemoteGpu ? "Remote GPU" : $"llama PID {server!.Id}")} • {threads} CPU thread(s) ({effective.PerformanceProfile})" +
+                $"Bank OCR • engine running • Python PID {python.Id} • {remoteTag} • {threads} CPU thread(s) ({effective.PerformanceProfile})" +
                 (allOwned ? " • Windows job-owned" : " • process-tree fallback"));
 
             var ownershipPath = Path.Combine(runRoot, "process_ownership.json");
@@ -1257,6 +1708,11 @@ except Exception as exc:
                     python_pid = python.Id,
                     llama_pid = server?.Id ?? 0,
                     remote_gpu = usingRemoteGpu,
+                    remote_gpu_unified = usingUnifiedGpuWorker,
+                    remote_gpu_url = usingRemoteGpu ? serverUrl : string.Empty,
+                    remote_gpu_name = remoteGpuName,
+                    skip_flat_image_unwarp = effective.SkipFlatImageUnwarping,
+                    use_queues = usingRemoteGpu,
                     performance_profile = effective.PerformanceProfile,
                     local_gpu_layers = effective.LocalGpuLayers,
                     python_path = runtime.PythonExecutable,
@@ -1580,6 +2036,7 @@ internal sealed class BankOcrExecutionOptions
     public string PerformanceProfile { get; init; } = "Balanced";
     public int LocalGpuLayers { get; init; }
     public bool SkipPdfUnwarping { get; init; } = true;
+    public bool SkipFlatImageUnwarping { get; init; } = true;
     public int KeepWarmMinutes { get; init; }
 }
 
