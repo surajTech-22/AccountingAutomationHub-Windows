@@ -1,6 +1,9 @@
 using System.IO;
 using System.IO.Compression;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
+using System.Text.Json.Nodes;
 using System.Xml.Linq;
 using AccountingAutomationHub.Desktop.Models;
 using AccountingAutomationHub.Desktop.Services;
@@ -34,7 +37,8 @@ internal static class AccountingDesktopRegressionTests
         TestLanPollingRateLimitBucket();
         TestCashNegativeDaySummaryAndFaDeletionBase();
         TestNetworkSnapshotLruCache8Slots();
-        Console.WriteLine("PASS all v4.0.0.721 Accounting desktop regression tests.");
+        TestV400722UnifiedBankOcrRemoteGpuAndPipeline();
+        Console.WriteLine("PASS all v4.0.0.722 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -335,6 +339,148 @@ internal static class AccountingDesktopRegressionTests
             ApplicationDataPaths.ConfigureRootOverride(null);
             SqliteConnection.ClearAllPools();
             try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void TestV400722UnifiedBankOcrRemoteGpuAndPipeline()
+    {
+        // 1. New default setting keys & thread scaling for remote GPU client
+        Check(ApplicationSettingKeys.Defaults[ApplicationSettingKeys.BankOcrAutoUseInvoiceVisionGpu] == "True",
+            "BankOcrAutoUseInvoiceVisionGpu must default to True.");
+        Check(ApplicationSettingKeys.Defaults[ApplicationSettingKeys.BankOcrSkipFlatImageUnwarping] == "True",
+            "BankOcrSkipFlatImageUnwarping must default to True.");
+        Check(BankImageOcrRecognitionService.NormalizeRemoteGpuBaseUrl("http://192.168.1.17:8081/bank-ocr/v1/") == "http://192.168.1.17:8081",
+            "NormalizeRemoteGpuBaseUrl must strip /bank-ocr/v1.");
+        Check(BankImageOcrRecognitionService.ResolveRemoteClientCpuThreads("Eco", 16) == 4 &&
+              BankImageOcrRecognitionService.ResolveRemoteClientCpuThreads("Balanced", 16) == 10 &&
+              BankImageOcrRecognitionService.ResolveRemoteClientCpuThreads("Turbo", 16) == 12,
+            "Unexpected remote-GPU client CPU thread counts.");
+
+        // 2. TryReadInvoiceVisionRemoteGpuConfig & SyncInvoiceVisionRemoteGpuConfig preserving extra keys
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-dt-v722-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var cfgPath = Path.Combine(tempDir, "remote_gpu.json");
+            File.WriteAllText(cfgPath, """
+            {
+              "enabled": true,
+              "url": "http://192.168.1.17:8081",
+              "apiKey": "k-123",
+              "healthTimeoutSec": 2.5,
+              "fallbackToLocalCpu": true
+            }
+            """, Encoding.UTF8);
+            var read = BankImageOcrRecognitionService.TryReadInvoiceVisionRemoteGpuConfig(cfgPath);
+            Check(read.Enabled && read.BaseUrl == "http://192.168.1.17:8081" && read.ApiKey == "k-123",
+                $"Unexpected TryReadInvoiceVisionRemoteGpuConfig result: {read}");
+
+            var sync = BankImageOcrRecognitionService.SyncInvoiceVisionRemoteGpuConfig(
+                true, "http://192.168.1.17:8081/bank-ocr/v1", "k-456", cfgPath);
+            Check(sync.Success, sync.Message);
+            var node = JsonNode.Parse(File.ReadAllText(cfgPath))!;
+            Check(node["url"]!.GetValue<string>() == "http://192.168.1.17:8081" &&
+                  Math.Abs(node["healthTimeoutSec"]!.GetValue<double>() - 2.5) < 0.001 &&
+                  node["fallbackToLocalCpu"]!.GetValue<bool>(),
+                $"SyncInvoiceVisionRemoteGpuConfig must preserve healthTimeoutSec & fallbackToLocalCpu: {node.ToJsonString()}");
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+
+        // 3. Loopback HTTP probe test: unified GPU worker (ready, downloading, outdated v2.10.18) + standalone llama-server + /warmup
+        using var listener = new HttpListener();
+        var portListener = new TcpListener(IPAddress.Loopback, 0);
+        portListener.Start();
+        var port = ((IPEndPoint)portListener.LocalEndpoint).Port;
+        portListener.Stop();
+        var prefix = $"http://127.0.0.1:{port}/";
+        listener.Prefixes.Add(prefix);
+        listener.Start();
+
+        var currentHealthBody = """{"ok":true,"workerVersion":"2.10.19","gpuName":"RTX 3050 6GB","bankOcrModelReady":true,"bankOcrDownloading":false}""";
+        var sawBearer = false;
+        var sawApiKey = false;
+        var sawWarmupBankOcr = false;
+        using var cts = new CancellationTokenSource();
+        var serverTask = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync().ConfigureAwait(false); }
+                catch { break; }
+                try
+                {
+                    if ((ctx.Request.Headers["Authorization"] ?? string.Empty) == "Bearer tok-722")
+                        sawBearer = true;
+                    if ((ctx.Request.Headers["X-API-Key"] ?? string.Empty) == "tok-722")
+                        sawApiKey = true;
+
+                    var path = ctx.Request.Url?.AbsolutePath ?? string.Empty;
+                    if (path == "/health")
+                    {
+                        var bytes = Encoding.UTF8.GetBytes(currentHealthBody);
+                        ctx.Response.StatusCode = 200;
+                        ctx.Response.ContentType = "application/json";
+                        ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                    }
+                    else if (path == "/warmup" && ctx.Request.HttpMethod == "POST")
+                    {
+                        using var reader = new StreamReader(ctx.Request.InputStream, Encoding.UTF8);
+                        var body = await reader.ReadToEndAsync().ConfigureAwait(false);
+                        if (body.Contains("bank_ocr", StringComparison.Ordinal))
+                            sawWarmupBankOcr = true;
+                        var bytes = Encoding.UTF8.GetBytes("""{"ok":true,"warming":true,"role":"bank_ocr"}""");
+                        ctx.Response.StatusCode = 202;
+                        ctx.Response.ContentType = "application/json";
+                        ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                    }
+                    else
+                    {
+                        ctx.Response.StatusCode = 404;
+                    }
+                    ctx.Response.Close();
+                }
+                catch { }
+            }
+        });
+
+        try
+        {
+            var readyProbe = BankImageOcrRecognitionService.ProbeRemoteGpuDetailedAsync($"http://127.0.0.1:{port}", "tok-722", CancellationToken.None).GetAwaiter().GetResult();
+            Check(readyProbe.IsHealthy &&
+                  readyProbe.IsUnifiedGpuWorker &&
+                  readyProbe.BankOcrModelReady &&
+                  readyProbe.NormalizedV1Url == $"http://127.0.0.1:{port}/bank-ocr/v1" &&
+                  readyProbe.GpuName == "RTX 3050 6GB",
+                $"Expected unified GPU worker ready probe on /bank-ocr/v1, got: {readyProbe}");
+            Check(sawBearer && sawApiKey, "Probe must send both Authorization: Bearer and X-API-Key headers.");
+
+            BankImageOcrRecognitionService.TriggerRemoteWarmupAsync($"http://127.0.0.1:{port}", "tok-722", CancellationToken.None).GetAwaiter().GetResult();
+            Check(sawWarmupBankOcr, "TriggerRemoteWarmupAsync must POST {\"role\":\"bank_ocr\"} to /warmup.");
+
+            currentHealthBody = """{"ok":true,"workerVersion":"2.10.19","gpuName":"RTX 3050 6GB","bankOcrModelReady":false,"bankOcrDownloading":true}""";
+            var dlProbe = BankImageOcrRecognitionService.ProbeRemoteGpuDetailedAsync($"http://127.0.0.1:{port}", "tok-722", CancellationToken.None).GetAwaiter().GetResult();
+            Check(!dlProbe.IsHealthy && dlProbe.IsUnifiedGpuWorker && dlProbe.BankOcrDownloading,
+                $"Expected downloading worker to return IsHealthy=false + BankOcrDownloading=true, got: {dlProbe}");
+
+            currentHealthBody = """{"ok":true,"workerVersion":"2.10.18","gpuName":"RTX 3050 6GB"}""";
+            var oldProbe = BankImageOcrRecognitionService.ProbeRemoteGpuDetailedAsync($"http://127.0.0.1:{port}", "tok-722", CancellationToken.None).GetAwaiter().GetResult();
+            Check(!oldProbe.IsHealthy && oldProbe.IsUnifiedGpuWorker && oldProbe.Detail.Contains("v2.10.19", StringComparison.Ordinal),
+                $"Expected older v2.10.18 worker without bank_ocr support to safely fall back, got: {oldProbe}");
+
+            currentHealthBody = """{"status":"ok"}""";
+            var standaloneProbe = BankImageOcrRecognitionService.ProbeRemoteGpuDetailedAsync($"http://127.0.0.1:{port}", "tok-722", CancellationToken.None).GetAwaiter().GetResult();
+            Check(standaloneProbe.IsHealthy && !standaloneProbe.IsUnifiedGpuWorker && standaloneProbe.NormalizedV1Url == $"http://127.0.0.1:{port}/v1",
+                $"Expected standalone llama-server probe on /v1, got: {standaloneProbe}");
+        }
+        finally
+        {
+            cts.Cancel();
+            try { listener.Stop(); } catch { }
+            try { serverTask.Wait(1000); } catch { }
         }
     }
 }
