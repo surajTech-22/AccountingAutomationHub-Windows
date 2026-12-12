@@ -5,12 +5,16 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
+using AccountingAutomationHub.Desktop.Behaviors;
+using AccountingAutomationHub.Desktop.Commands;
 using AccountingAutomationHub.Desktop.Models;
 using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Desktop.ViewModels;
+using AccountingAutomationHub.Domain.Automation;
 using AccountingAutomationHub.Domain.Banking;
 using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Masters;
+using AccountingAutomationHub.Infrastructure.Automation;
 using AccountingAutomationHub.Infrastructure.Clients;
 using AccountingAutomationHub.Infrastructure.Masters;
 using AccountingAutomationHub.Infrastructure.Persistence;
@@ -40,7 +44,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400722UnifiedBankOcrRemoteGpuAndPipeline();
         TestV400724BankOcrDuplicateHistoryAndErrorFormatting();
         TestV400725RemoteGpuRetryActiveBatchAndWorkspaceOverlayDesign();
-        Console.WriteLine("PASS all v4.0.0.725 Accounting desktop regression tests.");
+        TestV400726DeleteSelectedStatementRowHeaderAndGroupedHistory();
+        Console.WriteLine("PASS all v4.0.0.726 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -644,5 +649,244 @@ internal static class AccountingDesktopRegressionTests
               automationSrc.Contains("UnmarkActiveBankOcrBatchPaths(orderedSources);", StringComparison.Ordinal) &&
               automationSrc.Contains("IsPathInActiveBankOcrBatch(path)", StringComparison.Ordinal),
             "BackgroundAutomationService must track all active Bank OCR batch member paths so Force Scan skips them cleanly.");
+    }
+
+    private sealed class FakeStatementGridVm : System.ComponentModel.INotifyPropertyChanged
+    {
+        private BankStatementRecord? _selectedStatement;
+        public System.Collections.ObjectModel.ObservableCollection<BankStatementRecord> Statements { get; } = [];
+        public RelayCommand DeleteStatementCommand { get; }
+        public int DeleteCount { get; private set; }
+        public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+
+        public FakeStatementGridVm()
+        {
+            DeleteStatementCommand = new RelayCommand(
+                () => DeleteCount++,
+                () => SelectedStatement is not null);
+        }
+
+        public BankStatementRecord? SelectedStatement
+        {
+            get => _selectedStatement;
+            set
+            {
+                if (ReferenceEquals(_selectedStatement, value)) return;
+                _selectedStatement = value;
+                PropertyChanged?.Invoke(this, new System.ComponentModel.PropertyChangedEventArgs(nameof(SelectedStatement)));
+                DeleteStatementCommand.RaiseCanExecuteChanged();
+            }
+        }
+    }
+
+    private static void TestV400726DeleteSelectedStatementRowHeaderAndGroupedHistory()
+    {
+        // 1. STA WPF DataGrid test: row-header selection must sync CurrentItem & ViewModel SelectedStatement
+        //    so DeleteStatementCommand stays enabled and tracks full-row switches without breaking cell mode
+        //    or reacting to bubbled ComboBox SelectionChanged events.
+        Exception? staError = null;
+        var staThread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            System.Windows.Window? hostWindow = null;
+            try
+            {
+                var vm = new FakeStatementGridVm();
+                var stmt1 = new BankStatementRecord { Id = 101, SourceFile = "Stmt1.jpeg" };
+                var stmt2 = new BankStatementRecord { Id = 102, SourceFile = "Stmt2.jpeg" };
+                vm.Statements.Add(stmt1);
+                vm.Statements.Add(stmt2);
+
+                var grid = new System.Windows.Controls.DataGrid
+                {
+                    SelectionUnit = System.Windows.Controls.DataGridSelectionUnit.CellOrRowHeader,
+                    AutoGenerateColumns = false,
+                    CanUserAddRows = false,
+                    ItemsSource = vm.Statements,
+                    DataContext = vm
+                };
+                var textCol = new System.Windows.Controls.DataGridTextColumn
+                {
+                    Header = "File",
+                    IsReadOnly = true,
+                    Binding = new System.Windows.Data.Binding("SourceFile")
+                };
+                grid.Columns.Add(textCol);
+
+                var comboFactory = new System.Windows.FrameworkElementFactory(typeof(System.Windows.Controls.ComboBox));
+                comboFactory.SetValue(System.Windows.Controls.ItemsControl.ItemsSourceProperty, new[] { "Ledger A", "Ledger B" });
+                var templateCol = new System.Windows.Controls.DataGridTemplateColumn
+                {
+                    Header = "Ledger",
+                    CellTemplate = new System.Windows.DataTemplate { VisualTree = comboFactory }
+                };
+                grid.Columns.Add(templateCol);
+
+                System.Windows.Data.BindingOperations.SetBinding(
+                    grid,
+                    System.Windows.Controls.Primitives.Selector.SelectedItemProperty,
+                    new System.Windows.Data.Binding(nameof(FakeStatementGridVm.SelectedStatement)));
+                DataGridCellSelectionBehavior.SetIsEnabled(grid, true);
+
+                hostWindow = new System.Windows.Window
+                {
+                    Width = 480,
+                    Height = 280,
+                    Left = -32000,
+                    Top = -32000,
+                    ShowActivated = false,
+                    ShowInTaskbar = false,
+                    WindowStyle = System.Windows.WindowStyle.None,
+                    Content = grid
+                };
+                hostWindow.Show();
+                dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
+                grid.UpdateLayout();
+
+                Check(System.Windows.Data.BindingOperations.GetBinding(grid, System.Windows.Controls.DataGrid.CurrentItemProperty) is not null,
+                    "Expected DataGridCellSelectionBehavior.Grid_Loaded to migrate SelectedItem binding to CurrentItem.");
+
+                // Full-row selection (simulating clicking Row Header 2) with initially null SelectedStatement
+                grid.SelectedItems.Clear();
+                grid.SelectedItems.Add(stmt2);
+                Check(ReferenceEquals(grid.CurrentItem, stmt2) &&
+                      ReferenceEquals(vm.SelectedStatement, stmt2) &&
+                      grid.SelectedItems.Count == 1 &&
+                      vm.DeleteStatementCommand.CanExecute(null),
+                    $"Expected row-header selection of stmt2 to enable DeleteStatementCommand, got CurrentItem={grid.CurrentItem}, VM={vm.SelectedStatement}.");
+
+                // Click a cell in row 1 -> updates CurrentItem & SelectedStatement, then row-header select row 2 -> must switch!
+                grid.SelectedItems.Clear();
+                grid.CurrentCell = new System.Windows.Controls.DataGridCellInfo(stmt1, textCol);
+                Check(ReferenceEquals(vm.SelectedStatement, stmt1),
+                    $"Expected cell selection on stmt1 to update SelectedStatement to stmt1, got {vm.SelectedStatement}.");
+
+                grid.SelectedItems.Clear();
+                grid.SelectedItems.Add(stmt2);
+                Check(ReferenceEquals(grid.CurrentItem, stmt2) &&
+                      ReferenceEquals(vm.SelectedStatement, stmt2),
+                    $"Expected row-header switch to stmt2 after cell click on stmt1 to update SelectedStatement to stmt2, got {vm.SelectedStatement}.");
+
+                // Bubbled ComboBox SelectionChanged from a cell must NOT overwrite grid selection/CurrentItem.
+                if (grid.ItemContainerGenerator.ContainerFromItem(stmt1) is System.Windows.Controls.DataGridRow row1)
+                {
+                    row1.ApplyTemplate();
+                    var cellContent = templateCol.GetCellContent(row1);
+                    if (cellContent is System.Windows.Controls.ComboBox innerCombo)
+                    {
+                        innerCombo.RaiseEvent(new System.Windows.Controls.SelectionChangedEventArgs(
+                            System.Windows.Controls.Primitives.Selector.SelectionChangedEvent,
+                            Array.Empty<object>(),
+                            new object[] { "Ledger A" }));
+                        Check(ReferenceEquals(vm.SelectedStatement, stmt2),
+                            "Bubbled child ComboBox SelectionChanged must not disturb SelectedStatement.");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                staError = ex;
+            }
+            finally
+            {
+                try { hostWindow?.Close(); } catch { }
+                dispatcher.InvokeShutdown();
+            }
+        });
+        staThread.SetApartmentState(System.Threading.ApartmentState.STA);
+        staThread.Start();
+        staThread.Join();
+        if (staError is not null)
+            throw new InvalidOperationException("v4.0.0.726 DataGrid row-header selection STA test failed: " + staError, staError);
+
+        // 2. SQLite grouped Bank OCR history cleanup test:
+        //    Deleting the primary statement path must also remove all OCR_GROUP_SOURCE=<primary> child rows
+        //    and leave unrelated statements untouched (including wildcard characters % and _).
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-dt-v726-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "V726",
+                ClientName = "Bank Delete Test",
+                FinancialYear = "2025-26"
+            });
+
+            var autoRepo = new SqliteAutomationRepository();
+            autoRepo.Initialize();
+            var folderPath = Path.Combine(tempRoot, "XYZ");
+            Directory.CreateDirectory(folderPath);
+            var reg = autoRepo.Register("FOLDER-V726", client.Id, client.FinancialYear, folderPath, client.ClientName);
+
+            var primaryPath = Path.GetFullPath(Path.Combine(folderPath, "stmt_100%_page1.jpeg"));
+            var page2Path = Path.GetFullPath(Path.Combine(folderPath, "stmt_page2.jpeg"));
+            var page3Path = Path.GetFullPath(Path.Combine(folderPath, "stmt_page3.jpeg"));
+            var unrelatedPath = Path.GetFullPath(Path.Combine(folderPath, "other_stmt.xls"));
+
+            autoRepo.RecordFile(new AutomationFileHistoryRecord
+            {
+                FolderId = reg.FolderId, ClientId = client.Id, FinancialYear = client.FinancialYear,
+                FilePath = primaryPath, FileHash = "H-PRI", FileType = "Bank", Status = "Imported",
+                Detail = "Grouped imported statement.", RecordCount = 73, FileSize = 100,
+                LastWriteUtc = DateTime.UtcNow, ProcessedUtc = DateTime.UtcNow
+            });
+            autoRepo.RecordFile(new AutomationFileHistoryRecord
+            {
+                FolderId = reg.FolderId, ClientId = client.Id, FinancialYear = client.FinancialYear,
+                FilePath = page2Path, FileHash = "H-P2", FileType = "Bank OCR Page", Status = "Imported",
+                Detail = $"OCR_GROUP_SOURCE={primaryPath}\nGrouped into verified AAH OCR document 1.",
+                RecordCount = 0, FileSize = 100, LastWriteUtc = DateTime.UtcNow, ProcessedUtc = DateTime.UtcNow
+            });
+            autoRepo.RecordFile(new AutomationFileHistoryRecord
+            {
+                FolderId = reg.FolderId, ClientId = client.Id, FinancialYear = client.FinancialYear,
+                FilePath = page3Path, FileHash = "H-P3", FileType = "Bank OCR Page", Status = "Imported",
+                Detail = $"OCR_GROUP_SOURCE={primaryPath}\r\nGrouped into verified AAH OCR document 1.",
+                RecordCount = 0, FileSize = 100, LastWriteUtc = DateTime.UtcNow, ProcessedUtc = DateTime.UtcNow
+            });
+            autoRepo.RecordFile(new AutomationFileHistoryRecord
+            {
+                FolderId = reg.FolderId, ClientId = client.Id, FinancialYear = client.FinancialYear,
+                FilePath = unrelatedPath, FileHash = "H-OTHER", FileType = "Bank", Status = "Imported",
+                Detail = "OCR_GROUP_SOURCE=other.xls\nUnrelated.", RecordCount = 10, FileSize = 100,
+                LastWriteUtc = DateTime.UtcNow, ProcessedUtc = DateTime.UtcNow
+            });
+
+            var cleared = autoRepo.DeleteHistoryForSourceWithGroupedPaths(client.Id, client.FinancialYear, primaryPath);
+            Check(cleared.Count == 3 &&
+                  cleared.Contains(primaryPath, StringComparer.OrdinalIgnoreCase) &&
+                  cleared.Contains(page2Path, StringComparer.OrdinalIgnoreCase) &&
+                  cleared.Contains(page3Path, StringComparer.OrdinalIgnoreCase) &&
+                  !cleared.Contains(unrelatedPath, StringComparer.OrdinalIgnoreCase),
+                $"Expected all 3 grouped statement paths cleared, got Count={cleared.Count}: [{string.Join(", ", cleared)}].");
+
+            var remaining = autoRepo.GetFileRegistry(reg.FolderId, client.Id);
+            Check(remaining.Count == 1 && remaining.ContainsKey(unrelatedPath),
+                $"Expected only unrelatedPath to remain in AutomationFileHistory, got Count={remaining.Count}.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+
+        // 3. Desktop source wiring checks (grouped OCR claim clear + orphan account prune + IsBusy command refresh)
+        var desktopDir = FindDesktopSourceDir();
+        var automationSrc = File.ReadAllText(Path.Combine(desktopDir, "Services", "BackgroundAutomationService.cs"));
+        Check(automationSrc.Contains("DeleteHistoryForSourceWithGroupedPaths(", StringComparison.Ordinal) &&
+              automationSrc.Contains("ClearBankOcrClaimsForPath(path);", StringComparison.Ordinal),
+            "NotifyBankStatementDeleted must clear grouped OCR page history rows and _bankOcrBatchHandled claims.");
+
+        var bankingVmSrc = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "BankingViewModel.cs"));
+        Check(bankingVmSrc.Contains("CompleteStatementDeletionUiUpdate(", StringComparison.Ordinal) &&
+              bankingVmSrc.Contains("var orphanAccount = Accounts.FirstOrDefault(", StringComparison.Ordinal) &&
+              bankingVmSrc.Contains("DeleteStatementCommand.RaiseCanExecuteChanged();", StringComparison.Ordinal) &&
+              bankingVmSrc.Contains("DeleteObStatementCommand.RaiseCanExecuteChanged();", StringComparison.Ordinal),
+            "BankingViewModel must prune orphaned BankAccounts after deleting statements and refresh statement command CanExecute on IsBusy.");
     }
 }

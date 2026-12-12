@@ -1026,8 +1026,21 @@ public sealed class BackgroundAutomationService : IDisposable
     public void NotifyBankStatementDeleted(long clientId, string financialYear, string sourcePath)
     {
         if (string.IsNullOrWhiteSpace(sourcePath)) return;
-        var removed = _automationRepository.DeleteHistoryForSource(clientId, financialYear, sourcePath);
-        AutomationDiagnosticLog.Write("HISTORY-INVALIDATE", $"Bank Statement deleted from application; cleared {removed:N0} Auto Import history row(s) so a future re-paste can import again.", sourcePath);
+        var clearedPaths = _automationRepository.DeleteHistoryForSourceWithGroupedPaths(clientId, financialYear, sourcePath);
+        foreach (var path in clearedPaths
+                     .Append(sourcePath)
+                     .Where(item => !string.IsNullOrWhiteSpace(item))
+                     .Select(item =>
+                     {
+                         try { return Path.GetFullPath(item); }
+                         catch { return item.Trim(); }
+                     })
+                     .Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            _observedFileStates.TryRemove(path, out _);
+            ClearBankOcrClaimsForPath(path);
+        }
+        AutomationDiagnosticLog.Write("HISTORY-INVALIDATE", $"Bank Statement deleted from application; cleared {clearedPaths.Count:N0} Auto Import history row(s) so a future re-paste can import again.", sourcePath);
     }
 
     public void Start()

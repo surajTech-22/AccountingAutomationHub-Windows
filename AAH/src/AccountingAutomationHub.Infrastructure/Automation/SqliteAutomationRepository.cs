@@ -563,20 +563,66 @@ public sealed class SqliteAutomationRepository
         return command.ExecuteNonQuery();
     }
 
-    public int DeleteHistoryForSource(long clientId, string financialYear, string sourcePath)
+    public int DeleteHistoryForSource(long clientId, string financialYear, string sourcePath) =>
+        DeleteHistoryForSourceWithGroupedPaths(clientId, financialYear, sourcePath).Count;
+
+    public IReadOnlyList<string> DeleteHistoryForSourceWithGroupedPaths(long clientId, string financialYear, string sourcePath)
     {
-        if (string.IsNullOrWhiteSpace(sourcePath)) return 0;
+        if (string.IsNullOrWhiteSpace(sourcePath)) return Array.Empty<string>();
         string normalized;
         try { normalized = NormalizePath(sourcePath); }
         catch { normalized = sourcePath.Trim(); }
+
+        var trimmedFy = financialYear.Trim();
+        var groupExact = "OCR_GROUP_SOURCE=" + normalized;
+        var groupLf = groupExact + "\n";
+        var groupCrLf = groupExact + "\r\n";
+
+        const string whereClause =
+            """
+            WHERE ClientId=$ClientId AND FinancialYear=$FinancialYear
+              AND (
+                  FilePath=$FilePath COLLATE NOCASE
+                  OR Detail=$GroupExact COLLATE NOCASE
+                  OR substr(Detail, 1, length($GroupLf))=$GroupLf COLLATE NOCASE
+                  OR substr(Detail, 1, length($GroupCrLf))=$GroupCrLf COLLATE NOCASE
+              )
+            """;
+
         using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText =
-            "DELETE FROM AutomationFileHistory WHERE ClientId=$ClientId AND FinancialYear=$FinancialYear AND FilePath=$FilePath COLLATE NOCASE;";
-        command.Parameters.AddWithValue("$ClientId", clientId);
-        command.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
-        command.Parameters.AddWithValue("$FilePath", normalized);
-        return command.ExecuteNonQuery();
+        using var transaction = connection.BeginTransaction();
+        var matchedPaths = new List<string>();
+
+        using (var selectCmd = connection.CreateCommand())
+        {
+            selectCmd.Transaction = transaction;
+            selectCmd.CommandText = $"SELECT FilePath FROM AutomationFileHistory {whereClause};";
+            selectCmd.Parameters.AddWithValue("$ClientId", clientId);
+            selectCmd.Parameters.AddWithValue("$FinancialYear", trimmedFy);
+            selectCmd.Parameters.AddWithValue("$FilePath", normalized);
+            selectCmd.Parameters.AddWithValue("$GroupExact", groupExact);
+            selectCmd.Parameters.AddWithValue("$GroupLf", groupLf);
+            selectCmd.Parameters.AddWithValue("$GroupCrLf", groupCrLf);
+            using var reader = selectCmd.ExecuteReader();
+            while (reader.Read())
+                matchedPaths.Add(reader.IsDBNull(0) ? string.Empty : reader.GetString(0));
+        }
+
+        using (var deleteCmd = connection.CreateCommand())
+        {
+            deleteCmd.Transaction = transaction;
+            deleteCmd.CommandText = $"DELETE FROM AutomationFileHistory {whereClause};";
+            deleteCmd.Parameters.AddWithValue("$ClientId", clientId);
+            deleteCmd.Parameters.AddWithValue("$FinancialYear", trimmedFy);
+            deleteCmd.Parameters.AddWithValue("$FilePath", normalized);
+            deleteCmd.Parameters.AddWithValue("$GroupExact", groupExact);
+            deleteCmd.Parameters.AddWithValue("$GroupLf", groupLf);
+            deleteCmd.Parameters.AddWithValue("$GroupCrLf", groupCrLf);
+            deleteCmd.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
+        return matchedPaths;
     }
 
     public void RecordFile(AutomationFileHistoryRecord record)

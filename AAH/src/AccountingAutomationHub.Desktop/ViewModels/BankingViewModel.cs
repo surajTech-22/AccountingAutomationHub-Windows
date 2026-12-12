@@ -1695,6 +1695,14 @@ public sealed class BankingViewModel : PageViewModel
             RemoveBulkSelectedFinalLedgersCommand.RaiseCanExecuteChanged();
             SaveManualCashContraCommand.RaiseCanExecuteChanged();
             OpenPartyLedgerMappingCommand.RaiseCanExecuteChanged();
+            VerifyStatementCommand.RaiseCanExecuteChanged();
+            UseSuggestedOpeningCommand.RaiseCanExecuteChanged();
+            SkipStatementCommand.RaiseCanExecuteChanged();
+            DeleteStatementCommand.RaiseCanExecuteChanged();
+            VerifyOpeningBalanceCommand.RaiseCanExecuteChanged();
+            UseSuggestedObCommand.RaiseCanExecuteChanged();
+            SkipOpeningBalanceCommand.RaiseCanExecuteChanged();
+            DeleteObStatementCommand.RaiseCanExecuteChanged();
         }
     }
 
@@ -2926,19 +2934,12 @@ public sealed class BankingViewModel : PageViewModel
                 "OB Verification Dashboard",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-        var deletedSourcePath = row.Statement.SourcePath;
-        _repository.DeleteStatement(row.Statement.Id);
-        _automationService?.NotifyBankStatementDeleted(CurrentClientId, CurrentFinancialYear, deletedSourcePath);
-        _transferService.Reconcile(CurrentClientId, CurrentFinancialYear);
-        _mappingService.Rebuild(CurrentClientId, CurrentFinancialYear);
-        _ledgerTotalService.Invalidate(CurrentClientId, CurrentFinancialYear);
-        Statements.Remove(row.Statement);
-        LoadTransactions(Transactions.Where(item => item.StatementId != row.Statement.Id).ToArray());
-        ReconciliationRows.ReplaceRange(ReconciliationRows.Where(item => item.StatementId != row.Statement.Id).ToArray());
-        SelectedStatement = Statements.FirstOrDefault();
-        BuildObVerificationRows(_clientContext.CurrentClient?.ClientName ?? string.Empty);
-        QueueWorkspaceCacheRefresh();
-        _liveChangeHub.Publish(CurrentClientId, CurrentFinancialYear, AccountingLiveArea.Banking, "Bank Statement deleted");
+        var deletedStatement = row.Statement;
+        var deletedStatementId = deletedStatement.Id;
+        var deletedBankAccountId = deletedStatement.BankAccountId;
+        var deletedSourcePath = deletedStatement.SourcePath;
+        _repository.DeleteStatement(deletedStatementId);
+        CompleteStatementDeletionUiUpdate(deletedStatementId, deletedBankAccountId, deletedSourcePath);
         StatusText = "Statement deleted; Banking cache streams are refreshing. Re-pasting the source into its Automation Folder can import it again.";
     }
 
@@ -5962,24 +5963,44 @@ public sealed class BankingViewModel : PageViewModel
     private void DeleteStatement()
     {
         if (!DemandGovernancePermission(GovernancePermissions.DeleteAccounting, "delete Bank statements")) return;
-        if (SelectedStatement is null) return;
+        var deletedStatement = SelectedStatement;
+        if (deletedStatement is null) return;
         if (MessageBox.Show("Delete the selected statement and all transactions imported from it?", "Statement_Metadata", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
-        var deletedSourcePath = SelectedStatement.SourcePath;
-        _repository.DeleteStatement(SelectedStatement.Id);
+        var deletedStatementId = deletedStatement.Id;
+        var deletedBankAccountId = deletedStatement.BankAccountId;
+        var deletedSourcePath = deletedStatement.SourcePath;
+        _repository.DeleteStatement(deletedStatementId);
+        CompleteStatementDeletionUiUpdate(deletedStatementId, deletedBankAccountId, deletedSourcePath);
+        StatusText = "Selected statement deleted; Banking cache streams are refreshing. Re-pasting the source into its Automation Folder can import it again.";
+    }
+
+    private void CompleteStatementDeletionUiUpdate(long deletedStatementId, long deletedBankAccountId, string deletedSourcePath)
+    {
         _reconciliationService.Reconcile(CurrentClientId, CurrentFinancialYear);
         _automationService?.NotifyBankStatementDeleted(CurrentClientId, CurrentFinancialYear, deletedSourcePath);
         _transferService.Reconcile(CurrentClientId, CurrentFinancialYear);
         _mappingService.Rebuild(CurrentClientId, CurrentFinancialYear);
         _ledgerTotalService.Invalidate(CurrentClientId, CurrentFinancialYear);
-        var deletedStatementId = SelectedStatement.Id;
-        Statements.Remove(SelectedStatement);
+        var statementItem = Statements.FirstOrDefault(item => item.Id == deletedStatementId);
+        if (statementItem is not null)
+            Statements.Remove(statementItem);
+        if (!Statements.Any(item => item.BankAccountId == deletedBankAccountId))
+        {
+            var orphanAccount = Accounts.FirstOrDefault(item => item.Id == deletedBankAccountId);
+            if (orphanAccount is not null)
+                Accounts.Remove(orphanAccount);
+            if (SelectedAccount?.Id == deletedBankAccountId)
+                SelectedAccount = Accounts.FirstOrDefault();
+        }
         LoadTransactions(Transactions.Where(item => item.StatementId != deletedStatementId).ToArray());
         ReconciliationRows.ReplaceRange(ReconciliationRows.Where(item => item.StatementId != deletedStatementId).ToArray());
         SelectedStatement = Statements.FirstOrDefault();
+        BuildBankRenameRows();
         BuildObVerificationRows(_clientContext.CurrentClient?.ClientName ?? string.Empty);
+        RefreshBankBalanceSnapshot();
+        NotifyCounts();
         QueueWorkspaceCacheRefresh();
         _liveChangeHub.Publish(CurrentClientId, CurrentFinancialYear, AccountingLiveArea.Banking, "Bank Statement deleted");
-        StatusText = "Selected statement deleted; Banking cache streams are refreshing. Re-pasting the source into its Automation Folder can import it again.";
     }
 
     private void OpenManualCashContra()

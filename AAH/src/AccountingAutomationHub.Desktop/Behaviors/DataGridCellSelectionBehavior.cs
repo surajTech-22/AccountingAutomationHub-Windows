@@ -88,6 +88,7 @@ public static class DataGridCellSelectionBehavior
         grid.Loaded += Grid_Loaded;
         grid.PreviewKeyDown += Grid_PreviewKeyDown;
         grid.PreviewMouseLeftButtonDown += Grid_PreviewMouseLeftButtonDown;
+        grid.SelectionChanged += Grid_SelectionChanged;
     }
 
     private static void Detach(DataGrid grid)
@@ -96,6 +97,7 @@ public static class DataGridCellSelectionBehavior
         grid.Loaded -= Grid_Loaded;
         grid.PreviewKeyDown -= Grid_PreviewKeyDown;
         grid.PreviewMouseLeftButtonDown -= Grid_PreviewMouseLeftButtonDown;
+        grid.SelectionChanged -= Grid_SelectionChanged;
         States.Remove(grid);
     }
 
@@ -167,12 +169,58 @@ public static class DataGridCellSelectionBehavior
                 var idx = row.GetIndex();
                 if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) || state.RowSelectionAnchorIndex < 0)
                     state.RowSelectionAnchorIndex = idx;
+                if (row.Item is { } rowItem &&
+                    !ReferenceEquals(rowItem, CollectionView.NewItemPlaceholder) &&
+                    !Equals(grid.CurrentItem, rowItem))
+                {
+                    grid.SetCurrentValue(DataGrid.CurrentItemProperty, rowItem);
+                }
             }
         }
         else if (FindVisualParent<DataGridCell>(source) is not null)
         {
             state.RowSelectionAnchorIndex = -1;
         }
+    }
+
+    private static void Grid_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (sender is not DataGrid grid || !ReferenceEquals(e.OriginalSource, grid)) return;
+        if (grid.SelectionUnit != DataGridSelectionUnit.CellOrRowHeader) return;
+        if (grid.SelectedItems.Count == 0) return;
+
+        // When a row header or Shift+Space full-row selection changes DataGrid.SelectedItems
+        // without changing CurrentCell, sync DataGrid.CurrentItem via SetCurrentValue so
+        // migrated SelectedItem bindings still update ViewModels without breaking full-row highlight.
+        object? target = null;
+        if (e.AddedItems is { Count: > 0 })
+        {
+            for (var i = e.AddedItems.Count - 1; i >= 0; i--)
+            {
+                var candidate = e.AddedItems[i];
+                if (candidate is not null && !ReferenceEquals(candidate, CollectionView.NewItemPlaceholder))
+                {
+                    target = candidate;
+                    break;
+                }
+            }
+        }
+
+        if (target is null)
+        {
+            for (var i = grid.SelectedItems.Count - 1; i >= 0; i--)
+            {
+                var candidate = grid.SelectedItems[i];
+                if (candidate is not null && !ReferenceEquals(candidate, CollectionView.NewItemPlaceholder))
+                {
+                    target = candidate;
+                    break;
+                }
+            }
+        }
+
+        if (target is not null && !Equals(grid.CurrentItem, target))
+            grid.SetCurrentValue(DataGrid.CurrentItemProperty, target);
     }
 
     private static void Grid_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -290,7 +338,7 @@ public static class DataGridCellSelectionBehavior
             if (targetCol is not null)
                 grid.CurrentCell = new DataGridCellInfo(targetItem, targetCol);
             else
-                grid.CurrentItem = targetItem;
+                grid.SetCurrentValue(DataGrid.CurrentItemProperty, targetItem);
             grid.ScrollIntoView(targetItem, targetCol);
             return true;
         }
@@ -309,7 +357,7 @@ public static class DataGridCellSelectionBehavior
         if (col is not null)
             grid.CurrentCell = new DataGridCellInfo(item, col);
         else
-            grid.CurrentItem = item;
+            grid.SetCurrentValue(DataGrid.CurrentItemProperty, item);
         grid.ScrollIntoView(item, col);
     }
 
