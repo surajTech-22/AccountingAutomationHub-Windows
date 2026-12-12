@@ -125,8 +125,14 @@ def _has_summary_clue(data):
     raw_text = '\n'.join(str(b.get('block_content', '')) for b in blocks if isinstance(b, dict))
     plain_text = re.sub(r'<[^>]+>', ' ', raw_text)
     upper_text = re.sub(r'\s+', ' ', plain_text).upper()
-    if re.search(r'(?:STATEMENT\s+SUMMARY|END\s+OF\s+STATEMENT|\bCLOSING\s+BAL|\bOPENING\s+BAL|\bDR\s+COUNT|\bCR\s+COUNT|\bTOTAL\s+DEBIT|\bTOTAL\s+CREDIT)', upper_text):
+    # Explicit end-of-statement / closing summary clues ONLY (never Opening Balance alone,
+    # which appears on Page 1 of almost every multi-page bank statement).
+    if re.search(r'(?:STATEMENT\s+SUMMARY|END\s+OF\s+STATEMENT|\bCLOSING\s+BAL|\bCLO\.?\s+BAL|\bCL\.?\s+BAL|\bDR\s+COUNT|\bCR\s+COUNT|\bTOTAL\s+DEBIT|\bTOTAL\s+CREDIT)', upper_text):
         return True
+    # Do not treat a clearly marked Page 1 (e.g. "Page 1" / "Page No: 1") of a multi-page
+    # statement as a closing summary candidate unless an explicit closing clue appeared above.
+    if re.search(r'\bPAGE\s*(?:NO\.?\s*)?[:#-]?\s*1\b', upper_text) and not re.search(r'\bPAGE\s*(?:NO\.?\s*)?[:#-]?\s*1\s*(?:OF|/)\s*1\b', upper_text):
+        return False
     detector = data.get('layout_det_res', {})
     layout_h = max(1, int(data.get('height', 0) or 0))
     bottoms = [
@@ -1015,63 +1021,72 @@ try:
                 'traceback': traceback.format_exc(),
             })
 
-    # When Remote GPU + queues are enabled, group consecutive raster images sharing
-    # the same unwarp flag into one predict_iter([...]) call so CPU layout prep overlaps
-    # with Remote GPU VLM inference across pages!
-    idx_pos = 0
-    while idx_pos < len(prepared_items):
-        cur = prepared_items[idx_pos]
-        if use_queues_enabled and cur['is_raster']:
-            group = [cur]
-            j = idx_pos + 1
-            while j < len(prepared_items) and prepared_items[j]['is_raster'] and prepared_items[j]['use_unwarp'] == cur['use_unwarp']:
-                group.append(prepared_items[j])
-                j += 1
-            if len(group) >= 2:
-                status(
-                    'SOURCE_OCR',
-                    f'Recognizing {len(group)} image page(s) in overlapped GPU pipeline ({group[0]["source"].name} ... {group[-1]["source"].name})',
-                    source=str(group[0]['source']),
-                    source_index=group[0]['source_index'],
-                    source_total=total,
-                )
+    # When Remote GPU + queues are enabled, partition raster images by use_unwarp
+    # (True vs False) so all same-unwarp photos run in ONE overlapped CPU+GPU pipeline
+    # even when one middle photo has a different flatness classification.
+    max_source_index = max((it['source_index'] for it in prepared_items), default=0)
+
+    def _run_raster_group(group):
+        if len(group) == 1:
+            it = group[0]
+            _run_single_item(it, it['source_index'] == max_source_index)
+            return
+        status(
+            'SOURCE_OCR',
+            f'Recognizing {len(group)} image page(s) in overlapped GPU pipeline ({group[0]["source"].name} ... {group[-1]["source"].name})',
+            source=str(group[0]['source']),
+            source_index=group[0]['source_index'],
+            source_total=total,
+        )
+        try:
+            batch_inputs = [str(it['effective_input']) for it in group]
+            gen = pipeline.predict_iter(
+                input=batch_inputs,
+                use_doc_orientation_classify=True,
+                use_doc_unwarping=group[0]['use_unwarp'],
+                use_layout_detection=True,
+            )
+            processed_in_group = 0
+            for g_idx, res in enumerate(gen):
+                if g_idx >= len(group):
+                    break
+                it = group[g_idx]
+                preproc_img, _ = _handle_page_result(it['source'], it['source_index'], 1, res)
+                _finalize_source_summary(it['source'], it['source_index'], 1, preproc_img, it['source_index'] == max_source_index)
+                processed_in_group += 1
                 try:
-                    batch_inputs = [str(it['effective_input']) for it in group]
-                    gen = pipeline.predict_iter(
-                        input=batch_inputs,
-                        use_doc_orientation_classify=True,
-                        use_doc_unwarping=cur['use_unwarp'],
-                        use_layout_detection=True,
-                    )
-                    processed_in_group = 0
-                    for g_idx, res in enumerate(gen):
-                        if g_idx >= len(group):
-                            break
-                        it = group[g_idx]
-                        preproc_img, _ = _handle_page_result(it['source'], it['source_index'], 1, res)
-                        is_last = (idx_pos + g_idx) == (len(prepared_items) - 1)
-                        _finalize_source_summary(it['source'], it['source_index'], 1, preproc_img, is_last)
-                        processed_in_group += 1
-                        try:
-                            del preproc_img, res
-                        except Exception:
-                            pass
-                        gc.collect()
-                    try:
-                        del gen
-                    except Exception:
-                        pass
-                    gc.collect()
-                    if processed_in_group < len(group):
-                        for rem_idx in range(processed_in_group, len(group)):
-                            _run_single_item(group[rem_idx], (idx_pos + rem_idx) == (len(prepared_items) - 1))
-                    idx_pos = j
-                    continue
+                    del preproc_img, res
                 except Exception:
-                    # Clean per-image fallback if grouped predict_iter encounters an error
                     pass
-        _run_single_item(cur, idx_pos == (len(prepared_items) - 1))
-        idx_pos += 1
+                gc.collect()
+            try:
+                del gen
+            except Exception:
+                pass
+            gc.collect()
+            if processed_in_group < len(group):
+                for rem in group[processed_in_group:]:
+                    _run_single_item(rem, rem['source_index'] == max_source_index)
+        except Exception:
+            for it in group:
+                if not any(r['source_index'] == it['source_index'] for r in records):
+                    _run_single_item(it, it['source_index'] == max_source_index)
+
+    if use_queues_enabled:
+        raster_true = [it for it in prepared_items if it['is_raster'] and it['use_unwarp']]
+        raster_false = [it for it in prepared_items if it['is_raster'] and not it['use_unwarp']]
+        non_raster = [it for it in prepared_items if not it['is_raster']]
+        if raster_true:
+            _run_raster_group(raster_true)
+        if raster_false:
+            _run_raster_group(raster_false)
+        for it in non_raster:
+            _run_single_item(it, it['source_index'] == max_source_index)
+    else:
+        for it in prepared_items:
+            _run_single_item(it, it['source_index'] == max_source_index)
+
+    records.sort(key=lambda r: (int(r.get('source_index', 0)), int(r.get('source_page', 0))))
 
     # Deferred batch-level summary recheck: only runs for multi-image batches when
     # NO page already contained a visible summary, and only checks candidate end pages.

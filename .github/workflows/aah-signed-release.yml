@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.723)"
+        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.724)"
         required: true
-        default: "v4.0.0.723"
+        default: "v4.0.0.724"
         type: string
       publish_signed_draft:
         description: "Legacy signed DRAFT mode; requires PFX secrets"
@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   build-android-signed:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.723]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.724]') }}
     name: Build signed AAHMobile APK (optional if secrets configured)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -120,16 +120,16 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/aah-upload.jks"
 
-  # v4.0.0.723: Live-verified Remote GPU Bank OCR hotfix (fix global batch_summary_found scope in recognition_bridge.py, calibrate smart skew-aware PDF/photo dewarp, preserve full table+ocr summary recovery parity, enforce bytecode compile() in CI). Android remains 4.0.0.719-mobile48.
+  # v4.0.0.724: Bank OCR auto-import history & GPU pipeline fixes (clear stale raster Duplicate history on statement deletion, gather all unimported sibling photos in folder, prevent BANK-OCR-BATCH-SKIP from overwriting history to Processing, stop Page 1 summary recheck false-positive, partition mixed-unwarp GPU batches, and show accurate Reconciliation Failed details in Action Center). Android remains 4.0.0.719-mobile48.
   build-channel:
     needs: [build-android-signed]
     # pull requests, branch drift, failed builds, or unrelated commits.
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.723]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.724]') }}
     name: Build AAH Setup and verified auto-update release
     runs-on: windows-latest
     timeout-minutes: 85
     env:
-      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.723' }}
+      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.724' }}
       PUBLISH_DRAFT: ${{ inputs.publish_signed_draft }}
       PUBLISH_CHECKSUM: ${{ inputs.publish_checksum_release || github.event_name == 'workflow_run' }}
       AAH_CODESIGN_PFX_B64: ${{ secrets.AAH_CODESIGN_PFX_B64 }}
@@ -439,7 +439,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.723: Live-verified Remote GPU Bank OCR hotfix (fixed global batch_summary_found scope in recognition_bridge.py, calibrated smart skew-aware PDF/photo dewarp for crooked scanner PDFs while skipping flat scans, preserved full table+ocr summary recovery parity — verified 9.2x faster on RTX 3050; AAHMobile 4.0.0.719-mobile48)."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.724: Bank OCR auto-import history & RTX GPU batch fixes (clears stale Duplicate history when a Bank Statement is deleted, auto-gathers all unimported sibling statement photos into one batch, stops BANK-OCR-BATCH-SKIP from leaving photos stuck in Processing, removes Page 1 Opening Balance false summary recheck, overlaps mixed-unwarp GPU batches for 9.8x faster 6-photo import with 100% reconciliation parity, and surfaces real verification reasons in Action Center; AAHMobile 4.0.0.719-mobile48)."
           if ($LASTEXITCODE -ne 0) { throw 'Draft release publishing failed.' }
           Write-Host "Signed DRAFT created. No end-user device was updated. Stable release remains disabled."
 
@@ -473,7 +473,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.723: Live-verified Remote GPU Bank OCR hotfix (fixed global batch_summary_found scope in recognition_bridge.py, calibrated smart skew-aware PDF/photo dewarp for crooked scanner PDFs while skipping flat scans, preserved full table+ocr summary recovery parity — verified 9.2x faster on RTX 3050; AAHMobile 4.0.0.719-mobile48)."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.724: Bank OCR auto-import history & RTX GPU batch fixes (clears stale Duplicate history when a Bank Statement is deleted, auto-gathers all unimported sibling statement photos into one batch, stops BANK-OCR-BATCH-SKIP from leaving photos stuck in Processing, removes Page 1 Opening Balance false summary recheck, overlaps mixed-unwarp GPU batches for 9.8x faster 6-photo import with 100% reconciliation parity, and surfaces real verification reasons in Action Center; AAHMobile 4.0.0.719-mobile48)."
           if ($LASTEXITCODE -ne 0) { throw 'Verified GitHub checksum release creation failed.' }
           $release=gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
           if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or

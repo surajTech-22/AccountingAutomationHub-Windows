@@ -38,7 +38,8 @@ internal static class AccountingDesktopRegressionTests
         TestCashNegativeDaySummaryAndFaDeletionBase();
         TestNetworkSnapshotLruCache8Slots();
         TestV400722UnifiedBankOcrRemoteGpuAndPipeline();
-        Console.WriteLine("PASS all v4.0.0.722 Accounting desktop regression tests.");
+        TestV400724BankOcrDuplicateHistoryAndErrorFormatting();
+        Console.WriteLine("PASS all v4.0.0.724 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -482,5 +483,46 @@ internal static class AccountingDesktopRegressionTests
             try { listener.Stop(); } catch { }
             try { serverTask.Wait(1000); } catch { }
         }
+    }
+
+    private static void TestV400724BankOcrDuplicateHistoryAndErrorFormatting()
+    {
+        // 1. Secondary Duplicate rows on raster Bank OCR pages must be recognized as Bank history
+        //    so deleting a Bank Statement clears them cleanly during Force Scan.
+        var rasterDup = new AccountingAutomationHub.Domain.Automation.AutomationFileHistoryRecord
+        {
+            FileType = "Duplicate",
+            Status = "Duplicate",
+            FilePath = @"F:\Dummy\XYZ\WhatsApp Image 2026-08-12 at 12.25.25 PM (1).jpeg"
+        };
+        var bankPage = new AccountingAutomationHub.Domain.Automation.AutomationFileHistoryRecord
+        {
+            FileType = "Bank OCR Page",
+            Status = "Imported",
+            FilePath = @"F:\Dummy\XYZ\WhatsApp Image 2026-08-12 at 12.25.27 PM.jpeg"
+        };
+        var salesDup = new AccountingAutomationHub.Domain.Automation.AutomationFileHistoryRecord
+        {
+            FileType = "Duplicate",
+            Status = "Duplicate",
+            FilePath = @"F:\Dummy\XYZ\GSTR1_Sales.xlsx"
+        };
+        Check(BackgroundAutomationService.IsProcessedBankHistory(rasterDup),
+            "Raster Duplicate observation row must be treated as Bank history for stale-statement cleanup.");
+        Check(BackgroundAutomationService.IsProcessedBankHistory(bankPage),
+            "Bank OCR Page row must be treated as Bank history.");
+        Check(!BackgroundAutomationService.IsProcessedBankHistory(salesDup),
+            "Non-raster spreadsheet Duplicate row must NOT be misclassified as Bank history.");
+
+        // 2. BankStatementImportIssue.Message must include both friendly label and detailed verification reason
+        var issue = BankStatementImportIssue.Create(
+            "Advanced Bank OCR",
+            "PaddleOCR-VL 1.6",
+            BankImportErrorCode.E013_ReconciliationFailure,
+            "The image batch produced 1 of 2 document(s) that did not pass complete AAH verification.");
+        Check(issue.Message.Contains("Reconciliation Failed", StringComparison.Ordinal) &&
+              issue.Message.Contains("1 of 2 document(s)", StringComparison.Ordinal) &&
+              !issue.Message.Contains("OCR Table Detection Failed", StringComparison.Ordinal),
+            $"Unexpected BankStatementImportIssue.Message: '{issue.Message}'.");
     }
 }

@@ -739,7 +739,7 @@ internal sealed class AutomationFileClassifier
         "southindian", "rbl", "citi", "hsbc", "standard"
     };
 
-    private static bool HasStrongInvoiceFileName(string path)
+    internal static bool HasStrongInvoiceFileName(string path)
     {
         var name = Path.GetFileNameWithoutExtension(path) ?? string.Empty;
         if (name.Length == 0) return false;

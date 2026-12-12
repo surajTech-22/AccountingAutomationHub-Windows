@@ -316,11 +316,20 @@ public sealed class BankOcrExcelConversionService
         var rasterBurst = sources.Count > 1 && sources.All(IsRasterImage);
         var unverifiedDocuments = verified.Documents.Where(document => !IsVerified(document.Status)).ToArray();
         if (rasterBurst && unverifiedDocuments.Length > 0)
+        {
+            var firstReasons = unverifiedDocuments
+                .SelectMany(d => d.Issues.Select(iss => $"Doc {d.DocumentNumber}: {iss}"))
+                .Take(3)
+                .ToArray();
+            var reasonSuffix = firstReasons.Length > 0
+                ? $" Reasons: {string.Join(" | ", firstReasons)}"
+                : string.Empty;
             return BankOcrBatchConversionResult.Failed(
-                BankImportErrorCode.O005_OcrTableDetectionFailure,
-                $"The image batch produced {unverifiedDocuments.Length:N0} document(s) that did not pass complete AAH verification. The entire raster batch was held; no verified subset was imported.",
+                BankImportErrorCode.E013_ReconciliationFailure,
+                $"The image batch produced {unverifiedDocuments.Length:N0} of {verified.Documents.Count:N0} document(s) that did not pass complete AAH verification (no partial subset was imported).{reasonSuffix}",
                 recognition.LogPath,
                 rawTextBySource);
+        }
 
         var documents = new List<BankOcrDocumentConversionResult>();
         var warnings = new List<string>();

@@ -966,12 +966,21 @@ public sealed class BackgroundAutomationService : IDisposable
                             if (fileRegistry is not null &&
                                 fileRegistry.TryGetValue(normalized, out var record) &&
                                 (record.Status.Equals("Imported", StringComparison.OrdinalIgnoreCase) ||
-                                 record.Status.Equals("Duplicate", StringComparison.OrdinalIgnoreCase)) &&
-                                (!IsProcessedBankHistory(record) || BankStatementSourceStillExists(record)))
+                                 record.Status.Equals("Duplicate", StringComparison.OrdinalIgnoreCase)))
                             {
-                                alreadyImportedSkipped++;
-                                RememberObservedFileState(path);
-                                continue;
+                                var isBankHistory = IsProcessedBankHistory(record);
+                                if (!isBankHistory || BankStatementSourceStillExists(record))
+                                {
+                                    alreadyImportedSkipped++;
+                                    RememberObservedFileState(path);
+                                    continue;
+                                }
+
+                                // Bank Statement was deleted after import (including secondary Duplicate
+                                // observation rows on grouped raster photos): clear stale history so
+                                // Force Scan re-queues the complete statement cleanly.
+                                _automationRepository.DeleteHistoryForSource(folder.ClientId, folder.FinancialYear, normalized);
+                                AutomationDiagnosticLog.Write("STALE-HISTORY", "Cleared stale Auto Import Bank/Duplicate history during Force Scan because its Bank Statement no longer exists.", normalized);
                             }
                         }
 
@@ -6324,6 +6333,20 @@ public sealed class BackgroundAutomationService : IDisposable
             ? ComputeHash(item.Path)
             : item.PrecomputedHash;
 
+        // If another worker already claimed and handled this raster page in the active
+        // Auto Folder Bank OCR batch, exit BEFORE writing a bogus Duplicate or
+        // Pending Classification/Processing history row.
+        if (BankOcrExcelConversionService.IsRasterImage(item.Path) &&
+            _bankOcrBatchHandled.ContainsKey(BuildBankOcrBatchHandledKey(item.Path, fileHash)))
+        {
+            AutomationDiagnosticLog.Write(
+                "BANK-OCR-BATCH-SKIP",
+                "This raster page was already handled by the current Auto Folder OCR batch.",
+                item.Path);
+            RememberObservedFileState(item.Path);
+            return;
+        }
+
         // Two-tier duplicate rule: successful Auto Import history is authoritative and
         // must be checked before classification/import. Transaction-level duplicate
         // comparison is only a fallback for history-unknown Bank sources.
@@ -6349,6 +6372,7 @@ public sealed class BackgroundAutomationService : IDisposable
             }
 
             _automationRepository.DeleteProcessedFile(folder.FolderId, folder.ClientId, fileHash);
+            _automationRepository.DeleteHistoryForSource(folder.ClientId, folder.FinancialYear, item.Path);
             AutomationDiagnosticLog.Write("STALE-HISTORY", "Previous Auto Import Bank history was cleared because its Bank Statement no longer exists in the application.", item.Path);
         }
 
@@ -6412,7 +6436,14 @@ public sealed class BackgroundAutomationService : IDisposable
         // under this linked Client/FY Automation Folder, classification selects only the
         // accounting module. It must not re-decide the Client from GSTIN/account text.
 
-        RecordHistory(folder, item.Path, fileHash, "Pending Classification", "Processing", item.ManualReimport ? "Manual Auto Import From Folder found new/changed content." : "Automatic import worker accepted the file.");
+        // Defer Processing history for raster Bank OCR images until ProcessBankOcrBatchCoreAsync
+        // claims the actual batch so sibling workers exiting via BANK-OCR-BATCH-SKIP never
+        // overwrite a completed Imported/Needs Action row back to Processing.
+        var deferRasterBankOcrHistory =
+            classification.Kind == AutomationFileKind.BankOcrSource &&
+            BankOcrExcelConversionService.IsRasterImage(item.Path);
+        if (!deferRasterBankOcrHistory)
+            RecordHistory(folder, item.Path, fileHash, "Pending Classification", "Processing", item.ManualReimport ? "Manual Auto Import From Folder found new/changed content." : "Automatic import worker accepted the file.");
         AutomationDiagnosticLog.Write("PROCESS", $"Accepted client={folder.ClientName} FY={folder.FinancialYear} manualScan={item.ManualReimport} hash={fileHash[..Math.Min(12,fileHash.Length)]}", item.Path);
 
         if (!item.ManualReimport && !_settings.GetBool(ApplicationSettingKeys.AutomationAutoImportKnown))
@@ -6574,17 +6605,27 @@ public sealed class BackgroundAutomationService : IDisposable
         }
     }
 
-    private static bool IsProcessedBankHistory(AutomationFileHistoryRecord history)
+    internal static bool IsProcessedBankHistory(AutomationFileHistoryRecord history)
     {
         if (history is null) return false;
         var type = history.FileType?.Trim() ?? string.Empty;
-        return type.Contains("Bank", StringComparison.OrdinalIgnoreCase) ||
-               type.Contains("Accounting Workbook", StringComparison.OrdinalIgnoreCase) ||
-               type.Contains("MT940", StringComparison.OrdinalIgnoreCase) ||
-               type.Contains("OFX", StringComparison.OrdinalIgnoreCase) ||
-               type.Contains("QBO", StringComparison.OrdinalIgnoreCase) ||
-               type.Contains("QIF", StringComparison.OrdinalIgnoreCase) ||
-               type.Contains("camt", StringComparison.OrdinalIgnoreCase);
+        if (type.Contains("Bank", StringComparison.OrdinalIgnoreCase) ||
+            type.Contains("Accounting Workbook", StringComparison.OrdinalIgnoreCase) ||
+            type.Contains("MT940", StringComparison.OrdinalIgnoreCase) ||
+            type.Contains("OFX", StringComparison.OrdinalIgnoreCase) ||
+            type.Contains("QBO", StringComparison.OrdinalIgnoreCase) ||
+            type.Contains("QIF", StringComparison.OrdinalIgnoreCase) ||
+            type.Contains("camt", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        // Secondary Duplicate observation rows recorded on raster Bank OCR pages must still
+        // participate in stale Bank Statement cleanup when the statement is deleted.
+        if (type.Equals("Duplicate", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(history.FilePath) &&
+            BankOcrExcelConversionService.IsRasterImage(history.FilePath))
+            return true;
+
+        return false;
     }
 
     private void TryUpdateImportJobClassification(AutomationFolderRegistration folder, string path, AutomationFileClassification classification)
@@ -7314,6 +7355,26 @@ public sealed class BackgroundAutomationService : IDisposable
                 AddCandidate(queued.Path);
         }
 
+        // Also discover unimported sibling raster bank-statement photos sitting in the same
+        // directory (e.g. after deleting a statement and retrying/re-queueing any page) so
+        // multi-page WhatsApp/camera statements are always grouped as one complete batch.
+        var siblingDir = Path.GetDirectoryName(currentPath);
+        if (!string.IsNullOrWhiteSpace(siblingDir) && Directory.Exists(siblingDir))
+        {
+            try
+            {
+                foreach (var sibling in Directory.EnumerateFiles(siblingDir, "*", SearchOption.TopDirectoryOnly))
+                {
+                    if (!BankOcrExcelConversionService.IsRasterImage(sibling)) continue;
+                    if (Path.GetFileName(sibling).StartsWith("~$", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (IsManagedEvidencePath(folder, sibling)) continue;
+                    if (AutomationFileClassifier.HasStrongInvoiceFileName(sibling)) continue;
+                    AddCandidate(sibling);
+                }
+            }
+            catch { }
+        }
+
         var ordered = candidates
             .OrderBy(path => Path.GetDirectoryName(path), StringComparer.OrdinalIgnoreCase)
             .ThenBy(path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
@@ -7339,7 +7400,12 @@ public sealed class BackgroundAutomationService : IDisposable
             if (_bankOcrBatchHandled.ContainsKey(handledKey)) continue;
 
             var processed = _automationRepository.GetProcessedFile(folder.FolderId, folder.ClientId, hash);
-            if (processed is not null && BankStatementSourceStillExists(processed)) continue;
+            if (processed is not null)
+            {
+                if (BankStatementSourceStillExists(processed)) continue;
+                _automationRepository.DeleteProcessedFile(folder.FolderId, folder.ClientId, hash);
+                _automationRepository.DeleteHistoryForSource(folder.ClientId, folder.FinancialYear, item.Path);
+            }
 
             result[item.Path] = hash;
         }
@@ -7360,6 +7426,15 @@ public sealed class BackgroundAutomationService : IDisposable
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
         if (orderedSources.Length == 0) return;
+
+        foreach (var src in orderedSources)
+        {
+            var srcHash = batchSources.TryGetValue(src, out var h) ? h : SafeHash(src);
+            RecordHistory(folder, src, srcHash, "Bank OCR", "Processing",
+                orderedSources.Length == 1
+                    ? "Bank OCR recognition started."
+                    : $"Grouped into {orderedSources.Length:N0}-page Bank OCR batch.");
+        }
 
         var ocr = new BankOcrExcelConversionService();
         BankOcrBatchConversionResult? batch = null;
@@ -7392,8 +7467,10 @@ public sealed class BackgroundAutomationService : IDisposable
                 if (remainingSources.Length == 0)
                     return;
 
-                var message = batch.Issue?.FriendlyMessage ??
-                              "The scanned Bank Statement batch could not be converted to a verified Excel workbook.";
+                var message = !string.IsNullOrWhiteSpace(batch.Issue?.Message)
+                    ? batch.Issue!.Message
+                    : batch.Issue?.FriendlyMessage ??
+                      "The scanned Bank Statement batch could not be converted to a verified Excel workbook.";
 
                 foreach (var source in remainingSources)
                 {
@@ -7408,7 +7485,7 @@ public sealed class BackgroundAutomationService : IDisposable
                     "Banking",
                     remainingSources.Length == 1 ? "Bank OCR Review" : "Bank OCR Batch Review",
                     Path.GetFileName(primary),
-                    $"{message}\\nBatch files: {remainingSources.Length:N0}\\nSource: {primary}\\nOCR Log: {batch.LogPath}",
+                    $"{message}\nBatch files: {remainingSources.Length:N0}\nSource: {primary}\nOCR Log: {batch.LogPath}",
                     primaryHash);
 
                 if (_settings.GetBool(ApplicationSettingKeys.NotifyActionRequired))
@@ -7503,6 +7580,9 @@ public sealed class BackgroundAutomationService : IDisposable
                     workbookStatus.Equals("Imported", StringComparison.OrdinalIgnoreCase) ||
                     workbookStatus.Equals("Duplicate", StringComparison.OrdinalIgnoreCase);
 
+                if (groupedImported)
+                    ResolveAutomationAction(folder, "Banking", primaryHash);
+
                 foreach (var source in documentSources)
                 {
                     if (PathsEqual(source, primary)) continue;
@@ -7540,7 +7620,7 @@ public sealed class BackgroundAutomationService : IDisposable
                     "Banking",
                     "Unassigned Bank OCR Page",
                     Path.GetFileName(source),
-                    $"{message}\\nSource: {source}\\nOCR Log: {batch.LogPath}",
+                    $"{message}\nSource: {source}\nOCR Log: {batch.LogPath}",
                     hash);
             }
 
@@ -9050,6 +9130,19 @@ public sealed class BackgroundAutomationService : IDisposable
         // source path. Keep the grouped-page history valid only while that canonical
         // statement still exists.
         var groupedSource = ExtractGroupedOcrStatementSource(history.Detail);
+        if (groupedSource.Length == 0 &&
+            history.FileType.Equals("Duplicate", StringComparison.OrdinalIgnoreCase) &&
+            !string.IsNullOrWhiteSpace(history.FilePath) &&
+            File.Exists(history.FilePath))
+        {
+            var realHash = SafeHash(history.FilePath);
+            if (realHash.Length > 0)
+            {
+                var underlying = _automationRepository.GetProcessedFile(history.FolderId, history.ClientId, realHash);
+                if (underlying is not null)
+                    groupedSource = ExtractGroupedOcrStatementSource(underlying.Detail);
+            }
+        }
         if (groupedSource.Length > 0)
         {
             foreach (var statement in statements)
