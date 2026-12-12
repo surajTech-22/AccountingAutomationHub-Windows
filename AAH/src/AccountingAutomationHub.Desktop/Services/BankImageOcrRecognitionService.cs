@@ -291,11 +291,30 @@ def _recheck_printed_summary(source, page_num, original, raw_root, pipeline, pag
             else:
                 regions = [(.42, .85), (.65, .98)]
                 tight_top, tight_bot = 0.55, 0.95
+            def _crop_has_ink(crop_path, min_ratio=0.003):
+                try:
+                    from PIL import Image
+                    import numpy as np
+                    with Image.open(str(crop_path)) as cim:
+                        arr = np.asarray(cim.convert('L'))
+                    return arr.size > 0 and float((arr < 210).mean()) >= min_ratio
+                except Exception:
+                    return True
+
+            def _parsed_has_hint(parsed_obj):
+                import re
+                if not isinstance(parsed_obj, dict):
+                    return False
+                blks = parsed_obj.get('parsing_res_list', [])
+                txt = re.sub(r'<[^>]+>', ' ', '\n'.join(str(b.get('block_content', '')) for b in blks if isinstance(b, dict)))
+                up = re.sub(r'\s+', ' ', txt).upper()
+                return bool(re.search(r'(?:SUMMARY|OPENING|CLOSING|DR\s+COUNT|CR\s+COUNT|TOTAL\s+DEBIT|TOTAL\s+CREDIT|OPE\s+BAL|CLO\s+BAL)', up))
+
             saw_any_summary_hint = False
             for attempt, (top, bottom) in enumerate(regions[:2], 1):
                 crop_file = raw_root / f'summary_source_{page_num:03d}_{attempt:02d}.png'
                 save_region(top, bottom, crop_file)
-                if not _has_non_blank_ink(crop_file):
+                if not _crop_has_ink(crop_file):
                     continue
                 for output in pipeline.predict_iter(
                     input=str(crop_file),
@@ -309,13 +328,13 @@ def _recheck_printed_summary(source, page_num, original, raw_root, pipeline, pag
                         # The verifier independently parses the source fields
                         # and requires every control to reconcile exactly.
                         return original, True
-                    if parsed and _has_summary_clue(parsed):
+                    if parsed and _parsed_has_hint(parsed):
                         saw_any_summary_hint = True
             # Fallback when PP-DocLayoutV3 drops unboxed borderless footer summaries:
             # run direct VLM on a tight below-table crop with layout detection off.
             tight_crop = raw_root / f'summary_source_{page_num:03d}_03.png'
             save_region(tight_top, tight_bot, tight_crop)
-            if not _has_non_blank_ink(tight_crop):
+            if not _crop_has_ink(tight_crop):
                 return original, False
             prompts = ('table', 'ocr') if (saw_any_summary_hint or not bottoms) else ('table',)
             for prompt in prompts:
