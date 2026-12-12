@@ -156,6 +156,7 @@ public partial class MainWindow : Window
     // Workspace changes swap only this in-window overlay; the MainWindow itself is never hidden/reopened.
     internal void ShowAccountingWorkspaceContent()
     {
+        AccountingShellContainer.Visibility = Visibility.Visible;
         WorkspaceOverlayHost.Content = null;
         WorkspaceOverlayHost.Visibility = Visibility.Collapsed;
         _ = Dispatcher.BeginInvoke(new Action(() => PageContent.Focus()), System.Windows.Threading.DispatcherPriority.Input);
@@ -167,6 +168,7 @@ public partial class MainWindow : Window
             _auditWorkspaceView = new AuditWorkspaceView(viewModel);
         WorkspaceOverlayHost.Content = _auditWorkspaceView;
         WorkspaceOverlayHost.Visibility = Visibility.Visible;
+        AccountingShellContainer.Visibility = Visibility.Collapsed;
         _ = Dispatcher.BeginInvoke(new Action(() => _auditWorkspaceView.Focus()), System.Windows.Threading.DispatcherPriority.Input);
     }
 
@@ -175,6 +177,7 @@ public partial class MainWindow : Window
         _workspaceSelectorView ??= new WorkspaceSelectorView();
         WorkspaceOverlayHost.Content = _workspaceSelectorView;
         WorkspaceOverlayHost.Visibility = Visibility.Visible;
+        AccountingShellContainer.Visibility = Visibility.Collapsed;
         _ = Dispatcher.BeginInvoke(new Action(() => _workspaceSelectorView.Focus()), System.Windows.Threading.DispatcherPriority.Input);
     }
 

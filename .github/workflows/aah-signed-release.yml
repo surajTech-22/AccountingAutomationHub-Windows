@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.724)"
+        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.725)"
         required: true
-        default: "v4.0.0.724"
+        default: "v4.0.0.725"
         type: string
       publish_signed_draft:
         description: "Legacy signed DRAFT mode; requires PFX secrets"

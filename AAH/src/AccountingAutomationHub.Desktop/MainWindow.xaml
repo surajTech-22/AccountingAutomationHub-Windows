@@ -29,11 +29,13 @@
     </shell:WindowChrome.WindowChrome>
 
     <Grid>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="50" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
+        <AdornerDecorator x:Name="AccountingShellContainer">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="50" />
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
 
         <Border Grid.Row="0"
                 Background="{DynamicResource SurfaceBrush}"
@@ -751,13 +753,14 @@
                                          Content="{Binding CurrentPage}" />
             </Grid>
         </Grid>
-        <ContentControl x:Name="WorkspaceOverlayHost"
-                        Grid.Row="0"
-                        Grid.RowSpan="3"
-                        Panel.ZIndex="1000"
-                        Visibility="Collapsed"
-                        behaviors:MotionBehaviors.OverlayFadeIn="True"
-                        HorizontalContentAlignment="Stretch"
-                        VerticalContentAlignment="Stretch"/>
+            </Grid>
+        </AdornerDecorator>
+        <AdornerDecorator Panel.ZIndex="1000">
+            <ContentControl x:Name="WorkspaceOverlayHost"
+                            Visibility="Collapsed"
+                            behaviors:MotionBehaviors.OverlayFadeIn="True"
+                            HorizontalContentAlignment="Stretch"
+                            VerticalContentAlignment="Stretch"/>
+        </AdornerDecorator>
     </Grid>
 </Window>

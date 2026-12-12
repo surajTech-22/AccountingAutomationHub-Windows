@@ -39,7 +39,8 @@ internal static class AccountingDesktopRegressionTests
         TestNetworkSnapshotLruCache8Slots();
         TestV400722UnifiedBankOcrRemoteGpuAndPipeline();
         TestV400724BankOcrDuplicateHistoryAndErrorFormatting();
-        Console.WriteLine("PASS all v4.0.0.724 Accounting desktop regression tests.");
+        TestV400725RemoteGpuRetryActiveBatchAndWorkspaceOverlayDesign();
+        Console.WriteLine("PASS all v4.0.0.725 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -524,5 +525,124 @@ internal static class AccountingDesktopRegressionTests
               issue.Message.Contains("1 of 2 document(s)", StringComparison.Ordinal) &&
               !issue.Message.Contains("OCR Table Detection Failed", StringComparison.Ordinal),
             $"Unexpected BankStatementImportIssue.Message: '{issue.Message}'.");
+    }
+
+    private static string FindDesktopSourceDir()
+    {
+        foreach (var start in new[] { Directory.GetCurrentDirectory(), AppContext.BaseDirectory })
+        {
+            var probe = new DirectoryInfo(start);
+            while (probe is not null)
+            {
+                var candidate = Path.Combine(probe.FullName, "AAH", "src", "AccountingAutomationHub.Desktop");
+                if (File.Exists(Path.Combine(candidate, "MainWindow.xaml")))
+                    return candidate;
+                probe = probe.Parent;
+            }
+        }
+        throw new InvalidOperationException("Could not locate AAH/src/AccountingAutomationHub.Desktop from test working directory.");
+    }
+
+    private static void TestV400725RemoteGpuRetryActiveBatchAndWorkspaceOverlayDesign()
+    {
+        // 1. Remote GPU Probe Retry + Direct LAN (UseProxy = false):
+        //    First /health request returns HTTP 503; second /health returns unified worker v2.10.19 ready.
+        using var listener = new HttpListener();
+        var portListener = new TcpListener(IPAddress.Loopback, 0);
+        portListener.Start();
+        var port = ((IPEndPoint)portListener.LocalEndpoint).Port;
+        portListener.Stop();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+
+        var healthHits = 0;
+        using var cts = new CancellationTokenSource();
+        var serverTask = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync().ConfigureAwait(false); }
+                catch { break; }
+                try
+                {
+                    var path = ctx.Request.Url?.AbsolutePath ?? string.Empty;
+                    if (path == "/health")
+                    {
+                        var hit = Interlocked.Increment(ref healthHits);
+                        if (hit == 1)
+                        {
+                            ctx.Response.StatusCode = 503;
+                        }
+                        else
+                        {
+                            var okJson = """{"ok":true,"workerVersion":"2.10.19","gpuName":"RTX 3050 6GB","bankOcrModelReady":true,"bankOcrDownloading":false}""";
+                            var bytes = Encoding.UTF8.GetBytes(okJson);
+                            ctx.Response.StatusCode = 200;
+                            ctx.Response.ContentType = "application/json";
+                            ctx.Response.OutputStream.Write(bytes, 0, bytes.Length);
+                        }
+                    }
+                    else
+                    {
+                        ctx.Response.StatusCode = 404;
+                    }
+                    ctx.Response.Close();
+                }
+                catch { }
+            }
+        });
+
+        try
+        {
+            var probe = BankImageOcrRecognitionService.ProbeRemoteGpuDetailedAsync(
+                $"http://127.0.0.1:{port}", "retry-key", CancellationToken.None).GetAwaiter().GetResult();
+            Check(probe.IsHealthy &&
+                  probe.IsUnifiedGpuWorker &&
+                  probe.NormalizedV1Url == $"http://127.0.0.1:{port}/bank-ocr/v1" &&
+                  healthHits == 2,
+                $"Expected ProbeRemoteGpuDetailedAsync to retry HTTP 503 and succeed on attempt 2, got healthHits={healthHits}, probe={probe}");
+        }
+        finally
+        {
+            cts.Cancel();
+            try { listener.Stop(); } catch { }
+            try { serverTask.Wait(1000); } catch { }
+        }
+
+        // 2. Direct LAN HttpClient contract + Workspace Selector / MainWindow UI design contracts
+        //    + Active Bank OCR Batch protection during Force Scan.
+        var desktopDir = FindDesktopSourceDir();
+        var bankOcrSrc = File.ReadAllText(Path.Combine(desktopDir, "Services", "BankImageOcrRecognitionService.cs"));
+        Check(bankOcrSrc.Contains("UseProxy = false", StringComparison.Ordinal) &&
+              bankOcrSrc.Contains("CreateDirectLanHttpClient(", StringComparison.Ordinal),
+            "BankImageOcrRecognitionService must bypass Windows proxy discovery (UseProxy = false) for LAN GPU probes and warmup.");
+
+        var mainWindowXaml = File.ReadAllText(Path.Combine(desktopDir, "MainWindow.xaml"));
+        var mainWindowCode = File.ReadAllText(Path.Combine(desktopDir, "MainWindow.xaml.cs"));
+        Check(mainWindowXaml.Contains("<AdornerDecorator x:Name=\"AccountingShellContainer\">", StringComparison.Ordinal) &&
+              mainWindowXaml.Contains("<AdornerDecorator Panel.ZIndex=\"1000\">", StringComparison.Ordinal) &&
+              mainWindowCode.Contains("AccountingShellContainer.Visibility = Visibility.Visible;", StringComparison.Ordinal) &&
+              mainWindowCode.Contains("AccountingShellContainer.Visibility = Visibility.Collapsed;", StringComparison.Ordinal),
+            "MainWindow must isolate adorner layers and collapse AccountingShellContainer when showing WorkspaceOverlayHost overlays.");
+
+        var controlsXaml = File.ReadAllText(Path.Combine(desktopDir, "Themes", "Controls.xaml"));
+        Check(controlsXaml.Contains("<DataTemplate x:Key=\"AahBrandMarkTemplate\">", StringComparison.Ordinal) &&
+              controlsXaml.Contains("<Viewbox Stretch=\"Uniform\">", StringComparison.Ordinal) &&
+              controlsXaml.Contains("<Setter Property=\"FocusVisualStyle\" Value=\"{x:Null}\" />", StringComparison.Ordinal),
+            "Controls.xaml must scale AahBrandMarkTemplate inside Viewbox and suppress dotted FocusVisualStyle on window chrome buttons.");
+
+        var selectorXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "WorkspaceSelectorView.xaml"));
+        Check(selectorXaml.Contains("BorderThickness=\"0,4,0,0\"", StringComparison.Ordinal) &&
+              selectorXaml.Contains("CornerRadius=\"13\"", StringComparison.Ordinal) &&
+              selectorXaml.Contains("FocusVisualStyle", StringComparison.Ordinal),
+            "WorkspaceSelectorView.xaml must render rounded inner accent caps and suppress dotted card focus visuals.");
+
+        var automationSrc = File.ReadAllText(Path.Combine(desktopDir, "Services", "BackgroundAutomationService.cs"));
+        Check(automationSrc.Contains("_activeBankOcrBatchPaths", StringComparison.Ordinal) &&
+              automationSrc.Contains("MarkActiveBankOcrBatchPaths(orderedSources);", StringComparison.Ordinal) &&
+              automationSrc.Contains("UnmarkActiveBankOcrBatchPaths(orderedSources);", StringComparison.Ordinal) &&
+              automationSrc.Contains("IsPathInActiveBankOcrBatch(path)", StringComparison.Ordinal),
+            "BackgroundAutomationService must track all active Bank OCR batch member paths so Force Scan skips them cleanly.");
     }
 }

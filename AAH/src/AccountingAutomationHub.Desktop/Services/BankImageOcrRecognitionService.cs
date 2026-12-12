@@ -1377,6 +1377,26 @@ except Exception as exc:
         return (detailed.IsHealthy, detailed.NormalizedV1Url, detailed.Detail);
     }
 
+    internal static HttpClient CreateDirectLanHttpClient(TimeSpan timeout, string? apiKey)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            UseProxy = false,
+            ConnectTimeout = timeout
+        };
+        var http = new HttpClient(handler)
+        {
+            Timeout = timeout
+        };
+        var cleanKey = (apiKey ?? string.Empty).Trim();
+        if (cleanKey.Length > 0)
+        {
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", cleanKey);
+            http.DefaultRequestHeaders.TryAddWithoutValidation("X-API-Key", cleanKey);
+        }
+        return http;
+    }
+
     internal static async Task<RemoteGpuProbeResult> ProbeRemoteGpuDetailedAsync(
         string rawUrl,
         string apiKey,
@@ -1387,78 +1407,108 @@ except Exception as exc:
             return new(false, string.Empty, string.Empty, "Remote GPU server URL is empty.", false, string.Empty, string.Empty, false, false);
 
         var defaultV1 = baseUrl + "/v1";
+        var perAttemptTimeout = TimeSpan.FromSeconds(3.5);
+        const int maxAttempts = 3;
+        var lastError = "did not respond within 3.5s";
+
         try
         {
-            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
-            var cleanKey = (apiKey ?? string.Empty).Trim();
-            if (cleanKey.Length > 0)
-            {
-                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", cleanKey);
-                http.DefaultRequestHeaders.TryAddWithoutValidation("X-API-Key", cleanKey);
-            }
+            using var http = CreateDirectLanHttpClient(perAttemptTimeout, apiKey);
 
-            try
+            for (var attempt = 1; attempt <= maxAttempts; attempt++)
             {
-                using var healthResp = await http.GetAsync(baseUrl + "/health", linkedCts.Token).ConfigureAwait(false);
-                if (healthResp.IsSuccessStatusCode)
+                cancellationToken.ThrowIfCancellationRequested();
+                using var attemptTimeoutCts = new CancellationTokenSource(perAttemptTimeout);
+                using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, attemptTimeoutCts.Token);
+
+                try
                 {
-                    var body = await healthResp.Content.ReadAsStringAsync(linkedCts.Token).ConfigureAwait(false);
-                    if (!string.IsNullOrWhiteSpace(body) && body.TrimStart().StartsWith("{", StringComparison.Ordinal))
+                    using var healthResp = await http.GetAsync(baseUrl + "/health", attemptCts.Token).ConfigureAwait(false);
+                    if (healthResp.IsSuccessStatusCode)
                     {
-                        try
+                        var body = await healthResp.Content.ReadAsStringAsync(attemptCts.Token).ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(body) && body.TrimStart().StartsWith("{", StringComparison.Ordinal))
                         {
-                            using var doc = JsonDocument.Parse(body);
-                            var root = doc.RootElement;
-                            if (root.TryGetProperty("workerVersion", out var verEl) && verEl.ValueKind == JsonValueKind.String)
+                            try
                             {
-                                var workerVer = verEl.GetString() ?? string.Empty;
-                                var gpuName = root.TryGetProperty("gpuName", out var gEl) && gEl.ValueKind == JsonValueKind.String
-                                    ? gEl.GetString() ?? string.Empty
-                                    : string.Empty;
-                                var bankReady = root.TryGetProperty("bankOcrModelReady", out var brEl) && brEl.ValueKind == JsonValueKind.True;
-                                var bankDl = root.TryGetProperty("bankOcrDownloading", out var bdEl) && bdEl.ValueKind == JsonValueKind.True;
-                                var gpuLabel = string.IsNullOrWhiteSpace(gpuName) ? "GPU" : gpuName;
-                                var bankV1Url = baseUrl + "/bank-ocr/v1";
+                                using var doc = JsonDocument.Parse(body);
+                                var root = doc.RootElement;
+                                if (root.TryGetProperty("workerVersion", out var verEl) && verEl.ValueKind == JsonValueKind.String)
+                                {
+                                    var workerVer = verEl.GetString() ?? string.Empty;
+                                    var gpuName = root.TryGetProperty("gpuName", out var gEl) && gEl.ValueKind == JsonValueKind.String
+                                        ? gEl.GetString() ?? string.Empty
+                                        : string.Empty;
+                                    var bankReady = root.TryGetProperty("bankOcrModelReady", out var brEl) && brEl.ValueKind == JsonValueKind.True;
+                                    var bankDl = root.TryGetProperty("bankOcrDownloading", out var bdEl) && bdEl.ValueKind == JsonValueKind.True;
+                                    var gpuLabel = string.IsNullOrWhiteSpace(gpuName) ? "GPU" : gpuName;
+                                    var bankV1Url = baseUrl + "/bank-ocr/v1";
 
-                                if (bankReady)
-                                {
-                                    return new(true, bankV1Url, baseUrl,
-                                        $"Unified GPU Worker v{workerVer} ready ({gpuLabel}, PaddleOCR-VL-1.6)",
-                                        true, workerVer, gpuName, true, false);
-                                }
-                                if (bankDl)
-                                {
+                                    if (bankReady)
+                                    {
+                                        return new(true, bankV1Url, baseUrl,
+                                            $"Unified GPU Worker v{workerVer} ready ({gpuLabel}, PaddleOCR-VL-1.6)",
+                                            true, workerVer, gpuName, true, false);
+                                    }
+                                    if (bankDl)
+                                    {
+                                        return new(false, bankV1Url, baseUrl,
+                                            $"Unified GPU Worker v{workerVer} ({gpuLabel}) is downloading PaddleOCR-VL-1.6 in background; using local CPU until ready.",
+                                            true, workerVer, gpuName, false, true);
+                                    }
                                     return new(false, bankV1Url, baseUrl,
-                                        $"Unified GPU Worker v{workerVer} ({gpuLabel}) is downloading PaddleOCR-VL-1.6 in background; using local CPU until ready.",
-                                        true, workerVer, gpuName, false, true);
+                                        $"Unified GPU Worker v{workerVer} ({gpuLabel}) does not have PaddleOCR-VL-1.6 ready yet (update GPU worker to v2.10.19+); using local CPU.",
+                                        true, workerVer, gpuName, false, false);
                                 }
-                                return new(false, bankV1Url, baseUrl,
-                                    $"Unified GPU Worker v{workerVer} ({gpuLabel}) does not have PaddleOCR-VL-1.6 ready yet (update GPU worker to v2.10.19+); using local CPU.",
-                                    true, workerVer, gpuName, false, false);
+                            }
+                            catch
+                            {
+                                // Non-worker /health JSON (e.g. raw llama-server {"status":"ok"}).
                             }
                         }
-                        catch
-                        {
-                            // Non-worker /health JSON (e.g. raw llama-server {"status":"ok"}).
-                        }
+                        return new(true, defaultV1, baseUrl, $"HTTP {(int)healthResp.StatusCode} OK", false, string.Empty, string.Empty, true, false);
                     }
-                    return new(true, defaultV1, baseUrl, $"HTTP {(int)healthResp.StatusCode} OK", false, string.Empty, string.Empty, true, false);
+
+                    lastError = $"HTTP {(int)healthResp.StatusCode}";
+                    try
+                    {
+                        using var modelsTimeoutCts = new CancellationTokenSource(perAttemptTimeout);
+                        using var modelsCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, modelsTimeoutCts.Token);
+                        using var modelsResp = await http.GetAsync(defaultV1 + "/models", modelsCts.Token).ConfigureAwait(false);
+                        if (modelsResp.IsSuccessStatusCode)
+                            return new(true, defaultV1, baseUrl, $"HTTP {(int)modelsResp.StatusCode} OK", false, string.Empty, string.Empty, true, false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch
+                    {
+                        // Retry /health next attempt.
+                    }
                 }
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch
-            {
-                // Fall through to /v1/models check for standalone OpenAI-compatible servers.
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (OperationCanceledException)
+                {
+                    lastError = "timed out after 3.5s";
+                }
+                catch (Exception ex)
+                {
+                    lastError = string.IsNullOrWhiteSpace(ex.Message) ? ex.GetType().Name : ex.Message;
+                }
+
+                if (attempt < maxAttempts)
+                    await Task.Delay(400, cancellationToken).ConfigureAwait(false);
             }
 
             try
             {
-                using var modelsResp = await http.GetAsync(defaultV1 + "/models", linkedCts.Token).ConfigureAwait(false);
+                using var finalTimeoutCts = new CancellationTokenSource(perAttemptTimeout);
+                using var finalCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, finalTimeoutCts.Token);
+                using var modelsResp = await http.GetAsync(defaultV1 + "/models", finalCts.Token).ConfigureAwait(false);
                 if (modelsResp.IsSuccessStatusCode)
                     return new(true, defaultV1, baseUrl, $"HTTP {(int)modelsResp.StatusCode} OK", false, string.Empty, string.Empty, true, false);
             }
@@ -1468,7 +1518,7 @@ except Exception as exc:
             }
             catch { }
 
-            return new(false, defaultV1, baseUrl, "Health and /v1/models endpoints did not respond within 3s.", false, string.Empty, string.Empty, false, false);
+            return new(false, defaultV1, baseUrl, $"Remote GPU health check failed after {maxAttempts} attempts ({lastError}).", false, string.Empty, string.Empty, false, false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1488,15 +1538,9 @@ except Exception as exc:
         if (string.IsNullOrWhiteSpace(baseUrl)) return;
         try
         {
-            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(2.5));
             using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
-            var cleanKey = (apiKey ?? string.Empty).Trim();
-            if (cleanKey.Length > 0)
-            {
-                http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", cleanKey);
-                http.DefaultRequestHeaders.TryAddWithoutValidation("X-API-Key", cleanKey);
-            }
+            using var http = CreateDirectLanHttpClient(TimeSpan.FromSeconds(2.5), apiKey);
             using var content = new StringContent("{\"role\":\"bank_ocr\"}", Encoding.UTF8, "application/json");
             using var _ = await http.PostAsync(baseUrl.TrimEnd('/') + "/warmup", content, linkedCts.Token).ConfigureAwait(false);
         }

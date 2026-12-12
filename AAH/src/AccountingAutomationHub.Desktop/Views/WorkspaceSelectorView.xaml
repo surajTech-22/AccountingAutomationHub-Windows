@@ -16,6 +16,7 @@
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="VerticalContentAlignment" Value="Stretch" />
             <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
             <Setter Property="behaviors:MotionBehaviors.ClickRipple" Value="True" />
             <Setter Property="Template">
                 <Setter.Value>
@@ -193,12 +194,11 @@
                                 behaviors:MotionBehaviors.EntranceStaggerIndex="0"
                                 Click="Accounting_Click">
                             <Grid>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="4" />
-                                    <RowDefinition Height="*" />
-                                </Grid.RowDefinitions>
-                                <Border Grid.Row="0" Background="{DynamicResource AccentBrush}" CornerRadius="14,14,0,0" />
-                                <Grid Grid.Row="1" Margin="22,18,22,20">
+                                <Border BorderBrush="{DynamicResource AccentBrush}"
+                                        BorderThickness="0,4,0,0"
+                                        CornerRadius="13"
+                                        IsHitTestVisible="False" />
+                                <Grid Margin="22,22,22,20">
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
@@ -257,12 +257,11 @@
                                 behaviors:MotionBehaviors.EntranceStaggerIndex="1"
                                 Click="Audit_Click">
                             <Grid>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="4" />
-                                    <RowDefinition Height="*" />
-                                </Grid.RowDefinitions>
-                                <Border Grid.Row="0" Background="{DynamicResource InfoBrush}" CornerRadius="14,14,0,0" />
-                                <Grid Grid.Row="1" Margin="22,18,22,20">
+                                <Border BorderBrush="{DynamicResource InfoBrush}"
+                                        BorderThickness="0,4,0,0"
+                                        CornerRadius="13"
+                                        IsHitTestVisible="False" />
+                                <Grid Margin="22,22,22,20">
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />
@@ -321,12 +320,11 @@
                                 behaviors:MotionBehaviors.EntranceStaggerIndex="2"
                                 Click="FinancialTax_Click">
                             <Grid>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="4" />
-                                    <RowDefinition Height="*" />
-                                </Grid.RowDefinitions>
-                                <Border Grid.Row="0" Background="{DynamicResource SuccessBrush}" CornerRadius="14,14,0,0" />
-                                <Grid Grid.Row="1" Margin="22,18,22,20">
+                                <Border BorderBrush="{DynamicResource SuccessBrush}"
+                                        BorderThickness="0,4,0,0"
+                                        CornerRadius="13"
+                                        IsHitTestVisible="False" />
+                                <Grid Margin="22,22,22,20">
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto" />
                                         <RowDefinition Height="Auto" />

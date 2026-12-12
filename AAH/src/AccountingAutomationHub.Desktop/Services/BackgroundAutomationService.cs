@@ -137,6 +137,8 @@ public sealed class BackgroundAutomationService : IDisposable
     private readonly SemaphoreSlim _bankOcrAutoBatchGate = new(1, 1);
     private readonly ConcurrentDictionary<string, byte> _bankOcrBatchHandled =
         new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, int> _activeBankOcrBatchPaths =
+        new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _clientImportGates =
         new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, string> _processedCustomerMasterHashes =
@@ -951,7 +953,9 @@ public sealed class BackgroundAutomationService : IDisposable
                         candidates++;
 
                         var queueKey = $"{folder.FolderId}|{path}";
-                        if (_queuedKeys.ContainsKey(queueKey) || _activeFiles.ContainsKey(queueKey))
+                        if (_queuedKeys.ContainsKey(queueKey) ||
+                            _activeFiles.ContainsKey(queueKey) ||
+                            IsPathInActiveBankOcrBatch(path))
                         {
                             alreadyQueuedOrActive++;
                             continue;
@@ -7413,6 +7417,50 @@ public sealed class BackgroundAutomationService : IDisposable
         return result;
     }
 
+    internal bool IsPathInActiveBankOcrBatch(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string normalized;
+        try { normalized = Path.GetFullPath(path); }
+        catch { normalized = path; }
+        return _activeBankOcrBatchPaths.TryGetValue(normalized, out var count) && count > 0;
+    }
+
+    private void MarkActiveBankOcrBatchPaths(IEnumerable<string> paths)
+    {
+        foreach (var path in paths)
+        {
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            string normalized;
+            try { normalized = Path.GetFullPath(path); }
+            catch { normalized = path; }
+            _activeBankOcrBatchPaths.AddOrUpdate(normalized, 1, (_, count) => count + 1);
+        }
+    }
+
+    private void UnmarkActiveBankOcrBatchPaths(IEnumerable<string> paths)
+    {
+        foreach (var path in paths)
+        {
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            string normalized;
+            try { normalized = Path.GetFullPath(path); }
+            catch { normalized = path; }
+            while (_activeBankOcrBatchPaths.TryGetValue(normalized, out var count))
+            {
+                if (count <= 1)
+                {
+                    if (_activeBankOcrBatchPaths.TryRemove(new KeyValuePair<string, int>(normalized, count)))
+                        break;
+                }
+                else if (_activeBankOcrBatchPaths.TryUpdate(normalized, count - 1, count))
+                {
+                    break;
+                }
+            }
+        }
+    }
+
     private async Task ProcessBankOcrBatchCoreAsync(
         AutomationFolderRegistration folder,
         IReadOnlyDictionary<string, string> batchSources,
@@ -7427,20 +7475,20 @@ public sealed class BackgroundAutomationService : IDisposable
             .ToArray();
         if (orderedSources.Length == 0) return;
 
-        foreach (var src in orderedSources)
-        {
-            var srcHash = batchSources.TryGetValue(src, out var h) ? h : SafeHash(src);
-            RecordHistory(folder, src, srcHash, "Bank OCR", "Processing",
-                orderedSources.Length == 1
-                    ? "Bank OCR recognition started."
-                    : $"Grouped into {orderedSources.Length:N0}-page Bank OCR batch.");
-        }
-
+        MarkActiveBankOcrBatchPaths(orderedSources);
         var ocr = new BankOcrExcelConversionService();
         BankOcrBatchConversionResult? batch = null;
 
         try
         {
+            foreach (var src in orderedSources)
+            {
+                var srcHash = batchSources.TryGetValue(src, out var h) ? h : SafeHash(src);
+                RecordHistory(folder, src, srcHash, "Bank OCR", "Processing",
+                    orderedSources.Length == 1
+                        ? "Bank OCR recognition started."
+                        : $"Grouped into {orderedSources.Length:N0}-page Bank OCR batch.");
+            }
             AutomationDiagnosticLog.Write(
                 "BANK-OCR",
                 orderedSources.Length == 1
@@ -7652,6 +7700,7 @@ public sealed class BackgroundAutomationService : IDisposable
         }
         finally
         {
+            UnmarkActiveBankOcrBatchPaths(orderedSources);
             if (batch is not null)
             {
                 try { await ocr.CleanupAsync(batch); }
