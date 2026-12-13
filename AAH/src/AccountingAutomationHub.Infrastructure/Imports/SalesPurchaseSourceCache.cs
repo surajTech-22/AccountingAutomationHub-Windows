@@ -139,6 +139,43 @@ public static class SalesPurchaseSourceCache
         if (changed) QueuePersist();
     }
 
+    /// <summary>
+    /// Rebases a single cached source file path after AAH moves an imported file from
+    /// an Automation Folder (XYZ) into AAH's internal Protected Document Vault.
+    /// </summary>
+    public static void RebaseFilePath(string oldPath, string newPath)
+    {
+        if (string.IsNullOrWhiteSpace(oldPath) || string.IsNullOrWhiteSpace(newPath)) return;
+        string normalizedOld;
+        string normalizedNew;
+        try
+        {
+            normalizedOld = Path.GetFullPath(oldPath);
+            normalizedNew = Path.GetFullPath(newPath);
+        }
+        catch { return; }
+
+        if (normalizedOld.Equals(normalizedNew, StringComparison.OrdinalIgnoreCase)) return;
+
+        var changed = false;
+        lock (Gate)
+        {
+            EnsureLoaded();
+            foreach (var pair in Entries.ToArray())
+            {
+                if (!pair.Value.Path.Equals(normalizedOld, StringComparison.OrdinalIgnoreCase)) continue;
+                Entries.Remove(pair.Key);
+                pair.Value.Path = normalizedNew;
+                pair.Value.IndexedUtc = DateTime.UtcNow;
+                var newKey = BuildKey(normalizedNew, pair.Value.Module, pair.Value.Gstin, pair.Value.FinancialYear);
+                Entries[newKey] = pair.Value;
+                changed = true;
+            }
+            if (changed) Interlocked.Increment(ref _persistVersion);
+        }
+        if (changed) QueuePersist();
+    }
+
     private static bool TryRebaseChildPath(string candidate, string oldRoot, string newRoot, out string rebased)
     {
         rebased = string.Empty;

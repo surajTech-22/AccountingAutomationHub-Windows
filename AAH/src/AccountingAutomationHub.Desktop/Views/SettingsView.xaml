@@ -450,6 +450,28 @@
                                                 </StackPanel>
                                             </StackPanel>
                                         </Border>
+
+                                        <Border Style="{StaticResource CardBorderStyle}" Margin="0,12,0,0">
+                                            <StackPanel>
+                                                <TextBlock Text="Automation Folder Protection (Anti-Zip / Copy &amp; Protected Vault)" Style="{StaticResource SectionTitleStyle}" />
+                                                <TextBlock Text="Stops linked Automation Folders (XYZ) and their client files from being zipped, copied, or sent externally."
+                                                           Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                                <CheckBox Content="Block Windows Explorer Compress to ZIP &amp; Copy/Paste on active Automation Folders (exclusive OS lock while AAH runs)"
+                                                          IsChecked="{Binding AutomationProtectBlockZipCopy}" FontWeight="SemiBold" Margin="0,2,0,6" />
+                                                <CheckBox Content="Automatically move imported files out of XYZ into AAH's internal Protected Document Vault (keeps XYZ clean even for 7-Zip/WinRAR or when AAH is closed; original files remain viewable inside AAH Document Vault)"
+                                                          IsChecked="{Binding AutomationMoveImportedToVault}" FontWeight="SemiBold" Margin="0,2,0,6" />
+                                                <CheckBox Content="Restrict non-admin Windows staff accounts from reading/copying XYZ (NTFS Write-Only Drop-Box ACL; use buttons below to apply or restore)"
+                                                          IsChecked="{Binding AutomationRestrictStaffNtfsRead}" Margin="0,2,0,8" />
+                                                <WrapPanel Margin="0,2,0,6">
+                                                    <Button Content="Move Already-Imported Files to Vault Now" Command="{Binding SweepImportedToVaultCommand}" Padding="10,6" Margin="0,0,8,6" />
+                                                    <Button Content="Apply NTFS Drop-Box Lock" Command="{Binding ApplyNtfsDropBoxCommand}" Padding="10,6" Margin="0,0,8,6" />
+                                                    <Button Content="Restore Standard Permissions" Command="{Binding RestoreStandardNtfsCommand}" Padding="10,6" Margin="0,0,8,6" />
+                                                    <Button Content="Open Protected Vault Folder" Command="{Binding OpenDocumentVaultFolderCommand}" Padding="10,6" Margin="0,0,8,6" />
+                                                </WrapPanel>
+                                                <TextBlock Text="{Binding AutomationProtectionStatus, Mode=OneWay}"
+                                                           Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                                            </StackPanel>
+                                        </Border>
                                     </StackPanel>
                                 </ScrollViewer>
                             </TabItem>

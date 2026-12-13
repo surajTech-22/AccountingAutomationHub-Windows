@@ -49,7 +49,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400727DeleteFocusLossAndMultiPhotoParallelOcr();
         TestV400728BankOcrSettledFastPathAndSummaryDetection();
         TestV400729StandaloneAahGpuShareHostAndCoexistence();
-        Console.WriteLine("PASS all v4.0.0.729 Accounting desktop regression tests.");
+        TestV400730AutomationFolderZipCopyProtectionAndVaultMove();
+        Console.WriteLine("PASS all v4.0.0.730 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -1427,5 +1428,124 @@ internal static class AccountingDesktopRegressionTests
         Check(firstHostIdx > 0 && lastHostIdx > firstHostIdx &&
               settingsXaml.Contains("BankOcrAutoUseAahLanGpu", StringComparison.Ordinal),
             "SettingsView.xaml must expose BankOcrGpuHostEnabled in both Main PC and LAN Workstation settings, plus BankOcrAutoUseAahLanGpu.");
+    }
+
+    private static void TestV400730AutomationFolderZipCopyProtectionAndVaultMove()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-folder-protect-{Guid.NewGuid():N}");
+        var xyzDir = Path.Combine(tempRoot, "ClientA", "XYZ");
+        var appDataRoot = Path.Combine(tempRoot, "AppData");
+        Directory.CreateDirectory(xyzDir);
+        Directory.CreateDirectory(appDataRoot);
+
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(appDataRoot);
+            ApplicationDataPaths.EnsureFolders();
+
+            var reg = new AutomationFolderRegistration
+            {
+                FolderId = "FLD-TEST-730",
+                ClientId = 42,
+                ClientName = "ClientA",
+                FinancialYear = "2025-26",
+                FolderPath = xyzDir,
+                FolderName = "XYZ",
+                IsPaused = false
+            };
+
+            // 1. Exclusive OS lock blocks ZipFile.CreateFromDirectory & File.Copy (same OS read path as Explorer Zip/Copy)
+            using (var protection = new AutomationFolderProtectionService())
+            {
+                Check(protection.EnsureFolderLock(reg) && protection.IsFolderLocked(reg.FolderId),
+                    "EnsureFolderLock must acquire exclusive lock on active Automation Folder.");
+
+                var lockFile = Path.Combine(xyzDir, AutomationFolderProtectionService.LockFileName);
+                Check(File.Exists(lockFile) && (File.GetAttributes(lockFile) & FileAttributes.Hidden) == 0,
+                    "Guard lock file must exist and remain non-hidden so Explorer Compress-to-ZIP does not skip it.");
+
+                var zipBlocked = false;
+                var zipPath = Path.Combine(tempRoot, "ClientA.zip");
+                try { ZipFile.CreateFromDirectory(Path.Combine(tempRoot, "ClientA"), zipPath); }
+                catch (IOException) { zipBlocked = true; }
+                Check(zipBlocked, "Zipping a parent folder containing a locked Automation Folder must throw IOException.");
+
+                var copyBlocked = false;
+                try { File.Copy(lockFile, Path.Combine(tempRoot, "copied.lock"), overwrite: true); }
+                catch (IOException) { copyBlocked = true; }
+                Check(copyBlocked, "Copying the active guard lock file must throw IOException.");
+
+                protection.ReleaseFolderLock(reg.FolderId, deleteGuardFile: true);
+                Check(!protection.IsFolderLocked(reg.FolderId) && !File.Exists(lockFile),
+                    "ReleaseFolderLock(deleteGuardFile: true) must release handle and delete guard file.");
+            }
+
+            // 2. Verified Move-to-Protected-Vault removes imported files & PDF companions from XYZ while preserving exact bytes in Vault
+            var jpgPath = Path.Combine(xyzDir, "sbi_page1.jpg");
+            var jpgBytes = Encoding.UTF8.GetBytes("FAKE-JPEG-BANK-STATEMENT-PAGE-1-CONTENT");
+            File.WriteAllBytes(jpgPath, jpgBytes);
+
+            var pdfPath = Path.Combine(xyzDir, "hdfc_stmt.pdf");
+            var pdfBytes = Encoding.UTF8.GetBytes("%PDF-1.4 FAKE BANK PDF CONTENT");
+            File.WriteAllBytes(pdfPath, pdfBytes);
+            var companionPath = Path.Combine(xyzDir, "hdfc_stmt__CONFIRMED_LINED.pdf");
+            File.WriteAllBytes(companionPath, Encoding.UTF8.GetBytes("%PDF-1.4 COMPANION"));
+
+            var movedJpg = AutomationFolderProtectionService.TryMoveImportedFileToProtectedVault(
+                reg, jpgPath, null, "Bank OCR", null, out var jpgVaultPath, out var jpgDetail);
+            Check(movedJpg && !File.Exists(jpgPath) && File.Exists(jpgVaultPath) &&
+                  File.ReadAllBytes(jpgVaultPath).SequenceEqual(jpgBytes),
+                $"Expected verified vault move for JPG; moved={movedJpg}, detail={jpgDetail}");
+
+            var movedPdf = AutomationFolderProtectionService.TryMoveImportedFileToProtectedVault(
+                reg, pdfPath, null, "Bank PDF", null, out var pdfVaultPath, out var pdfDetail);
+            Check(movedPdf && !File.Exists(pdfPath) && !File.Exists(companionPath) &&
+                  File.Exists(pdfVaultPath) && File.ReadAllBytes(pdfVaultPath).SequenceEqual(pdfBytes),
+                $"Expected verified vault move for PDF + companion cleanup; moved={movedPdf}, detail={pdfDetail}");
+
+            // 3. Control files, Bank Suspense Mapping, and Hub-generated exports must NOT be moved out of XYZ
+            Check(!AutomationFolderProtectionService.IsVaultEligibleFile(reg, Path.Combine(xyzDir, ".aah-folder"), "Other") &&
+                  !AutomationFolderProtectionService.IsVaultEligibleFile(reg, Path.Combine(xyzDir, AutomationFolderProtectionService.LockFileName), "Other") &&
+                  !AutomationFolderProtectionService.IsVaultEligibleFile(reg, Path.Combine(xyzDir, "Portal Login Credentials.lnk"), "Other") &&
+                  !AutomationFolderProtectionService.IsVaultEligibleFile(reg, Path.Combine(xyzDir, "AAH_TALLY_LIVE_CURRENT.xml"), "Other") &&
+                  !AutomationFolderProtectionService.IsVaultEligibleFile(reg, Path.Combine(xyzDir, "AAH_TALLY_REPORTS", "pack.zip"), "Other") &&
+                  !AutomationFolderProtectionService.IsVaultEligibleFile(reg, Path.Combine(xyzDir, "suspense.xlsx"), "Bank Suspense Mapping") &&
+                  !AutomationFolderProtectionService.IsVaultEligibleFile(reg, Path.Combine(xyzDir, "AAH_CL001_2025-26_Diagnostic.xlsx"), "Bank Statement"),
+                "Control files, Tally artifacts, Bank Suspense sheets, and Hub diagnostics must stay excluded from auto-vault move.");
+
+            // 4. NTFS Write-Only Drop-Box ACL apply & clean restore (never locks out current user)
+            var aclApply = AutomationFolderProtectionService.ApplyNonAdminDropBoxAcl(xyzDir);
+            Check(aclApply.Success, $"ApplyNonAdminDropBoxAcl failed: {aclApply.Message}");
+            var probeFile = Path.Combine(xyzDir, "owner_still_has_access.txt");
+            File.WriteAllText(probeFile, "ok");
+            Check(File.ReadAllText(probeFile) == "ok", "Current AAH user must retain full read/write access after ApplyNonAdminDropBoxAcl.");
+            File.Delete(probeFile);
+
+            var aclRestore = AutomationFolderProtectionService.RestoreStandardNtfsAcl(xyzDir);
+            Check(aclRestore.Success, $"RestoreStandardNtfsAcl failed: {aclRestore.Message}");
+
+            // 5. Wiring & Settings UI contracts
+            var desktopDir = FindDesktopSourceDir();
+            var bgSrc = File.ReadAllText(Path.Combine(desktopDir, "Services", "BackgroundAutomationService.cs"));
+            Check(bgSrc.Contains("_folderProtection.EnsureFolderLock(", StringComparison.Ordinal) &&
+                  bgSrc.Contains("_folderProtection.ReleaseFolderLock(", StringComparison.Ordinal) &&
+                  bgSrc.Contains("_folderProtection.Dispose()", StringComparison.Ordinal) &&
+                  bgSrc.Contains("TryMoveImportedFileToProtectedVault(", StringComparison.Ordinal),
+                "BackgroundAutomationService must wire folder lock lifecycle, cleanup, and auto-vault move.");
+
+            var settingsXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "SettingsView.xaml"));
+            Check(settingsXaml.Contains("AutomationProtectBlockZipCopy", StringComparison.Ordinal) &&
+                  settingsXaml.Contains("AutomationMoveImportedToVault", StringComparison.Ordinal) &&
+                  settingsXaml.Contains("SweepImportedToVaultCommand", StringComparison.Ordinal) &&
+                  settingsXaml.Contains("ApplyNtfsDropBoxCommand", StringComparison.Ordinal),
+                "SettingsView.xaml must expose Automation Folder Protection toggles and actions.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { AutomationFolderProtectionService.RestoreStandardNtfsAcl(xyzDir); } catch { }
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
     }
 }

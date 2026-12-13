@@ -44,6 +44,10 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     private bool _monitorPdf;
     private bool _autoImportKnownFormats;
     private int _fileStableSeconds = 3;
+    private bool _automationProtectBlockZipCopy = true;
+    private bool _automationMoveImportedToVault = true;
+    private bool _automationRestrictStaffNtfsRead;
+    private string _automationProtectionStatus = "Automation folder protection ready.";
     private bool _notifyImportComplete;
     private bool _notifyImportFailed;
     private bool _notifyActionRequired;
@@ -211,6 +215,10 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         ScanFolderCommand = new RelayCommand(ScanSelectedFolder, () => SelectedAutomationFolder is not null);
         UnlinkFolderCommand = new RelayCommand(UnlinkSelectedFolder, () => SelectedAutomationFolder is not null);
         RenameLinkedFoldersCommand = new RelayCommand(RenameLinkedFolders);
+        SweepImportedToVaultCommand = new AsyncRelayCommand(SweepImportedToVaultAsync);
+        ApplyNtfsDropBoxCommand = new AsyncRelayCommand(() => ApplyNtfsDropBoxAsync(restrict: true));
+        RestoreStandardNtfsCommand = new AsyncRelayCommand(() => ApplyNtfsDropBoxAsync(restrict: false));
+        OpenDocumentVaultFolderCommand = new RelayCommand(() => OpenPath(ApplicationDataPaths.DocumentVaultFolder));
         ExportSettingsCommand = new RelayCommand(ExportSettings);
         ImportSettingsCommand = new RelayCommand(ImportSettings);
         RestoreDefaultsCommand = new RelayCommand(RestoreDefaults);
@@ -389,6 +397,10 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     public RelayCommand ScanFolderCommand { get; }
     public RelayCommand UnlinkFolderCommand { get; }
     public RelayCommand RenameLinkedFoldersCommand { get; }
+    public AsyncRelayCommand SweepImportedToVaultCommand { get; }
+    public AsyncRelayCommand ApplyNtfsDropBoxCommand { get; }
+    public AsyncRelayCommand RestoreStandardNtfsCommand { get; }
+    public RelayCommand OpenDocumentVaultFolderCommand { get; }
     public RelayCommand ExportSettingsCommand { get; }
     public RelayCommand ImportSettingsCommand { get; }
     public RelayCommand RestoreDefaultsCommand { get; }
@@ -472,6 +484,10 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     public bool MonitorPdf { get => _monitorPdf; set => SetProperty(ref _monitorPdf, value); }
     public bool AutoImportKnownFormats { get => _autoImportKnownFormats; set => SetProperty(ref _autoImportKnownFormats, value); }
     public int FileStableSeconds { get => _fileStableSeconds; set => SetProperty(ref _fileStableSeconds, Math.Clamp(value, 1, 30)); }
+    public bool AutomationProtectBlockZipCopy { get => _automationProtectBlockZipCopy; set => SetProperty(ref _automationProtectBlockZipCopy, value); }
+    public bool AutomationMoveImportedToVault { get => _automationMoveImportedToVault; set => SetProperty(ref _automationMoveImportedToVault, value); }
+    public bool AutomationRestrictStaffNtfsRead { get => _automationRestrictStaffNtfsRead; set => SetProperty(ref _automationRestrictStaffNtfsRead, value); }
+    public string AutomationProtectionStatus { get => _automationProtectionStatus; private set => SetProperty(ref _automationProtectionStatus, value); }
     public bool NotifyImportComplete { get => _notifyImportComplete; set => SetProperty(ref _notifyImportComplete, value); }
     public bool NotifyImportFailed { get => _notifyImportFailed; set => SetProperty(ref _notifyImportFailed, value); }
     public bool NotifyActionRequired { get => _notifyActionRequired; set => SetProperty(ref _notifyActionRequired, value); }
@@ -769,6 +785,10 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         MonitorPdf = _settings.GetBool(ApplicationSettingKeys.AutomationMonitorPdf);
         AutoImportKnownFormats = _settings.GetBool(ApplicationSettingKeys.AutomationAutoImportKnown);
         FileStableSeconds = _settings.GetInt(ApplicationSettingKeys.AutomationFileStableSeconds, 3);
+        AutomationProtectBlockZipCopy = _settings.GetBool(ApplicationSettingKeys.AutomationProtectBlockZipCopy);
+        AutomationMoveImportedToVault = _settings.GetBool(ApplicationSettingKeys.AutomationMoveImportedToVault);
+        AutomationRestrictStaffNtfsRead = _settings.GetBool(ApplicationSettingKeys.AutomationRestrictStaffNtfsRead);
+        AutomationProtectionStatus = _automation.GetFolderProtectionStatusSummary();
         NotifyImportComplete = _settings.GetBool(ApplicationSettingKeys.NotifyImportComplete);
         NotifyImportFailed = _settings.GetBool(ApplicationSettingKeys.NotifyImportFailed);
         NotifyActionRequired = _settings.GetBool(ApplicationSettingKeys.NotifyActionRequired);
@@ -1019,6 +1039,9 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         _settings.Set(ApplicationSettingKeys.AutomationMonitorPdf, MonitorPdf);
         _settings.Set(ApplicationSettingKeys.AutomationAutoImportKnown, AutoImportKnownFormats);
         _settings.Set(ApplicationSettingKeys.AutomationFileStableSeconds, FileStableSeconds);
+        _settings.Set(ApplicationSettingKeys.AutomationProtectBlockZipCopy, AutomationProtectBlockZipCopy);
+        _settings.Set(ApplicationSettingKeys.AutomationMoveImportedToVault, AutomationMoveImportedToVault);
+        _settings.Set(ApplicationSettingKeys.AutomationRestrictStaffNtfsRead, AutomationRestrictStaffNtfsRead);
         _settings.Set(ApplicationSettingKeys.NotifyImportComplete, NotifyImportComplete);
         _settings.Set(ApplicationSettingKeys.NotifyImportFailed, NotifyImportFailed);
         _settings.Set(ApplicationSettingKeys.NotifyActionRequired, NotifyActionRequired);
@@ -1106,6 +1129,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         StartupRegistrationService.Apply(StartWithWindows);
         AppearanceService.Apply(_settings);
         _automation.ReloadSettings();
+        AutomationProtectionStatus = _automation.GetFolderProtectionStatusSummary();
         _ = ApplySecureLanSettingsAsync();
         _ = ApplyBankOcrGpuHostCoreAsync(persistFirst: false);
         StatusText = "Settings saved. Tally host/port changes apply fully on the next app start; appearance, folder automation and Main Server/LAN policy are applied now.";
@@ -2338,6 +2362,57 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
                      (result.Issues.Count == 0 ? string.Empty : " " + string.Join(" | ", result.Issues.Take(3)));
     }
 
+    private async Task SweepImportedToVaultAsync()
+    {
+        try
+        {
+            _settings.Set(ApplicationSettingKeys.AutomationMoveImportedToVault, true);
+            AutomationMoveImportedToVault = true;
+            AutomationProtectionStatus = "Verifying and moving already-imported files from Automation Folders to Protected Document Vault...";
+            var result = await Task.Run(() => _automation.SweepAlreadyImportedFilesToVault()).ConfigureAwait(true);
+            AutomationProtectionStatus = $"{result.Summary} · {_automation.GetFolderProtectionStatusSummary()}";
+            StatusText = result.Summary;
+        }
+        catch (Exception ex)
+        {
+            AutomationProtectionStatus = $"Vault sweep error: {ex.Message}";
+            StatusText = AutomationProtectionStatus;
+        }
+    }
+
+    private async Task ApplyNtfsDropBoxAsync(bool restrict)
+    {
+        try
+        {
+            if (restrict)
+            {
+                var confirm = MessageBox.Show(
+                    "Apply NTFS Write-Only Drop-Box permissions on all linked Automation Folders?\n\n" +
+                    "• Your current Windows account, Administrators, and SYSTEM keep full access.\n" +
+                    "• Standard non-admin staff accounts (BUILTIN\\Users) can still drop/paste files into XYZ, but CANNOT open, copy, or zip files out — even when AAH is closed.\n" +
+                    "• You can revert anytime using 'Restore Standard Permissions'.",
+                    "Apply NTFS Drop-Box Lock",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+                if (confirm != MessageBoxResult.Yes) return;
+            }
+
+            _settings.Set(ApplicationSettingKeys.AutomationRestrictStaffNtfsRead, restrict);
+            AutomationRestrictStaffNtfsRead = restrict;
+            AutomationProtectionStatus = restrict
+                ? "Applying NTFS Write-Only Drop-Box permissions..."
+                : "Restoring standard inherited NTFS permissions...";
+            var result = await Task.Run(() => _automation.ApplyNtfsDropBoxPermissionsToLinkedFolders(restrict)).ConfigureAwait(true);
+            AutomationProtectionStatus = $"{result.Summary} · {_automation.GetFolderProtectionStatusSummary()}";
+            StatusText = result.Summary;
+        }
+        catch (Exception ex)
+        {
+            AutomationProtectionStatus = $"NTFS permissions error: {ex.Message}";
+            StatusText = AutomationProtectionStatus;
+        }
+    }
+
     private void ExportSettings()
     {
         var dialog = new SaveFileDialog
@@ -2367,6 +2442,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         StartupRegistrationService.Apply(StartWithWindows);
         AppearanceService.Apply(_settings);
         _automation.ReloadSettings();
+        AutomationProtectionStatus = _automation.GetFolderProtectionStatusSummary();
         _ = ApplySecureLanSettingsAsync();
         StatusText = "Settings imported and applied.";
     }
@@ -2381,6 +2457,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         StartupRegistrationService.Apply(StartWithWindows);
         AppearanceService.Apply(_settings);
         _automation.ReloadSettings();
+        AutomationProtectionStatus = _automation.GetFolderProtectionStatusSummary();
         _ = ApplySecureLanSettingsAsync();
         _ = ApplyBankOcrGpuHostCoreAsync(persistFirst: false);
         StatusText = "Default settings restored. Accounting data and Automation Folder links were preserved.";

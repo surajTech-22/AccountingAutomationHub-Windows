@@ -87,6 +87,7 @@ public sealed class BackgroundAutomationService : IDisposable
     private readonly SqlitePartyLedgerMappingRepository _partyLedgerMappingRepository = new();
     private readonly UniversalCashJournalImportService _universalCashJournalImporter;
     private readonly BankSuspenseWorkbookService _bankSuspenseWorkbookService;
+    private readonly AutomationFolderProtectionService _folderProtection = new();
 
     private readonly ConcurrentDictionary<string, FileSystemWatcher> _watchers =
         new(StringComparer.OrdinalIgnoreCase);
@@ -1112,6 +1113,8 @@ public sealed class BackgroundAutomationService : IDisposable
                         // QueueExistingFiles uses persistent Imported/Duplicate path watermarks,
                         // so unchanged historical sources never become fake "active/queued" work.
                         QueueExistingFiles(folder, force: false);
+                        if (_settings.GetBool(ApplicationSettingKeys.AutomationMoveImportedToVault))
+                            SweepAlreadyImportedFilesToVault(folder);
 
                         // GST profile/portal bootstrap can scan Downloads/e-Returns and is not
                         // part of shell startup. Run it only after the same quiet-start window.
@@ -1141,11 +1144,17 @@ public sealed class BackgroundAutomationService : IDisposable
         {
             DisposeWatchers();
             DisposeCentralSalesPurchaseWatcher();
+            _folderProtection.ReleaseAllLocks(deleteGuardFiles: false);
             return;
         }
 
+        if (!_settings.GetBool(ApplicationSettingKeys.AutomationProtectBlockZipCopy))
+            _folderProtection.ReleaseAllLocks(deleteGuardFiles: true);
+
         RefreshWatchers();
         ConfigureCentralSalesPurchaseWatcher();
+        if (scanExisting && _settings.GetBool(ApplicationSettingKeys.AutomationMoveImportedToVault))
+            _ = Task.Run(() => SweepAlreadyImportedFilesToVault());
         if (_settings.GetBool(ApplicationSettingKeys.AutomationAutoImportKnown))
         {
             foreach (var folder in _automationRepository.GetFolders())
@@ -2726,8 +2735,120 @@ public sealed class BackgroundAutomationService : IDisposable
     public void UnlinkFolder(AutomationFolderRegistration folder)
     {
         RemoveWatcher(folder.FolderId);
+        _folderProtection.ReleaseFolderLock(folder.FolderId, deleteGuardFile: true);
         _automationRepository.Unlink(folder.FolderId);
         FoldersChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public int LockedAutomationFolderCount => _folderProtection.LockedFolderCount;
+
+    public string GetFolderProtectionStatusSummary()
+    {
+        var folders = _automationRepository.GetFolders()
+            .Where(f => !f.FolderId.StartsWith("SYSTEM-DUMP-", StringComparison.OrdinalIgnoreCase) && !f.IsPaused)
+            .ToArray();
+        var lockOn = _settings.GetBool(ApplicationSettingKeys.AutomationProtectBlockZipCopy);
+        var vaultOn = _settings.GetBool(ApplicationSettingKeys.AutomationMoveImportedToVault);
+        var ntfsOn = _settings.GetBool(ApplicationSettingKeys.AutomationRestrictStaffNtfsRead);
+        return $"Active anti-zip/copy locks: {_folderProtection.LockedFolderCount}/{folders.Length} folder(s) ({(lockOn ? "ON" : "OFF")}) · " +
+               $"Auto-move imported files to Protected Vault: {(vaultOn ? "ON" : "OFF")} · " +
+               $"NTFS Staff Read-Block: {(ntfsOn ? "ON" : "OFF")}.";
+    }
+
+    public (int Moved, int Skipped, string Summary) SweepAlreadyImportedFilesToVault(AutomationFolderRegistration? singleFolder = null)
+    {
+        if (!_settings.GetBool(ApplicationSettingKeys.AutomationMoveImportedToVault))
+            return (0, 0, "Auto-move imported files to Protected Vault is turned off in Settings.");
+
+        var targets = singleFolder is not null
+            ? new[] { singleFolder }
+            : _automationRepository.GetFolders()
+                .Where(f => !f.IsPaused && !f.FolderId.StartsWith("SYSTEM-DUMP-", StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+
+        var moved = 0;
+        var skipped = 0;
+        foreach (var folder in targets)
+        {
+            if (string.IsNullOrWhiteSpace(folder.FolderPath) || !Directory.Exists(folder.FolderPath)) continue;
+            IReadOnlyList<AutomationFileHistoryRecord> history;
+            try { history = _automationRepository.GetHistory(folder.ClientId, folder.FinancialYear, 2500); }
+            catch { continue; }
+
+            var importedByHash = history
+                .Where(h => (h.Status.Equals("Imported", StringComparison.OrdinalIgnoreCase) ||
+                             h.Status.Equals("Duplicate", StringComparison.OrdinalIgnoreCase)) &&
+                            !string.IsNullOrWhiteSpace(h.FileHash) &&
+                            !h.FileHash.StartsWith("NOHASH-", StringComparison.OrdinalIgnoreCase))
+                .GroupBy(h => h.FileHash, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+            if (importedByHash.Count == 0) continue;
+
+            IEnumerable<string> files;
+            try { files = Directory.EnumerateFiles(folder.FolderPath, "*", SearchOption.AllDirectories).ToArray(); }
+            catch { continue; }
+
+            foreach (var file in files)
+            {
+                if (!AutomationFolderProtectionService.IsVaultEligibleFile(folder, file, null)) continue;
+                if (IsManagedEvidencePath(folder, file)) continue;
+                if (IsPathInActiveBankOcrBatch(file)) { skipped++; continue; }
+                string normalized;
+                try { normalized = Path.GetFullPath(file); }
+                catch { continue; }
+                if (_activeFiles.ContainsKey(normalized)) { skipped++; continue; }
+
+                var hash = SafeHash(normalized);
+                if (hash.Length == 0 || !importedByHash.TryGetValue(hash, out var hist)) continue;
+                if (hist.FileType.Equals("Bank Suspense Mapping", StringComparison.OrdinalIgnoreCase)) { skipped++; continue; }
+
+                if (AutomationFolderProtectionService.TryMoveImportedFileToProtectedVault(
+                        folder, normalized, hash, hist.FileType, _governanceRepository, out _, out _))
+                    moved++;
+                else
+                    skipped++;
+            }
+        }
+
+        var summary = moved == 0
+            ? (skipped == 0
+                ? "All linked Automation Folders are already clean — no imported files remain in XYZ."
+                : $"0 file(s) moved; {skipped:N0} file(s) skipped (currently in use or active).")
+            : $"Moved {moved:N0} already-imported file(s) from Automation Folder(s) into AAH's Protected Document Vault" +
+              (skipped > 0 ? $" ({skipped:N0} skipped while in use)." : ".");
+        return (moved, skipped, summary);
+    }
+
+    public (int Applied, int Failed, string Summary) ApplyNtfsDropBoxPermissionsToLinkedFolders(bool restrict)
+    {
+        var folders = _automationRepository.GetFolders()
+            .Where(f => !f.FolderId.StartsWith("SYSTEM-DUMP-", StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(f.FolderPath) &&
+                        Directory.Exists(f.FolderPath))
+            .ToArray();
+        if (folders.Length == 0)
+            return (0, 0, "No linked Automation Folders found on disk.");
+
+        var applied = 0;
+        var failed = 0;
+        var firstError = string.Empty;
+        foreach (var folder in folders)
+        {
+            var res = restrict
+                ? AutomationFolderProtectionService.ApplyNonAdminDropBoxAcl(folder.FolderPath)
+                : AutomationFolderProtectionService.RestoreStandardNtfsAcl(folder.FolderPath);
+            if (res.Success) applied++;
+            else
+            {
+                failed++;
+                if (firstError.Length == 0) firstError = res.Message;
+            }
+        }
+
+        var actionWord = restrict ? "Applied NTFS Write-Only Drop-Box ACL to" : "Restored standard NTFS permissions on";
+        var summary = $"{actionWord} {applied:N0}/{folders.Length:N0} Automation Folder(s)." +
+                      (failed > 0 ? $" {failed:N0} failed: {firstError}" : string.Empty);
+        return (applied, failed, summary);
     }
 
     public void OpenFolder(AutomationFolderRegistration folder)
@@ -3209,6 +3330,10 @@ public sealed class BackgroundAutomationService : IDisposable
         {
             AutomationDiagnosticLog.Write("PORTAL-CREDENTIALS", startupPortalMessage, portalCredentialPath);
         }
+        if (_settings.GetBool(ApplicationSettingKeys.AutomationProtectBlockZipCopy))
+            _folderProtection.EnsureFolderLock(folder);
+        else
+            _folderProtection.ReleaseFolderLock(folder.FolderId, deleteGuardFile: true);
         if (_watchers.ContainsKey(folder.FolderId)) return;
 
         var watcher = new FileSystemWatcher(folder.FolderPath)
@@ -3247,6 +3372,7 @@ public sealed class BackgroundAutomationService : IDisposable
 
     private void RemoveWatcher(string folderId)
     {
+        _folderProtection.ReleaseFolderLock(folderId, deleteGuardFile: false);
         if (!_watchers.TryRemove(folderId, out var watcher)) return;
         watcher.EnableRaisingEvents = false;
         watcher.Dispose();
@@ -4028,6 +4154,11 @@ public sealed class BackgroundAutomationService : IDisposable
     {
         var folder = folders[0];
         var root = _settings.Get(EReturnsRootContext.PreferenceKey).Trim();
+        var vaultDir = AutomationFolderProtectionService.GetProtectedVaultDirectory(client.Id, client.FinancialYear);
+        var salesAutomationPaths = folders.Select(item => item.FolderPath)
+            .Concat(Directory.Exists(vaultDir) ? [vaultDir] : Array.Empty<string>())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
         var result = await _salesAutoImportService.ImportAsync(new SalesAutoImportRequest
         {
             ClientId = client.Id,
@@ -4035,7 +4166,7 @@ public sealed class BackgroundAutomationService : IDisposable
             FinancialYear = client.FinancialYear,
             CompanyName = string.IsNullOrWhiteSpace(client.LegalName) ? client.ClientName : client.LegalName,
             EReturnsRootPath = root,
-            AutomationFolderPaths = folders.Select(item => item.FolderPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            AutomationFolderPaths = salesAutomationPaths,
             SearchWindowsDownloads = true,
             SaveSourceFiles = false
         }, cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -4707,6 +4838,7 @@ public sealed class BackgroundAutomationService : IDisposable
     {
         if (IsQuiescingForVerifiedUpdate && !manualReimport) return false;
         if (Path.GetFileName(path).StartsWith("~$", StringComparison.OrdinalIgnoreCase)) return false;
+        if (AutomationFolderProtectionService.IsProtectionGuardFile(path)) return false;
         try { path = Path.GetFullPath(path); }
         catch { return false; }
         if (!manualReimport && _folderMoveQuiesce.ContainsKey(folderId)) return false;
@@ -7591,6 +7723,7 @@ public sealed class BackgroundAutomationService : IDisposable
         MarkActiveBankOcrBatchPaths(orderedSources);
         var ocr = new BankOcrExcelConversionService();
         BankOcrBatchConversionResult? batch = null;
+        var importedBatchVaultQueue = new List<(string SourcePath, string Hash)>();
 
         try
         {
@@ -7742,7 +7875,10 @@ public sealed class BackgroundAutomationService : IDisposable
                     workbookStatus.Equals("Duplicate", StringComparison.OrdinalIgnoreCase);
 
                 if (groupedImported)
+                {
                     ResolveAutomationAction(folder, "Banking", primaryHash);
+                    importedBatchVaultQueue.Add((primary, primaryHash));
+                }
 
                 foreach (var source in documentSources)
                 {
@@ -7759,6 +7895,7 @@ public sealed class BackgroundAutomationService : IDisposable
                             workbookStatus,
                             $"OCR_GROUP_SOURCE={primary}\nGrouped into verified AAH OCR document {document.DocumentNumber:N0}; the grouped Bank Statement finished with status {workbookStatus}.");
                         ResolveAutomationAction(folder, "Banking", hash);
+                        importedBatchVaultQueue.Add((source, hash));
                     }
                     else
                     {
@@ -7818,6 +7955,17 @@ public sealed class BackgroundAutomationService : IDisposable
             {
                 try { await ocr.CleanupAsync(batch); }
                 catch { /* OCR cleanup never changes accounting persistence. */ }
+            }
+            if (importedBatchVaultQueue.Count > 0 && _settings.GetBool(ApplicationSettingKeys.AutomationMoveImportedToVault))
+            {
+                foreach (var (vaultSource, vaultHash) in importedBatchVaultQueue
+                    .GroupBy(item => item.SourcePath, StringComparer.OrdinalIgnoreCase)
+                    .Select(group => group.First()))
+                {
+                    if (IsManagedEvidencePath(folder, vaultSource)) continue;
+                    AutomationFolderProtectionService.TryMoveImportedFileToProtectedVault(
+                        folder, vaultSource, vaultHash, "Bank OCR", _governanceRepository, out _, out _);
+                }
             }
         }
     }
@@ -9772,6 +9920,15 @@ public sealed class BackgroundAutomationService : IDisposable
             AutomationDiagnosticLog.Write("IMPORT-JOB", $"Import Job synchronization deferred: {exception.Message}", path);
         }
         AutomationDiagnosticLog.Write("HISTORY", $"type={fileType} status={status}; {detail}", path);
+        if (_settings.GetBool(ApplicationSettingKeys.AutomationMoveImportedToVault) &&
+            (status.Equals("Imported", StringComparison.OrdinalIgnoreCase) ||
+             status.Equals("Duplicate", StringComparison.OrdinalIgnoreCase)) &&
+            !IsPathInActiveBankOcrBatch(path) &&
+            !IsManagedEvidencePath(folder, path))
+        {
+            AutomationFolderProtectionService.TryMoveImportedFileToProtectedVault(
+                folder, path, hash, fileType, _governanceRepository, out _, out _);
+        }
         QueueDashboardOutputRefresh(folder.ClientId, folder.FinancialYear);
         FoldersChanged?.Invoke(this, EventArgs.Empty);
         ProgressChanged?.Invoke(this, EventArgs.Empty);
@@ -10074,6 +10231,7 @@ public sealed class BackgroundAutomationService : IDisposable
     {
         var fileName = Path.GetFileName(path);
         if (fileName.Equals(MarkerFileName, StringComparison.OrdinalIgnoreCase)) return false;
+        if (AutomationFolderProtectionService.IsProtectionGuardFile(path)) return false;
         if (fileName.StartsWith("~$", StringComparison.OrdinalIgnoreCase)) return false;
         // Hub-generated client review exports are round-trip review artifacts, not
         // Bank/Sales/Purchase source files. They are imported only through the
@@ -10172,6 +10330,7 @@ public sealed class BackgroundAutomationService : IDisposable
             // FIXED28: release every FileSystemWatcher before waiting on workers. This
             // prevents late events from extending process lifetime after the window closes.
             DisposeWatchers();
+            _folderProtection.Dispose();
             DisposeCentralSalesPurchaseWatcher();
             try { _queueSignal.Release(Math.Max(1, _workerTasks.Length)); } catch { }
             try { _salesPurchaseLiveQueueSignal.Release(Math.Max(1, _salesPurchaseLiveWorkerTasks.Length)); } catch { }

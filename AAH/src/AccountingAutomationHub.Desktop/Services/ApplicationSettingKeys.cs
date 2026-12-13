@@ -16,6 +16,9 @@ public static class ApplicationSettingKeys
     public const string AutomationMonitorPdf = "Automation.MonitorPdf";
     public const string AutomationAutoImportKnown = "Automation.AutoImportKnown";
     public const string AutomationFileStableSeconds = "Automation.FileStableSeconds";
+    public const string AutomationProtectBlockZipCopy = "Automation.ProtectBlockZipCopy";
+    public const string AutomationMoveImportedToVault = "Automation.MoveImportedToVault";
+    public const string AutomationRestrictStaffNtfsRead = "Automation.RestrictStaffNtfsRead";
     public const string NotifyImportComplete = "Notifications.ImportComplete";
     public const string NotifyImportFailed = "Notifications.ImportFailed";
     public const string NotifyActionRequired = "Notifications.ActionRequired";
@@ -113,6 +116,9 @@ public static class ApplicationSettingKeys
             [AutomationMonitorPdf] = "True",
             [AutomationAutoImportKnown] = "True",
             [AutomationFileStableSeconds] = "3",
+            [AutomationProtectBlockZipCopy] = "True",
+            [AutomationMoveImportedToVault] = "True",
+            [AutomationRestrictStaffNtfsRead] = "False",
             [NotifyImportComplete] = "True",
             [NotifyImportFailed] = "True",
             [NotifyActionRequired] = "True",
