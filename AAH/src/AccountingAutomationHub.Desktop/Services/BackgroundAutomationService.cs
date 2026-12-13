@@ -7307,9 +7307,14 @@ public sealed class BackgroundAutomationService : IDisposable
                 return;
             }
 
-            // FileSystemWatcher emits one event per pasted photo. Give the burst a short
-            // debounce window so the remaining photos reach the active/queued sets.
-            await Task.Delay(TimeSpan.FromSeconds(2.5), cancellationToken);
+            // FileSystemWatcher emits one event per pasted photo. Use a short debounce
+            // when all files in the directory are already settled (e.g. Force Scan),
+            // and keep the full burst settle window when files were just pasted/written.
+            var stableSeconds = Math.Clamp(_settings.GetInt(ApplicationSettingKeys.AutomationFileStableSeconds, 3), 1, 30);
+            var burstDelay = AllRasterSiblingsAlreadySettled(sourcePath, stableSeconds)
+                ? TimeSpan.FromMilliseconds(600)
+                : TimeSpan.FromSeconds(2.5);
+            await Task.Delay(burstDelay, cancellationToken);
 
             var batchSources = await CollectPendingBankOcrRasterSourcesAsync(
                 folder,
@@ -7397,12 +7402,14 @@ public sealed class BackgroundAutomationService : IDisposable
             .ThenBy(path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        // Check the copied files in parallel so six images do not incur six sequential
-        // stable-file delays.
+        // Check the copied files in parallel so multiple images never incur sequential
+        // stable-file delays, and skip sleeping for files already settled on disk.
+        var stableSeconds = Math.Clamp(_settings.GetInt(ApplicationSettingKeys.AutomationFileStableSeconds, 3), 1, 30);
         var stability = await Task.WhenAll(
             ordered.Select(async path =>
             {
-                if (PathsEqual(path, currentPath)) return (Path: path, Stable: true);
+                if (PathsEqual(path, currentPath) || IsFileAlreadySettled(path, stableSeconds))
+                    return (Path: path, Stable: true);
                 return (Path: path, Stable: await WaitForStableFileAsync(path, cancellationToken));
             }));
 
@@ -7428,6 +7435,50 @@ public sealed class BackgroundAutomationService : IDisposable
         }
 
         return result;
+    }
+
+    private static bool IsFileAlreadySettled(string path, int stableSeconds)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            var info = new FileInfo(path);
+            if (info.Length <= 0) return false;
+            if (DateTime.UtcNow - info.LastWriteTimeUtc < TimeSpan.FromSeconds(Math.Max(5, stableSeconds + 2)))
+                return false;
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool AllRasterSiblingsAlreadySettled(string sourcePath, int stableSeconds)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(sourcePath);
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+                return false;
+            var cutoff = TimeSpan.FromSeconds(Math.Max(10, stableSeconds + 7));
+            var nowUtc = DateTime.UtcNow;
+            var count = 0;
+            foreach (var file in Directory.EnumerateFiles(dir, "*", SearchOption.TopDirectoryOnly))
+            {
+                if (!BankOcrExcelConversionService.IsRasterImage(file)) continue;
+                count++;
+                var info = new FileInfo(file);
+                if (info.Length <= 0 || nowUtc - info.LastWriteTimeUtc < cutoff)
+                    return false;
+            }
+            return count > 0;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     internal bool IsPathInActiveBankOcrBatch(string path)

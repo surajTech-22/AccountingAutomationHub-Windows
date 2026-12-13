@@ -16,13 +16,14 @@ assert source.count(start) == 1
 python_source = source.split(start, 1)[1].split('\n""";', 1)[0]
 tree = ast.parse(python_source)
 compile(python_source, "<production-bank-ocr>", "exec")
-targets = {"result_json", "_summary_visible", "_recheck_printed_summary", "_analyze_table_alignment"}
+targets = {"result_json", "_summary_visible", "_recheck_printed_summary", "_analyze_table_alignment", "_compute_ram_wave_capacity"}
 funcs = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in targets]
-assert len(funcs) == len(targets), "Source crop helper missing."
-env = {"Path": Path, "status": lambda *a, **k: None}
+assert len(funcs) == len(targets), "Source crop / wave helper missing."
+env = {"Path": Path, "status": lambda *a, **k: None, "os": __import__("os")}
 exec(compile(ast.Module(body=funcs, type_ignores=[]), "<production-bank-ocr>", "exec"), env)
 recover = env["_recheck_printed_summary"]
 analyze_table = env["_analyze_table_alignment"]
+wave_capacity = env["_compute_ram_wave_capacity"]
 
 class Rect:
     def __init__(self, x0, y0, x1, y1):
@@ -160,6 +161,25 @@ try:
         )
         drifted_stats = analyze_table(drifted_html)
         assert drifted_stats is not None and drifted_stats["needs_recheck"] and drifted_stats["defect_score"] > clean_stats["defect_score"]
+        # RAM-budgeted multi-photo wave capacity fills available space with no arbitrary small cap
+        assert wave_capacity(200, per_photo_mb=48, reserve_mb=2560, avail_mb=7360) == 100
+        assert wave_capacity(12, per_photo_mb=48, reserve_mb=2560, avail_mb=7360) == 12
+        assert wave_capacity(2, per_photo_mb=48, reserve_mb=2560, avail_mb=7360) == 2
+        assert wave_capacity(50, per_photo_mb=48, reserve_mb=2560, avail_mb=0) == 50
+        # Batch crop mode sends both summary crops together when enabled
+        class BatchPipeline:
+            def __init__(self, value):
+                self.value = value
+                self.inputs = []
+            def predict_iter(self, **kwargs):
+                self.inputs.append(kwargs["input"])
+                if isinstance(kwargs["input"], list):
+                    return iter([Response({"parsing_res_list": []}), Response(self.value)])
+                return iter([Response(self.value)])
+        bp = BatchPipeline(summary)
+        data = blank()
+        recovered, ok = recover(Path("synthetic.pdf"), 1, data, out, bp, batch_crops=True)
+        assert ok and len(bp.inputs) == 1 and isinstance(bp.inputs[0], list) and len(bp.inputs[0]) == 2
 finally:
     if old_fitz is None:
         sys.modules.pop("fitz", None)

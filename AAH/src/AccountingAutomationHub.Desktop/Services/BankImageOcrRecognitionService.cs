@@ -238,7 +238,7 @@ def _prepare_source_image(source, prep_dir, max_edge):
     except Exception:
         return source
 
-def _recheck_printed_summary(source, page_num, original, raw_root, pipeline, page_image=None):
+def _recheck_printed_summary(source, page_num, original, raw_root, pipeline, page_image=None, batch_crops=False):
     # First-pass page layout frequently omits a printed summary directly below
     # the last transaction table. Re-read an enlarged SOURCE-PDF crop with the
     # installed PaddleOCR-VL model, not a guessed/arithmetically built summary.
@@ -334,23 +334,45 @@ def _recheck_printed_summary(source, page_num, original, raw_root, pipeline, pag
                 except Exception:
                     return True
 
+            ink_crops = []
             for attempt, (top, bottom) in enumerate(regions[:2], 1):
                 crop_file = raw_root / f'summary_source_{page_num:03d}_{attempt:02d}.png'
                 save_region(top, bottom, crop_file)
-                if not _crop_has_ink(crop_file):
-                    continue
-                for output in pipeline.predict_iter(
-                    input=str(crop_file),
-                    use_doc_orientation_classify=True,
-                    use_doc_unwarping=False,
-                    use_layout_detection=True):
-                    parsed = result_json(output)
-                    if parsed and _summary_visible(parsed):
-                        candidate = parsed.get('parsing_res_list', [])
-                        original.setdefault('parsing_res_list', []).extend(candidate)
-                        # The verifier independently parses the source fields
-                        # and requires every control to reconcile exactly.
-                        return original, True
+                if _crop_has_ink(crop_file):
+                    ink_crops.append(crop_file)
+
+            if batch_crops and len(ink_crops) >= 2:
+                try:
+                    outputs = pipeline.predict_iter(
+                        input=[str(p) for p in ink_crops],
+                        use_doc_orientation_classify=True,
+                        use_doc_unwarping=False,
+                        use_layout_detection=True)
+                    for output in outputs:
+                        parsed = result_json(output)
+                        if parsed and _summary_visible(parsed):
+                            candidate = parsed.get('parsing_res_list', [])
+                            original.setdefault('parsing_res_list', []).extend(candidate)
+                            # The verifier independently parses the source fields
+                            # and requires every control to reconcile exactly.
+                            return original, True
+                except Exception:
+                    batch_crops = False
+
+            if not (batch_crops and len(ink_crops) >= 2):
+                for crop_file in ink_crops:
+                    for output in pipeline.predict_iter(
+                        input=str(crop_file),
+                        use_doc_orientation_classify=True,
+                        use_doc_unwarping=False,
+                        use_layout_detection=True):
+                        parsed = result_json(output)
+                        if parsed and _summary_visible(parsed):
+                            candidate = parsed.get('parsing_res_list', [])
+                            original.setdefault('parsing_res_list', []).extend(candidate)
+                            # The verifier independently parses the source fields
+                            # and requires every control to reconcile exactly.
+                            return original, True
             # Fallback when PP-DocLayoutV3 drops unboxed borderless footer summaries:
             # run direct VLM on a tight below-table crop with layout detection off.
             tight_crop = raw_root / f'summary_source_{page_num:03d}_03.png'
@@ -800,6 +822,41 @@ def _recheck_misaligned_borderless_tables(data, preproc_img, raw_root, source_in
                    f'(orig defect_score={orig_stats["defect_score"]}, '
                    f'cand={(cand_stats or {}).get("defect_score")}).')
 
+def _get_available_ram_mb():
+    if os.name != 'nt':
+        return 0
+    try:
+        import ctypes
+        class _MemStatusEx(ctypes.Structure):
+            _fields_ = [
+                ('dwLength', ctypes.c_uint32),
+                ('dwMemoryLoad', ctypes.c_uint32),
+                ('ullTotalPhys', ctypes.c_uint64),
+                ('ullAvailPhys', ctypes.c_uint64),
+                ('ullTotalPageFile', ctypes.c_uint64),
+                ('ullAvailPageFile', ctypes.c_uint64),
+                ('ullTotalVirtual', ctypes.c_uint64),
+                ('ullAvailVirtual', ctypes.c_uint64),
+                ('ullAvailExtendedVirtual', ctypes.c_uint64),
+            ]
+        st = _MemStatusEx()
+        st.dwLength = ctypes.sizeof(st)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+            return int(st.ullAvailPhys // (1024 * 1024))
+    except Exception:
+        pass
+    return 0
+
+def _compute_ram_wave_capacity(total_items, per_photo_mb=48, reserve_mb=2560, avail_mb=None):
+    if total_items <= 0:
+        return 0
+    avail = _get_available_ram_mb() if avail_mb is None else int(avail_mb)
+    if avail <= 0:
+        return total_items
+    per_photo = max(8, int(per_photo_mb))
+    usable = max(per_photo * 4, avail - max(0, int(reserve_mb)))
+    return min(total_items, max(4, int(usable // per_photo)))
+
 try:
     sources = json.loads(manifest_path.read_text(encoding='utf-8-sig'))
     if not isinstance(sources, list) or not sources:
@@ -815,6 +872,10 @@ try:
     use_queues_enabled = use_remote_gpu and os.environ.get('AAH_BANK_OCR_USE_QUEUES', '1').strip() == '1'
     max_image_edge = int(os.environ.get('AAH_BANK_OCR_MAX_IMAGE_EDGE', '2400').strip() or '2400')
     remote_api_key = os.environ.get('AAH_BANK_OCR_API_KEY', '').strip()
+    gpu_parallel_slots = max(1, int(os.environ.get('AAH_BANK_OCR_GPU_PARALLEL_SLOTS', '1').strip() or '1'))
+    vl_max_concurrency = max(1, int(os.environ.get('AAH_BANK_OCR_VL_MAX_CONCURRENCY', '1').strip() or '1'))
+    ram_reserve_mb = max(512, int(os.environ.get('AAH_BANK_OCR_RAM_RESERVE_MB', '2560').strip() or '2560'))
+    per_photo_budget_mb = max(16, int(os.environ.get('AAH_BANK_OCR_PER_PHOTO_BUDGET_MB', '48').strip() or '48'))
 
     vl_kwargs = dict(
         pipeline_version='v1.6',
@@ -828,6 +889,7 @@ try:
         cpu_threads=max(1, cpu_threads),
         vl_rec_backend='llama-cpp-server',
         vl_rec_server_url=server_url,
+        vl_rec_max_concurrency=vl_max_concurrency,
     )
     if remote_api_key:
         vl_kwargs['vl_rec_api_key'] = remote_api_key
@@ -835,7 +897,11 @@ try:
         pipeline = PaddleOCRVL(**vl_kwargs)
     except TypeError:
         vl_kwargs.pop('vl_rec_api_key', None)
-        pipeline = PaddleOCRVL(**vl_kwargs)
+        try:
+            pipeline = PaddleOCRVL(**vl_kwargs)
+        except TypeError:
+            vl_kwargs.pop('vl_rec_max_concurrency', None)
+            pipeline = PaddleOCRVL(**vl_kwargs)
 
     RASTER_EXTS = {'.jpg', '.jpeg', '.png', '.bmp', '.tif', '.tiff', '.webp'}
     records = []
@@ -938,7 +1004,7 @@ try:
                source=str(source), page=page_count)
         _, recovered = _recheck_printed_summary(
             source, page_count, original_page, raw_root, pipeline,
-            page_image=last_preproc_image)
+            page_image=last_preproc_image, batch_crops=use_queues_enabled)
         if recovered:
             batch_summary_found = True
             last_page_file.write_text(
@@ -952,13 +1018,14 @@ try:
                    'Printed summary not recovered; normal AAH review gate remains active.',
                    source=str(source), page=page_count)
 
-    # Precompute effective input path + smart unwarp decision per source
+    # Precompute effective input path + smart unwarp decision per source concurrently
+    import concurrent.futures
     prepared_items = []
-    for source_index, source_text in enumerate(sources, 1):
+    def _prep_source_entry(entry):
+        source_index, source_text = entry
         source = Path(source_text)
         if not source.exists():
-            source_errors.append({'source': str(source), 'error': 'Source file no longer exists.'})
-            continue
+            return None, {'source': str(source), 'error': 'Source file no longer exists.'}
         is_pdf = source.suffix.lower() == '.pdf'
         is_raster = source.suffix.lower() in RASTER_EXTS
         effective_input = _prepare_source_image(source, prep_dir, max_image_edge) if is_raster else source
@@ -968,13 +1035,26 @@ try:
             use_unwarp = _needs_neural_unwarp(effective_input)
         else:
             use_unwarp = True
-        prepared_items.append({
+        return {
             'source': source,
             'source_index': source_index,
             'effective_input': effective_input,
             'is_raster': is_raster,
             'use_unwarp': use_unwarp,
-        })
+        }, None
+
+    prep_entries = list(enumerate(sources, 1))
+    if len(prep_entries) > 1:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, max(2, cpu_threads), len(prep_entries))) as prep_pool:
+            prep_outcomes = list(prep_pool.map(_prep_source_entry, prep_entries))
+    else:
+        prep_outcomes = [_prep_source_entry(e) for e in prep_entries]
+
+    for item_res, err_res in prep_outcomes:
+        if err_res is not None:
+            source_errors.append(err_res)
+        elif item_res is not None:
+            prepared_items.append(item_res)
 
     def _run_single_item(item, is_last_source):
         source = item['source']
@@ -1073,13 +1153,33 @@ try:
                     _run_single_item(it, it['source_index'] == max_source_index)
 
     if use_queues_enabled:
-        raster_true = [it for it in prepared_items if it['is_raster'] and it['use_unwarp']]
-        raster_false = [it for it in prepared_items if it['is_raster'] and not it['use_unwarp']]
+        raster_items = [it for it in prepared_items if it['is_raster']]
         non_raster = [it for it in prepared_items if not it['is_raster']]
-        if raster_true:
-            _run_raster_group(raster_true)
-        if raster_false:
-            _run_raster_group(raster_false)
+        if raster_items:
+            avail_mb = _get_available_ram_mb()
+            wave_cap = _compute_ram_wave_capacity(
+                len(raster_items),
+                per_photo_mb=per_photo_budget_mb,
+                reserve_mb=ram_reserve_mb,
+                avail_mb=avail_mb,
+            )
+            waves = [raster_items[i:i + wave_cap] for i in range(0, len(raster_items), wave_cap)]
+            for w_idx, wave in enumerate(waves, 1):
+                status(
+                    'OCR_WAVE',
+                    f'OCR Extraction Stage wave {w_idx} of {len(waves)}: {len(wave)} photo(s) '
+                    f'(GPU slots={gpu_parallel_slots}, VLM concurrency={vl_max_concurrency}, free RAM={avail_mb} MB)',
+                    wave_index=w_idx,
+                    wave_count=len(waves),
+                    wave_photos=len(wave),
+                )
+                wave_unwarp = [it for it in wave if it['use_unwarp']]
+                wave_flat = [it for it in wave if not it['use_unwarp']]
+                if wave_unwarp:
+                    _run_raster_group(wave_unwarp)
+                if wave_flat:
+                    _run_raster_group(wave_flat)
+                gc.collect()
         for it in non_raster:
             _run_single_item(it, it['source_index'] == max_source_index)
     else:
@@ -1104,7 +1204,7 @@ try:
                    source=str(cand['source']), page=cand['page_count'])
             _, recovered = _recheck_printed_summary(
                 cand['source'], cand['page_count'], original_page, raw_root, pipeline,
-                page_image=cand['cand_png'] or cand['source'])
+                page_image=cand['cand_png'] or cand['source'], batch_crops=use_queues_enabled)
             if recovered:
                 batch_summary_found = True
                 page_file.write_text(
@@ -1366,7 +1466,8 @@ except Exception as exc:
         string WorkerVersion,
         string GpuName,
         bool BankOcrModelReady,
-        bool BankOcrDownloading);
+        bool BankOcrDownloading,
+        int ParallelSlots = 1);
 
     internal static async Task<(bool IsHealthy, string NormalizedV1Url, string Detail)> ProbeRemoteGpuAsync(
         string rawUrl,
@@ -1441,24 +1542,28 @@ except Exception as exc:
                                         : string.Empty;
                                     var bankReady = root.TryGetProperty("bankOcrModelReady", out var brEl) && brEl.ValueKind == JsonValueKind.True;
                                     var bankDl = root.TryGetProperty("bankOcrDownloading", out var bdEl) && bdEl.ValueKind == JsonValueKind.True;
+                                    var parallelSlots = root.TryGetProperty("bankOcrParallelSlots", out var psEl) && psEl.TryGetInt32(out var psVal)
+                                        ? Math.Clamp(psVal, 1, 16)
+                                        : 1;
                                     var gpuLabel = string.IsNullOrWhiteSpace(gpuName) ? "GPU" : gpuName;
                                     var bankV1Url = baseUrl + "/bank-ocr/v1";
 
                                     if (bankReady)
                                     {
+                                        var slotNote = parallelSlots > 1 ? $", {parallelSlots} parallel GPU slots" : string.Empty;
                                         return new(true, bankV1Url, baseUrl,
-                                            $"Unified GPU Worker v{workerVer} ready ({gpuLabel}, PaddleOCR-VL-1.6)",
-                                            true, workerVer, gpuName, true, false);
+                                            $"Unified GPU Worker v{workerVer} ready ({gpuLabel}, PaddleOCR-VL-1.6{slotNote})",
+                                            true, workerVer, gpuName, true, false, parallelSlots);
                                     }
                                     if (bankDl)
                                     {
                                         return new(false, bankV1Url, baseUrl,
                                             $"Unified GPU Worker v{workerVer} ({gpuLabel}) is downloading PaddleOCR-VL-1.6 in background; using local CPU until ready.",
-                                            true, workerVer, gpuName, false, true);
+                                            true, workerVer, gpuName, false, true, parallelSlots);
                                     }
                                     return new(false, bankV1Url, baseUrl,
                                         $"Unified GPU Worker v{workerVer} ({gpuLabel}) does not have PaddleOCR-VL-1.6 ready yet (update GPU worker to v2.10.19+); using local CPU.",
-                                        true, workerVer, gpuName, false, false);
+                                        true, workerVer, gpuName, false, false, parallelSlots);
                                 }
                             }
                             catch
@@ -1637,6 +1742,7 @@ except Exception as exc:
         {
             var usingRemoteGpu = false;
             var usingUnifiedGpuWorker = false;
+            var remoteParallelSlots = 1;
             var remoteGpuName = string.Empty;
             var serverUrl = string.Empty;
             if (effective.RemoteGpuEnabled && !string.IsNullOrWhiteSpace(effective.RemoteGpuUrl))
@@ -1647,6 +1753,7 @@ except Exception as exc:
                 {
                     usingRemoteGpu = true;
                     usingUnifiedGpuWorker = probe.IsUnifiedGpuWorker;
+                    remoteParallelSlots = Math.Clamp(probe.ParallelSlots, 1, 16);
                     remoteGpuName = probe.GpuName;
                     serverUrl = probe.NormalizedV1Url;
                     progress?.Invoke($"Bank OCR • connected to Remote GPU server ({serverUrl} • {probe.Detail})");
@@ -1664,6 +1771,8 @@ except Exception as exc:
 
             if (usingRemoteGpu)
                 threads = ResolveRemoteClientCpuThreads(effective.PerformanceProfile, Environment.ProcessorCount);
+
+            var vlMaxConcurrency = usingRemoteGpu ? Math.Clamp(remoteParallelSlots * 2, 2, 16) : 1;
 
             var serverJobOwned = false;
             var serverSignature = $"{runtime.LlamaServer}|{runtime.MainModel}|{runtime.VisionProjector}|{threads}|{effective.LocalGpuLayers}|{isEcoProfile}";
@@ -1766,6 +1875,10 @@ except Exception as exc:
             pythonInfo.Environment["AAH_BANK_OCR_SKIP_FLAT_IMAGE_UNWARP"] = effective.SkipFlatImageUnwarping ? "1" : "0";
             pythonInfo.Environment["AAH_BANK_OCR_USE_REMOTE_GPU"] = usingRemoteGpu ? "1" : "0";
             pythonInfo.Environment["AAH_BANK_OCR_USE_QUEUES"] = usingRemoteGpu ? "1" : "0";
+            pythonInfo.Environment["AAH_BANK_OCR_GPU_PARALLEL_SLOTS"] = usingRemoteGpu ? remoteParallelSlots.ToString(CultureInfo.InvariantCulture) : "1";
+            pythonInfo.Environment["AAH_BANK_OCR_VL_MAX_CONCURRENCY"] = vlMaxConcurrency.ToString(CultureInfo.InvariantCulture);
+            pythonInfo.Environment["AAH_BANK_OCR_RAM_RESERVE_MB"] = "2560";
+            pythonInfo.Environment["AAH_BANK_OCR_PER_PHOTO_BUDGET_MB"] = "48";
             pythonInfo.Environment["AAH_BANK_OCR_MAX_IMAGE_EDGE"] = "2400";
             if (usingRemoteGpu && !string.IsNullOrWhiteSpace(effective.RemoteGpuApiKey))
                 pythonInfo.Environment["AAH_BANK_OCR_API_KEY"] = effective.RemoteGpuApiKey.Trim();
@@ -1801,6 +1914,8 @@ except Exception as exc:
                     llama_pid = server?.Id ?? 0,
                     remote_gpu = usingRemoteGpu,
                     remote_gpu_unified = usingUnifiedGpuWorker,
+                    remote_gpu_parallel_slots = remoteParallelSlots,
+                    vl_rec_max_concurrency = vlMaxConcurrency,
                     remote_gpu_url = usingRemoteGpu ? serverUrl : string.Empty,
                     remote_gpu_name = remoteGpuName,
                     skip_flat_image_unwarp = effective.SkipFlatImageUnwarping,

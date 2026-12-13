@@ -28,10 +28,26 @@ public static class DataGridCellSelectionBehavior
         typeof(DataGridCellSelectionBehavior),
         new PropertyMetadata(false, OnIsEnabledChanged));
 
+    public static readonly DependencyProperty BoundActiveItemProperty = DependencyProperty.RegisterAttached(
+        "BoundActiveItem",
+        typeof(object),
+        typeof(DataGridCellSelectionBehavior),
+        new FrameworkPropertyMetadata(
+            null,
+            FrameworkPropertyMetadataOptions.BindsTwoWayByDefault,
+            OnBoundActiveItemChanged));
+
     private static readonly ConditionalWeakTable<DataGrid, SelectionState> States = new();
 
     public static void SetIsEnabled(DependencyObject element, bool value) => element.SetValue(IsEnabledProperty, value);
     public static bool GetIsEnabled(DependencyObject element) => (bool)element.GetValue(IsEnabledProperty);
+    public static void SetBoundActiveItem(DependencyObject element, object? value) => element.SetValue(BoundActiveItemProperty, value);
+    public static object? GetBoundActiveItem(DependencyObject element) => element.GetValue(BoundActiveItemProperty);
+
+    private static bool IsValidItem(object? item) =>
+        item is not null &&
+        !ReferenceEquals(item, CollectionView.NewItemPlaceholder) &&
+        !ReferenceEquals(item, DependencyProperty.UnsetValue);
 
     public static bool IsRowSelectionActive(DataGrid? grid) =>
         grid is not null && grid.SelectedItems.Count > 0;
@@ -39,15 +55,17 @@ public static class DataGridCellSelectionBehavior
     public static object? GetActiveRawItem(DataGrid? grid)
     {
         if (grid is null) return null;
-        if (grid.SelectedItem is { } selected && !ReferenceEquals(selected, CollectionView.NewItemPlaceholder))
-            return selected;
-        if (grid.CurrentItem is { } current && !ReferenceEquals(current, CollectionView.NewItemPlaceholder))
-            return current;
+        if (IsValidItem(grid.SelectedItem))
+            return grid.SelectedItem;
+        if (IsValidItem(grid.CurrentItem))
+            return grid.CurrentItem;
         foreach (var cell in grid.SelectedCells)
         {
-            if (cell.Item is not null && !ReferenceEquals(cell.Item, CollectionView.NewItemPlaceholder))
+            if (cell.IsValid && IsValidItem(cell.Item))
                 return cell.Item;
         }
+        if (GetBoundActiveItem(grid) is { } active && IsValidItem(active))
+            return active;
         return null;
     }
 
@@ -89,6 +107,8 @@ public static class DataGridCellSelectionBehavior
         grid.PreviewKeyDown += Grid_PreviewKeyDown;
         grid.PreviewMouseLeftButtonDown += Grid_PreviewMouseLeftButtonDown;
         grid.SelectionChanged += Grid_SelectionChanged;
+        grid.CurrentCellChanged += Grid_CurrentCellChanged;
+        grid.SelectedCellsChanged += Grid_SelectedCellsChanged;
     }
 
     private static void Detach(DataGrid grid)
@@ -98,40 +118,64 @@ public static class DataGridCellSelectionBehavior
         grid.PreviewKeyDown -= Grid_PreviewKeyDown;
         grid.PreviewMouseLeftButtonDown -= Grid_PreviewMouseLeftButtonDown;
         grid.SelectionChanged -= Grid_SelectionChanged;
+        grid.CurrentCellChanged -= Grid_CurrentCellChanged;
+        grid.SelectedCellsChanged -= Grid_SelectedCellsChanged;
         States.Remove(grid);
     }
 
     private static void Grid_Loaded(object sender, RoutedEventArgs e)
     {
         if (sender is not DataGrid grid || !States.TryGetValue(grid, out var state)) return;
-        if (state.Configured) return;
-        state.Configured = true;
-
         if (grid.SelectionUnit != DataGridSelectionUnit.CellOrRowHeader)
             return;
 
-        if (grid.HeadersVisibility == DataGridHeadersVisibility.Column)
-            grid.HeadersVisibility = DataGridHeadersVisibility.All;
-
-        if (grid.HeadersVisibility.HasFlag(DataGridHeadersVisibility.Row) &&
-            (grid.RowHeaderWidth == 0d || double.IsNaN(grid.RowHeaderWidth)))
+        if (!state.Configured)
         {
-            grid.RowHeaderWidth = 16d;
+            state.Configured = true;
+
+            if (grid.HeadersVisibility == DataGridHeadersVisibility.Column)
+                grid.HeadersVisibility = DataGridHeadersVisibility.All;
+
+            if (grid.HeadersVisibility.HasFlag(DataGridHeadersVisibility.Row) &&
+                (grid.RowHeaderWidth == 0d || double.IsNaN(grid.RowHeaderWidth)))
+            {
+                grid.RowHeaderWidth = 16d;
+            }
+
+            // Migrate SelectedItem binding -> BoundActiveItemProperty (NOT DataGrid.CurrentItem)
+            // so clicking a cell/row updates ViewModels without forcing full-row highlight AND
+            // moving focus to a toolbar Button (which clears DataGrid.CurrentItem via LostFocus)
+            // never wipes ViewModel Selected* mid-click before the button Click command fires.
+            var existingSelectedItemBinding = BindingOperations.GetBinding(grid, Selector.SelectedItemProperty);
+            var existingActiveBinding = BindingOperations.GetBinding(grid, BoundActiveItemProperty);
+            if (existingSelectedItemBinding is not null && existingActiveBinding is null)
+            {
+                var cloned = CloneBindingForActiveItem(existingSelectedItemBinding);
+                BindingOperations.ClearBinding(grid, Selector.SelectedItemProperty);
+                BindingOperations.SetBinding(grid, BoundActiveItemProperty, cloned);
+                state.HasMigratedBinding = true;
+            }
         }
 
-        // Migrate SelectedItem binding -> CurrentItem binding so clicking a single cell updates
-        // ViewModels cleanly without telling WPF Selector to select the entire DataGridRow.
-        var existingSelectedItemBinding = BindingOperations.GetBinding(grid, Selector.SelectedItemProperty);
-        var existingCurrentItemBinding = BindingOperations.GetBinding(grid, DataGrid.CurrentItemProperty);
-        if (existingSelectedItemBinding is not null && existingCurrentItemBinding is null)
+        if (state.HasMigratedBinding &&
+            GetBoundActiveItem(grid) is { } initial &&
+            IsValidItem(initial) &&
+            grid.CurrentItem is null &&
+            grid.Items.Contains(initial))
         {
-            var cloned = CloneBindingForCurrentItem(existingSelectedItemBinding);
-            BindingOperations.ClearBinding(grid, Selector.SelectedItemProperty);
-            BindingOperations.SetBinding(grid, DataGrid.CurrentItemProperty, cloned);
+            state.SyncingFromBoundActiveItem = true;
+            try
+            {
+                grid.SetCurrentValue(DataGrid.CurrentItemProperty, initial);
+            }
+            finally
+            {
+                state.SyncingFromBoundActiveItem = false;
+            }
         }
     }
 
-    private static Binding CloneBindingForCurrentItem(Binding original)
+    private static Binding CloneBindingForActiveItem(Binding original)
     {
         var cloned = new Binding
         {
@@ -155,6 +199,53 @@ public static class DataGridCellSelectionBehavior
         return cloned;
     }
 
+    private static void OnBoundActiveItemChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is not DataGrid grid || !States.TryGetValue(grid, out var state)) return;
+        if (state.SyncingFromGrid) return;
+
+        state.SyncingFromBoundActiveItem = true;
+        try
+        {
+            var next = IsValidItem(e.NewValue) ? e.NewValue : null;
+            if (next is null)
+            {
+                if (grid.SelectedItems.Count > 0)
+                    grid.SelectedItems.Clear();
+                if (grid.SelectedCells.Count > 0)
+                    grid.SelectedCells.Clear();
+            }
+            if (!Equals(grid.CurrentItem, next))
+                grid.SetCurrentValue(DataGrid.CurrentItemProperty, next);
+        }
+        finally
+        {
+            state.SyncingFromBoundActiveItem = false;
+        }
+    }
+
+    private static void SyncActiveItemFromGrid(DataGrid grid, SelectionState state, object? candidate, bool allowClear)
+    {
+        if (!state.HasMigratedBinding && BindingOperations.GetBinding(grid, BoundActiveItemProperty) is null)
+            return;
+        if (!IsValidItem(candidate))
+            candidate = null;
+        if (candidate is null && !allowClear)
+            return;
+        if (Equals(GetBoundActiveItem(grid), candidate))
+            return;
+
+        state.SyncingFromGrid = true;
+        try
+        {
+            grid.SetCurrentValue(BoundActiveItemProperty, candidate);
+        }
+        finally
+        {
+            state.SyncingFromGrid = false;
+        }
+    }
+
     private static void Grid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is not DataGrid grid || !States.TryGetValue(grid, out var state)) return;
@@ -169,36 +260,53 @@ public static class DataGridCellSelectionBehavior
                 var idx = row.GetIndex();
                 if (!Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) || state.RowSelectionAnchorIndex < 0)
                     state.RowSelectionAnchorIndex = idx;
-                if (row.Item is { } rowItem &&
-                    !ReferenceEquals(rowItem, CollectionView.NewItemPlaceholder) &&
-                    !Equals(grid.CurrentItem, rowItem))
+                if (row.Item is { } rowItem && IsValidItem(rowItem))
                 {
-                    grid.SetCurrentValue(DataGrid.CurrentItemProperty, rowItem);
+                    SyncActiveItemFromGrid(grid, state, rowItem, allowClear: false);
+                    if (!Equals(grid.CurrentItem, rowItem))
+                        grid.SetCurrentValue(DataGrid.CurrentItemProperty, rowItem);
                 }
             }
         }
-        else if (FindVisualParent<DataGridCell>(source) is not null)
+        else if (FindVisualParent<DataGridCell>(source) is { } cell)
         {
             state.RowSelectionAnchorIndex = -1;
+            var rowItem = FindVisualParent<DataGridRow>(cell)?.Item ?? cell.DataContext;
+            if (IsValidItem(rowItem))
+                SyncActiveItemFromGrid(grid, state, rowItem, allowClear: false);
         }
     }
 
     private static void Grid_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (sender is not DataGrid grid || !ReferenceEquals(e.OriginalSource, grid)) return;
+        if (!States.TryGetValue(grid, out var state)) return;
         if (grid.SelectionUnit != DataGridSelectionUnit.CellOrRowHeader) return;
-        if (grid.SelectedItems.Count == 0) return;
+
+        if (grid.SelectedItems.Count == 0)
+        {
+            if (!state.SyncingFromBoundActiveItem &&
+                e.RemovedItems.Count > 0 &&
+                e.AddedItems.Count == 0 &&
+                grid.SelectedCells.Count == 0 &&
+                grid.CurrentItem is null &&
+                grid.IsKeyboardFocusWithin)
+            {
+                SyncActiveItemFromGrid(grid, state, null, allowClear: true);
+            }
+            return;
+        }
 
         // When a row header or Shift+Space full-row selection changes DataGrid.SelectedItems
-        // without changing CurrentCell, sync DataGrid.CurrentItem via SetCurrentValue so
-        // migrated SelectedItem bindings still update ViewModels without breaking full-row highlight.
+        // without changing CurrentCell, sync BoundActiveItem and CurrentItem via SetCurrentValue
+        // without breaking full-row highlight.
         object? target = null;
         if (e.AddedItems is { Count: > 0 })
         {
             for (var i = e.AddedItems.Count - 1; i >= 0; i--)
             {
                 var candidate = e.AddedItems[i];
-                if (candidate is not null && !ReferenceEquals(candidate, CollectionView.NewItemPlaceholder))
+                if (IsValidItem(candidate))
                 {
                     target = candidate;
                     break;
@@ -211,7 +319,7 @@ public static class DataGridCellSelectionBehavior
             for (var i = grid.SelectedItems.Count - 1; i >= 0; i--)
             {
                 var candidate = grid.SelectedItems[i];
-                if (candidate is not null && !ReferenceEquals(candidate, CollectionView.NewItemPlaceholder))
+                if (IsValidItem(candidate))
                 {
                     target = candidate;
                     break;
@@ -219,8 +327,61 @@ public static class DataGridCellSelectionBehavior
             }
         }
 
-        if (target is not null && !Equals(grid.CurrentItem, target))
-            grid.SetCurrentValue(DataGrid.CurrentItemProperty, target);
+        if (target is not null)
+        {
+            SyncActiveItemFromGrid(grid, state, target, allowClear: false);
+            if (!Equals(grid.CurrentItem, target))
+                grid.SetCurrentValue(DataGrid.CurrentItemProperty, target);
+        }
+    }
+
+    private static void Grid_SelectedCellsChanged(object sender, SelectedCellsChangedEventArgs e)
+    {
+        if (sender is not DataGrid grid || !States.TryGetValue(grid, out var state)) return;
+        if (grid.SelectionUnit != DataGridSelectionUnit.CellOrRowHeader || state.SyncingFromBoundActiveItem) return;
+
+        object? target = null;
+        if (e.AddedCells is { Count: > 0 })
+        {
+            for (var i = e.AddedCells.Count - 1; i >= 0; i--)
+            {
+                var cellInfo = e.AddedCells[i];
+                if (cellInfo.IsValid && IsValidItem(cellInfo.Item))
+                {
+                    target = cellInfo.Item;
+                    break;
+                }
+            }
+        }
+
+        if (target is null && grid.SelectedCells.Count > 0)
+        {
+            for (var i = grid.SelectedCells.Count - 1; i >= 0; i--)
+            {
+                var cellInfo = grid.SelectedCells[i];
+                if (cellInfo.IsValid && IsValidItem(cellInfo.Item))
+                {
+                    target = cellInfo.Item;
+                    break;
+                }
+            }
+        }
+
+        if (target is not null)
+            SyncActiveItemFromGrid(grid, state, target, allowClear: false);
+    }
+
+    private static void Grid_CurrentCellChanged(object? sender, EventArgs e)
+    {
+        if (sender is not DataGrid grid || !States.TryGetValue(grid, out var state)) return;
+        if (grid.SelectionUnit != DataGridSelectionUnit.CellOrRowHeader || state.SyncingFromBoundActiveItem) return;
+
+        // Never clear BoundActiveItem when CurrentCell/CurrentItem resets to null/UnsetValue on LostFocus or tab switch.
+        var candidate = IsValidItem(grid.CurrentItem)
+            ? grid.CurrentItem
+            : (grid.CurrentCell.IsValid && IsValidItem(grid.CurrentCell.Item) ? grid.CurrentCell.Item : null);
+        if (candidate is not null)
+            SyncActiveItemFromGrid(grid, state, candidate, allowClear: false);
     }
 
     private static void Grid_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -340,11 +501,13 @@ public static class DataGridCellSelectionBehavior
             else
                 grid.SetCurrentValue(DataGrid.CurrentItemProperty, targetItem);
             grid.ScrollIntoView(targetItem, targetCol);
+            SyncActiveItemFromGrid(grid, state, targetItem, allowClear: false);
             return true;
         }
 
         state.RowSelectionAnchorIndex = targetIndex;
         SelectSingleFullRow(grid, targetItem, targetCol);
+        SyncActiveItemFromGrid(grid, state, targetItem, allowClear: false);
         return true;
     }
 
@@ -364,8 +527,8 @@ public static class DataGridCellSelectionBehavior
     private static string? BuildSelectedCellsClipboardText(DataGrid grid)
     {
         var validCells = grid.SelectedCells
-            .Where(cell => cell.Item is not null &&
-                           !ReferenceEquals(cell.Item, CollectionView.NewItemPlaceholder) &&
+            .Where(cell => cell.IsValid &&
+                           IsValidItem(cell.Item) &&
                            cell.Column is not null)
             .ToArray();
         if (validCells.Length == 0) return null;
@@ -508,6 +671,9 @@ public static class DataGridCellSelectionBehavior
     private sealed class SelectionState
     {
         public bool Configured { get; set; }
+        public bool HasMigratedBinding { get; set; }
+        public bool SyncingFromGrid { get; set; }
+        public bool SyncingFromBoundActiveItem { get; set; }
         public int RowSelectionAnchorIndex { get; set; } = -1;
     }
 }

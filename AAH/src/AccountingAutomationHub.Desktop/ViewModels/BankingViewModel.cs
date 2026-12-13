@@ -5965,7 +5965,7 @@ public sealed class BankingViewModel : PageViewModel
         if (!DemandGovernancePermission(GovernancePermissions.DeleteAccounting, "delete Bank statements")) return;
         var deletedStatement = SelectedStatement;
         if (deletedStatement is null) return;
-        if (MessageBox.Show("Delete the selected statement and all transactions imported from it?", "Statement_Metadata", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        if (MessageBox.Show($"Delete statement '{deletedStatement.SourceFile}' and all transactions imported from it?", "Statement_Metadata", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         var deletedStatementId = deletedStatement.Id;
         var deletedBankAccountId = deletedStatement.BankAccountId;
         var deletedSourcePath = deletedStatement.SourcePath;

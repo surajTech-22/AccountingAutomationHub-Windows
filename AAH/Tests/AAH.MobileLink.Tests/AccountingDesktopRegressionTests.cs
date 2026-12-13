@@ -45,7 +45,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400724BankOcrDuplicateHistoryAndErrorFormatting();
         TestV400725RemoteGpuRetryActiveBatchAndWorkspaceOverlayDesign();
         TestV400726DeleteSelectedStatementRowHeaderAndGroupedHistory();
-        Console.WriteLine("PASS all v4.0.0.726 Accounting desktop regression tests.");
+        TestV400727DeleteFocusLossAndMultiPhotoParallelOcr();
+        Console.WriteLine("PASS all v4.0.0.727 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -651,18 +652,31 @@ internal static class AccountingDesktopRegressionTests
             "BackgroundAutomationService must track all active Bank OCR batch member paths so Force Scan skips them cleanly.");
     }
 
+    private sealed class StaDelegateCommand(Action execute, Func<bool>? canExecute = null) : System.Windows.Input.ICommand
+    {
+        public event EventHandler? CanExecuteChanged;
+        public bool CanExecute(object? parameter) => canExecute?.Invoke() ?? true;
+        public void Execute(object? parameter) => execute();
+        public void RaiseCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
+    }
+
     private sealed class FakeStatementGridVm : System.ComponentModel.INotifyPropertyChanged
     {
         private BankStatementRecord? _selectedStatement;
         public System.Collections.ObjectModel.ObservableCollection<BankStatementRecord> Statements { get; } = [];
-        public RelayCommand DeleteStatementCommand { get; }
+        public StaDelegateCommand DeleteStatementCommand { get; }
         public int DeleteCount { get; private set; }
+        public BankStatementRecord? LastDeletedStatement { get; private set; }
         public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
 
         public FakeStatementGridVm()
         {
-            DeleteStatementCommand = new RelayCommand(
-                () => DeleteCount++,
+            DeleteStatementCommand = new StaDelegateCommand(
+                () =>
+                {
+                    DeleteCount++;
+                    LastDeletedStatement = SelectedStatement;
+                },
                 () => SelectedStatement is not null);
         }
 
@@ -743,8 +757,8 @@ internal static class AccountingDesktopRegressionTests
                 dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Loaded);
                 grid.UpdateLayout();
 
-                Check(System.Windows.Data.BindingOperations.GetBinding(grid, System.Windows.Controls.DataGrid.CurrentItemProperty) is not null,
-                    "Expected DataGridCellSelectionBehavior.Grid_Loaded to migrate SelectedItem binding to CurrentItem.");
+                Check(System.Windows.Data.BindingOperations.GetBinding(grid, DataGridCellSelectionBehavior.BoundActiveItemProperty) is not null,
+                    "Expected DataGridCellSelectionBehavior.Grid_Loaded to migrate SelectedItem binding to BoundActiveItem.");
 
                 // Full-row selection (simulating clicking Row Header 2) with initially null SelectedStatement
                 grid.SelectedItems.Clear();
@@ -888,5 +902,271 @@ internal static class AccountingDesktopRegressionTests
               bankingVmSrc.Contains("DeleteStatementCommand.RaiseCanExecuteChanged();", StringComparison.Ordinal) &&
               bankingVmSrc.Contains("DeleteObStatementCommand.RaiseCanExecuteChanged();", StringComparison.Ordinal),
             "BankingViewModel must prune orphaned BankAccounts after deleting statements and refresh statement command CanExecute on IsBusy.");
+    }
+
+    private static T? FindVisualChildOfType<T>(System.Windows.DependencyObject? root)
+        where T : System.Windows.DependencyObject
+    {
+        if (root is null) return null;
+        var count = System.Windows.Media.VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = System.Windows.Media.VisualTreeHelper.GetChild(root, i);
+            if (child is T match) return match;
+            var nested = FindVisualChildOfType<T>(child);
+            if (nested is not null) return nested;
+        }
+        return null;
+    }
+
+    private static void TestV400727DeleteFocusLossAndMultiPhotoParallelOcr()
+    {
+        // 1. Real WPF STA test reproducing File-cell / row-header selection -> Delete button focus shift -> Click:
+        //    Moving keyboard focus from a DataGridCell to Delete Selected Statement clears WPF CurrentItem,
+        //    which must NOT clear BoundActiveItem / ViewModel SelectedStatement mid-click.
+        Exception? staError = null;
+        var staThread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            System.Windows.Window? hostWindow = null;
+            try
+            {
+                var vm = new FakeStatementGridVm();
+                var stmt1 = new BankStatementRecord { Id = 201, SourceFile = "1779523.xls" };
+                var stmt2 = new BankStatementRecord { Id = 202, SourceFile = "WhatsApp Image.jpeg + 5 page(s)" };
+                vm.Statements.Add(stmt1);
+                vm.Statements.Add(stmt2);
+
+                var btn = new System.Windows.Controls.Button { Content = "Delete Selected Statement" };
+                System.Windows.Data.BindingOperations.SetBinding(
+                    btn,
+                    System.Windows.Controls.Primitives.ButtonBase.CommandProperty,
+                    new System.Windows.Data.Binding(nameof(FakeStatementGridVm.DeleteStatementCommand)));
+
+                var grid = new System.Windows.Controls.DataGrid
+                {
+                    SelectionUnit = System.Windows.Controls.DataGridSelectionUnit.CellOrRowHeader,
+                    HeadersVisibility = System.Windows.Controls.DataGridHeadersVisibility.All,
+                    AutoGenerateColumns = false,
+                    IsReadOnly = false,
+                    CanUserAddRows = false,
+                    CanUserDeleteRows = false,
+                    ItemsSource = vm.Statements
+                };
+                grid.Columns.Add(new System.Windows.Controls.DataGridTextColumn
+                {
+                    Header = "File",
+                    IsReadOnly = true,
+                    Binding = new System.Windows.Data.Binding("SourceFile") { Mode = System.Windows.Data.BindingMode.OneWay }
+                });
+                System.Windows.Data.BindingOperations.SetBinding(
+                    grid,
+                    System.Windows.Controls.Primitives.Selector.SelectedItemProperty,
+                    new System.Windows.Data.Binding(nameof(FakeStatementGridVm.SelectedStatement)));
+                DataGridCellSelectionBehavior.SetIsEnabled(grid, true);
+
+                var tab1Grid = new System.Windows.Controls.Grid();
+                tab1Grid.RowDefinitions.Add(new System.Windows.Controls.RowDefinition { Height = System.Windows.GridLength.Auto });
+                tab1Grid.RowDefinitions.Add(new System.Windows.Controls.RowDefinition { Height = new System.Windows.GridLength(1, System.Windows.GridUnitType.Star) });
+                System.Windows.Controls.Grid.SetRow(btn, 0);
+                System.Windows.Controls.Grid.SetRow(grid, 1);
+                tab1Grid.Children.Add(btn);
+                tab1Grid.Children.Add(grid);
+
+                var tabs = new System.Windows.Controls.TabControl { DataContext = vm };
+                tabs.Items.Add(new System.Windows.Controls.TabItem { Header = "Bank Statement", Content = new System.Windows.Controls.TextBlock { Text = "Other" } });
+                tabs.Items.Add(new System.Windows.Controls.TabItem { Header = "Accounts & Statements", Content = tab1Grid });
+                tabs.SelectedIndex = 1;
+
+                hostWindow = new System.Windows.Window
+                {
+                    Width = 560,
+                    Height = 360,
+                    Left = -32000,
+                    Top = -32000,
+                    ShowActivated = false,
+                    ShowInTaskbar = false,
+                    WindowStyle = System.Windows.WindowStyle.None,
+                    Content = tabs
+                };
+                static void PumpDispatcher(System.Windows.Threading.Dispatcher d)
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    d.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background, new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+
+                hostWindow.Show();
+                PumpDispatcher(dispatcher);
+                grid.UpdateLayout();
+
+                // Click/focus the File cell of stmt2, then shift focus to the Delete button before Click invokes
+                var row2 = (System.Windows.Controls.DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(stmt2);
+                row2.ApplyTemplate();
+                var cell2 = FindVisualChildOfType<System.Windows.Controls.DataGridCell>(row2);
+                Check(cell2 is not null, "Expected realized File DataGridCell on stmt2.");
+                cell2!.Focus();
+                System.Windows.Input.Keyboard.Focus(cell2);
+                cell2.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
+                {
+                    RoutedEvent = System.Windows.UIElement.PreviewMouseLeftButtonDownEvent,
+                    Source = cell2
+                });
+                cell2.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
+                {
+                    RoutedEvent = System.Windows.UIElement.MouseLeftButtonDownEvent,
+                    Source = cell2
+                });
+                typeof(System.Windows.Controls.DataGrid)
+                    .GetMethod("EndDragging", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?
+                    .Invoke(grid, null);
+                PumpDispatcher(dispatcher);
+                Check(ReferenceEquals(vm.SelectedStatement, stmt2) && btn.IsEnabled,
+                    $"Expected File cell click to select stmt2 and enable Delete button; got {vm.SelectedStatement}, IsEnabled={btn.IsEnabled}.");
+
+                btn.Focus();
+                System.Windows.Input.Keyboard.Focus(btn);
+                PumpDispatcher(dispatcher);
+                Check(System.Windows.Data.BindingOperations.GetBindingExpression(grid, DataGridCellSelectionBehavior.BoundActiveItemProperty) is not null,
+                    "Moving focus to Delete button must NOT clear the BoundActiveItem BindingExpression (UnsetValue guard).");
+                Check(ReferenceEquals(vm.SelectedStatement, stmt2) && btn.IsEnabled,
+                    $"Moving focus to Delete button must NOT clear SelectedStatement; got {vm.SelectedStatement}, IsEnabled={btn.IsEnabled}.");
+
+                var peer = new System.Windows.Automation.Peers.ButtonAutomationPeer(btn);
+                var invoke = peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke) as System.Windows.Automation.Provider.IInvokeProvider;
+                Check(invoke is not null, "Expected IInvokeProvider on Delete Selected Statement button.");
+                invoke!.Invoke();
+                PumpDispatcher(dispatcher);
+                Check(vm.DeleteCount == 1 && ReferenceEquals(vm.LastDeletedStatement, stmt2),
+                    $"Expected Delete button Invoke to run on stmt2; DeleteCount={vm.DeleteCount}, Last={vm.LastDeletedStatement}.");
+
+                // Click RowHeader of stmt1 -> focus Delete button -> Invoke
+                var row1 = (System.Windows.Controls.DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(stmt1);
+                row1.ApplyTemplate();
+                var rh1 = FindVisualChildOfType<System.Windows.Controls.Primitives.DataGridRowHeader>(row1);
+                Check(rh1 is not null, "Expected realized DataGridRowHeader on stmt1.");
+                rh1!.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
+                {
+                    RoutedEvent = System.Windows.UIElement.PreviewMouseLeftButtonDownEvent,
+                    Source = rh1
+                });
+                typeof(System.Windows.Controls.Primitives.DataGridRowHeader)
+                    .GetMethod("OnClick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                    .Invoke(rh1, null);
+                typeof(System.Windows.Controls.DataGrid)
+                    .GetMethod("EndDragging", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)?
+                    .Invoke(grid, null);
+                PumpDispatcher(dispatcher);
+                Check(ReferenceEquals(vm.SelectedStatement, stmt1), "Expected RowHeader click to select stmt1.");
+
+                btn.Focus();
+                System.Windows.Input.Keyboard.Focus(btn);
+                PumpDispatcher(dispatcher);
+                invoke.Invoke();
+                PumpDispatcher(dispatcher);
+                Check(vm.DeleteCount == 2 && ReferenceEquals(vm.LastDeletedStatement, stmt1),
+                    $"Expected Delete button Invoke to run on stmt1 after RowHeader click; DeleteCount={vm.DeleteCount}, Last={vm.LastDeletedStatement}.");
+
+                // Switching tabs away and back must preserve SelectedStatement & keep grid sync intact
+                tabs.SelectedIndex = 0;
+                PumpDispatcher(dispatcher);
+                Check(ReferenceEquals(vm.SelectedStatement, stmt1), "Tab switch away must preserve SelectedStatement.");
+                tabs.SelectedIndex = 1;
+                PumpDispatcher(dispatcher);
+                Check(ReferenceEquals(vm.SelectedStatement, stmt1) && btn.IsEnabled, "Tab switch back must preserve SelectedStatement and Delete button state.");
+
+                // ViewModel clearing SelectedStatement must clear visual grid selections
+                vm.SelectedStatement = null;
+                PumpDispatcher(dispatcher);
+                Check(grid.SelectedItems.Count == 0 && grid.SelectedCells.Count == 0,
+                    "Expected ViewModel SelectedStatement=null to clear grid selections.");
+            }
+            catch (Exception ex)
+            {
+                staError = ex;
+            }
+            finally
+            {
+                try { hostWindow?.Close(); } catch { }
+                dispatcher.InvokeShutdown();
+            }
+        });
+        staThread.SetApartmentState(System.Threading.ApartmentState.STA);
+        staThread.Start();
+        staThread.Join();
+        if (staError is not null)
+            throw new InvalidOperationException("v4.0.0.727 WPF focus-loss Delete button STA test failed: " + staError, staError);
+
+        // 2. Remote GPU /health advertises bankOcrParallelSlots -> parsed into RemoteGpuProbeResult.ParallelSlots
+        using var listener = new HttpListener();
+        var portListener = new TcpListener(IPAddress.Loopback, 0);
+        portListener.Start();
+        var port = ((IPEndPoint)portListener.LocalEndpoint).Port;
+        portListener.Stop();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+
+        using var cts = new CancellationTokenSource();
+        var srvTask = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await listener.GetContextAsync().ConfigureAwait(false); }
+                catch { break; }
+                try
+                {
+                    if ((ctx.Request.Url?.AbsolutePath ?? string.Empty) == "/health")
+                    {
+                        var body = Encoding.UTF8.GetBytes("""{"ok":true,"workerVersion":"2.10.20","gpuName":"NVIDIA GeForce RTX 3050 6GB Laptop GPU","bankOcrModelReady":true,"bankOcrDownloading":false,"bankOcrParallelSlots":3}""");
+                        ctx.Response.StatusCode = 200;
+                        ctx.Response.ContentType = "application/json";
+                        ctx.Response.OutputStream.Write(body, 0, body.Length);
+                    }
+                    else
+                    {
+                        ctx.Response.StatusCode = 404;
+                    }
+                    ctx.Response.Close();
+                }
+                catch { }
+            }
+        });
+
+        try
+        {
+            var probe = BankImageOcrRecognitionService.ProbeRemoteGpuDetailedAsync(
+                $"http://127.0.0.1:{port}", "k", CancellationToken.None).GetAwaiter().GetResult();
+            Check(probe.IsHealthy && probe.ParallelSlots == 3 && probe.Detail.Contains("3 parallel GPU slots", StringComparison.Ordinal),
+                $"Expected ParallelSlots=3 in probe result, got {probe}");
+        }
+        finally
+        {
+            cts.Cancel();
+            try { listener.Stop(); } catch { }
+            try { srvTask.Wait(1000); } catch { }
+        }
+
+        // 3. Banking View / ViewModel / Multi-Photo OCR contracts
+        var desktopDir = FindDesktopSourceDir();
+        var bankingXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "BankingView.xaml"));
+        Check(bankingXaml.Contains("SelectedItem=\"{Binding SelectedStatement}\" AutoGenerateColumns=\"False\" IsReadOnly=\"False\" CanUserAddRows=\"False\" CanUserDeleteRows=\"False\"", StringComparison.Ordinal),
+            "Statements DataGrid must set CanUserDeleteRows=\"False\".");
+
+        var bankingVmSrc = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "BankingViewModel.cs"));
+        Check(bankingVmSrc.Contains("Delete statement '{deletedStatement.SourceFile}' and all transactions imported from it?", StringComparison.Ordinal),
+            "DeleteStatement confirmation dialog must name the selected statement file.");
+
+        var bankOcrSrc = File.ReadAllText(Path.Combine(desktopDir, "Services", "BankImageOcrRecognitionService.cs"));
+        Check(bankOcrSrc.Contains("vl_rec_max_concurrency", StringComparison.Ordinal) &&
+              bankOcrSrc.Contains("AAH_BANK_OCR_GPU_PARALLEL_SLOTS", StringComparison.Ordinal) &&
+              bankOcrSrc.Contains("_compute_ram_wave_capacity", StringComparison.Ordinal) &&
+              bankOcrSrc.Contains("OCR_WAVE", StringComparison.Ordinal),
+            "BankImageOcrRecognitionService must pass vl_rec_max_concurrency and schedule RAM-budgeted multi-photo OCR waves.");
+
+        var automationSrc = File.ReadAllText(Path.Combine(desktopDir, "Services", "BackgroundAutomationService.cs"));
+        Check(automationSrc.Contains("IsFileAlreadySettled(", StringComparison.Ordinal) &&
+              automationSrc.Contains("AllRasterSiblingsAlreadySettled(", StringComparison.Ordinal),
+            "BackgroundAutomationService must skip redundant stability waits for already-settled raster files.");
     }
 }

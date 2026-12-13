@@ -433,7 +433,7 @@
                                 <Button Content="Skip Balance Review" Command="{Binding SkipStatementCommand}" Margin="0,0,8,0" Padding="10,6"/>
                                 <Button Content="Delete Selected Statement" Command="{Binding DeleteStatementCommand}" Padding="10,6"/>
                             </WrapPanel>
-                            <DataGrid Grid.Row="1" ItemsSource="{Binding Statements}" SelectedItem="{Binding SelectedStatement}" AutoGenerateColumns="False" IsReadOnly="False" CanUserAddRows="False" Margin="8,0,8,8">
+                            <DataGrid Grid.Row="1" ItemsSource="{Binding Statements}" SelectedItem="{Binding SelectedStatement}" AutoGenerateColumns="False" IsReadOnly="False" CanUserAddRows="False" CanUserDeleteRows="False" Margin="8,0,8,8">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="File" Binding="{Binding SourceFile, Mode=OneWay}" IsReadOnly="True" Width="*" MinWidth="190"/>
                                     <DataGridTextColumn Header="From" Binding="{Binding PeriodFrom, Mode=OneWay, StringFormat=dd.MM.yyyy}" IsReadOnly="True" Width="95"/>
