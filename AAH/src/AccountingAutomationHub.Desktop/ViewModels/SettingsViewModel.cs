@@ -58,7 +58,13 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     private string _bankOcrRemoteGpuUrl = string.Empty;
     private string _bankOcrRemoteGpuApiKey = string.Empty;
     private bool _bankOcrShareRemoteGpuWithInvoiceVision;
+    private bool _bankOcrAutoUseAahLanGpu = true;
     private bool _bankOcrAutoUseInvoiceVisionGpu = true;
+    private bool _bankOcrGpuHostEnabled;
+    private int _bankOcrGpuHostPort = BankOcrGpuShareHostService.DefaultPort;
+    private string _bankOcrGpuHostApiKey = string.Empty;
+    private string _bankOcrGpuHostStatus = "Checking local GPU & AAH GPU Share Host status...";
+    private string _bankOcrLanPeersStatus = "No AAH LAN GPU peers currently active.";
     private bool _loadedBankOcrShareRemoteGpuWithInvoiceVision;
     private string _bankOcrPerformanceProfile = "Balanced";
     private string _bankOcrLocalGpuMode = "CPU Only (0 layers)";
@@ -229,6 +235,9 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         });
         TestBankOcrRemoteGpuCommand = new AsyncRelayCommand(TestBankOcrRemoteGpuAsync);
         GenerateBankOcrRemoteGpuBatCommand = new RelayCommand(GenerateBankOcrRemoteGpuBat);
+        ApplyBankOcrGpuHostCommand = new AsyncRelayCommand(ApplyBankOcrGpuHostAsync);
+        DownloadBankOcrGpuModelsCommand = new AsyncRelayCommand(DownloadBankOcrGpuModelsAsync);
+        RefreshBankOcrGpuHostStatusCommand = new AsyncRelayCommand(RefreshBankOcrGpuHostStatusAsync);
 
         RefreshNotificationHistoryCommand = new RelayCommand(LoadNotificationHistory);
         ClearNotificationHistoryCommand = new RelayCommand(ClearNotificationHistory);
@@ -281,10 +290,12 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
             _ = RefreshNetworkIdentityAsync();
             _ = RefreshNetworkMobileQrAsync();
             _ = CheckNetworkUpdateAsync();
+            _ = RefreshBankOcrGpuHostStatusAsync();
             return;
         }
 
         LoadSettings();
+        _ = RefreshBankOcrGpuHostStatusAsync();
         LoadFolders();
         LoadAutoTallyImportClients();
         LoadNotificationHistory();
@@ -389,6 +400,9 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     public RelayCommand OpenBankOcrFolderCommand { get; }
     public AsyncRelayCommand TestBankOcrRemoteGpuCommand { get; }
     public RelayCommand GenerateBankOcrRemoteGpuBatCommand { get; }
+    public AsyncRelayCommand ApplyBankOcrGpuHostCommand { get; }
+    public AsyncRelayCommand DownloadBankOcrGpuModelsCommand { get; }
+    public AsyncRelayCommand RefreshBankOcrGpuHostStatusCommand { get; }
     public RelayCommand RefreshNotificationHistoryCommand { get; }
     public RelayCommand ClearNotificationHistoryCommand { get; }
     public RelayCommand AddManualHolidayCommand { get; }
@@ -481,7 +495,13 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     public string BankOcrRemoteGpuUrl { get => _bankOcrRemoteGpuUrl; set => SetProperty(ref _bankOcrRemoteGpuUrl, value); }
     public string BankOcrRemoteGpuApiKey { get => _bankOcrRemoteGpuApiKey; set => SetProperty(ref _bankOcrRemoteGpuApiKey, value); }
     public bool BankOcrShareRemoteGpuWithInvoiceVision { get => _bankOcrShareRemoteGpuWithInvoiceVision; set => SetProperty(ref _bankOcrShareRemoteGpuWithInvoiceVision, value); }
+    public bool BankOcrAutoUseAahLanGpu { get => _bankOcrAutoUseAahLanGpu; set => SetProperty(ref _bankOcrAutoUseAahLanGpu, value); }
     public bool BankOcrAutoUseInvoiceVisionGpu { get => _bankOcrAutoUseInvoiceVisionGpu; set => SetProperty(ref _bankOcrAutoUseInvoiceVisionGpu, value); }
+    public bool BankOcrGpuHostEnabled { get => _bankOcrGpuHostEnabled; set => SetProperty(ref _bankOcrGpuHostEnabled, value); }
+    public int BankOcrGpuHostPort { get => _bankOcrGpuHostPort; set => SetProperty(ref _bankOcrGpuHostPort, Math.Clamp(value <= 0 ? BankOcrGpuShareHostService.DefaultPort : value, 1024, 65535)); }
+    public string BankOcrGpuHostApiKey { get => _bankOcrGpuHostApiKey; set => SetProperty(ref _bankOcrGpuHostApiKey, value ?? string.Empty); }
+    public string BankOcrGpuHostStatus { get => _bankOcrGpuHostStatus; private set => SetProperty(ref _bankOcrGpuHostStatus, value); }
+    public string BankOcrLanPeersStatus { get => _bankOcrLanPeersStatus; private set => SetProperty(ref _bankOcrLanPeersStatus, value); }
     public string BankOcrPerformanceProfile { get => _bankOcrPerformanceProfile; set => SetProperty(ref _bankOcrPerformanceProfile, value); }
     public string BankOcrLocalGpuMode { get => _bankOcrLocalGpuMode; set => SetProperty(ref _bankOcrLocalGpuMode, value); }
     public string BankOcrKeepWarmMode { get => _bankOcrKeepWarmMode; set => SetProperty(ref _bankOcrKeepWarmMode, value); }
@@ -764,7 +784,12 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         BankOcrRemoteGpuApiKey = _settings.Get(ApplicationSettingKeys.BankOcrRemoteGpuApiKey);
         BankOcrShareRemoteGpuWithInvoiceVision = _settings.GetBool(ApplicationSettingKeys.BankOcrShareRemoteGpuWithInvoiceVision);
         _loadedBankOcrShareRemoteGpuWithInvoiceVision = BankOcrShareRemoteGpuWithInvoiceVision;
+        BankOcrAutoUseAahLanGpu = _settings.GetBool(ApplicationSettingKeys.BankOcrAutoUseAahLanGpu);
         BankOcrAutoUseInvoiceVisionGpu = _settings.GetBool(ApplicationSettingKeys.BankOcrAutoUseInvoiceVisionGpu);
+        BankOcrGpuHostEnabled = _settings.GetBool(ApplicationSettingKeys.BankOcrGpuHostEnabled);
+        BankOcrGpuHostPort = _settings.GetInt(ApplicationSettingKeys.BankOcrGpuHostPort, BankOcrGpuShareHostService.DefaultPort);
+        BankOcrGpuHostApiKey = _settings.Get(ApplicationSettingKeys.BankOcrGpuHostApiKey);
+        RefreshBankOcrLanPeersStatus();
         var loadedProfile = _settings.Get(ApplicationSettingKeys.BankOcrPerformanceProfile).Trim();
         BankOcrPerformanceProfile = BankOcrPerformanceProfileOptions.FirstOrDefault(x => x.Equals(loadedProfile, StringComparison.OrdinalIgnoreCase)) ?? "Balanced";
         var layers = _settings.GetInt(ApplicationSettingKeys.BankOcrLocalGpuLayers, 0);
@@ -781,10 +806,16 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
                 : "Off (Stop immediately)";
         BankOcrSkipPdfUnwarping = _settings.GetBool(ApplicationSettingKeys.BankOcrSkipPdfUnwarping);
         BankOcrSkipFlatImageUnwarping = _settings.GetBool(ApplicationSettingKeys.BankOcrSkipFlatImageUnwarping);
+        var lanPeers = BankOcrLanGpuPeerRegistry.GetActivePeers();
         var ivAutoGpu = BankImageOcrRecognitionService.TryReadInvoiceVisionRemoteGpuConfig();
         if (BankOcrRemoteGpuEnabled && !string.IsNullOrWhiteSpace(BankOcrRemoteGpuUrl))
         {
             BankOcrRemoteGpuTestStatus = $"Configured for Remote GPU ({BankImageOcrRecognitionService.NormalizeRemoteGpuBaseUrl(BankOcrRemoteGpuUrl)}). Click Test Connection to verify.";
+        }
+        else if (BankOcrAutoUseAahLanGpu && lanPeers.Count > 0)
+        {
+            var top = lanPeers[0];
+            BankOcrRemoteGpuTestStatus = $"Auto-linked to AAH LAN GPU peer {top.HostName} ({top.BaseUrl}, {top.ParallelSlots} slot(s)). Click Test Connection to verify.";
         }
         else if (BankOcrAutoUseInvoiceVisionGpu && ivAutoGpu.Enabled && !string.IsNullOrWhiteSpace(ivAutoGpu.BaseUrl))
         {
@@ -1002,7 +1033,11 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         _settings.Set(ApplicationSettingKeys.BankOcrRemoteGpuUrl, BankOcrRemoteGpuUrl.Trim());
         _settings.Set(ApplicationSettingKeys.BankOcrRemoteGpuApiKey, BankOcrRemoteGpuApiKey.Trim());
         _settings.Set(ApplicationSettingKeys.BankOcrShareRemoteGpuWithInvoiceVision, BankOcrShareRemoteGpuWithInvoiceVision);
+        _settings.Set(ApplicationSettingKeys.BankOcrAutoUseAahLanGpu, BankOcrAutoUseAahLanGpu);
         _settings.Set(ApplicationSettingKeys.BankOcrAutoUseInvoiceVisionGpu, BankOcrAutoUseInvoiceVisionGpu);
+        _settings.Set(ApplicationSettingKeys.BankOcrGpuHostEnabled, BankOcrGpuHostEnabled);
+        _settings.Set(ApplicationSettingKeys.BankOcrGpuHostPort, BankOcrGpuHostPort);
+        _settings.Set(ApplicationSettingKeys.BankOcrGpuHostApiKey, BankOcrGpuHostApiKey.Trim());
         _settings.Set(ApplicationSettingKeys.BankOcrPerformanceProfile, string.IsNullOrWhiteSpace(BankOcrPerformanceProfile) ? "Balanced" : BankOcrPerformanceProfile.Trim());
         var gpuLayers = BankOcrLocalGpuMode.Contains("99", StringComparison.Ordinal)
             ? 99
@@ -1072,6 +1107,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         AppearanceService.Apply(_settings);
         _automation.ReloadSettings();
         _ = ApplySecureLanSettingsAsync();
+        _ = ApplyBankOcrGpuHostCoreAsync(persistFirst: false);
         StatusText = "Settings saved. Tally host/port changes apply fully on the next app start; appearance, folder automation and Main Server/LAN policy are applied now.";
     }
 
@@ -1086,12 +1122,14 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
                 MessageNotificationsEnabled=NetworkMessageNotificationsEnabled,WorkNotificationsEnabled=NetworkWorkNotificationsEnabled,
                 Theme=Theme,AccentColor=AccentColor.Trim(),GridDensity=GridDensity,ButtonActionEffect=string.IsNullOrWhiteSpace(ButtonActionEffect)?"Text Scramble":ButtonActionEffect.Trim(),ScannerAnimationStyle=string.IsNullOrWhiteSpace(ScannerAnimationStyle)?"Optic Laser":ScannerAnimationStyle.Trim(),RememberWindowPlacement=RememberWindowPlacement,
                 ShortcutHelp=ShortcutHelp.Trim(),ShortcutRefresh=ShortcutRefresh.Trim(),ShortcutSave=ShortcutSave.Trim(),
-                ShortcutClientSearch=ShortcutClientSearch.Trim(),ShortcutNewClient=ShortcutNewClient.Trim()
+                ShortcutClientSearch=ShortcutClientSearch.Trim(),ShortcutNewClient=ShortcutNewClient.Trim(),
+                BankOcrGpuHostEnabled=BankOcrGpuHostEnabled,BankOcrGpuHostPort=BankOcrGpuHostPort,BankOcrGpuHostApiKey=BankOcrGpuHostApiKey.Trim()
             };
             NetworkLocalPreferenceService.Save(local);
             NetworkLocalPreferenceService.ApplyTo(_settings);
             StartupRegistrationService.Apply(StartWithWindows);
             AppearanceService.Apply(_settings);
+            _ = ApplyBankOcrGpuHostCoreAsync(persistFirst: false);
             StatusText = "LAN local settings saved. These preferences are stored outside the disposable Main Server snapshot and survive data refreshes.";
         }
         catch(Exception exception){StatusText="LAN local settings could not be saved: "+exception.Message;}
@@ -1224,8 +1262,20 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
 
     private async Task TestBankOcrRemoteGpuAsync()
     {
+        RefreshBankOcrLanPeersStatus();
         var probeUrl = BankOcrRemoteGpuUrl?.Trim() ?? string.Empty;
         var probeKey = BankOcrRemoteGpuApiKey?.Trim() ?? string.Empty;
+        var probeSource = "Custom Remote GPU";
+        if (string.IsNullOrWhiteSpace(probeUrl) && BankOcrAutoUseAahLanGpu)
+        {
+            var topPeer = BankOcrLanGpuPeerRegistry.GetActivePeers().FirstOrDefault();
+            if (topPeer is not null)
+            {
+                probeUrl = topPeer.BaseUrl;
+                probeKey = !string.IsNullOrWhiteSpace(topPeer.ApiKey) ? topPeer.ApiKey : probeKey;
+                probeSource = $"AAH LAN GPU ({topPeer.HostName})";
+            }
+        }
         if (string.IsNullOrWhiteSpace(probeUrl) && BankOcrAutoUseInvoiceVisionGpu)
         {
             var ivGpu = BankImageOcrRecognitionService.TryReadInvoiceVisionRemoteGpuConfig();
@@ -1233,15 +1283,16 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
             {
                 probeUrl = ivGpu.BaseUrl;
                 if (string.IsNullOrWhiteSpace(probeKey)) probeKey = ivGpu.ApiKey;
+                probeSource = "InvoiceVision Unified GPU";
             }
         }
         if (string.IsNullOrWhiteSpace(probeUrl))
         {
-            BankOcrRemoteGpuTestStatus = "Enter the remote GPU server URL (for example http://192.168.1.17:8081 or http://192.168.1.50:8082/v1) first.";
+            BankOcrRemoteGpuTestStatus = "No remote GPU URL or active LAN GPU peer found. Enter a URL (e.g. http://192.168.1.17:8082 or :8081) or enable 'Share This PC's GPU' on a LAN GPU PC.";
             return;
         }
 
-        BankOcrRemoteGpuTestStatus = $"Probing remote GPU server {probeUrl} (3s timeout)...";
+        BankOcrRemoteGpuTestStatus = $"Probing {probeSource} at {probeUrl} (3.5s timeout)...";
         try
         {
             var probe = await BankImageOcrRecognitionService.ProbeRemoteGpuDetailedAsync(
@@ -1249,12 +1300,149 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
                 probeKey,
                 CancellationToken.None);
             BankOcrRemoteGpuTestStatus = probe.IsHealthy
-                ? $"Connected: Remote GPU ready at {probe.NormalizedV1Url} ({probe.Detail})."
-                : $"{probe.Detail} AAH will automatically fall back to local Bank OCR.";
+                ? $"Connected ({probeSource}): ready at {probe.NormalizedV1Url} ({probe.Detail})."
+                : $"{probeSource}: {probe.Detail} AAH will automatically fall back to the next GPU or local Bank OCR.";
         }
         catch (Exception ex)
         {
             BankOcrRemoteGpuTestStatus = $"Probe error: {ex.Message}";
+        }
+    }
+
+    private void RefreshBankOcrLanPeersStatus()
+    {
+        var peers = BankOcrLanGpuPeerRegistry.GetActivePeers();
+        if (peers.Count == 0)
+        {
+            BankOcrLanPeersStatus = "No AAH LAN GPU peers currently active. Enable 'Share This PC's GPU' on any enrolled LAN PC with an NVIDIA GPU.";
+            return;
+        }
+
+        var parts = peers.Select(p =>
+        {
+            var gpu = string.IsNullOrWhiteSpace(p.GpuName) ? "GPU" : p.GpuName;
+            var ready = p.IsReady ? "Ready" : "Models not ready";
+            return $"{p.HostName} ({p.BaseUrl} · {gpu} · {p.ParallelSlots} slot(s) · {ready})";
+        });
+        BankOcrLanPeersStatus = $"Active AAH LAN GPU peers ({peers.Count}): {string.Join(" | ", parts)}";
+    }
+
+    private async Task RefreshBankOcrGpuHostStatusAsync()
+    {
+        RefreshBankOcrLanPeersStatus();
+        try
+        {
+            var summary = await Task.Run(() => BankOcrGpuShareHostService.Instance.BuildHumanStatusSummaryAsync()).ConfigureAwait(true);
+            BankOcrGpuHostStatus = summary;
+        }
+        catch (Exception ex)
+        {
+            BankOcrGpuHostStatus = $"Could not read GPU Share Host status: {ex.Message}";
+        }
+    }
+
+    private Task ApplyBankOcrGpuHostAsync() => ApplyBankOcrGpuHostCoreAsync(persistFirst: true);
+
+    private async Task ApplyBankOcrGpuHostCoreAsync(bool persistFirst)
+    {
+        try
+        {
+            var port = Math.Clamp(BankOcrGpuHostPort <= 0 ? BankOcrGpuShareHostService.DefaultPort : BankOcrGpuHostPort, 1024, 65535);
+            BankOcrGpuHostPort = port;
+            var cleanKey = (BankOcrGpuHostApiKey ?? string.Empty).Trim();
+
+            if (persistFirst)
+            {
+                if (NetworkClientRuntime.IsNetworkClient)
+                {
+                    var local = NetworkLocalPreferenceService.Load();
+                    local.BankOcrGpuHostEnabled = BankOcrGpuHostEnabled;
+                    local.BankOcrGpuHostPort = port;
+                    local.BankOcrGpuHostApiKey = cleanKey;
+                    NetworkLocalPreferenceService.Save(local);
+                    NetworkLocalPreferenceService.ApplyTo(_settings);
+                }
+                else
+                {
+                    _settings.Set(ApplicationSettingKeys.BankOcrGpuHostEnabled, BankOcrGpuHostEnabled);
+                    _settings.Set(ApplicationSettingKeys.BankOcrGpuHostPort, port);
+                    _settings.Set(ApplicationSettingKeys.BankOcrGpuHostApiKey, cleanKey);
+                }
+            }
+
+            if (BankOcrGpuHostEnabled)
+            {
+                BankOcrGpuHostStatus = $"Starting AAH Standalone GPU Share Host on port {port}...";
+                var result = await Task.Run(() => BankOcrGpuShareHostService.Instance.StartOrReconfigureAsync(
+                    port,
+                    cleanKey,
+                    BankOcrExternalRoot,
+                    CancellationToken.None)).ConfigureAwait(true);
+                BankOcrGpuHostStatus = result.Message;
+                StatusText = result.Success
+                    ? $"AAH GPU Share Host active on port {port}."
+                    : result.Message;
+            }
+            else
+            {
+                BankOcrGpuHostStatus = "Stopping AAH Standalone GPU Share Host...";
+                await Task.Run(() => BankOcrGpuShareHostService.Instance.StopAsync()).ConfigureAwait(true);
+                BankOcrGpuHostStatus = await Task.Run(() => BankOcrGpuShareHostService.Instance.BuildHumanStatusSummaryAsync()).ConfigureAwait(true);
+                StatusText = "AAH GPU Share Host stopped.";
+            }
+
+            // On an enrolled LAN workstation, push an immediate heartbeat so Main AAH
+            // discovers or unregisters this PC's GPU immediately without waiting for the next poll.
+            if (NetworkClientRuntime.IsNetworkClient)
+            {
+                try
+                {
+                    using var api = CreateNetworkApi();
+                    await api.GetUpdateStatusAsync().ConfigureAwait(true);
+                }
+                catch { }
+            }
+            else
+            {
+                RefreshBankOcrLanPeersStatus();
+            }
+        }
+        catch (Exception ex)
+        {
+            BankOcrGpuHostStatus = $"AAH GPU Share Host error: {ex.Message}";
+        }
+    }
+
+    private async Task DownloadBankOcrGpuModelsAsync()
+    {
+        try
+        {
+            BankOcrGpuHostStatus = "Starting PaddleOCR-VL-1.6 + CUDA llama-server download...";
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            var result = await Task.Run(() => BankOcrGpuShareHostService.Instance.EnsureRuntimeAndModelsAsync(
+                msg =>
+                {
+                    if (dispatcher is not null)
+                        dispatcher.BeginInvoke(new Action(() => BankOcrGpuHostStatus = msg));
+                },
+                CancellationToken.None)).ConfigureAwait(true);
+            var summary = await Task.Run(() => BankOcrGpuShareHostService.Instance.BuildHumanStatusSummaryAsync()).ConfigureAwait(true);
+            BankOcrGpuHostStatus = result.Success ? summary : $"{result.Message} · {summary}";
+            StatusText = result.Message;
+
+            if (NetworkClientRuntime.IsNetworkClient && BankOcrGpuHostEnabled)
+            {
+                try
+                {
+                    using var api = CreateNetworkApi();
+                    await api.GetUpdateStatusAsync().ConfigureAwait(true);
+                }
+                catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            BankOcrGpuHostStatus = $"Model download failed: {ex.Message}";
         }
     }
 
@@ -1491,6 +1679,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
             }
 
             LanControlPanelStatus = $"Loaded {LanUsers.Count:N0} user(s), {LanSystems.Count:N0} enrolled system(s), {activeSessions.Count:N0} active network session(s) and {LanSecurityActivity.Count:N0} recent security event(s).";
+            RefreshBankOcrLanPeersStatus();
         }
         catch (Exception exception)
         {
@@ -1588,6 +1777,9 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         ShortcutSave = local.ShortcutSave;
         ShortcutClientSearch = local.ShortcutClientSearch;
         ShortcutNewClient = local.ShortcutNewClient;
+        BankOcrGpuHostEnabled = local.BankOcrGpuHostEnabled;
+        BankOcrGpuHostPort = local.BankOcrGpuHostPort <= 0 ? BankOcrGpuShareHostService.DefaultPort : local.BankOcrGpuHostPort;
+        BankOcrGpuHostApiKey = local.BankOcrGpuHostApiKey ?? string.Empty;
     }
 
     private void OnNetworkMobileQrRefreshTick(object? sender, EventArgs e) => _ = RefreshNetworkMobileQrAsync();
@@ -2190,6 +2382,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         AppearanceService.Apply(_settings);
         _automation.ReloadSettings();
         _ = ApplySecureLanSettingsAsync();
+        _ = ApplyBankOcrGpuHostCoreAsync(persistFirst: false);
         StatusText = "Default settings restored. Accounting data and Automation Folder links were preserved.";
     }
 

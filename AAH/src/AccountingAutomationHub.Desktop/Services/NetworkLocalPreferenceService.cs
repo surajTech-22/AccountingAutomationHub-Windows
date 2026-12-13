@@ -69,6 +69,9 @@ public static class NetworkLocalPreferenceService
         settings.Set(ApplicationSettingKeys.ShortcutSave,p.ShortcutSave);
         settings.Set(ApplicationSettingKeys.ShortcutClientSearch,p.ShortcutClientSearch);
         settings.Set(ApplicationSettingKeys.ShortcutNewClient,p.ShortcutNewClient);
+        settings.Set(ApplicationSettingKeys.BankOcrGpuHostEnabled,p.BankOcrGpuHostEnabled);
+        settings.Set(ApplicationSettingKeys.BankOcrGpuHostPort,Math.Clamp(p.BankOcrGpuHostPort<=0?BankOcrGpuShareHostService.DefaultPort:p.BankOcrGpuHostPort,1024,65535));
+        settings.Set(ApplicationSettingKeys.BankOcrGpuHostApiKey,(p.BankOcrGpuHostApiKey??string.Empty).Trim());
     }
 }
 
@@ -90,4 +93,7 @@ public sealed class NetworkLocalPreferences
     public string ShortcutSave{get;set;}="Ctrl+S";
     public string ShortcutClientSearch{get;set;}="Ctrl+K";
     public string ShortcutNewClient{get;set;}="Ctrl+N";
+    public bool BankOcrGpuHostEnabled{get;set;}
+    public int BankOcrGpuHostPort{get;set;}=BankOcrGpuShareHostService.DefaultPort;
+    public string BankOcrGpuHostApiKey{get;set;}=string.Empty;
 }

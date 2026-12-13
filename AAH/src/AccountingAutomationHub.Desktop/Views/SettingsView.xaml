@@ -793,7 +793,9 @@
                                                     </Grid>
                                                     <CheckBox Content="Skip neural document unwarping on flat PDF scans (faster PDF OCR)" IsChecked="{Binding BankOcrSkipPdfUnwarping}" Margin="0,8,0,0" />
                                                     <CheckBox Content="Smart photo dewarp: skip heavy CPU unwarping on flat screenshots/straight photos (keeps full dewarp for curved photos)" IsChecked="{Binding BankOcrSkipFlatImageUnwarping}" Margin="0,5,0,0" />
-                                                    <CheckBox Content="Automatically share InvoiceVision's unified Remote GPU PC (port 8081) for Bank OCR when configured" IsChecked="{Binding BankOcrAutoUseInvoiceVisionGpu}" Margin="0,10,0,0" FontWeight="SemiBold" />
+                                                    <CheckBox Content="Automatically use enrolled AAH LAN PCs sharing their GPU for Bank OCR (standalone — works without InvoiceVision)" IsChecked="{Binding BankOcrAutoUseAahLanGpu}" Margin="0,10,0,0" FontWeight="SemiBold" />
+                                                    <TextBlock Text="{Binding BankOcrLanPeersStatus, Mode=OneWay}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="22,2,0,0" TextWrapping="Wrap" FontSize="11.5" />
+                                                    <CheckBox Content="Automatically share InvoiceVision's unified Remote GPU PC (port 8081) for Bank OCR when configured" IsChecked="{Binding BankOcrAutoUseInvoiceVisionGpu}" Margin="0,6,0,0" FontWeight="SemiBold" />
                                                     <CheckBox Content="Use custom Remote GPU PC URL for PaddleOCR-VL Vision Model (automatic local fallback if offline)" IsChecked="{Binding BankOcrRemoteGpuEnabled}" Margin="0,5,0,0" />
                                                     <CheckBox Content="Also write this custom URL into InvoiceVision remote_gpu.json on Save" IsChecked="{Binding BankOcrShareRemoteGpuWithInvoiceVision}" Margin="0,5,0,0" />
                                                     <Grid Margin="0,8,0,0">
@@ -804,9 +806,9 @@
                                                             <ColumnDefinition Width="Auto" />
                                                         </Grid.ColumnDefinitions>
                                                         <TextBlock Text="Remote GPU server URL" VerticalAlignment="Center" />
-                                                        <TextBox Grid.Column="1" Text="{Binding BankOcrRemoteGpuUrl, UpdateSourceTrigger=PropertyChanged}" Padding="8,6" ToolTip="Unified GPU Worker (e.g. http://192.168.1.17:8081) or standalone llama-server (e.g. http://192.168.1.50:8082/v1)" />
+                                                        <TextBox Grid.Column="1" Text="{Binding BankOcrRemoteGpuUrl, UpdateSourceTrigger=PropertyChanged}" Padding="8,6" ToolTip="AAH Standalone GPU Share Host (e.g. http://192.168.1.17:8082), InvoiceVision Unified GPU Worker (e.g. http://192.168.1.17:8081), or standalone llama-server" />
                                                         <Button Grid.Column="2" Content="Test Connection" Command="{Binding TestBankOcrRemoteGpuCommand}" Padding="10,6" Margin="8,0,0,0" />
-                                                        <Button Grid.Column="3" Content="Generate GPU Server .bat" Command="{Binding GenerateBankOcrRemoteGpuBatCommand}" Padding="10,6" Margin="6,0,0,0" ToolTip="Save a ready-to-run Windows .bat launcher for your GPU PC" />
+                                                        <Button Grid.Column="3" Content="Generate GPU Server .bat" Command="{Binding GenerateBankOcrRemoteGpuBatCommand}" Padding="10,6" Margin="6,0,0,0" ToolTip="Save a ready-to-run multi-slot Windows .bat launcher for your GPU PC" />
                                                     </Grid>
                                                     <Grid Margin="0,8,0,0">
                                                         <Grid.ColumnDefinitions>
@@ -817,6 +819,31 @@
                                                         <TextBox Grid.Column="1" Text="{Binding BankOcrRemoteGpuApiKey, UpdateSourceTrigger=PropertyChanged}" Padding="8,6" />
                                                     </Grid>
                                                     <TextBlock Text="{Binding BankOcrRemoteGpuTestStatus, Mode=OneWay}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,6,0,0" TextWrapping="Wrap" />
+
+                                                    <Separator Margin="0,14,0,10" />
+                                                    <TextBlock Text="Share This PC's GPU for Other AAH PCs (Standalone Host)" FontWeight="SemiBold" />
+                                                    <TextBlock Text="Turn this on when this PC has an NVIDIA GPU. Works standalone without InvoiceVision; if InvoiceVision GPU Worker (port 8081) is also running on this PC, AAH automatically defers to it so both apps never collide in VRAM."
+                                                               Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,3,0,6" FontSize="11.5" />
+                                                    <CheckBox Content="Enable Standalone AAH Bank OCR GPU Share Host on this PC" IsChecked="{Binding BankOcrGpuHostEnabled}" Margin="0,2,0,0" FontWeight="SemiBold" />
+                                                    <Grid Margin="0,8,0,0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="170" />
+                                                            <ColumnDefinition Width="95" />
+                                                            <ColumnDefinition Width="12" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="*" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="GPU Share Port" VerticalAlignment="Center" />
+                                                        <TextBox Grid.Column="1" Text="{Binding BankOcrGpuHostPort, UpdateSourceTrigger=PropertyChanged}" Padding="8,6" ToolTip="Default standalone port is 8082 so it never conflicts with InvoiceVision on 8081." />
+                                                        <TextBlock Grid.Column="3" Text="Host API key (optional)" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                                        <TextBox Grid.Column="4" Text="{Binding BankOcrGpuHostApiKey, UpdateSourceTrigger=PropertyChanged}" Padding="8,6" />
+                                                    </Grid>
+                                                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                                        <Button Content="Apply / Start GPU Share" Command="{Binding ApplyBankOcrGpuHostCommand}" Padding="10,6" Margin="0,0,8,0" />
+                                                        <Button Content="Download GPU Models" Command="{Binding DownloadBankOcrGpuModelsCommand}" Padding="10,6" Margin="0,0,8,0" ToolTip="Download CUDA llama-server.exe and PaddleOCR-VL-1.6 GGUF models (~2 GB) to this PC for standalone GPU sharing" />
+                                                        <Button Content="Refresh Status" Command="{Binding RefreshBankOcrGpuHostStatusCommand}" Padding="10,6" />
+                                                    </StackPanel>
+                                                    <TextBlock Text="{Binding BankOcrGpuHostStatus, Mode=OneWay}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,6,0,0" TextWrapping="Wrap" />
                                                 </StackPanel>
                                             </Expander>
                                         </Border>
@@ -1312,6 +1339,33 @@
                                         <CheckBox Content="Remember window size and position" IsChecked="{Binding RememberWindowPlacement}" Margin="0,8,0,0" />
                                         <TextBlock Text="Closing the window keeps AAH LAN active in the system tray. Use Exit to close completely."
                                                    TextWrapping="Wrap" Margin="0,10,0,0" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Text="Share This PC's GPU for AAH Bank OCR (Standalone)" Style="{StaticResource SectionTitleStyle}" />
+                                        <TextBlock Text="Share this workstation's NVIDIA GPU directly with the Main AAH PC for fast Bank Statement OCR — no InvoiceVision required. If InvoiceVision GPU Worker (port 8081) is also running on this PC, AAH automatically defers to it with zero VRAM collision."
+                                                   TextWrapping="Wrap" Margin="0,4,0,8" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                        <CheckBox Content="Enable Standalone AAH Bank OCR GPU Share Host on this PC" IsChecked="{Binding BankOcrGpuHostEnabled}" FontWeight="SemiBold" Margin="0,2,0,0" />
+                                        <Grid Margin="0,8,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="120" />
+                                                <ColumnDefinition Width="95" />
+                                                <ColumnDefinition Width="14" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="GPU Share Port" VerticalAlignment="Center" />
+                                            <TextBox Grid.Column="1" Text="{Binding BankOcrGpuHostPort, UpdateSourceTrigger=PropertyChanged}" Padding="8,5" ToolTip="Default standalone port is 8082 so it never conflicts with InvoiceVision on 8081." />
+                                            <TextBlock Grid.Column="3" Text="API key (optional)" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                            <TextBox Grid.Column="4" Text="{Binding BankOcrGpuHostApiKey, UpdateSourceTrigger=PropertyChanged}" Padding="8,5" />
+                                        </Grid>
+                                        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                                            <Button Content="Apply / Start GPU Share" Command="{Binding ApplyBankOcrGpuHostCommand}" Padding="12,6" Margin="0,0,8,0" />
+                                            <Button Content="Download GPU Models" Command="{Binding DownloadBankOcrGpuModelsCommand}" Padding="12,6" Margin="0,0,8,0" ToolTip="Download CUDA llama-server.exe and PaddleOCR-VL-1.6 GGUF models (~2 GB) for standalone GPU sharing" />
+                                            <Button Content="Refresh Status" Command="{Binding RefreshBankOcrGpuHostStatusCommand}" Padding="10,6" />
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding BankOcrGpuHostStatus, Mode=OneWay}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,8,0,0" TextWrapping="Wrap" />
                                     </StackPanel>
                                 </Border>
                                 <Border Style="{StaticResource CardBorderStyle}">

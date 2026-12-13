@@ -292,6 +292,7 @@ public partial class App : System.Windows.Application
             // Unsigned legacy installs fail closed until a trusted signed bootstrap.
             GitHubAutoUpdateService.Start(networkClientMode);
             InvoiceVisionAutoUpdateService.Start();
+            _ = Task.Run(() => BankOcrGpuShareHostService.ApplyFromPreferencesAsync(Preferences));
 
             if (!string.IsNullOrWhiteSpace(restoreRollback))
             {
@@ -1701,6 +1702,7 @@ public partial class App : System.Windows.Application
             AutomationService = null;
         }
         try { BankImageOcrRecognitionService.ShutdownWarmServer(); } catch { }
+        try { BankOcrGpuShareHostService.ShutdownAll(); } catch { }
         if (RemoteAahAgent is not null)
         {
             try { RemoteAahAgent.Dispose(); } catch { }

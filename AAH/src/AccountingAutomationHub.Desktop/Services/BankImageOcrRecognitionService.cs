@@ -1394,10 +1394,13 @@ except Exception as exc:
         string? visionProjectorPath,
         int port = 8082,
         string? apiKey = null,
-        int gpuLayers = 99)
+        int gpuLayers = 99,
+        int parallelSlots = 3)
     {
         var resolvedPort = Math.Clamp(port <= 0 ? 8082 : port, 1, 65535);
         var resolvedNgl = Math.Clamp(gpuLayers, 0, 999);
+        var resolvedSlots = Math.Clamp(parallelSlots <= 0 ? 3 : parallelSlots, 1, 16);
+        var resolvedCtx = BankOcrGpuShareHostService.ResolveContextTokens(resolvedSlots);
         var llama = string.IsNullOrWhiteSpace(llamaServerPath) ? @"C:\PaddleOCR-VL\llama-server.exe" : llamaServerPath.Trim();
         var model = string.IsNullOrWhiteSpace(mainModelPath) ? @"C:\PaddleOCR-VL\PaddleOCR-VL-1.6-Q4_K_M.gguf" : mainModelPath.Trim();
         var mmproj = string.IsNullOrWhiteSpace(visionProjectorPath) ? @"C:\PaddleOCR-VL\mmproj-PaddleOCR-VL-1.6.gguf" : visionProjectorPath.Trim();
@@ -1414,10 +1417,11 @@ except Exception as exc:
         sb.AppendLine($"set \"LLAMA_EXE={llama}\"");
         sb.AppendLine($"set \"MAIN_MODEL={model}\"");
         sb.AppendLine($"set \"MMPROJ={mmproj}\"");
-        sb.AppendLine("echo Starting llama-server on http://0.0.0.0:" + resolvedPort + "/v1 ...");
+        sb.AppendLine("echo Starting multi-slot llama-server on http://0.0.0.0:" + resolvedPort + "/v1 (-np " + resolvedSlots + " -c " + resolvedCtx + ") ...");
+        sb.AppendLine("echo Tip: For built-in automatic sharing + InvoiceVision coexistence, enable AAH GPU Share Host in Settings.");
         sb.AppendLine("echo Press Ctrl+C in this window to stop the Remote GPU server.");
         sb.AppendLine("echo.");
-        sb.AppendLine($"\"%LLAMA_EXE%\" -m \"%MAIN_MODEL%\" --mmproj \"%MMPROJ%\" -ngl {resolvedNgl} --host 0.0.0.0 --port {resolvedPort} --temp 0{keyFlag}");
+        sb.AppendLine($"\"%LLAMA_EXE%\" -m \"%MAIN_MODEL%\" --mmproj \"%MMPROJ%\" -ngl {resolvedNgl} -np {resolvedSlots} -c {resolvedCtx} -fa on -ctk q8_0 -ctv q8_0 --host 0.0.0.0 --port {resolvedPort} --temp 0{keyFlag}");
         sb.AppendLine("pause");
         return sb.ToString();
     }
@@ -1594,6 +1598,45 @@ except Exception as exc:
                             {
                                 using var doc = JsonDocument.Parse(body);
                                 var root = doc.RootElement;
+                                var isAahGpuHost = root.TryGetProperty("aahGpuHost", out var aahEl) && aahEl.ValueKind == JsonValueKind.True;
+                                if (isAahGpuHost)
+                                {
+                                    var workerVer = root.TryGetProperty("workerVersion", out var avEl) && avEl.ValueKind == JsonValueKind.String
+                                        ? avEl.GetString() ?? string.Empty
+                                        : string.Empty;
+                                    var coexistMode = root.TryGetProperty("coexistenceMode", out var cmEl) && cmEl.ValueKind == JsonValueKind.String
+                                        ? cmEl.GetString() ?? string.Empty
+                                        : string.Empty;
+                                    var gpuName = root.TryGetProperty("gpuName", out var gEl) && gEl.ValueKind == JsonValueKind.String
+                                        ? gEl.GetString() ?? string.Empty
+                                        : string.Empty;
+                                    var bankReady = root.TryGetProperty("bankOcrModelReady", out var brEl) && brEl.ValueKind == JsonValueKind.True;
+                                    var bankDl = root.TryGetProperty("bankOcrDownloading", out var bdEl) && bdEl.ValueKind == JsonValueKind.True;
+                                    var parallelSlots = root.TryGetProperty("bankOcrParallelSlots", out var psEl) && psEl.TryGetInt32(out var psVal)
+                                        ? Math.Clamp(psVal, 1, 16)
+                                        : 1;
+                                    var gpuLabel = string.IsNullOrWhiteSpace(gpuName) ? "GPU" : gpuName;
+                                    var bankV1Url = baseUrl + "/bank-ocr/v1";
+
+                                    if (bankReady)
+                                    {
+                                        var slotNote = parallelSlots > 1 ? $", {parallelSlots} parallel GPU slots" : string.Empty;
+                                        var modeLabel = coexistMode.Equals("deferred_to_invoicevision", StringComparison.OrdinalIgnoreCase)
+                                            ? $"AAH GPU Share Host ready (coexisting via InvoiceVision GPU Worker, {gpuLabel}{slotNote})"
+                                            : $"AAH Standalone GPU Share Host ready ({gpuLabel}, PaddleOCR-VL-1.6{slotNote})";
+                                        return new(true, bankV1Url, baseUrl, modeLabel,
+                                            true, workerVer, gpuName, true, false, parallelSlots);
+                                    }
+                                    if (bankDl)
+                                    {
+                                        return new(false, bankV1Url, baseUrl,
+                                            $"AAH GPU Share Host ({gpuLabel}) is downloading PaddleOCR-VL-1.6 in background; trying next GPU or local CPU.",
+                                            true, workerVer, gpuName, false, true, parallelSlots);
+                                    }
+                                    return new(false, bankV1Url, baseUrl,
+                                        $"AAH GPU Share Host ({gpuLabel}) models are not downloaded yet (click Download GPU Models on the GPU PC); trying next GPU or local CPU.",
+                                        true, workerVer, gpuName, false, false, parallelSlots);
+                                }
                                 if (root.TryGetProperty("workerVersion", out var verEl) && verEl.ValueKind == JsonValueKind.String)
                                 {
                                     var workerVer = verEl.GetString() ?? string.Empty;
@@ -1631,7 +1674,11 @@ except Exception as exc:
                                 // Non-worker /health JSON (e.g. raw llama-server {"status":"ok"}).
                             }
                         }
-                        return new(true, defaultV1, baseUrl, $"HTTP {(int)healthResp.StatusCode} OK", false, string.Empty, string.Empty, true, false);
+                        var rawSlots = await TryProbeRawLlamaSlotsAsync(http, baseUrl, cancellationToken).ConfigureAwait(false);
+                        var rawDetail = rawSlots > 1
+                            ? $"HTTP {(int)healthResp.StatusCode} OK ({rawSlots} parallel GPU slots)"
+                            : $"HTTP {(int)healthResp.StatusCode} OK";
+                        return new(true, defaultV1, baseUrl, rawDetail, false, string.Empty, string.Empty, true, false, rawSlots);
                     }
 
                     lastError = $"HTTP {(int)healthResp.StatusCode}";
@@ -1641,7 +1688,13 @@ except Exception as exc:
                         using var modelsCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, modelsTimeoutCts.Token);
                         using var modelsResp = await http.GetAsync(defaultV1 + "/models", modelsCts.Token).ConfigureAwait(false);
                         if (modelsResp.IsSuccessStatusCode)
-                            return new(true, defaultV1, baseUrl, $"HTTP {(int)modelsResp.StatusCode} OK", false, string.Empty, string.Empty, true, false);
+                        {
+                            var rawSlots = await TryProbeRawLlamaSlotsAsync(http, baseUrl, cancellationToken).ConfigureAwait(false);
+                            var rawDetail = rawSlots > 1
+                                ? $"HTTP {(int)modelsResp.StatusCode} OK ({rawSlots} parallel GPU slots)"
+                                : $"HTTP {(int)modelsResp.StatusCode} OK";
+                            return new(true, defaultV1, baseUrl, rawDetail, false, string.Empty, string.Empty, true, false, rawSlots);
+                        }
                     }
                     catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                     {
@@ -1675,7 +1728,13 @@ except Exception as exc:
                 using var finalCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, finalTimeoutCts.Token);
                 using var modelsResp = await http.GetAsync(defaultV1 + "/models", finalCts.Token).ConfigureAwait(false);
                 if (modelsResp.IsSuccessStatusCode)
-                    return new(true, defaultV1, baseUrl, $"HTTP {(int)modelsResp.StatusCode} OK", false, string.Empty, string.Empty, true, false);
+                {
+                    var rawSlots = await TryProbeRawLlamaSlotsAsync(http, baseUrl, cancellationToken).ConfigureAwait(false);
+                    var rawDetail = rawSlots > 1
+                        ? $"HTTP {(int)modelsResp.StatusCode} OK ({rawSlots} parallel GPU slots)"
+                        : $"HTTP {(int)modelsResp.StatusCode} OK";
+                    return new(true, defaultV1, baseUrl, rawDetail, false, string.Empty, string.Empty, true, false, rawSlots);
+                }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
@@ -1693,6 +1752,27 @@ except Exception as exc:
         {
             return new(false, defaultV1, baseUrl, ex.Message, false, string.Empty, string.Empty, false, false);
         }
+    }
+
+    private static async Task<int> TryProbeRawLlamaSlotsAsync(
+        HttpClient http,
+        string baseUrl,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+            using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+            using var slotsResp = await http.GetAsync(baseUrl + "/slots", linkedCts.Token).ConfigureAwait(false);
+            if (!slotsResp.IsSuccessStatusCode) return 1;
+            var body = await slotsResp.Content.ReadAsStringAsync(linkedCts.Token).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(body) || !body.TrimStart().StartsWith("[", StringComparison.Ordinal)) return 1;
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.ValueKind == JsonValueKind.Array && doc.RootElement.GetArrayLength() > 0)
+                return Math.Clamp(doc.RootElement.GetArrayLength(), 1, 16);
+        }
+        catch { }
+        return 1;
     }
 
     internal static async Task TriggerRemoteWarmupAsync(
@@ -1804,29 +1884,57 @@ except Exception as exc:
             var usingUnifiedGpuWorker = false;
             var remoteParallelSlots = 1;
             var remoteGpuName = string.Empty;
+            var selectedRemoteApiKey = string.Empty;
             var serverUrl = string.Empty;
+
+            var remoteCandidates = new List<RemoteGpuEndpointCandidate>();
+            var seenCandidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (effective.RemoteGpuCandidates is { Count: > 0 })
+            {
+                foreach (var candidate in effective.RemoteGpuCandidates)
+                {
+                    var normalized = NormalizeRemoteGpuBaseUrl(candidate.BaseUrl);
+                    if (normalized.Length > 0 && seenCandidates.Add(normalized))
+                        remoteCandidates.Add(candidate with { BaseUrl = normalized });
+                }
+            }
             if (effective.RemoteGpuEnabled && !string.IsNullOrWhiteSpace(effective.RemoteGpuUrl))
             {
-                progress?.Invoke("Bank OCR • checking Remote GPU server availability");
-                var probe = await ProbeRemoteGpuDetailedAsync(effective.RemoteGpuUrl, effective.RemoteGpuApiKey, linked.Token);
-                if (probe.IsHealthy)
+                var normalized = NormalizeRemoteGpuBaseUrl(effective.RemoteGpuUrl);
+                if (normalized.Length > 0 && seenCandidates.Add(normalized))
+                    remoteCandidates.Insert(0, new RemoteGpuEndpointCandidate("Remote GPU", normalized, effective.RemoteGpuApiKey ?? string.Empty));
+            }
+
+            if (remoteCandidates.Count > 0)
+            {
+                foreach (var candidate in remoteCandidates)
                 {
-                    usingRemoteGpu = true;
-                    usingUnifiedGpuWorker = probe.IsUnifiedGpuWorker;
-                    remoteParallelSlots = Math.Clamp(probe.ParallelSlots, 1, 16);
-                    remoteGpuName = probe.GpuName;
-                    serverUrl = probe.NormalizedV1Url;
-                    progress?.Invoke($"Bank OCR • connected to Remote GPU server ({serverUrl} • {probe.Detail})");
-                    if (probe.IsUnifiedGpuWorker)
+                    progress?.Invoke($"Bank OCR • checking {candidate.SourceLabel} ({candidate.BaseUrl})");
+                    var probe = await ProbeRemoteGpuDetailedAsync(candidate.BaseUrl, candidate.ApiKey, linked.Token);
+                    if (probe.IsHealthy)
                     {
-                        // Pre-load PaddleOCR-VL-1.6 in RTX VRAM while Python loads local layout models.
-                        await TriggerRemoteWarmupAsync(probe.BaseUrl, effective.RemoteGpuApiKey, linked.Token);
+                        usingRemoteGpu = true;
+                        usingUnifiedGpuWorker = probe.IsUnifiedGpuWorker;
+                        remoteParallelSlots = Math.Clamp(probe.ParallelSlots, 1, 16);
+                        remoteGpuName = probe.GpuName;
+                        selectedRemoteApiKey = (candidate.ApiKey ?? string.Empty).Trim();
+                        serverUrl = probe.NormalizedV1Url;
+                        progress?.Invoke($"Bank OCR • connected to {candidate.SourceLabel} ({serverUrl} • {probe.Detail})");
+                        if (probe.IsUnifiedGpuWorker)
+                        {
+                            // Pre-load PaddleOCR-VL-1.6 in RTX VRAM while Python loads local layout models.
+                            await TriggerRemoteWarmupAsync(probe.BaseUrl, selectedRemoteApiKey, linked.Token);
+                        }
+                        break;
+                    }
+                    else
+                    {
+                        progress?.Invoke($"Bank OCR • {candidate.SourceLabel} unavailable ({probe.Detail})");
                     }
                 }
-                else
-                {
-                    progress?.Invoke($"Bank OCR • Remote GPU unavailable ({probe.Detail}); falling back to local engine");
-                }
+
+                if (!usingRemoteGpu)
+                    progress?.Invoke("Bank OCR • no remote GPU available; falling back to local engine");
             }
 
             if (usingRemoteGpu)
@@ -1940,8 +2048,8 @@ except Exception as exc:
             pythonInfo.Environment["AAH_BANK_OCR_RAM_RESERVE_MB"] = "2560";
             pythonInfo.Environment["AAH_BANK_OCR_PER_PHOTO_BUDGET_MB"] = "48";
             pythonInfo.Environment["AAH_BANK_OCR_MAX_IMAGE_EDGE"] = "2400";
-            if (usingRemoteGpu && !string.IsNullOrWhiteSpace(effective.RemoteGpuApiKey))
-                pythonInfo.Environment["AAH_BANK_OCR_API_KEY"] = effective.RemoteGpuApiKey.Trim();
+            if (usingRemoteGpu && !string.IsNullOrWhiteSpace(selectedRemoteApiKey))
+                pythonInfo.Environment["AAH_BANK_OCR_API_KEY"] = selectedRemoteApiKey;
             pythonInfo.ArgumentList.Add(scriptPath);
             pythonInfo.ArgumentList.Add(manifestPath);
             pythonInfo.ArgumentList.Add(rawRoot);
@@ -2300,6 +2408,7 @@ internal sealed class BankOcrExecutionOptions
     public bool RemoteGpuEnabled { get; init; }
     public string RemoteGpuUrl { get; init; } = string.Empty;
     public string RemoteGpuApiKey { get; init; } = string.Empty;
+    public IReadOnlyList<RemoteGpuEndpointCandidate>? RemoteGpuCandidates { get; init; }
     public string PerformanceProfile { get; init; } = "Balanced";
     public int LocalGpuLayers { get; init; }
     public bool SkipPdfUnwarping { get; init; } = true;

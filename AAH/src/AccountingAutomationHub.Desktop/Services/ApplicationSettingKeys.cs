@@ -32,6 +32,10 @@ public static class ApplicationSettingKeys
     public const string BankOcrRemoteGpuApiKey = "BankOcr.RemoteGpuApiKey";
     public const string BankOcrShareRemoteGpuWithInvoiceVision = "BankOcr.ShareRemoteGpuWithInvoiceVision";
     public const string BankOcrAutoUseInvoiceVisionGpu = "BankOcr.AutoUseInvoiceVisionGpu";
+    public const string BankOcrAutoUseAahLanGpu = "BankOcr.AutoUseAahLanGpu";
+    public const string BankOcrGpuHostEnabled = "BankOcr.GpuHostEnabled";
+    public const string BankOcrGpuHostPort = "BankOcr.GpuHostPort";
+    public const string BankOcrGpuHostApiKey = "BankOcr.GpuHostApiKey";
     public const string BankOcrPerformanceProfile = "BankOcr.PerformanceProfile";
     public const string BankOcrLocalGpuLayers = "BankOcr.LocalGpuLayers";
     public const string BankOcrSkipPdfUnwarping = "BankOcr.SkipPdfUnwarping";
@@ -124,6 +128,10 @@ public static class ApplicationSettingKeys
             [BankOcrRemoteGpuApiKey] = string.Empty,
             [BankOcrShareRemoteGpuWithInvoiceVision] = "False",
             [BankOcrAutoUseInvoiceVisionGpu] = "True",
+            [BankOcrAutoUseAahLanGpu] = "True",
+            [BankOcrGpuHostEnabled] = "False",
+            [BankOcrGpuHostPort] = "8082",
+            [BankOcrGpuHostApiKey] = string.Empty,
             [BankOcrPerformanceProfile] = "Balanced",
             [BankOcrLocalGpuLayers] = "0",
             [BankOcrSkipPdfUnwarping] = "True",

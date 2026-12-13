@@ -75,6 +75,7 @@ public sealed class ApplicationPreferenceService
     private static readonly HashSet<string> SensitiveExportExcludedKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         ApplicationSettingKeys.BankOcrRemoteGpuApiKey,
+        ApplicationSettingKeys.BankOcrGpuHostApiKey,
         ApplicationSettingKeys.SecurityLanCertificateThumbprint,
         ApplicationSettingKeys.SecurityLanCaCertificateThumbprint,
         ApplicationSettingKeys.SecurityServerSecretCertificateThumbprint

@@ -265,7 +265,19 @@ public sealed class FullUiNetworkClientApi : IDisposable
     public async Task<NetworkUpdateStatus> GetUpdateStatusAsync(long clientId=0,string? financialYear=null,string? module=null)
     {
         using var request=new HttpRequestMessage(HttpMethod.Post,Url("/api/v1/heartbeat"));
-        if(clientId>0||!string.IsNullOrWhiteSpace(financialYear)||!string.IsNullOrWhiteSpace(module))request.Content=JsonContent.Create(new{clientId,financialYear=financialYear??string.Empty,module=module??string.Empty});
+        var gpuAd=BankOcrGpuShareHostService.Instance.GetLanAdvertisePayload();
+        request.Content=JsonContent.Create(new
+        {
+            clientId,
+            financialYear=financialYear??string.Empty,
+            module=module??string.Empty,
+            bankOcrGpuEnabled=gpuAd.Enabled,
+            bankOcrGpuUrl=gpuAd.Url,
+            bankOcrGpuName=gpuAd.GpuName,
+            bankOcrGpuSlots=gpuAd.ParallelSlots,
+            bankOcrGpuReady=gpuAd.Ready,
+            bankOcrGpuApiKey=gpuAd.ApiKey
+        });
         // Once signed in, carry the authenticated AAH user on the heartbeat as well as the
         // enrolled device identity. This keeps Main Server presence/Remote Assist bound to the
         // user who is actually using AAH now, rather than permanently to the enrollment owner.

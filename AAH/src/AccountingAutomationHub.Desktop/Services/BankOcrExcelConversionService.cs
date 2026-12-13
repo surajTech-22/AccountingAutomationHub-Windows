@@ -93,8 +93,8 @@ public sealed class BankOcrExcelConversionService
         // service and lets the Bank OCR job resolve/launch its own production runtime directly.
         var liveSettings = AdvancedBankOcrSettings.Load();
         var runtime = ResolveRuntimeForJob();
-        var canUseRemoteGpu = liveSettings.RemoteGpuEnabled &&
-                              !string.IsNullOrWhiteSpace(liveSettings.RemoteGpuUrl) &&
+        var canUseRemoteGpu = ((liveSettings.RemoteGpuEnabled && !string.IsNullOrWhiteSpace(liveSettings.RemoteGpuUrl)) ||
+                               liveSettings.RemoteGpuCandidates.Count > 0) &&
                               runtime.IsRemoteGpuClientReady;
         if (!runtime.IsReady && !canUseRemoteGpu)
         {
@@ -214,8 +214,8 @@ public sealed class BankOcrExcelConversionService
         // on-demand path is used for Banking image imports and Mobile Invoice raw recognition.
         var liveSettings = AdvancedBankOcrSettings.Load();
         var runtime = ResolveRuntimeForJob();
-        var canUseRemoteGpu = liveSettings.RemoteGpuEnabled &&
-                              !string.IsNullOrWhiteSpace(liveSettings.RemoteGpuUrl) &&
+        var canUseRemoteGpu = ((liveSettings.RemoteGpuEnabled && !string.IsNullOrWhiteSpace(liveSettings.RemoteGpuUrl)) ||
+                               liveSettings.RemoteGpuCandidates.Count > 0) &&
                               runtime.IsRemoteGpuClientReady;
         if (!runtime.IsReady && !canUseRemoteGpu)
             return BankOcrBatchConversionResult.Failed(
@@ -875,6 +875,11 @@ public sealed class BankAdvancedOcrRuntimeInfo
     public string FailureMessage { get; set; } = string.Empty;
 }
 
+internal sealed record RemoteGpuEndpointCandidate(
+    string SourceLabel,
+    string BaseUrl,
+    string ApiKey);
+
 internal sealed class AdvancedBankOcrSettings
 {
     public string ExternalRootFolder { get; set; } = string.Empty;
@@ -883,7 +888,9 @@ internal sealed class AdvancedBankOcrSettings
     public bool RemoteGpuEnabled { get; set; }
     public string RemoteGpuUrl { get; set; } = string.Empty;
     public string RemoteGpuApiKey { get; set; } = string.Empty;
+    public bool AutoUseAahLanGpu { get; set; } = true;
     public bool AutoUseInvoiceVisionGpu { get; set; } = true;
+    public IReadOnlyList<RemoteGpuEndpointCandidate> RemoteGpuCandidates { get; set; } = [];
     public string PerformanceProfile { get; set; } = "Balanced";
     public int LocalGpuLayers { get; set; }
     public bool SkipPdfUnwarping { get; set; } = true;
@@ -895,12 +902,62 @@ internal sealed class AdvancedBankOcrSettings
         RemoteGpuEnabled = RemoteGpuEnabled,
         RemoteGpuUrl = RemoteGpuUrl,
         RemoteGpuApiKey = RemoteGpuApiKey,
+        RemoteGpuCandidates = RemoteGpuCandidates,
         PerformanceProfile = PerformanceProfile,
         LocalGpuLayers = LocalGpuLayers,
         SkipPdfUnwarping = SkipPdfUnwarping,
         SkipFlatImageUnwarping = SkipFlatImageUnwarping,
         KeepWarmMinutes = KeepWarmMinutes
     };
+
+    internal static IReadOnlyList<RemoteGpuEndpointCandidate> BuildRemoteGpuCandidates(
+        bool customEnabled,
+        string? customUrl,
+        string? customApiKey,
+        bool autoUseAahLanGpu,
+        bool autoUseInvoiceVisionGpu,
+        IReadOnlyList<BankOcrLanGpuPeer>? overrideLanPeers = null,
+        (bool Enabled, string BaseUrl, string ApiKey)? overrideInvoiceVisionGpu = null)
+    {
+        var list = new List<RemoteGpuEndpointCandidate>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void TryAdd(string sourceLabel, string? rawUrl, string? apiKey)
+        {
+            var normalized = BankImageOcrRecognitionService.NormalizeRemoteGpuBaseUrl(rawUrl);
+            if (normalized.Length == 0 || !seen.Add(normalized)) return;
+            list.Add(new RemoteGpuEndpointCandidate(sourceLabel, normalized, (apiKey ?? string.Empty).Trim()));
+        }
+
+        if (customEnabled && !string.IsNullOrWhiteSpace(customUrl))
+            TryAdd("Custom Remote GPU", customUrl, customApiKey);
+
+        if (autoUseAahLanGpu)
+        {
+            var peers = overrideLanPeers ?? BankOcrLanGpuPeerRegistry.GetActivePeers();
+            foreach (var peer in peers)
+                TryAdd($"AAH LAN GPU ({peer.HostName})", peer.BaseUrl, peer.ApiKey);
+        }
+
+        if (autoUseInvoiceVisionGpu)
+        {
+            var ivGpu = overrideInvoiceVisionGpu ??
+                ToTuple(BankImageOcrRecognitionService.TryReadInvoiceVisionRemoteGpuConfig());
+            if (ivGpu.Enabled && !string.IsNullOrWhiteSpace(ivGpu.BaseUrl))
+            {
+                var ivKey = !string.IsNullOrWhiteSpace(ivGpu.ApiKey)
+                    ? ivGpu.ApiKey
+                    : (customApiKey ?? string.Empty).Trim();
+                TryAdd("InvoiceVision Unified GPU", ivGpu.BaseUrl, ivKey);
+            }
+        }
+
+        return list;
+
+        static (bool Enabled, string BaseUrl, string ApiKey) ToTuple(
+            (bool Enabled, string BaseUrl, string ApiKey, string ConfigPath) source) =>
+            (source.Enabled, source.BaseUrl, source.ApiKey);
+    }
 
     public static AdvancedBankOcrSettings Load()
     {
@@ -915,18 +972,21 @@ internal sealed class AdvancedBankOcrSettings
             settings.RemoteGpuEnabled = preferences.GetBool(ApplicationSettingKeys.BankOcrRemoteGpuEnabled);
             settings.RemoteGpuUrl = preferences.Get(ApplicationSettingKeys.BankOcrRemoteGpuUrl).Trim();
             settings.RemoteGpuApiKey = preferences.Get(ApplicationSettingKeys.BankOcrRemoteGpuApiKey).Trim();
+            settings.AutoUseAahLanGpu = preferences.GetBool(ApplicationSettingKeys.BankOcrAutoUseAahLanGpu);
             settings.AutoUseInvoiceVisionGpu = preferences.GetBool(ApplicationSettingKeys.BankOcrAutoUseInvoiceVisionGpu);
+            settings.RemoteGpuCandidates = BuildRemoteGpuCandidates(
+                settings.RemoteGpuEnabled,
+                settings.RemoteGpuUrl,
+                settings.RemoteGpuApiKey,
+                settings.AutoUseAahLanGpu,
+                settings.AutoUseInvoiceVisionGpu);
             if ((!settings.RemoteGpuEnabled || string.IsNullOrWhiteSpace(settings.RemoteGpuUrl)) &&
-                settings.AutoUseInvoiceVisionGpu)
+                settings.RemoteGpuCandidates.Count > 0)
             {
-                var ivGpu = BankImageOcrRecognitionService.TryReadInvoiceVisionRemoteGpuConfig();
-                if (ivGpu.Enabled && !string.IsNullOrWhiteSpace(ivGpu.BaseUrl))
-                {
-                    settings.RemoteGpuEnabled = true;
-                    settings.RemoteGpuUrl = ivGpu.BaseUrl;
-                    if (string.IsNullOrWhiteSpace(settings.RemoteGpuApiKey) && !string.IsNullOrWhiteSpace(ivGpu.ApiKey))
-                        settings.RemoteGpuApiKey = ivGpu.ApiKey;
-                }
+                settings.RemoteGpuEnabled = true;
+                settings.RemoteGpuUrl = settings.RemoteGpuCandidates[0].BaseUrl;
+                if (string.IsNullOrWhiteSpace(settings.RemoteGpuApiKey) && !string.IsNullOrWhiteSpace(settings.RemoteGpuCandidates[0].ApiKey))
+                    settings.RemoteGpuApiKey = settings.RemoteGpuCandidates[0].ApiKey;
             }
             var profile = preferences.Get(ApplicationSettingKeys.BankOcrPerformanceProfile).Trim();
             settings.PerformanceProfile = profile.Length > 0 ? profile : "Balanced";

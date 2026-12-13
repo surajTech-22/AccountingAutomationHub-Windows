@@ -3073,9 +3073,31 @@ public sealed class SecureLanServerService : IDisposable
         liveUser??=GetApplicationUser(device.UserName);
         if(liveUser is null||!liveUser.IsActive)return Results.Json(new{error="The AAH User using this device is disabled or no longer exists.",code="LAN_USER_DISABLED"},statusCode:StatusCodes.Status403Forbidden);
         HeartbeatContextRequest? heartbeat=null;
-        if(context.Request.ContentLength.GetValueOrDefault()>0)
+        if(context.Request.ContentLength.GetValueOrDefault()>0||(!string.IsNullOrWhiteSpace(context.Request.ContentType)&&context.Request.ContentType.Contains("json",StringComparison.OrdinalIgnoreCase)))
         {
             try{heartbeat=await context.Request.ReadFromJsonAsync<HeartbeatContextRequest>(context.RequestAborted).ConfigureAwait(false);}catch{heartbeat=null;}
+        }
+        if(device.DeviceType.Equals(ServerDeviceTypes.Windows,StringComparison.OrdinalIgnoreCase)&&heartbeat?.BankOcrGpuEnabled is { } gpuShareEnabled)
+        {
+            if(gpuShareEnabled&&!string.IsNullOrWhiteSpace(heartbeat.BankOcrGpuUrl))
+            {
+                var resolvedGpuUrl=ResolveHeartbeatGpuShareUrl(heartbeat.BankOcrGpuUrl,context.Connection.RemoteIpAddress);
+                if(resolvedGpuUrl.Length>0)
+                {
+                    BankOcrLanGpuPeerRegistry.RegisterOrUpdate(
+                        device.DeviceId,
+                        device.DeviceName,
+                        resolvedGpuUrl,
+                        heartbeat.BankOcrGpuName,
+                        heartbeat.BankOcrGpuSlots,
+                        heartbeat.BankOcrGpuReady,
+                        heartbeat.BankOcrGpuApiKey);
+                }
+            }
+            else if(!gpuShareEnabled)
+            {
+                BankOcrLanGpuPeerRegistry.Unregister(device.DeviceId);
+            }
         }
         _enterpriseControl.TouchDevicePresence(new DevicePresenceRecord{DeviceId=device.DeviceId,UserName=liveUser.WindowsUserName,ClientId=heartbeat?.ClientId??0,FinancialYear=heartbeat?.FinancialYear??string.Empty,Module=heartbeat?.Module??string.Empty,AppVersion=device.AppVersion,LastSeenUtc=DateTime.UtcNow});
         // R42 Mobile Link status is event-driven from the existing authenticated heartbeat.
@@ -7214,7 +7236,36 @@ public sealed class SecureLanServerService : IDisposable
     private sealed class MappingClaimRequest{public string Presenter{get;set;}=string.Empty;public bool Transfer{get;set;}}
     private sealed record LoginChallengeRequest(string DeviceId,string DeviceToken,string UserName,string Password,string AppVersion);
     private sealed record ChallengeLoginRequest(string DeviceId,string DeviceToken,string ChallengeId,string OtpCode,string AppVersion);
-    private sealed record HeartbeatContextRequest(long ClientId,string? FinancialYear,string? Module);
+    private static string ResolveHeartbeatGpuShareUrl(string? rawUrl, System.Net.IPAddress? remoteIp)
+    {
+        var normalized = BankImageOcrRecognitionService.NormalizeRemoteGpuBaseUrl(rawUrl);
+        if (normalized.Length == 0 || !Uri.TryCreate(normalized, UriKind.Absolute, out var uri))
+            return string.Empty;
+        if (!uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) &&
+            !uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase))
+            return string.Empty;
+        if (uri.IsLoopback && remoteIp is not null)
+        {
+            var mapped = remoteIp.IsIPv4MappedToIPv6 ? remoteIp.MapToIPv4() : remoteIp;
+            if (!System.Net.IPAddress.IsLoopback(mapped))
+            {
+                var portPart = uri.IsDefaultPort ? string.Empty : $":{uri.Port}";
+                return $"{uri.Scheme}://{mapped}{portPart}";
+            }
+        }
+        return normalized;
+    }
+
+    private sealed record HeartbeatContextRequest(
+        long ClientId,
+        string? FinancialYear,
+        string? Module,
+        bool? BankOcrGpuEnabled = null,
+        string? BankOcrGpuUrl = null,
+        string? BankOcrGpuName = null,
+        int BankOcrGpuSlots = 0,
+        bool BankOcrGpuReady = false,
+        string? BankOcrGpuApiKey = null);
     private sealed record WorkTaskUpdateRequest(string? AssignedTo,string? Status,string? Priority,DateTime? DueUtc,string? Description);
     private sealed record AndroidSettingsUpdateRequest(string? ReleaseChannel,string? MinimumVersion,int QrValidityMinutes);
 }

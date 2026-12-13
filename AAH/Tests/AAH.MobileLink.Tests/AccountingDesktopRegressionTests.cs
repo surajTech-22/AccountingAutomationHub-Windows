@@ -1,6 +1,7 @@
 using System.IO;
 using System.IO.Compression;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -47,7 +48,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400726DeleteSelectedStatementRowHeaderAndGroupedHistory();
         TestV400727DeleteFocusLossAndMultiPhotoParallelOcr();
         TestV400728BankOcrSettledFastPathAndSummaryDetection();
-        Console.WriteLine("PASS all v4.0.0.728 Accounting desktop regression tests.");
+        TestV400729StandaloneAahGpuShareHostAndCoexistence();
+        Console.WriteLine("PASS all v4.0.0.729 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -116,6 +118,7 @@ internal static class AccountingDesktopRegressionTests
             var prefs = new ApplicationPreferenceService(repo);
 
             prefs.Set(ApplicationSettingKeys.BankOcrRemoteGpuApiKey, "secret-api-key-999");
+            prefs.Set(ApplicationSettingKeys.BankOcrGpuHostApiKey, "secret-host-key-8082");
             prefs.Set(ApplicationSettingKeys.SecurityLanCertificateThumbprint, "THUMB-LAN-1");
             prefs.Set(ApplicationSettingKeys.SecurityLanCaCertificateThumbprint, "THUMB-CA-1");
             prefs.Set(ApplicationSettingKeys.SecurityServerSecretCertificateThumbprint, "THUMB-SRV-1");
@@ -125,19 +128,22 @@ internal static class AccountingDesktopRegressionTests
             Check(exported.ContainsKey(ApplicationSettingKeys.BankOcrRemoteGpuUrl),
                 "Non-secret setting URL missing from ExportKnownSettings.");
             Check(!exported.ContainsKey(ApplicationSettingKeys.BankOcrRemoteGpuApiKey) &&
+                  !exported.ContainsKey(ApplicationSettingKeys.BankOcrGpuHostApiKey) &&
                   !exported.ContainsKey(ApplicationSettingKeys.SecurityLanCertificateThumbprint) &&
                   !exported.ContainsKey(ApplicationSettingKeys.SecurityLanCaCertificateThumbprint) &&
                   !exported.ContainsKey(ApplicationSettingKeys.SecurityServerSecretCertificateThumbprint),
-                "ExportKnownSettings must redact secret API key and certificate thumbprint keys.");
+                "ExportKnownSettings must redact secret API keys and certificate thumbprint keys.");
 
             prefs.ImportKnownSettings(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 [ApplicationSettingKeys.BankOcrRemoteGpuApiKey] = "overwritten-secret",
+                [ApplicationSettingKeys.BankOcrGpuHostApiKey] = "overwritten-host-secret",
                 [ApplicationSettingKeys.SecurityLanCertificateThumbprint] = "OVERWRITTEN-THUMB",
                 [ApplicationSettingKeys.BankOcrRemoteGpuUrl] = "http://192.168.1.99:8082/v1"
             });
 
             Check(prefs.Get(ApplicationSettingKeys.BankOcrRemoteGpuApiKey) == "secret-api-key-999" &&
+                  prefs.Get(ApplicationSettingKeys.BankOcrGpuHostApiKey) == "secret-host-key-8082" &&
                   prefs.Get(ApplicationSettingKeys.SecurityLanCertificateThumbprint) == "THUMB-LAN-1",
                 "ImportKnownSettings must never overwrite secret keys.");
             Check(prefs.Get(ApplicationSettingKeys.BankOcrRemoteGpuUrl) == "http://192.168.1.99:8082/v1",
@@ -1187,5 +1193,239 @@ internal static class AccountingDesktopRegressionTests
               bankOcrSrc.Contains("def _pre_unwarp_items(", StringComparison.Ordinal) &&
               bankOcrSrc.Contains("force_unwarp=None", StringComparison.Ordinal),
             "BankImageOcrRecognitionService must recognize SBI Brought Forward printed summaries and unify under-filled unwarp tails into a single GPU pass.");
+    }
+
+    private static void TestV400729StandaloneAahGpuShareHostAndCoexistence()
+    {
+        static int ReservePort()
+        {
+            var l = new TcpListener(IPAddress.Loopback, 0);
+            l.Start();
+            try { return ((IPEndPoint)l.LocalEndpoint).Port; }
+            finally { l.Stop(); }
+        }
+
+        // 1. VRAM slot & context scaling + multi-slot .bat launcher
+        Check(BankOcrGpuShareHostService.ResolveParallelSlots(6.0) == 3 &&
+              BankOcrGpuShareHostService.ResolveParallelSlots(8.0) == 4 &&
+              BankOcrGpuShareHostService.ResolveParallelSlots(16.0) == 8 &&
+              BankOcrGpuShareHostService.ResolveContextTokens(3) == 24576,
+            "VRAM parallel slot and context math mismatch.");
+
+        var bat = BankImageOcrRecognitionService.BuildRemoteGpuLauncherBatchScript(
+            @"C:\Test\llama-server.exe",
+            @"C:\Test\PaddleOCR-VL-1.6-GGUF.gguf",
+            @"C:\Test\PaddleOCR-VL-1.6-GGUF-mmproj.gguf",
+            port: 8082,
+            apiKey: "k1",
+            gpuLayers: 99,
+            parallelSlots: 3);
+        Check(bat.Contains("-np 3 -c 24576 -fa on -ctk q8_0 -ctv q8_0", StringComparison.Ordinal),
+            "Generated GPU launcher .bat must include multi-slot flash-attention KV flags.");
+
+        // 2. LAN GPU peer registry ordering, TTL expiry, and multi-candidate resolution priority
+        BankOcrLanGpuPeerRegistry.Clear();
+        try
+        {
+            var now = DateTime.UtcNow;
+            BankOcrLanGpuPeerRegistry.RegisterOrUpdate("dev-stale", "OldPc", "http://192.168.1.90:8082", "RTX 3060", 4, true, "k-old", now.AddMinutes(-20));
+            BankOcrLanGpuPeerRegistry.RegisterOrUpdate("dev-notready", "PendingPc", "http://192.168.1.91:8082", "RTX 4090", 8, false, "k-p", now);
+            BankOcrLanGpuPeerRegistry.RegisterOrUpdate("dev-ready", "Suraj", "http://192.168.1.17:8082", "RTX 4050", 3, true, "k-s", now);
+
+            var activePeers = BankOcrLanGpuPeerRegistry.GetActivePeers(now);
+            Check(activePeers.Count == 2 && activePeers[0].DeviceId == "dev-ready" && activePeers[1].DeviceId == "dev-notready",
+                $"Expected active ready peer first and stale peer expired; got {activePeers.Count}.");
+
+            var candidates = AdvancedBankOcrSettings.BuildRemoteGpuCandidates(
+                customEnabled: true,
+                customUrl: "http://192.168.1.50:8082/v1",
+                customApiKey: "k-custom",
+                autoUseAahLanGpu: true,
+                autoUseInvoiceVisionGpu: true,
+                overrideLanPeers: activePeers,
+                overrideInvoiceVisionGpu: (true, "http://192.168.1.17:8081", "k-iv"));
+            Check(candidates.Count == 4 &&
+                  candidates[0].SourceLabel == "Custom Remote GPU" && candidates[0].BaseUrl == "http://192.168.1.50:8082" &&
+                  candidates[1].SourceLabel == "AAH LAN GPU (Suraj)" && candidates[1].BaseUrl == "http://192.168.1.17:8082" &&
+                  candidates[3].SourceLabel == "InvoiceVision Unified GPU" && candidates[3].BaseUrl == "http://192.168.1.17:8081",
+                "Unexpected Remote GPU candidate priority order.");
+
+            BankOcrLanGpuPeerRegistry.Unregister("dev-ready");
+            Check(BankOcrLanGpuPeerRegistry.GetActivePeers(now).All(p => p.DeviceId != "dev-ready"),
+                "Unregister must immediately remove peer.");
+        }
+        finally
+        {
+            BankOcrLanGpuPeerRegistry.Clear();
+        }
+
+        // 3. Real in-process Kestrel AAH GPU Share Host: coexistence with local InvoiceVision + auth + standalone fallback
+        var tempHostDir = Path.Combine(Path.GetTempPath(), $"aah-gpu-host-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempHostDir);
+        var ivPort = ReservePort();
+        var hostPort = ReservePort();
+        using var ivListener = new HttpListener();
+        ivListener.Prefixes.Add($"http://127.0.0.1:{ivPort}/");
+        ivListener.Start();
+        using var ivCts = new CancellationTokenSource();
+        var ivTask = Task.Run(async () =>
+        {
+            while (!ivCts.IsCancellationRequested)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await ivListener.GetContextAsync().ConfigureAwait(false); }
+                catch { break; }
+                try
+                {
+                    var path = ctx.Request.Url?.AbsolutePath ?? string.Empty;
+                    byte[] payload;
+                    if (path == "/health")
+                    {
+                        payload = Encoding.UTF8.GetBytes("""{"ok":true,"workerVersion":"2.10.20","gpuName":"NVIDIA GeForce RTX 4050 Laptop GPU","bankOcrModelReady":true,"bankOcrDownloading":false,"bankOcrParallelSlots":3,"activeRole":"bank_ocr"}""");
+                        ctx.Response.StatusCode = 200;
+                    }
+                    else if (path == "/bank-ocr/v1/models")
+                    {
+                        payload = Encoding.UTF8.GetBytes("""{"object":"list","data":[{"id":"paddleocr-vl-1.6-via-iv"}]}""");
+                        ctx.Response.StatusCode = 200;
+                    }
+                    else if (path == "/bank-ocr/v1/chat/completions")
+                    {
+                        payload = Encoding.UTF8.GetBytes("""{"id":"chatcmpl-iv","choices":[{"message":{"content":"proxied-via-iv"}}]}""");
+                        ctx.Response.StatusCode = 200;
+                    }
+                    else
+                    {
+                        payload = Encoding.UTF8.GetBytes("""{"error":"not_found"}""");
+                        ctx.Response.StatusCode = 404;
+                    }
+                    ctx.Response.ContentType = "application/json";
+                    ctx.Response.OutputStream.Write(payload, 0, payload.Length);
+                    ctx.Response.Close();
+                }
+                catch { }
+            }
+        });
+
+        using var host = BankOcrGpuShareHostService.CreateForTest($"http://127.0.0.1:{ivPort}", tempHostDir);
+        try
+        {
+            var start = host.StartOrReconfigureAsync(hostPort, "aah-secret-8082", null, CancellationToken.None).GetAwaiter().GetResult();
+            Check(start.Success && host.IsRunning && host.ListenPort == hostPort, $"AAH GPU Share Host failed to start: {start.Message}");
+            Check(start.Message.Contains("Coexisting cleanly via InvoiceVision", StringComparison.Ordinal),
+                $"Expected coexistence summary while mock InvoiceVision is running, got: {start.Message}");
+
+            // ProbeRemoteGpuDetailedAsync must recognize aahGpuHost=true & deferred_to_invoicevision & 3 slots
+            var probe = BankImageOcrRecognitionService.ProbeRemoteGpuDetailedAsync(
+                $"http://127.0.0.1:{hostPort}", "aah-secret-8082", CancellationToken.None).GetAwaiter().GetResult();
+            Check(probe.IsHealthy &&
+                  probe.IsUnifiedGpuWorker &&
+                  probe.ParallelSlots == 3 &&
+                  probe.NormalizedV1Url == $"http://127.0.0.1:{hostPort}/bank-ocr/v1" &&
+                  probe.Detail.Contains("coexisting via InvoiceVision GPU Worker", StringComparison.Ordinal),
+                $"Unexpected coexistence probe result: {probe}");
+
+            // Missing/wrong API key must be rejected with 401
+            using (var unauthHttp = BankImageOcrRecognitionService.CreateDirectLanHttpClient(TimeSpan.FromSeconds(3), "wrong-key"))
+            {
+                using var unauthResp = unauthHttp.GetAsync($"http://127.0.0.1:{hostPort}/bank-ocr/v1/models").GetAwaiter().GetResult();
+                Check(unauthResp.StatusCode == HttpStatusCode.Unauthorized,
+                    $"Expected 401 Unauthorized for wrong API key, got {(int)unauthResp.StatusCode}.");
+            }
+
+            // Valid API key must proxy both /bank-ocr/v1/models and /v1/chat/completions through mock InvoiceVision
+            using (var authHttp = BankImageOcrRecognitionService.CreateDirectLanHttpClient(TimeSpan.FromSeconds(5), "aah-secret-8082"))
+            {
+                var modelsBody = authHttp.GetStringAsync($"http://127.0.0.1:{hostPort}/bank-ocr/v1/models").GetAwaiter().GetResult();
+                Check(modelsBody.Contains("paddleocr-vl-1.6-via-iv", StringComparison.Ordinal),
+                    $"Expected proxied models response from InvoiceVision, got: {modelsBody}");
+
+                using var postContent = new StringContent("""{"model":"paddleocr-vl","messages":[]}""", Encoding.UTF8, "application/json");
+                using var chatResp = authHttp.PostAsync($"http://127.0.0.1:{hostPort}/v1/chat/completions", postContent).GetAwaiter().GetResult();
+                var chatBody = chatResp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                Check(chatResp.IsSuccessStatusCode && chatBody.Contains("proxied-via-iv", StringComparison.Ordinal),
+                    $"Expected proxied chat completion response, got HTTP {(int)chatResp.StatusCode}: {chatBody}");
+            }
+
+            // Stop InvoiceVision -> AAH GPU Share Host must immediately switch to standalone mode on /health
+            ivCts.Cancel();
+            try { ivListener.Stop(); } catch { }
+            try { ivTask.Wait(1000); } catch { }
+
+            using (var healthHttp = BankImageOcrRecognitionService.CreateDirectLanHttpClient(TimeSpan.FromSeconds(3), null))
+            {
+                var standaloneHealth = healthHttp.GetStringAsync($"http://127.0.0.1:{hostPort}/health").GetAwaiter().GetResult();
+                Check(standaloneHealth.Contains("\"aahGpuHost\":true", StringComparison.Ordinal) &&
+                      standaloneHealth.Contains("\"coexistenceMode\":\"standalone\"", StringComparison.Ordinal),
+                    $"Expected standalone mode after InvoiceVision stopped, got: {standaloneHealth}");
+            }
+        }
+        finally
+        {
+            ivCts.Cancel();
+            try { ivListener.Stop(); } catch { }
+            try { ivTask.Wait(1000); } catch { }
+            try { host.StopAsync().GetAwaiter().GetResult(); } catch { }
+            try { if (Directory.Exists(tempHostDir)) Directory.Delete(tempHostDir, true); } catch { }
+        }
+
+        // 4. Raw standalone llama-server /slots detection
+        var rawPort = ReservePort();
+        using var rawListener = new HttpListener();
+        rawListener.Prefixes.Add($"http://127.0.0.1:{rawPort}/");
+        rawListener.Start();
+        using var rawCts = new CancellationTokenSource();
+        var rawTask = Task.Run(async () =>
+        {
+            while (!rawCts.IsCancellationRequested)
+            {
+                HttpListenerContext ctx;
+                try { ctx = await rawListener.GetContextAsync().ConfigureAwait(false); }
+                catch { break; }
+                try
+                {
+                    var path = ctx.Request.Url?.AbsolutePath ?? string.Empty;
+                    var payload = path switch
+                    {
+                        "/health" => Encoding.UTF8.GetBytes("""{"status":"ok"}"""),
+                        "/slots" => Encoding.UTF8.GetBytes("""[{"id":0},{"id":1},{"id":2}]"""),
+                        _ => Encoding.UTF8.GetBytes("""{}""")
+                    };
+                    ctx.Response.StatusCode = (path is "/health" or "/slots") ? 200 : 404;
+                    ctx.Response.ContentType = "application/json";
+                    ctx.Response.OutputStream.Write(payload, 0, payload.Length);
+                    ctx.Response.Close();
+                }
+                catch { }
+            }
+        });
+        try
+        {
+            var rawProbe = BankImageOcrRecognitionService.ProbeRemoteGpuDetailedAsync(
+                $"http://127.0.0.1:{rawPort}", string.Empty, CancellationToken.None).GetAwaiter().GetResult();
+            Check(rawProbe.IsHealthy && !rawProbe.IsUnifiedGpuWorker && rawProbe.ParallelSlots == 3 &&
+                  rawProbe.Detail.Contains("3 parallel GPU slots", StringComparison.Ordinal),
+                $"Expected raw llama-server /slots probe to detect 3 slots, got: {rawProbe}");
+        }
+        finally
+        {
+            rawCts.Cancel();
+            try { rawListener.Stop(); } catch { }
+            try { rawTask.Wait(1000); } catch { }
+        }
+
+        // 5. Desktop lifecycle & Settings UI contracts (both Main PC and LAN Workstation)
+        var desktopDir = FindDesktopSourceDir();
+        var appSrc = File.ReadAllText(Path.Combine(desktopDir, "App.xaml.cs"));
+        Check(appSrc.Contains("BankOcrGpuShareHostService.ApplyFromPreferencesAsync(Preferences)", StringComparison.Ordinal) &&
+              appSrc.Contains("BankOcrGpuShareHostService.ShutdownAll()", StringComparison.Ordinal),
+            "App.xaml.cs must start BankOcrGpuShareHostService from preferences and call ShutdownAll() on exit.");
+
+        var settingsXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "SettingsView.xaml"));
+        var firstHostIdx = settingsXaml.IndexOf("BankOcrGpuHostEnabled", StringComparison.Ordinal);
+        var lastHostIdx = settingsXaml.LastIndexOf("BankOcrGpuHostEnabled", StringComparison.Ordinal);
+        Check(firstHostIdx > 0 && lastHostIdx > firstHostIdx &&
+              settingsXaml.Contains("BankOcrAutoUseAahLanGpu", StringComparison.Ordinal),
+            "SettingsView.xaml must expose BankOcrGpuHostEnabled in both Main PC and LAN Workstation settings, plus BankOcrAutoUseAahLanGpu.");
     }
 }
