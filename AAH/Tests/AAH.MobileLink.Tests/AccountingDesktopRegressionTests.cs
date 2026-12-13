@@ -46,7 +46,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400725RemoteGpuRetryActiveBatchAndWorkspaceOverlayDesign();
         TestV400726DeleteSelectedStatementRowHeaderAndGroupedHistory();
         TestV400727DeleteFocusLossAndMultiPhotoParallelOcr();
-        Console.WriteLine("PASS all v4.0.0.727 Accounting desktop regression tests.");
+        TestV400728BankOcrSettledFastPathAndSummaryDetection();
+        Console.WriteLine("PASS all v4.0.0.728 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -1168,5 +1169,23 @@ internal static class AccountingDesktopRegressionTests
         Check(automationSrc.Contains("IsFileAlreadySettled(", StringComparison.Ordinal) &&
               automationSrc.Contains("AllRasterSiblingsAlreadySettled(", StringComparison.Ordinal),
             "BackgroundAutomationService must skip redundant stability waits for already-settled raster files.");
+    }
+
+    private static void TestV400728BankOcrSettledFastPathAndSummaryDetection()
+    {
+        var desktopDir = FindDesktopSourceDir();
+        var automationSrc = File.ReadAllText(Path.Combine(desktopDir, "Services", "BackgroundAutomationService.cs"));
+        var procIdx = automationSrc.IndexOf("if (IsRasterAlreadyHandledByBankOcrBatch(item.Path, item.PrecomputedHash))", StringComparison.Ordinal);
+        var settledIdx = automationSrc.IndexOf("if (!IsFileAlreadySettled(item.Path, stableSeconds))", StringComparison.Ordinal);
+        var waitIdx = automationSrc.IndexOf("if (!await WaitForStableFileAsync(item.Path, cancellationToken))", StringComparison.Ordinal);
+        Check(procIdx > 0 && settledIdx > procIdx && waitIdx > settledIdx,
+            "ProcessFileAsync must check IsRasterAlreadyHandledByBankOcrBatch and IsFileAlreadySettled BEFORE WaitForStableFileAsync.");
+
+        var bankOcrSrc = File.ReadAllText(Path.Combine(desktopDir, "Services", "BankImageOcrRecognitionService.cs"));
+        Check(bankOcrSrc.Contains("'BROUGHT FORWARD'", StringComparison.Ordinal) &&
+              bankOcrSrc.Contains("def _plan_wave_groups(", StringComparison.Ordinal) &&
+              bankOcrSrc.Contains("def _pre_unwarp_items(", StringComparison.Ordinal) &&
+              bankOcrSrc.Contains("force_unwarp=None", StringComparison.Ordinal),
+            "BankImageOcrRecognitionService must recognize SBI Brought Forward printed summaries and unify under-filled unwarp tails into a single GPU pass.");
     }
 }

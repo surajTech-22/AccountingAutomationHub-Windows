@@ -6321,15 +6321,31 @@ public sealed class BackgroundAutomationService : IDisposable
             AutomationDiagnosticLog.Write("PROCESS", "Queued source no longer exists. A reconciliation scan will pick it up if it reappears.", item.Path);
             return;
         }
-        SetAutomationStage(item, "Waiting for file write to finish");
-        if (!await WaitForStableFileAsync(item.Path, cancellationToken))
+        // If this raster page was already claimed and processed by the active Auto Folder
+        // Bank OCR batch, skip immediately BEFORE WaitForStableFileAsync so post-batch
+        // sibling queue entries drain in <10 ms instead of sleeping 3 seconds each.
+        if (IsRasterAlreadyHandledByBankOcrBatch(item.Path, item.PrecomputedHash))
         {
-            var hash = SafeHash(item.Path);
-            RecordHistory(folder, item.Path, hash, "Unknown", "Needs Action", "The file did not become stable/unlocked within the waiting period.");
-            AddAction(folder, "Automation", "File Locked", Path.GetFileName(item.Path), $"The file stayed locked or continued changing. Retry after the source application finishes writing it.\nSource: {item.Path}", hash);
-            if (_settings.GetBool(ApplicationSettingKeys.NotifyImportFailed))
-                Notify("Automatic import needs attention", $"{Path.GetFileName(item.Path)} stayed locked or incomplete.", true);
+            AutomationDiagnosticLog.Write(
+                "BANK-OCR-BATCH-SKIP",
+                "This raster page was already handled by the current Auto Folder OCR batch.",
+                item.Path);
+            RememberObservedFileState(item.Path);
             return;
+        }
+        var stableSeconds = Math.Clamp(_settings.GetInt(ApplicationSettingKeys.AutomationFileStableSeconds, 3), 1, 30);
+        if (!IsFileAlreadySettled(item.Path, stableSeconds))
+        {
+            SetAutomationStage(item, "Waiting for file write to finish");
+            if (!await WaitForStableFileAsync(item.Path, cancellationToken))
+            {
+                var hash = SafeHash(item.Path);
+                RecordHistory(folder, item.Path, hash, "Unknown", "Needs Action", "The file did not become stable/unlocked within the waiting period.");
+                AddAction(folder, "Automation", "File Locked", Path.GetFileName(item.Path), $"The file stayed locked or continued changing. Retry after the source application finishes writing it.\nSource: {item.Path}", hash);
+                if (_settings.GetBool(ApplicationSettingKeys.NotifyImportFailed))
+                    Notify("Automatic import needs attention", $"{Path.GetFileName(item.Path)} stayed locked or incomplete.", true);
+                return;
+            }
         }
 
         // Password companion notes/workbooks are local helper inputs for protected
@@ -7453,6 +7469,39 @@ public sealed class BackgroundAutomationService : IDisposable
         {
             return false;
         }
+    }
+
+    private bool IsRasterAlreadyHandledByBankOcrBatch(string path, string? precomputedHash = null)
+    {
+        if (string.IsNullOrWhiteSpace(path) || _bankOcrBatchHandled.IsEmpty)
+            return false;
+        if (!BankOcrExcelConversionService.IsRasterImage(path))
+            return false;
+
+        if (!string.IsNullOrWhiteSpace(precomputedHash) &&
+            _bankOcrBatchHandled.ContainsKey(BuildBankOcrBatchHandledKey(path, precomputedHash)))
+        {
+            return true;
+        }
+
+        string normalized;
+        try { normalized = Path.GetFullPath(path); }
+        catch { normalized = path; }
+
+        var prefix = normalized + "|";
+        var hasPathMatch = false;
+        foreach (var key in _bankOcrBatchHandled.Keys)
+        {
+            if (key.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                hasPathMatch = true;
+                break;
+            }
+        }
+        if (!hasPathMatch) return false;
+
+        var hash = SafeHash(path);
+        return hash.Length > 0 && _bankOcrBatchHandled.ContainsKey(BuildBankOcrBatchHandledKey(path, hash));
     }
 
     private static bool AllRasterSiblingsAlreadySettled(string sourcePath, int stableSeconds)

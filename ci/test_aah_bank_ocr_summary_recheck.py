@@ -16,7 +16,7 @@ assert source.count(start) == 1
 python_source = source.split(start, 1)[1].split('\n""";', 1)[0]
 tree = ast.parse(python_source)
 compile(python_source, "<production-bank-ocr>", "exec")
-targets = {"result_json", "_summary_visible", "_recheck_printed_summary", "_analyze_table_alignment", "_compute_ram_wave_capacity"}
+targets = {"result_json", "_summary_visible", "_recheck_printed_summary", "_analyze_table_alignment", "_compute_ram_wave_capacity", "_plan_wave_groups"}
 funcs = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name in targets]
 assert len(funcs) == len(targets), "Source crop / wave helper missing."
 env = {"Path": Path, "status": lambda *a, **k: None, "os": __import__("os")}
@@ -24,6 +24,7 @@ exec(compile(ast.Module(body=funcs, type_ignores=[]), "<production-bank-ocr>", "
 recover = env["_recheck_printed_summary"]
 analyze_table = env["_analyze_table_alignment"]
 wave_capacity = env["_compute_ram_wave_capacity"]
+plan_wave_groups = env["_plan_wave_groups"]
 
 class Rect:
     def __init__(self, x0, y0, x1, y1):
@@ -180,6 +181,35 @@ try:
         data = blank()
         recovered, ok = recover(Path("synthetic.pdf"), 1, data, out, bp, batch_crops=True)
         assert ok and len(bp.inputs) == 1 and isinstance(bp.inputs[0], list) and len(bp.inputs[0]) == 2
+        # SBI Statement Summary uses "Brought Forward" instead of "Opening Balance":
+        # must satisfy _summary_visible and skip redundant recheck crops, while header-only stays False.
+        sbi_header_only = {
+            "parsing_res_list": [
+                {"block_label": "text", "block_content": "Statement Summary : 01-04-2025 To 31-03-2026"},
+                {"block_label": "table", "block_content": "<table><tr><td>Brought Forward</td><td>Dr Count</td><td>Cr Count</td><td>Total Debits</td><td>Total Credits</td><td>Closing Balance</td></tr></table>"},
+            ],
+        }
+        assert not env["_summary_visible"](sbi_header_only), "Header-only SBI Brought Forward summary must remain False."
+        sbi_complete = {
+            "parsing_res_list": [
+                {"block_label": "text", "block_content": "Statement Summary : 01-04-2025 To 31-03-2026"},
+                {"block_label": "table", "block_content": "<table><tr><td>Brought Forward</td><td>Dr Count</td><td>Cr Count</td><td>Total Debits</td><td>Total Credits</td><td>Closing Balance</td></tr><tr><td>2,83,147.80CR</td><td>55</td><td>18</td><td>96,52,446.50</td><td>95,42,112.00</td><td>1,72,813.30CR</td></tr></table>"},
+            ],
+        }
+        assert env["_summary_visible"](sbi_complete), "Complete SBI Brought Forward summary must satisfy _summary_visible."
+        sbi_pipe = Pipeline(summary)
+        same_sbi, ok_sbi = recover(Path("synthetic.pdf"), 1, sbi_complete.copy(), out, sbi_pipe)
+        assert not ok_sbi and sbi_pipe.calls == 0, "Complete SBI summary must skip redundant summary crops."
+        # Wave planner merges tiny flat/curved tails into ONE overlapped GPU pass, keeping split only when both saturate GPU slots.
+        five_curved_one_flat = [{"use_unwarp": i != 2, "source_index": i + 1} for i in range(6)]
+        p1 = plan_wave_groups(five_curved_one_flat, gpu_parallel_slots=3)
+        assert len(p1) == 1 and p1[0][0] == "run" and p1[0][2] is True and len(p1[0][1]) == 6
+        one_curved_five_flat = [{"use_unwarp": i == 2, "source_index": i + 1} for i in range(6)]
+        p2 = plan_wave_groups(one_curved_five_flat, gpu_parallel_slots=3)
+        assert len(p2) == 1 and p2[0][0] == "pre_unwarp_merge" and p2[0][2] is False and len(p2[0][1]) == 6
+        four_and_four = [{"use_unwarp": i < 4, "source_index": i + 1} for i in range(8)]
+        p3 = plan_wave_groups(four_and_four, gpu_parallel_slots=3)
+        assert len(p3) == 2 and p3[0][2] is True and len(p3[0][1]) == 4 and p3[1][2] is False and len(p3[1][1]) == 4
 finally:
     if old_fitz is None:
         sys.modules.pop("fitz", None)

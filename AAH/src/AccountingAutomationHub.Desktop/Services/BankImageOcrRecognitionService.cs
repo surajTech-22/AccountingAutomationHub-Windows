@@ -85,13 +85,13 @@ def _summary_visible(data):
     # header-only row with missing numeric controls. Verify both the six printed
     # control headings and actual printed numbers/decimals in the summary block.
     matches = list(re.finditer(
-        r'(?:STATEMENT\s+SUMMARY|\b(?:OPENING|OPE|OP\.?)\s+BAL(?:ANCE)?\b)',
+        r'(?:STATEMENT\s+SUMMARY|\b(?:OPENING|OPE|OP\.?)\s+BAL(?:ANCE)?\b|\bBROUGHT\s+(?:FORWARD|FWD)\b)',
         upper_text))
     if not matches:
         return False
     tail = upper_text[matches[-1].start():]
     has_labels = (
-        any(k in tail for k in ('OPENING BAL', 'OPE BAL', 'OP BAL', 'OP. BAL')) and
+        any(k in tail for k in ('OPENING BAL', 'OPE BAL', 'OP BAL', 'OP. BAL', 'BROUGHT FORWARD', 'BROUGHT FWD')) and
         ('DR COUNT' in tail or 'DEBIT COUNT' in tail) and
         ('CR COUNT' in tail or 'CREDIT COUNT' in tail) and
         ('DEBITS' in tail or 'TOTAL DEBIT' in tail) and
@@ -857,6 +857,58 @@ def _compute_ram_wave_capacity(total_items, per_photo_mb=48, reserve_mb=2560, av
     usable = max(per_photo * 4, avail - max(0, int(reserve_mb)))
     return min(total_items, max(4, int(usable // per_photo)))
 
+def _plan_wave_groups(wave, gpu_parallel_slots=1):
+    wave_unwarp = [it for it in wave if it.get('use_unwarp')]
+    wave_flat = [it for it in wave if not it.get('use_unwarp')]
+    if not wave_unwarp and not wave_flat:
+        return []
+    if not wave_flat:
+        return [('run', wave_unwarp, True)]
+    if not wave_unwarp:
+        return [('run', wave_flat, False)]
+    min_full = max(2, int(gpu_parallel_slots or 1))
+    # Avoid draining the multi-slot GPU pipeline for a tiny tail group (e.g. 5 curved + 1 flat):
+    # - Majority curved + tiny flat tail -> absorb flat tail into ONE overlapped use_doc_unwarping=True pass
+    #   (CPU UVDoc overlaps with remote GPU VLM at ~0 extra wall-clock cost).
+    # - Minority curved + larger flat group -> pre-unwarp just the 1-2 curved items via UVDoc, then
+    #   run ALL photos in ONE overlapped use_doc_unwarping=False pass.
+    if len(wave_flat) < min_full and len(wave_unwarp) >= len(wave_flat):
+        return [('run', list(wave), True)]
+    if len(wave_unwarp) < min_full:
+        return [('pre_unwarp_merge', list(wave), False)]
+    return [('run', wave_unwarp, True), ('run', wave_flat, False)]
+
+def _pre_unwarp_items(items, pipeline, prep_dir):
+    try:
+        import cv2
+        pre_pp = getattr(getattr(pipeline, 'paddlex_pipeline', None), 'doc_preprocessor_pipeline', None)
+        if pre_pp is None:
+            return False
+        targets = [it for it in items if it.get('use_unwarp')]
+        if not targets:
+            return True
+        prep_dir.mkdir(parents=True, exist_ok=True)
+        in_paths = [str(it['effective_input']) for it in targets]
+        results = list(pre_pp.predict(
+            in_paths,
+            use_doc_orientation_classify=True,
+            use_doc_unwarping=True,
+        ))
+        if len(results) != len(targets):
+            return False
+        for it, res in zip(targets, results):
+            out_img = res.get('output_img') if isinstance(res, dict) else None
+            if out_img is None:
+                return False
+            out_path = prep_dir / f'unwarped_{int(it.get("source_index", 0)):04d}.png'
+            if not cv2.imwrite(str(out_path), out_img):
+                return False
+            it['effective_input'] = out_path
+            it['use_unwarp'] = False
+        return True
+    except Exception:
+        return False
+
 try:
     sources = json.loads(manifest_path.read_text(encoding='utf-8-sig'))
     if not isinstance(sources, list) or not sources:
@@ -1106,11 +1158,12 @@ try:
     # even when one middle photo has a different flatness classification.
     max_source_index = max((it['source_index'] for it in prepared_items), default=0)
 
-    def _run_raster_group(group):
+    def _run_raster_group(group, force_unwarp=None):
         if len(group) == 1:
             it = group[0]
             _run_single_item(it, it['source_index'] == max_source_index)
             return
+        group_unwarp = group[0]['use_unwarp'] if force_unwarp is None else bool(force_unwarp)
         status(
             'SOURCE_OCR',
             f'Recognizing {len(group)} image page(s) in overlapped GPU pipeline ({group[0]["source"].name} ... {group[-1]["source"].name})',
@@ -1123,7 +1176,7 @@ try:
             gen = pipeline.predict_iter(
                 input=batch_inputs,
                 use_doc_orientation_classify=True,
-                use_doc_unwarping=group[0]['use_unwarp'],
+                use_doc_unwarping=group_unwarp,
                 use_layout_detection=True,
             )
             processed_in_group = 0
@@ -1173,12 +1226,19 @@ try:
                     wave_count=len(waves),
                     wave_photos=len(wave),
                 )
-                wave_unwarp = [it for it in wave if it['use_unwarp']]
-                wave_flat = [it for it in wave if not it['use_unwarp']]
-                if wave_unwarp:
-                    _run_raster_group(wave_unwarp)
-                if wave_flat:
-                    _run_raster_group(wave_flat)
+                for action, grp, grp_unwarp in _plan_wave_groups(wave, gpu_parallel_slots):
+                    if action == 'pre_unwarp_merge':
+                        if _pre_unwarp_items(grp, pipeline, prep_dir):
+                            _run_raster_group(grp, force_unwarp=False)
+                        else:
+                            w_unwarp = [it for it in grp if it['use_unwarp']]
+                            w_flat = [it for it in grp if not it['use_unwarp']]
+                            if w_unwarp:
+                                _run_raster_group(w_unwarp, force_unwarp=True)
+                            if w_flat:
+                                _run_raster_group(w_flat, force_unwarp=False)
+                    else:
+                        _run_raster_group(grp, force_unwarp=grp_unwarp)
                 gc.collect()
         for it in non_raster:
             _run_single_item(it, it['source_index'] == max_source_index)
