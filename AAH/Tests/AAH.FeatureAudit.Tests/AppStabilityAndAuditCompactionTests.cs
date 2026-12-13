@@ -761,10 +761,11 @@ internal static class AppStabilityAndAuditCompactionTests
             "PurchaseRecordsGrid and SalesRecordsGrid must inherit App.xaml DataGridCell selection styling.");
         Check(!mainWindowCs.Contains("grid.SelectionUnit == DataGridSelectionUnit.FullRow", StringComparison.Ordinal),
             "Calculator grid selection must inspect active SelectedItems vs SelectedCells regardless of SelectionUnit.");
-        Check(cellSelectionBehaviorCs.Contains("CloneBindingForCurrentItem", StringComparison.Ordinal) &&
+        Check(cellSelectionBehaviorCs.Contains("BoundActiveItemProperty", StringComparison.Ordinal) &&
+              cellSelectionBehaviorCs.Contains("CloneBindingForActiveItem", StringComparison.Ordinal) &&
               cellSelectionBehaviorCs.Contains("BuildSelectedCellsClipboardText", StringComparison.Ordinal) &&
               cellSelectionBehaviorCs.Contains("HandleRowSelectionUpDown", StringComparison.Ordinal),
-            "DataGridCellSelectionBehavior must bridge SelectedItem -> CurrentItem, copy selected cells cleanly, and keep selection-dependent Up/Down navigation.");
+            "DataGridCellSelectionBehavior must bridge SelectedItem -> BoundActiveItem, copy selected cells cleanly, and keep selection-dependent Up/Down navigation.");
     }
 
     private static long CountAuditEvents(string dbPath) =>
