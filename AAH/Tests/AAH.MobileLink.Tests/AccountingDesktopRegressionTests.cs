@@ -66,7 +66,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400731MoveFolderPreviousFyCarryForwardAndModernPanels();
         TestV400732CreateClientStudioModalAndOverlays();
         TestV400733GroupWisePreviousFyImportAll();
-        Console.WriteLine("PASS all v4.0.0.733 Accounting desktop regression tests.");
+        TestV400734InvoiceVisionRemoteGpuParallelQueue();
+        Console.WriteLine("PASS all v4.0.0.734 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -2114,6 +2115,102 @@ internal static class AccountingDesktopRegressionTests
             ApplicationDataPaths.ConfigureRootOverride(null);
             SqliteConnection.ClearAllPools();
             try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void TestV400734InvoiceVisionRemoteGpuParallelQueue()
+    {
+        // 1. Concurrency policy: local CPU strictly 1; remote GPU = ocrParallelSlots + 1 (clamped 2..8)
+        var localStatus = new InvoiceOcrChildBridge.ComputeSystemStatus(
+            false, "LOCAL-PC", "Local CPU", "", 0, "CPU", 16, "", "Local CPU", "CPU", 1);
+        Check(InvoiceOcrChildBridge.ResolveEffectiveExtractionConcurrency(null) == 1 &&
+              InvoiceOcrChildBridge.ResolveEffectiveExtractionConcurrency(localStatus) == 1,
+            "Local CPU / offline remote GPU must stay strictly single-invoice concurrency (1).");
+
+        var legacyRemote = new InvoiceOcrChildBridge.ComputeSystemStatus(
+            true, "Suraj", "Remote CUDA GPU", "RTX 3050 6GB", 6.0, "Ryzen 7", 7.3, "http://127.0.0.1:8081", "Remote GPU", "Specs", 1);
+        Check(InvoiceOcrChildBridge.ResolveEffectiveExtractionConcurrency(legacyRemote) == 2,
+            "Remote GPU with 1 OCR slot must allow 2 in-flight invoices (1 GPU + 1 CPU prep overlap).");
+
+        var multiSlotRemote = legacyRemote with { OcrParallelSlots = 3 };
+        Check(InvoiceOcrChildBridge.ResolveEffectiveExtractionConcurrency(multiSlotRemote) == 4,
+            "Remote GPU with 3 OCR slots (6 GB RTX 3050) must allow 4 in-flight invoices (3 GPU + 1 CPU prep).");
+
+        var highVramRemote = legacyRemote with { OcrParallelSlots = 12 };
+        Check(InvoiceOcrChildBridge.ResolveEffectiveExtractionConcurrency(highVramRemote) == 8,
+            "Remote GPU concurrency must clamp safely at 8 in-flight invoices.");
+
+        // 2. DynamicExtractionSlotGate concurrency, gating, dynamic resize, and cancellation safety
+        var gate = new InvoiceOcrChildBridge.DynamicExtractionSlotGate();
+        var entered = new Task[4];
+        for (var i = 0; i < 4; i++)
+            entered[i] = gate.WaitAsync(4, CancellationToken.None);
+        Task.WaitAll(entered, TimeSpan.FromSeconds(2));
+        Check(gate.InFlight == 4 && gate.CurrentLimit == 4,
+            $"Expected 4 concurrent slots active in DynamicExtractionSlotGate, got {gate.InFlight}/{gate.CurrentLimit}.");
+
+        var blocked5 = gate.WaitAsync(4, CancellationToken.None);
+        Check(!blocked5.Wait(40), "5th waiter must stay gated while all 4 slots are in flight.");
+
+        using var ctsCancel = new CancellationTokenSource();
+        var blocked6 = gate.WaitAsync(4, ctsCancel.Token);
+        ctsCancel.Cancel();
+        var canceledOk = false;
+        try { blocked6.GetAwaiter().GetResult(); } catch (OperationCanceledException) { canceledOk = true; }
+        Check(canceledOk && gate.InFlight == 4,
+            "Cancelled waiter must throw OperationCanceledException without leaking or corrupting InFlight count.");
+
+        gate.Release();
+        Check(blocked5.Wait(TimeSpan.FromSeconds(2)) && gate.InFlight == 4,
+            "Releasing one slot must wake the 5th waiter and keep InFlight == 4.");
+        for (var i = 0; i < 4; i++) gate.Release();
+        Check(gate.InFlight == 0, $"All slots released must return InFlight to 0; got {gate.InFlight}.");
+
+        // 3. GetComputeSystemStatusAsync parses ocrParallelSlots from /health and reflects it in SpecsText
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var prevEnvUrl = Environment.GetEnvironmentVariable("AAH_REMOTE_GPU_URL");
+        var prevEnvKey = Environment.GetEnvironmentVariable("AAH_REMOTE_GPU_KEY");
+        using var serverCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = Task.Run(async () =>
+        {
+            try
+            {
+                using var client = await listener.AcceptTcpClientAsync(serverCts.Token).ConfigureAwait(false);
+                using var stream = client.GetStream();
+                var buf = new byte[2048];
+                _ = await stream.ReadAsync(buf, serverCts.Token).ConfigureAwait(false);
+                var json = "{\"ok\":true,\"workerVersion\":\"2.10.21\",\"hostName\":\"Suraj\",\"gpuName\":\"NVIDIA GeForce RTX 3050 6GB Laptop GPU\",\"vramGb\":6.0,\"cpuName\":\"AMD Ryzen 7 7840HS\",\"ramGb\":7.3,\"ocrModelReady\":true,\"qwenModelReady\":true,\"ocrParallelSlots\":3,\"ocrContextTokens\":18432,\"qwenContextTokens\":5120}";
+                var bodyBytes = Encoding.UTF8.GetBytes(json);
+                var hdr = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {bodyBytes.Length}\r\nConnection: close\r\n\r\n");
+                await stream.WriteAsync(hdr, serverCts.Token).ConfigureAwait(false);
+                await stream.WriteAsync(bodyBytes, serverCts.Token).ConfigureAwait(false);
+                await stream.FlushAsync(serverCts.Token).ConfigureAwait(false);
+            }
+            catch { }
+        }, serverCts.Token);
+
+        try
+        {
+            Environment.SetEnvironmentVariable("AAH_REMOTE_GPU_URL", $"http://127.0.0.1:{port}");
+            Environment.SetEnvironmentVariable("AAH_REMOTE_GPU_KEY", "");
+            InvoiceOcrChildBridge.InvalidateComputeSystemStatusCache();
+            var probed = InvoiceOcrChildBridge.GetComputeSystemStatusAsync(serverCts.Token).GetAwaiter().GetResult();
+            Check(probed.IsRemoteGpu &&
+                  probed.ActiveHostName == "Suraj" &&
+                  probed.OcrParallelSlots == 3 &&
+                  probed.SpecsText.Contains("3 parallel OCR slots", StringComparison.Ordinal) &&
+                  InvoiceOcrChildBridge.ResolveEffectiveExtractionConcurrency(probed) == 4,
+                $"Expected Remote GPU Suraj with 3 parallel OCR slots -> 4 in-flight; got IsRemote={probed.IsRemoteGpu}, Slots={probed.OcrParallelSlots}, Specs='{probed.SpecsText}'.");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("AAH_REMOTE_GPU_URL", prevEnvUrl);
+            Environment.SetEnvironmentVariable("AAH_REMOTE_GPU_KEY", prevEnvKey);
+            InvoiceOcrChildBridge.InvalidateComputeSystemStatusCache();
+            try { listener.Stop(); } catch { }
+            try { serverTask.Wait(TimeSpan.FromSeconds(1)); } catch { }
         }
     }
 }

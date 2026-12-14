@@ -29,9 +29,82 @@ internal static class InvoiceOcrChildBridge
     public const bool IsLinked = true;
     public const string InstalledExe = @"C:\AccountingAutomationHub\InvoiceVisionChild\InvoiceVisionChild.exe";
 
-    // Process 1 invoice at a time through InvoiceVisionChild so 6 GB VRAM GPU worker / CPU RapidOCR never thrash swaps or contend across concurrent scans.
+    // Local CPU single-invoice extraction gate so CPU RapidOCR / local GGUF never thrash RAM across concurrent scans.
     private static readonly SemaphoreSlim ExtractionQueue = new(1, 1);
+    // Remote GPU dynamic multi-slot gate: scales automatically to (ocrParallelSlots + 1) when remote CUDA GPU worker is healthy.
+    internal static readonly DynamicExtractionSlotGate RemoteGpuExtractionGate = new();
     private static readonly TimeSpan ExtractionInactivityTimeout = TimeSpan.FromMinutes(8);
+
+    internal sealed class DynamicExtractionSlotGate
+    {
+        private readonly object _sync = new();
+        private readonly Queue<TaskCompletionSource<bool>> _waiters = new();
+        private int _inFlight;
+        private int _limit = 2;
+
+        public int CurrentLimit { get { lock (_sync) return _limit; } }
+        public int InFlight { get { lock (_sync) return _inFlight; } }
+
+        public void SetLimit(int limit)
+        {
+            var eff = Math.Clamp(limit, 1, 8);
+            lock (_sync)
+            {
+                _limit = eff;
+                while (_inFlight < _limit && _waiters.Count > 0)
+                {
+                    var cand = _waiters.Dequeue();
+                    if (cand.TrySetResult(true))
+                        _inFlight++;
+                }
+            }
+        }
+
+        public async Task WaitAsync(int desiredLimit, CancellationToken ct)
+        {
+            TaskCompletionSource<bool>? waiter = null;
+            lock (_sync)
+            {
+                _limit = Math.Clamp(desiredLimit, 1, 8);
+                if (_inFlight < _limit)
+                {
+                    _inFlight++;
+                    return;
+                }
+                waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _waiters.Enqueue(waiter);
+            }
+
+            using var reg = ct.Register(static state => ((TaskCompletionSource<bool>)state!).TrySetCanceled(), waiter);
+            await waiter.Task.ConfigureAwait(false);
+        }
+
+        public void Release()
+        {
+            lock (_sync)
+            {
+                _inFlight = Math.Max(0, _inFlight - 1);
+                while (_inFlight < _limit && _waiters.Count > 0)
+                {
+                    var cand = _waiters.Dequeue();
+                    if (cand.TrySetResult(true))
+                    {
+                        _inFlight++;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    internal static int ResolveEffectiveExtractionConcurrency(ComputeSystemStatus? status)
+    {
+        if (status is null || !status.IsRemoteGpu)
+            return 1;
+        var gpuSlots = Math.Clamp(status.OcrParallelSlots <= 0 ? 1 : status.OcrParallelSlots, 1, 8);
+        // +1 overlap slot keeps this PC's CPU Prep/startup overlapped with all remote GPU decode slots.
+        return Math.Clamp(gpuSlots + 1, 2, 8);
+    }
 
     internal sealed class Status
     {
@@ -140,11 +213,35 @@ internal static class InvoiceOcrChildBridge
             return (new Status { Message = "Original Phone Link photo is missing; InvoiceVision skipped." }, null);
         }
 
-        var acquiredQueue = false;
+        var acquiredLocalQueue = false;
+        var acquiredRemoteGate = false;
         try
         {
-            await ExtractionQueue.WaitAsync(cancellationToken).ConfigureAwait(false);
-            acquiredQueue = true;
+            ComputeSystemStatus? computeStatus = null;
+            try
+            {
+                computeStatus = await GetComputeSystemStatusAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch
+            {
+                computeStatus = null;
+            }
+
+            var targetConcurrency = ResolveEffectiveExtractionConcurrency(computeStatus);
+            if (targetConcurrency > 1)
+            {
+                await RemoteGpuExtractionGate.WaitAsync(targetConcurrency, cancellationToken).ConfigureAwait(false);
+                acquiredRemoteGate = true;
+            }
+            else
+            {
+                await ExtractionQueue.WaitAsync(cancellationToken).ConfigureAwait(false);
+                acquiredLocalQueue = true;
+            }
             var runDir = Path.Combine(evidenceFolder, "ChildHandoff");
             Directory.CreateDirectory(runDir);
             var requestId = Guid.NewGuid().ToString("N");
@@ -183,7 +280,15 @@ internal static class InvoiceOcrChildBridge
             File.Move(tempReq, requestPath, overwrite: true);
             if (File.Exists(resultPath)) File.Delete(resultPath);
 
-            progress?.Invoke("InvoiceVision v2 • Queued local LightOnOCR-2-1B / Qwen3-VL-4B extraction...");
+            if (acquiredRemoteGate && computeStatus is { IsRemoteGpu: true })
+            {
+                var gpuSlots = Math.Max(1, computeStatus.OcrParallelSlots);
+                progress?.Invoke($"InvoiceVision v2 · Remote GPU ({computeStatus.ActiveHostName}, {gpuSlots} GPU slot(s) · {targetConcurrency} in-flight)...");
+            }
+            else
+            {
+                progress?.Invoke("InvoiceVision v2 • Queued local LightOnOCR-2-1B / Qwen3-VL-4B extraction...");
+            }
 
             var psi = new ProcessStartInfo(exe)
             {
@@ -275,7 +380,8 @@ internal static class InvoiceOcrChildBridge
         }
         finally
         {
-            if (acquiredQueue) ExtractionQueue.Release();
+            if (acquiredLocalQueue) ExtractionQueue.Release();
+            if (acquiredRemoteGate) RemoteGpuExtractionGate.Release();
         }
     }
 
@@ -714,11 +820,18 @@ internal static class InvoiceOcrChildBridge
         double RamGb,
         string EndpointUrl,
         string BadgeText,
-        string SpecsText);
+        string SpecsText,
+        int OcrParallelSlots = 1);
 
     private static readonly HttpClient HealthHttpClient = new() { Timeout = TimeSpan.FromSeconds(5.0) };
     private static ComputeSystemStatus? _cachedComputeStatus;
     private static DateTime _cachedComputeStatusUtc = DateTime.MinValue;
+
+    internal static void InvalidateComputeSystemStatusCache()
+    {
+        _cachedComputeStatus = null;
+        _cachedComputeStatusUtc = DateTime.MinValue;
+    }
 
     internal static async Task<ComputeSystemStatus> GetComputeSystemStatusAsync(CancellationToken ct = default)
     {
@@ -784,6 +897,8 @@ internal static class InvoiceOcrChildBridge
                             el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? string.Empty).Trim() : string.Empty;
                         static double RD(JsonElement el, string prop) =>
                             el.TryGetProperty(prop, out var v) && v.TryGetDouble(out var d) ? d : 0.0;
+                        static int RI(JsonElement el, string prop, int fallback) =>
+                            el.TryGetProperty(prop, out var v) && v.TryGetInt32(out var i) ? i : fallback;
                         static bool RB(JsonElement el, string prop) =>
                             el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.True;
 
@@ -796,6 +911,7 @@ internal static class InvoiceOcrChildBridge
                         var vramGb = RD(r, "vramGb");
                         var cpuName = RS(r, "cpuName");
                         var ramGb = RD(r, "ramGb");
+                        var ocrParallelSlots = Math.Clamp(RI(r, "ocrParallelSlots", 1), 1, 16);
                         var ocrReady = RB(r, "ocrModelReady");
                         var qwenReady = RB(r, "qwenModelReady");
                         var swapping = RB(r, "swapping");
@@ -804,6 +920,8 @@ internal static class InvoiceOcrChildBridge
                         var specParts = new List<string>();
                         if (gpuName.Length > 0)
                             specParts.Add(vramGb > 0 ? $"{gpuName} ({vramGb:0.#} GB VRAM)" : gpuName);
+                        if (ocrParallelSlots > 1)
+                            specParts.Add($"{ocrParallelSlots} parallel OCR slots");
                         if (cpuName.Length > 0) specParts.Add(cpuName);
                         if (ramGb > 0) specParts.Add($"{ramGb:0.#} GB RAM");
                         if (swapping && targetRole.Length > 0)
@@ -830,7 +948,8 @@ internal static class InvoiceOcrChildBridge
                             ramGb,
                             remoteUrl,
                             $"Remote GPU Active · {hostName}",
-                            specsText);
+                            specsText,
+                            ocrParallelSlots);
                         _cachedComputeStatus = remoteStatus;
                         _cachedComputeStatusUtc = DateTime.UtcNow;
                         return remoteStatus;

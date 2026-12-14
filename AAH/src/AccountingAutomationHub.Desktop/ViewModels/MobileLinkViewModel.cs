@@ -109,6 +109,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private string _computeSystemBadgeText = "Detecting compute engine...";
     private string _computeSystemSpecsText = "Checking local CPU / remote CUDA GPU specs...";
     private bool _isRemoteGpuActive;
+    private int _remoteGpuParallelSlots = 1;
     private int _computeRefreshInFlight;
     private MobileInvoiceFieldRow? _counterpartyField;
     private MobileInvoiceFieldRow? _tallyPartyLedgerField;
@@ -3525,6 +3526,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             {
                 if (_disposed) return;
                 IsRemoteGpuActive = status.IsRemoteGpu;
+                _remoteGpuParallelSlots = status.IsRemoteGpu ? Math.Clamp(status.OcrParallelSlots, 1, 8) : 1;
                 ComputeSystemBadgeText = status.BadgeText;
                 ComputeSystemSpecsText = status.SpecsText;
             }
@@ -3557,7 +3559,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 avgSecPerPage = Math.Clamp(totalSec / totalPages, 5.0, 900.0);
         }
 
-        const int maxWorkers = 2;
+        var maxWorkers = _isRemoteGpuActive ? Math.Clamp(_remoteGpuParallelSlots, 1, 8) : 1;
         var processing = Queue
             .Where(x => x.DocumentOcrState.Equals("Processing", StringComparison.OrdinalIgnoreCase))
             .ToArray();
