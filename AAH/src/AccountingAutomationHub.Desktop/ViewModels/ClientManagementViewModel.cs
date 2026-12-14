@@ -109,6 +109,12 @@ public sealed partial class ClientManagementViewModel :
     private bool _editingArchived;
     private bool _importFromPreviousFy;
     private ClientProfile? _selectedPreviousFyClient;
+    private ClientGroupFolderRecord? _selectedPreviousFyGroup;
+    private PreviousFyDirectoryEntry? _selectedPreviousFyEntry;
+    private string _previousFyBrowseFolderId = string.Empty;
+    private string _previousFySearchText = string.Empty;
+    private bool _previousFyGroupWise = true;
+    private string _selectedPreviousFyGroupSourceFy = ClientPreviousFyCarryForwardService.AllLatestEligibleFysOption;
     private bool _carryForwardMastersAndStock = true;
     private bool _carryForwardBankAndPartyMappings = true;
     private bool _carryForwardSalesPurchaseJournalCash = true;
@@ -252,6 +258,9 @@ public sealed partial class ClientManagementViewModel :
         OpenClientLanAccessCommand = new ParameterRelayCommand(OpenClientLanAccess, CanManageClientLan);
         SaveClientLanAccessCommand = new RelayCommand(SaveClientLanAccess, () => IsLanAccessOpen && _lanAccessClient is not null);
         CloseClientLanAccessCommand = new RelayCommand(CloseClientLanAccess);
+        NavigatePreviousFyUpCommand = new RelayCommand(NavigatePreviousFyUp, () => CanNavigatePreviousFyUp);
+        SelectAllPreviousFyBatchCommand = new RelayCommand(SelectAllPreviousFyBatch, () => IsPreviousFyGroupBatchMode);
+        ClearPreviousFyBatchCommand = new RelayCommand(ClearPreviousFyBatch, () => IsPreviousFyGroupBatchMode);
 
         _profileSyncContext.Changed += OnProfileSyncChanged;
 
@@ -683,6 +692,9 @@ public sealed partial class ClientManagementViewModel :
                 OnPropertyChanged(nameof(CanImportPreviousFy));
                 OnPropertyChanged(nameof(IsEditingExistingClient));
                 OnPropertyChanged(nameof(IsCreatingNewClient));
+                OnPropertyChanged(nameof(IsPreviousFyGroupBatchMode));
+                OnPropertyChanged(nameof(ShowSingleClientEditorForm));
+                OnPropertyChanged(nameof(SaveClientButtonText));
                 RefreshCommands();
             }
         }
@@ -851,6 +863,9 @@ public sealed partial class ClientManagementViewModel :
     }
 
     public ObservableCollection<ClientProfile> PreviousFyClientOptions { get; } = [];
+    public ObservableCollection<PreviousFyDirectoryEntry> PreviousFyDirectoryItems { get; } = [];
+    public ObservableCollection<string> PreviousFyGroupSourceFyOptions { get; } = [];
+    public ObservableCollection<PreviousFyGroupBatchItem> PreviousFyGroupBatchItems { get; } = [];
 
     public bool CanImportPreviousFy => EditingId == 0 && !NetworkClientRuntime.IsNetworkClient;
 
@@ -862,7 +877,18 @@ public sealed partial class ClientManagementViewModel :
             if (!SetProperty(ref _importFromPreviousFy, value)) return;
             OnPropertyChanged(nameof(IsFreshNewClientMode));
             OnPropertyChanged(nameof(PreviousFyImportStatus));
-            if (value && SelectedPreviousFyClient is not null) ApplyPreviousFyClient(SelectedPreviousFyClient);
+            OnPropertyChanged(nameof(IsPreviousFyGroupBatchMode));
+            OnPropertyChanged(nameof(ShowSingleClientEditorForm));
+            OnPropertyChanged(nameof(LivePreviewClientTitle));
+            OnPropertyChanged(nameof(SaveClientButtonText));
+            SelectAllPreviousFyBatchCommand?.RaiseCanExecuteChanged();
+            ClearPreviousFyBatchCommand?.RaiseCanExecuteChanged();
+            if (value)
+            {
+                RebuildPreviousFyDirectoryItems();
+                if (SelectedPreviousFyClient is not null && _selectedPreviousFyGroup is null)
+                    ApplyPreviousFyClient(SelectedPreviousFyClient);
+            }
         }
     }
 
@@ -872,12 +898,164 @@ public sealed partial class ClientManagementViewModel :
         set => ImportFromPreviousFy = !value;
     }
 
+    public string PreviousFySearchText
+    {
+        get => _previousFySearchText;
+        set
+        {
+            if (!SetProperty(ref _previousFySearchText, value ?? string.Empty)) return;
+            RebuildPreviousFyDirectoryItems();
+        }
+    }
+
+    public bool PreviousFyGroupWise
+    {
+        get => _previousFyGroupWise;
+        set
+        {
+            if (!SetProperty(ref _previousFyGroupWise, value)) return;
+            _previousFyBrowseFolderId = string.Empty;
+            OnPropertyChanged(nameof(PreviousFyClientWise));
+            OnPropertyChanged(nameof(PreviousFyBrowseBreadcrumb));
+            OnPropertyChanged(nameof(CanNavigatePreviousFyUp));
+            NavigatePreviousFyUpCommand?.RaiseCanExecuteChanged();
+            RebuildPreviousFyDirectoryItems();
+        }
+    }
+
+    public bool PreviousFyClientWise
+    {
+        get => !_previousFyGroupWise;
+        set => PreviousFyGroupWise = !value;
+    }
+
+    public bool CanNavigatePreviousFyUp => PreviousFyGroupWise && !string.IsNullOrWhiteSpace(_previousFyBrowseFolderId);
+
+    public string PreviousFyBrowseBreadcrumb
+    {
+        get
+        {
+            if (!PreviousFyGroupWise) return "All Clients (Client Wise)";
+            if (string.IsNullOrWhiteSpace(_previousFyBrowseFolderId)) return "All Groups & Ungrouped Clients";
+            var grouping = ClientGroupingCatalog.Load(_preferenceRepository.Get(ClientGroupingCatalog.PreferenceKey));
+            var path = ClientGroupPath(grouping, _previousFyBrowseFolderId);
+            return string.IsNullOrWhiteSpace(path) ? "All Groups & Ungrouped Clients" : path;
+        }
+    }
+
+    public PreviousFyDirectoryEntry? SelectedPreviousFyEntry
+    {
+        get => _selectedPreviousFyEntry;
+        set
+        {
+            if (ReferenceEquals(_selectedPreviousFyEntry, value)) return;
+            if (value is { IsBack: true })
+            {
+                _previousFyBrowseFolderId = value.BackTargetFolderId;
+                _selectedPreviousFyEntry = null;
+                OnPropertyChanged(nameof(SelectedPreviousFyEntry));
+                OnPropertyChanged(nameof(PreviousFyBrowseBreadcrumb));
+                OnPropertyChanged(nameof(CanNavigatePreviousFyUp));
+                NavigatePreviousFyUpCommand?.RaiseCanExecuteChanged();
+                RebuildPreviousFyDirectoryItems();
+                return;
+            }
+
+            _selectedPreviousFyEntry = value;
+            OnPropertyChanged(nameof(SelectedPreviousFyEntry));
+
+            if (value is { IsGroup: true, Folder: not null })
+            {
+                SelectPreviousFyGroup(value.Folder);
+            }
+            else if (value is { IsClient: true, Client: not null })
+            {
+                _selectedPreviousFyGroup = null;
+                PreviousFyGroupBatchItems.Clear();
+                PreviousFyGroupSourceFyOptions.Clear();
+                OnPropertyChanged(nameof(IsPreviousFyGroupBatchMode));
+                OnPropertyChanged(nameof(ShowSingleClientEditorForm));
+                OnPropertyChanged(nameof(SelectedPreviousFyGroupPath));
+                OnPropertyChanged(nameof(PreviousFyGroupBatchSummary));
+                OnPropertyChanged(nameof(SelectedPreviousFyBatchCount));
+                OnPropertyChanged(nameof(LivePreviewClientTitle));
+                OnPropertyChanged(nameof(PreviousFyImportStatus));
+                OnPropertyChanged(nameof(SaveClientButtonText));
+                SelectAllPreviousFyBatchCommand?.RaiseCanExecuteChanged();
+                ClearPreviousFyBatchCommand?.RaiseCanExecuteChanged();
+                SelectedPreviousFyClient = value.Client;
+            }
+        }
+    }
+
+    public string SelectedPreviousFyGroupSourceFy
+    {
+        get => _selectedPreviousFyGroupSourceFy;
+        set
+        {
+            var next = string.IsNullOrWhiteSpace(value)
+                ? ClientPreviousFyCarryForwardService.AllLatestEligibleFysOption
+                : value.Trim();
+            if (!SetProperty(ref _selectedPreviousFyGroupSourceFy, next)) return;
+            RebuildPreviousFyGroupBatchItems();
+        }
+    }
+
+    public bool IsPreviousFyGroupBatchMode =>
+        EditingId == 0 && ImportFromPreviousFy && _selectedPreviousFyGroup is not null;
+
+    public bool ShowSingleClientEditorForm => !IsPreviousFyGroupBatchMode;
+
+    public string SelectedPreviousFyGroupPath
+    {
+        get
+        {
+            if (_selectedPreviousFyGroup is null) return string.Empty;
+            var grouping = ClientGroupingCatalog.Load(_preferenceRepository.Get(ClientGroupingCatalog.PreferenceKey));
+            var path = ClientGroupPath(grouping, _selectedPreviousFyGroup.Id);
+            return string.IsNullOrWhiteSpace(path)
+                ? $"{_selectedPreviousFyGroup.Type} · {_selectedPreviousFyGroup.Name}"
+                : $"{_selectedPreviousFyGroup.Type} · {path}";
+        }
+    }
+
+    public int SelectedPreviousFyBatchCount =>
+        PreviousFyGroupBatchItems.Count(x => x.IsEligible && x.IsSelected);
+
+    public string PreviousFyGroupBatchSummary
+    {
+        get
+        {
+            if (_selectedPreviousFyGroup is null) return string.Empty;
+            var total = PreviousFyGroupBatchItems.Count;
+            var ready = PreviousFyGroupBatchItems.Count(x => x.IsEligible);
+            var selected = SelectedPreviousFyBatchCount;
+            var skipped = total - ready;
+            if (total == 0)
+                return $"No active clients match Source FY '{SelectedPreviousFyGroupSourceFy}' in this Group.";
+            return skipped > 0
+                ? $"{selected:N0} of {ready:N0} eligible selected · {skipped:N0} already exist in target FY (skipped automatically)"
+                : $"{selected:N0} of {ready:N0} client(s) ready to import into next FY";
+        }
+    }
+
+    public string SaveClientButtonText =>
+        IsPreviousFyGroupBatchMode
+            ? $"Import Group ({SelectedPreviousFyBatchCount:N0} Client{(SelectedPreviousFyBatchCount == 1 ? "" : "s")})"
+            : "Save Client";
+
+    public RelayCommand NavigatePreviousFyUpCommand { get; }
+    public RelayCommand SelectAllPreviousFyBatchCommand { get; }
+    public RelayCommand ClearPreviousFyBatchCommand { get; }
+
     public string LivePreviewClientTitle =>
-        !string.IsNullOrWhiteSpace(ClientName)
-            ? ClientName.Trim()
-            : !string.IsNullOrWhiteSpace(TradeName)
-                ? TradeName.Trim()
-                : "New Client Profile";
+        IsPreviousFyGroupBatchMode
+            ? $"Group Batch Import · {SelectedPreviousFyGroupPath}"
+            : !string.IsNullOrWhiteSpace(ClientName)
+                ? ClientName.Trim()
+                : !string.IsNullOrWhiteSpace(TradeName)
+                    ? TradeName.Trim()
+                    : "New Client Profile";
 
     public ClientProfile? SelectedPreviousFyClient
     {
@@ -890,9 +1068,12 @@ public sealed partial class ClientManagementViewModel :
         }
     }
 
-    public string PreviousFyImportStatus => SelectedPreviousFyClient is null
-        ? "Choose an existing Client/FY. AAH carries forward setup, masters & rules and advances the FY; prior-year vouchers and opening balances are not copied."
-        : $"Source: {SelectedPreviousFyClient.ClientCode} · {SelectedPreviousFyClient.ClientName} · FY {SelectedPreviousFyClient.FinancialYear}. New FY: {NextFinancialYear(SelectedPreviousFyClient.FinancialYear)}.";
+    public string PreviousFyImportStatus =>
+        IsPreviousFyGroupBatchMode
+            ? $"Group selected: {SelectedPreviousFyGroupPath}. All eligible clients inside this Group and nested sub-groups will be created for their next FY."
+            : SelectedPreviousFyClient is null
+                ? "Select any Group (to import all clients in that Group) or pick a single Client/FY. Double-click a Group or click Browse to open nested sub-groups."
+                : $"Source: {SelectedPreviousFyClient.ClientCode} · {SelectedPreviousFyClient.ClientName} · FY {SelectedPreviousFyClient.FinancialYear}. New FY: {NextFinancialYear(SelectedPreviousFyClient.FinancialYear)}.";
 
     public bool CarryForwardMastersAndStock
     {
@@ -3071,6 +3252,14 @@ public sealed partial class ClientManagementViewModel :
         EditingId = 0;
         _importFromPreviousFy = false;
         _selectedPreviousFyClient = null;
+        _selectedPreviousFyGroup = null;
+        _selectedPreviousFyEntry = null;
+        _previousFyBrowseFolderId = string.Empty;
+        _previousFySearchText = string.Empty;
+        _previousFyGroupWise = true;
+        _selectedPreviousFyGroupSourceFy = ClientPreviousFyCarryForwardService.AllLatestEligibleFysOption;
+        PreviousFyGroupBatchItems.Clear();
+        PreviousFyGroupSourceFyOptions.Clear();
         _carryForwardMastersAndStock = true;
         _carryForwardBankAndPartyMappings = true;
         _carryForwardSalesPurchaseJournalCash = true;
@@ -3081,11 +3270,27 @@ public sealed partial class ClientManagementViewModel :
         OnPropertyChanged(nameof(IsFreshNewClientMode));
         OnPropertyChanged(nameof(LivePreviewClientTitle));
         OnPropertyChanged(nameof(SelectedPreviousFyClient));
+        OnPropertyChanged(nameof(SelectedPreviousFyEntry));
+        OnPropertyChanged(nameof(PreviousFySearchText));
+        OnPropertyChanged(nameof(PreviousFyGroupWise));
+        OnPropertyChanged(nameof(PreviousFyClientWise));
+        OnPropertyChanged(nameof(PreviousFyBrowseBreadcrumb));
+        OnPropertyChanged(nameof(CanNavigatePreviousFyUp));
+        OnPropertyChanged(nameof(IsPreviousFyGroupBatchMode));
+        OnPropertyChanged(nameof(ShowSingleClientEditorForm));
+        OnPropertyChanged(nameof(SelectedPreviousFyGroupPath));
+        OnPropertyChanged(nameof(SelectedPreviousFyGroupSourceFy));
+        OnPropertyChanged(nameof(SelectedPreviousFyBatchCount));
+        OnPropertyChanged(nameof(PreviousFyGroupBatchSummary));
+        OnPropertyChanged(nameof(SaveClientButtonText));
         OnPropertyChanged(nameof(PreviousFyImportStatus));
         OnPropertyChanged(nameof(CarryForwardMastersAndStock));
         OnPropertyChanged(nameof(CarryForwardBankAndPartyMappings));
         OnPropertyChanged(nameof(CarryForwardSalesPurchaseJournalCash));
         OnPropertyChanged(nameof(CarryForwardPortalAndAccess));
+        NavigatePreviousFyUpCommand?.RaiseCanExecuteChanged();
+        SelectAllPreviousFyBatchCommand?.RaiseCanExecuteChanged();
+        ClearPreviousFyBatchCommand?.RaiseCanExecuteChanged();
         RebuildPreviousFyClientOptions();
 
         _isApplyingGstinData = true;
@@ -3214,6 +3419,12 @@ public sealed partial class ClientManagementViewModel :
 
     private async Task SaveAsync()
     {
+        if (IsPreviousFyGroupBatchMode)
+        {
+            ExecutePreviousFyGroupBatchImport();
+            return;
+        }
+
         var normalizedFinancialYear = NormalizeFinancialYear(FinancialYear);
 
         if (normalizedFinancialYear.Length > 0)
@@ -3576,6 +3787,327 @@ public sealed partial class ClientManagementViewModel :
         _selectedPreviousFyClient = PreviousFyClientOptions.FirstOrDefault(client => client.Id == selectedId);
         OnPropertyChanged(nameof(SelectedPreviousFyClient));
         OnPropertyChanged(nameof(PreviousFyImportStatus));
+        RebuildPreviousFyDirectoryItems();
+    }
+
+    public void BrowseIntoPreviousFyGroup(ClientGroupFolderRecord folder)
+    {
+        if (folder is null) return;
+        _previousFyGroupWise = true;
+        _previousFyBrowseFolderId = folder.Id;
+        _selectedPreviousFyEntry = null;
+        OnPropertyChanged(nameof(SelectedPreviousFyEntry));
+        OnPropertyChanged(nameof(PreviousFyGroupWise));
+        OnPropertyChanged(nameof(PreviousFyClientWise));
+        OnPropertyChanged(nameof(PreviousFyBrowseBreadcrumb));
+        OnPropertyChanged(nameof(CanNavigatePreviousFyUp));
+        NavigatePreviousFyUpCommand?.RaiseCanExecuteChanged();
+        RebuildPreviousFyDirectoryItems();
+    }
+
+    private void NavigatePreviousFyUp()
+    {
+        if (string.IsNullOrWhiteSpace(_previousFyBrowseFolderId)) return;
+        var grouping = ClientGroupingCatalog.Load(_preferenceRepository.Get(ClientGroupingCatalog.PreferenceKey));
+        var current = grouping.Folders.FirstOrDefault(x => x.Id.Equals(_previousFyBrowseFolderId, StringComparison.OrdinalIgnoreCase));
+        _previousFyBrowseFolderId = current?.ParentId ?? string.Empty;
+        OnPropertyChanged(nameof(PreviousFyBrowseBreadcrumb));
+        OnPropertyChanged(nameof(CanNavigatePreviousFyUp));
+        NavigatePreviousFyUpCommand?.RaiseCanExecuteChanged();
+        RebuildPreviousFyDirectoryItems();
+    }
+
+    private void RebuildPreviousFyDirectoryItems()
+    {
+        PreviousFyDirectoryItems.Clear();
+        var grouping = ClientGroupingCatalog.Load(_preferenceRepository.Get(ClientGroupingCatalog.PreferenceKey));
+        var validFolderIds = grouping.Folders.Select(f => f.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var activeClients = _allClients
+            .Where(c => !c.IsArchived)
+            .OrderByDescending(c => c.FinancialYear, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(c => c.ClientName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(c => c.ClientCode, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var assignmentByClient = grouping.Assignments
+            .Where(a => validFolderIds.Contains(a.FolderId))
+            .GroupBy(a => a.ClientId)
+            .ToDictionary(g => g.Key, g => g.Last().FolderId);
+
+        var query = (_previousFySearchText ?? string.Empty).Trim();
+
+        bool ClientMatches(ClientProfile c) =>
+            query.Length == 0 ||
+            c.ClientName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            c.ClientCode.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            c.Gstin.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            c.FinancialYear.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+            c.State.Contains(query, StringComparison.OrdinalIgnoreCase);
+
+        PreviousFyDirectoryEntry BuildGroupEntry(ClientGroupFolderRecord folder)
+        {
+            var subtree = ClientPreviousFyCarryForwardService.CollectSubtreeFolderIds(grouping, folder.Id);
+            var members = activeClients
+                .Where(c => assignmentByClient.TryGetValue(c.Id, out var fid) && subtree.Contains(fid))
+                .ToArray();
+            var nestedGroupCount = Math.Max(0, subtree.Count - 1);
+            var years = members
+                .Select(c => c.FinancialYear.Trim())
+                .Where(y => y.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(y => y, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            var fyText = years.Length == 0 ? "No active FY" : string.Join(", ", years.Take(3)) + (years.Length > 3 ? "…" : string.Empty);
+            var path = ClientGroupPath(grouping, folder.Id);
+            return PreviousFyDirectoryEntry.ForGroup(folder, path, nestedGroupCount, members.Length, fyText);
+        }
+
+        if (!PreviousFyGroupWise)
+        {
+            foreach (var c in activeClients.Where(ClientMatches))
+            {
+                var path = assignmentByClient.TryGetValue(c.Id, out var fid) ? ClientGroupPath(grouping, fid) : "Ungrouped";
+                PreviousFyDirectoryItems.Add(PreviousFyDirectoryEntry.ForClient(c, path));
+            }
+            return;
+        }
+
+        if (query.Length > 0)
+        {
+            foreach (var folder in grouping.Folders.OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                var path = ClientGroupPath(grouping, folder.Id);
+                var subtree = ClientPreviousFyCarryForwardService.CollectSubtreeFolderIds(grouping, folder.Id);
+                var hasMatchingMember = activeClients.Any(c =>
+                    assignmentByClient.TryGetValue(c.Id, out var fid) &&
+                    subtree.Contains(fid) &&
+                    ClientMatches(c));
+                if (folder.Name.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    folder.Type.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    path.Contains(query, StringComparison.OrdinalIgnoreCase) ||
+                    hasMatchingMember)
+                {
+                    PreviousFyDirectoryItems.Add(BuildGroupEntry(folder));
+                }
+            }
+
+            foreach (var c in activeClients.Where(ClientMatches))
+            {
+                var path = assignmentByClient.TryGetValue(c.Id, out var fid) ? ClientGroupPath(grouping, fid) : "Ungrouped";
+                PreviousFyDirectoryItems.Add(PreviousFyDirectoryEntry.ForClient(c, path));
+            }
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(_previousFyBrowseFolderId))
+        {
+            foreach (var topLevel in grouping.Folders
+                         .Where(f => string.IsNullOrWhiteSpace(f.ParentId))
+                         .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                PreviousFyDirectoryItems.Add(BuildGroupEntry(topLevel));
+            }
+
+            foreach (var c in activeClients.Where(c => !assignmentByClient.ContainsKey(c.Id)))
+                PreviousFyDirectoryItems.Add(PreviousFyDirectoryEntry.ForClient(c, "Ungrouped"));
+        }
+        else
+        {
+            var current = grouping.Folders.FirstOrDefault(f => f.Id.Equals(_previousFyBrowseFolderId, StringComparison.OrdinalIgnoreCase));
+            if (current is null)
+            {
+                _previousFyBrowseFolderId = string.Empty;
+                OnPropertyChanged(nameof(PreviousFyBrowseBreadcrumb));
+                OnPropertyChanged(nameof(CanNavigatePreviousFyUp));
+                NavigatePreviousFyUpCommand?.RaiseCanExecuteChanged();
+                RebuildPreviousFyDirectoryItems();
+                return;
+            }
+
+            PreviousFyDirectoryItems.Add(PreviousFyDirectoryEntry.ForBack(current.ParentId, current.Name));
+
+            foreach (var child in grouping.Folders
+                         .Where(f => f.ParentId.Equals(current.Id, StringComparison.OrdinalIgnoreCase))
+                         .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                PreviousFyDirectoryItems.Add(BuildGroupEntry(child));
+            }
+
+            foreach (var c in activeClients.Where(c =>
+                         assignmentByClient.TryGetValue(c.Id, out var fid) &&
+                         fid.Equals(current.Id, StringComparison.OrdinalIgnoreCase)))
+            {
+                PreviousFyDirectoryItems.Add(PreviousFyDirectoryEntry.ForClient(c, ClientGroupPath(grouping, current.Id)));
+            }
+        }
+    }
+
+    private void SelectPreviousFyGroup(ClientGroupFolderRecord folder)
+    {
+        _selectedPreviousFyGroup = folder;
+        _selectedPreviousFyClient = null;
+        OnPropertyChanged(nameof(SelectedPreviousFyClient));
+
+        var grouping = ClientGroupingCatalog.Load(_preferenceRepository.Get(ClientGroupingCatalog.PreferenceKey));
+        var subtree = ClientPreviousFyCarryForwardService.CollectSubtreeFolderIds(grouping, folder.Id);
+        var folderByClient = grouping.Assignments
+            .GroupBy(a => a.ClientId)
+            .ToDictionary(g => g.Key, g => g.Last().FolderId);
+
+        var distinctFys = _allClients
+            .Where(c => !c.IsArchived &&
+                        folderByClient.TryGetValue(c.Id, out var fid) &&
+                        subtree.Contains(fid) &&
+                        !string.IsNullOrWhiteSpace(c.FinancialYear))
+            .Select(c => c.FinancialYear.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(y => y, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        PreviousFyGroupSourceFyOptions.Clear();
+        foreach (var fy in distinctFys)
+            PreviousFyGroupSourceFyOptions.Add(fy);
+        PreviousFyGroupSourceFyOptions.Add(ClientPreviousFyCarryForwardService.AllLatestEligibleFysOption);
+
+        // Option 1 default: prefer the immediate prior FY relative to current default FY
+        // when it has eligible clients, else the latest FY with at least 1 eligible client,
+        // else the preferred prior FY, else All Latest Eligible FYs.
+        var preferredPrevFy = ClientPreviousFyCarryForwardService.TryPreviousFinancialYear(GetDefaultFinancialYear());
+        var preferredMatch = !string.IsNullOrWhiteSpace(preferredPrevFy)
+            ? distinctFys.FirstOrDefault(y => y.Equals(preferredPrevFy, StringComparison.OrdinalIgnoreCase))
+            : null;
+        string chosenFy;
+        if (!string.IsNullOrWhiteSpace(preferredMatch) &&
+            ClientPreviousFyCarryForwardService.BuildGroupBatchPlan(
+                grouping, _allClients, folder.Id, preferredMatch, ClientGroupPath)
+            .Any(item => item.IsEligible))
+        {
+            chosenFy = preferredMatch;
+        }
+        else
+        {
+            chosenFy = distinctFys.FirstOrDefault(fy =>
+                ClientPreviousFyCarryForwardService.BuildGroupBatchPlan(
+                    grouping, _allClients, folder.Id, fy, ClientGroupPath)
+                .Any(item => item.IsEligible))
+                ?? preferredMatch
+                ?? distinctFys.FirstOrDefault()
+                ?? ClientPreviousFyCarryForwardService.AllLatestEligibleFysOption;
+        }
+
+        _selectedPreviousFyGroupSourceFy = chosenFy;
+        OnPropertyChanged(nameof(SelectedPreviousFyGroupSourceFy));
+        OnPropertyChanged(nameof(IsPreviousFyGroupBatchMode));
+        OnPropertyChanged(nameof(ShowSingleClientEditorForm));
+        OnPropertyChanged(nameof(SelectedPreviousFyGroupPath));
+        OnPropertyChanged(nameof(LivePreviewClientTitle));
+        OnPropertyChanged(nameof(PreviousFyImportStatus));
+        SelectAllPreviousFyBatchCommand?.RaiseCanExecuteChanged();
+        ClearPreviousFyBatchCommand?.RaiseCanExecuteChanged();
+        ValidationText = string.Empty;
+        LookupStatusText = string.Empty;
+        RebuildPreviousFyGroupBatchItems();
+    }
+
+    private void RebuildPreviousFyGroupBatchItems()
+    {
+        PreviousFyGroupBatchItems.Clear();
+        if (_selectedPreviousFyGroup is not null)
+        {
+            var grouping = ClientGroupingCatalog.Load(_preferenceRepository.Get(ClientGroupingCatalog.PreferenceKey));
+            var plan = ClientPreviousFyCarryForwardService.BuildGroupBatchPlan(
+                grouping,
+                _allClients,
+                _selectedPreviousFyGroup.Id,
+                SelectedPreviousFyGroupSourceFy,
+                ClientGroupPath);
+            foreach (var item in plan)
+                PreviousFyGroupBatchItems.Add(new PreviousFyGroupBatchItem(item, NotifyPreviousFyBatchCountsChanged));
+        }
+        NotifyPreviousFyBatchCountsChanged();
+    }
+
+    private void NotifyPreviousFyBatchCountsChanged()
+    {
+        OnPropertyChanged(nameof(SelectedPreviousFyBatchCount));
+        OnPropertyChanged(nameof(PreviousFyGroupBatchSummary));
+        OnPropertyChanged(nameof(SaveClientButtonText));
+    }
+
+    private void SelectAllPreviousFyBatch()
+    {
+        foreach (var item in PreviousFyGroupBatchItems.Where(x => x.IsEligible))
+            item.IsSelected = true;
+        NotifyPreviousFyBatchCountsChanged();
+    }
+
+    private void ClearPreviousFyBatch()
+    {
+        foreach (var item in PreviousFyGroupBatchItems)
+            item.IsSelected = false;
+        NotifyPreviousFyBatchCountsChanged();
+    }
+
+    private void ExecutePreviousFyGroupBatchImport()
+    {
+        if (_selectedPreviousFyGroup is null) return;
+        var chosen = PreviousFyGroupBatchItems
+            .Where(x => x.IsEligible && x.IsSelected)
+            .Select(x => x.Plan)
+            .ToArray();
+        if (chosen.Length == 0)
+        {
+            ValidationText = "Select at least one eligible client in this Group to import into the next Financial Year.";
+            StatusText = "No eligible clients selected for Group PY import.";
+            return;
+        }
+
+        try
+        {
+            var groupLabel = SelectedPreviousFyGroupPath;
+            var carryService = new ClientPreviousFyCarryForwardService(
+                clientRepository: _repository as SqliteClientRepository,
+                masterRepository: _masterRepository,
+                governanceRepository: _governanceRepository,
+                preferenceRepository: _preferenceRepository);
+            var options = new PreviousFyCarryForwardOptions(
+                IncludeMastersAndStock: CarryForwardMastersAndStock,
+                IncludeBankAccountsAndMappings: CarryForwardBankAndPartyMappings,
+                IncludePartyAndModuleMappings: CarryForwardSalesPurchaseJournalCash,
+                IncludePortalCredentialsAndAccess: CarryForwardPortalAndAccess);
+
+            var summary = carryService.ImportGroupBatch(
+                chosen,
+                options,
+                (clientId, branches) => _automationService?.EnsureBranchFoldersForClient(clientId, branches));
+
+            _clientGroupData = ClientGroupingCatalog.Load(_preferenceRepository.Get(ClientGroupingCatalog.PreferenceKey));
+            RebuildClientDirectoryGroupTree();
+            LoadClients();
+
+            if (summary.CreatedClients.Count > 0)
+                SelectedClient = Clients.FirstOrDefault(c => c.Id == summary.CreatedClients[0].Id);
+
+            if (summary.FailedCount > 0 && summary.CreatedCount == 0)
+            {
+                ValidationText = string.Join(" | ", summary.Errors.Take(3));
+                StatusText = $"Group PY import failed for {summary.FailedCount:N0} client(s).";
+                return;
+            }
+
+            IsEditorOpen = false;
+            ValidationText = string.Empty;
+            var skippedTotal = PreviousFyGroupBatchItems.Count(x => !x.IsEligible) + summary.SkippedExistingCount;
+            var failSuffix = summary.FailedCount > 0 ? $" · {summary.FailedCount:N0} failed" : string.Empty;
+            StatusText =
+                $"Group '{groupLabel}' imported: {summary.CreatedCount:N0} client(s) created for next FY" +
+                (skippedTotal > 0 ? $", {skippedTotal:N0} already existing skipped" : string.Empty) +
+                $" · {summary.TotalCarriedItems:N0} setup/mapping item(s) carried forward{failSuffix}.";
+        }
+        catch (Exception exception)
+        {
+            ValidationText = exception.Message;
+            StatusText = "Group PY import could not be completed.";
+        }
     }
 
     private static string NextFinancialYear(string financialYear)
@@ -4509,4 +5041,96 @@ public sealed class ClientUserAccessRow : ViewModelBase
     public bool IsAllowed { get => _isAllowed; set => SetProperty(ref _isAllowed, value); }
     public string MobileAccessCode { get => _mobileAccessCode; set => SetProperty(ref _mobileAccessCode, value); }
     public string MobileCodeExpiryText { get => _mobileCodeExpiryText; set => SetProperty(ref _mobileCodeExpiryText, value); }
+}
+
+public sealed class PreviousFyDirectoryEntry
+{
+    private PreviousFyDirectoryEntry() { }
+    public bool IsBack { get; private init; }
+    public bool IsGroup { get; private init; }
+    public bool IsClient { get; private init; }
+    public ClientGroupFolderRecord? Folder { get; private init; }
+    public ClientProfile? Client { get; private init; }
+    public string BackTargetFolderId { get; private init; } = string.Empty;
+    public string TypeBadge { get; private init; } = string.Empty;
+    public string Title { get; private init; } = string.Empty;
+    public string Subtitle { get; private init; } = string.Empty;
+    public string FinancialYearSummary { get; private init; } = string.Empty;
+    public string GroupPath { get; private init; } = string.Empty;
+    public int NestedGroupCount { get; private init; }
+    public int TotalClientsInSubtree { get; private init; }
+
+    public static PreviousFyDirectoryEntry ForBack(string parentFolderId, string currentName) => new()
+    {
+        IsBack = true,
+        BackTargetFolderId = parentFolderId ?? string.Empty,
+        TypeBadge = "Back",
+        Title = $"← Back from {currentName}",
+        Subtitle = string.IsNullOrWhiteSpace(parentFolderId) ? "Return to All Groups & Ungrouped Clients" : "Return to parent Group"
+    };
+
+    public static PreviousFyDirectoryEntry ForGroup(
+        ClientGroupFolderRecord folder,
+        string path,
+        int nestedGroups,
+        int totalClients,
+        string fySummary) => new()
+    {
+        IsGroup = true,
+        Folder = folder,
+        TypeBadge = folder.Type,
+        Title = folder.Name,
+        GroupPath = path,
+        NestedGroupCount = nestedGroups,
+        TotalClientsInSubtree = totalClients,
+        FinancialYearSummary = fySummary,
+        Subtitle = $"{nestedGroups:N0} Group{(nestedGroups == 1 ? "" : "s")} · {totalClients:N0} Client{(totalClients == 1 ? "" : "s")} · {fySummary}"
+    };
+
+    public static PreviousFyDirectoryEntry ForClient(ClientProfile client, string groupPath) => new()
+    {
+        IsClient = true,
+        Client = client,
+        TypeBadge = "Client",
+        Title = client.ClientName,
+        GroupPath = groupPath,
+        FinancialYearSummary = client.FinancialYear,
+        Subtitle = $"{client.ClientCode} · FY {client.FinancialYear} · {(string.IsNullOrWhiteSpace(client.Gstin) ? "Unregistered" : client.Gstin)}{(string.IsNullOrWhiteSpace(groupPath) ? "" : $" · {groupPath}")}"
+    };
+}
+
+public sealed class PreviousFyGroupBatchItem : ViewModelBase
+{
+    private readonly Action _onSelectionChanged;
+    private bool _isSelected;
+
+    public PreviousFyGroupBatchItem(GroupPyBatchPlanItem plan, Action onSelectionChanged)
+    {
+        Plan = plan;
+        _onSelectionChanged = onSelectionChanged;
+        _isSelected = plan.IsEligible;
+    }
+
+    public GroupPyBatchPlanItem Plan { get; }
+    public ClientProfile SourceClient => Plan.SourceClient;
+    public string ClientName => Plan.SourceClient.ClientName;
+    public string ClientCode => Plan.SourceClient.ClientCode;
+    public string Gstin => string.IsNullOrWhiteSpace(Plan.SourceClient.Gstin) ? "—" : Plan.SourceClient.Gstin;
+    public string GroupPath => Plan.GroupPath;
+    public string SourceFy => Plan.SourceFy;
+    public string TargetFy => Plan.TargetFy;
+    public string FyTransitionText => $"{SourceFy} → {TargetFy}";
+    public bool IsEligible => Plan.IsEligible;
+    public string StatusText => Plan.StatusText;
+
+    public bool IsSelected
+    {
+        get => _isSelected;
+        set
+        {
+            var coerced = IsEligible && value;
+            if (!SetProperty(ref _isSelected, coerced)) return;
+            _onSelectionChanged();
+        }
+    }
 }

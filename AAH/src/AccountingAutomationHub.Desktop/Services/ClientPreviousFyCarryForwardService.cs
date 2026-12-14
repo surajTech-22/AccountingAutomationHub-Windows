@@ -1,7 +1,9 @@
 using System.Globalization;
+using AccountingAutomationHub.Application.Clients;
 using AccountingAutomationHub.Application.Purchases;
 using AccountingAutomationHub.Application.Sales;
 using AccountingAutomationHub.Application.Settings;
+using AccountingAutomationHub.Desktop.Models;
 using AccountingAutomationHub.Domain.Banking;
 using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Common;
@@ -29,6 +31,23 @@ public sealed record PreviousFyCarryForwardOptions(
     bool IncludeBankAccountsAndMappings = true,
     bool IncludePartyAndModuleMappings = true,
     bool IncludePortalCredentialsAndAccess = true);
+
+public sealed record GroupPyBatchPlanItem(
+    ClientProfile SourceClient,
+    string SourceFolderId,
+    string GroupPath,
+    string SourceFy,
+    string TargetFy,
+    bool IsEligible,
+    string StatusText);
+
+public sealed record GroupPyBatchImportSummary(
+    int CreatedCount,
+    int SkippedExistingCount,
+    int FailedCount,
+    int TotalCarriedItems,
+    IReadOnlyList<ClientProfile> CreatedClients,
+    IReadOnlyList<string> Errors);
 
 public sealed record PreviousFyCarryForwardResult(
     ClientProfile SourceClient,
@@ -688,6 +707,306 @@ public sealed class ClientPreviousFyCarryForwardService
             .Where(client => AccountingText.DuplicateKey(client.ClientName) == clientNameKey)
             .OrderByDescending(client => client.UpdatedUtc)
             .FirstOrDefault();
+    }
+
+    public const string AllLatestEligibleFysOption = "All Latest Eligible FYs";
+
+    public static HashSet<string> CollectSubtreeFolderIds(ClientGroupCatalogData grouping, string rootFolderId)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (grouping is null || string.IsNullOrWhiteSpace(rootFolderId)) return result;
+        var root = rootFolderId.Trim();
+        if (!grouping.Folders.Any(f => f.Id.Equals(root, StringComparison.OrdinalIgnoreCase)))
+            return result;
+
+        var queue = new Queue<string>();
+        result.Add(root);
+        queue.Enqueue(root);
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            foreach (var child in grouping.Folders.Where(f => f.ParentId.Equals(current, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (result.Add(child.Id))
+                    queue.Enqueue(child.Id);
+            }
+        }
+        return result;
+    }
+
+    public static string NextFinancialYear(string financialYear)
+    {
+        var text = (financialYear ?? string.Empty).Trim();
+        var parts = text.Split('-', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 2 && int.TryParse(parts[0], out var start) && start is >= 1900 and <= 2200)
+        {
+            var nextStart = start + 1;
+            return $"{nextStart:0000}-{(nextStart + 1) % 100:00}";
+        }
+        var today = DateTime.Today;
+        var fyStart = today.Month >= 4 ? today.Year : today.Year - 1;
+        return $"{fyStart:0000}-{(fyStart + 1) % 100:00}";
+    }
+
+    public static string TryPreviousFinancialYear(string financialYear)
+    {
+        var text = (financialYear ?? string.Empty).Trim();
+        var parts = text.Split('-', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 2 && int.TryParse(parts[0], out var start) && start is >= 1901 and <= 2200)
+        {
+            var prevStart = start - 1;
+            return $"{prevStart:0000}-{(prevStart + 1) % 100:00}";
+        }
+        return string.Empty;
+    }
+
+    public static bool ClientExistsInFinancialYear(
+        IEnumerable<ClientProfile> allClients,
+        ClientProfile source,
+        string targetFy)
+    {
+        var fy = (targetFy ?? string.Empty).Trim();
+        if (fy.Length == 0 || source is null) return false;
+
+        var srcGstins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var primary = (source.Gstin ?? string.Empty).Trim();
+        if (primary.Length == 15) srcGstins.Add(primary);
+        if (source.AdditionalGstins is not null)
+        {
+            foreach (var g in source.AdditionalGstins)
+            {
+                var trimmed = (g ?? string.Empty).Trim();
+                if (trimmed.Length == 15) srcGstins.Add(trimmed);
+            }
+        }
+
+        var srcNameKey = AccountingText.DuplicateKey(source.ClientName);
+
+        foreach (var existing in allClients)
+        {
+            if (existing.IsArchived) continue;
+            if (!existing.FinancialYear.Trim().Equals(fy, StringComparison.OrdinalIgnoreCase)) continue;
+
+            if (srcGstins.Count > 0)
+            {
+                var existingPrimary = (existing.Gstin ?? string.Empty).Trim();
+                if (existingPrimary.Length == 15 && srcGstins.Contains(existingPrimary))
+                    return true;
+                if (existing.AdditionalGstins is not null &&
+                    existing.AdditionalGstins.Any(g => !string.IsNullOrWhiteSpace(g) && srcGstins.Contains(g.Trim())))
+                    return true;
+            }
+
+            if (srcNameKey.Length > 0 &&
+                AccountingText.DuplicateKey(existing.ClientName).Equals(srcNameKey, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
+
+    public static IReadOnlyList<GroupPyBatchPlanItem> BuildGroupBatchPlan(
+        ClientGroupCatalogData grouping,
+        IReadOnlyList<ClientProfile> allClients,
+        string rootFolderId,
+        string sourceFyFilter,
+        Func<ClientGroupCatalogData, string, string> pathResolver)
+    {
+        var subtreeIds = CollectSubtreeFolderIds(grouping, rootFolderId);
+        if (subtreeIds.Count == 0) return [];
+
+        var folderByClientId = grouping.Assignments
+            .GroupBy(a => a.ClientId)
+            .ToDictionary(g => g.Key, g => g.Last().FolderId);
+
+        var activeMembers = allClients
+            .Where(c => !c.IsArchived &&
+                        folderByClientId.TryGetValue(c.Id, out var folderId) &&
+                        subtreeIds.Contains(folderId))
+            .ToList();
+
+        if (activeMembers.Count == 0) return [];
+
+        var filter = (sourceFyFilter ?? string.Empty).Trim();
+        var useAllLatest = filter.Length == 0 ||
+                           filter.Equals(AllLatestEligibleFysOption, StringComparison.OrdinalIgnoreCase);
+
+        IEnumerable<ClientProfile> candidates;
+        if (useAllLatest)
+        {
+            candidates = activeMembers
+                .GroupBy(c =>
+                {
+                    var g = (c.Gstin ?? string.Empty).Trim();
+                    return g.Length == 15
+                        ? $"GSTIN:{g.ToUpperInvariant()}"
+                        : $"NAME:{AccountingText.DuplicateKey(c.ClientName)}";
+                }, StringComparer.OrdinalIgnoreCase)
+                .Select(grp => grp
+                    .OrderByDescending(c => c.FinancialYear, StringComparer.OrdinalIgnoreCase)
+                    .ThenByDescending(c => c.UpdatedUtc)
+                    .First());
+        }
+        else
+        {
+            candidates = activeMembers
+                .Where(c => c.FinancialYear.Trim().Equals(filter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var plan = new List<GroupPyBatchPlanItem>();
+        foreach (var src in candidates)
+        {
+            var folderId = folderByClientId[src.Id];
+            var path = pathResolver(grouping, folderId);
+            var sourceFy = src.FinancialYear.Trim();
+            var targetFy = NextFinancialYear(sourceFy);
+            var alreadyExists = ClientExistsInFinancialYear(allClients, src, targetFy);
+            plan.Add(new GroupPyBatchPlanItem(
+                SourceClient: src,
+                SourceFolderId: folderId,
+                GroupPath: path,
+                SourceFy: sourceFy,
+                TargetFy: targetFy,
+                IsEligible: !alreadyExists,
+                StatusText: alreadyExists
+                    ? $"Already exists in FY {targetFy} (Skipped)"
+                    : $"Ready → FY {targetFy}"));
+        }
+
+        return plan
+            .OrderByDescending(p => p.IsEligible)
+            .ThenBy(p => p.GroupPath, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(p => p.SourceClient.ClientName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(p => p.SourceClient.ClientCode, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
+
+    public GroupPyBatchImportSummary ImportGroupBatch(
+        IReadOnlyList<GroupPyBatchPlanItem> selectedItems,
+        PreviousFyCarryForwardOptions options,
+        Action<long, IReadOnlyList<ClientBranchRecord>>? onSeparateBranchBooksEnabled = null)
+    {
+        ArgumentNullException.ThrowIfNull(selectedItems);
+        _clientRepository.Initialize();
+        _masterRepository.Initialize();
+        _preferenceRepository.Initialize();
+
+        var allClients = _clientRepository.GetAll(includeArchived: true).ToList();
+        var usedCodes = allClients
+            .Select(c => c.ClientCode)
+            .Where(c => !string.IsNullOrWhiteSpace(c))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var grouping = ClientGroupingCatalog.Load(_preferenceRepository.Get(ClientGroupingCatalog.PreferenceKey));
+        var validFolderIds = grouping.Folders.Select(f => f.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var createdClients = new List<ClientProfile>();
+        var errors = new List<string>();
+        var skippedExisting = 0;
+        var totalCarriedItems = 0;
+
+        foreach (var item in selectedItems)
+        {
+            if (!item.IsEligible || item.SourceClient is null) continue;
+            var source = item.SourceClient;
+            if (ClientExistsInFinancialYear(allClients, source, item.TargetFy))
+            {
+                skippedExisting++;
+                continue;
+            }
+
+            try
+            {
+                var nextCode = AllocateUniqueClientCode(usedCodes);
+                var sourceBranches = ClientBranchCatalog.Resolve(
+                    source,
+                    _preferenceRepository.Get(ClientBranchCatalog.Key(source.Id))).ToArray();
+                var separateBooks = BranchAccountingModePreference.IsEnabled(
+                    _preferenceRepository.Get(BranchAccountingModePreference.Key(source.Id)));
+                var normalizedGstin = (source.Gstin ?? string.Empty).Trim().ToUpperInvariant();
+                var normalizedPan = (source.Pan ?? string.Empty).Trim().ToUpperInvariant();
+                var clonedBranches = ClientBranchCatalog.Reconcile(0, sourceBranches, Array.Empty<ClientBranchRecord>());
+                var additionalGstins = ClientBranchCatalog.AdditionalGstins(clonedBranches, normalizedGstin, normalizedPan);
+
+                var saved = _clientRepository.Save(new ClientProfile
+                {
+                    Id = 0,
+                    ClientCode = nextCode,
+                    ClientName = source.ClientName,
+                    LegalName = source.LegalName,
+                    TradeName = source.TradeName,
+                    LegalNameIsManual = source.LegalNameIsManual,
+                    TradeNameIsManual = source.TradeNameIsManual,
+                    Gstin = normalizedGstin,
+                    AdditionalGstins = additionalGstins,
+                    Pan = normalizedPan,
+                    State = source.State,
+                    FinancialYear = item.TargetFy,
+                    Address = source.Address,
+                    Phone = source.Phone,
+                    Email = source.Email,
+                    Notes = source.Notes,
+                    IsArchived = false
+                });
+
+                _preferenceRepository.Set(ClientBranchCatalog.Key(saved.Id), ClientBranchCatalog.Serialize(clonedBranches));
+                _preferenceRepository.Set(BranchAccountingModePreference.Key(saved.Id), separateBooks ? "true" : "false");
+                if (separateBooks && clonedBranches.Count > 0)
+                    onSeparateBranchBooksEnabled?.Invoke(saved.Id, clonedBranches);
+
+                var company = string.IsNullOrWhiteSpace(saved.LegalName) ? saved.ClientName : saved.LegalName;
+                _masterRepository.Upsert(
+                    saved.Id,
+                    saved.FinancialYear,
+                    MasterSynchronizationService.StandardStructure(company));
+
+                var carryResult = CarryForward(source, saved, options);
+                totalCarriedItems += carryResult.TotalItemsCarried;
+
+                if (!string.IsNullOrWhiteSpace(item.SourceFolderId) && validFolderIds.Contains(item.SourceFolderId))
+                {
+                    grouping.Assignments.RemoveAll(a => a.ClientId == saved.Id);
+                    grouping.Assignments.Add(new ClientGroupAssignmentRecord
+                    {
+                        ClientId = saved.Id,
+                        FolderId = item.SourceFolderId
+                    });
+                }
+
+                allClients.Add(saved);
+                createdClients.Add(saved);
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"{source.ClientName} ({source.ClientCode}): {ex.Message}");
+            }
+        }
+
+        if (createdClients.Count > 0)
+        {
+            _preferenceRepository.Set(ClientGroupingCatalog.PreferenceKey, ClientGroupingCatalog.Save(grouping));
+        }
+
+        return new GroupPyBatchImportSummary(
+            CreatedCount: createdClients.Count,
+            SkippedExistingCount: skippedExisting,
+            FailedCount: errors.Count,
+            TotalCarriedItems: totalCarriedItems,
+            CreatedClients: createdClients,
+            Errors: errors);
+    }
+
+    private static string AllocateUniqueClientCode(HashSet<string> usedCodes)
+    {
+        for (var number = 1; number <= 99999; number++)
+        {
+            var candidate = $"CL{number:000}";
+            if (usedCodes.Add(candidate))
+                return candidate;
+        }
+        var fallback = $"CL{DateTime.Now:HHmmss}";
+        usedCodes.Add(fallback);
+        return fallback;
     }
 
     private static string PreviousFinancialYear(string financialYear)

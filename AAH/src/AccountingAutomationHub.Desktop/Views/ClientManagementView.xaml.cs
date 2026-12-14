@@ -476,4 +476,36 @@ public partial class ClientManagementView :
 
         viewModel.OpenSelectedDirectoryItem();
     }
+
+    private void PreviousFyBrowserList_MouseDoubleClick(
+        object sender,
+        MouseButtonEventArgs e)
+    {
+        if (DataContext is not ClientManagementViewModel viewModel)
+        {
+            return;
+        }
+
+        if (viewModel.SelectedPreviousFyEntry is { IsGroup: true, Folder: not null } entry)
+        {
+            viewModel.BrowseIntoPreviousFyGroup(entry.Folder);
+            e.Handled = true;
+        }
+    }
+
+    private void PreviousFyBrowseGroup_Click(
+        object sender,
+        RoutedEventArgs e)
+    {
+        if (DataContext is not ClientManagementViewModel viewModel)
+        {
+            return;
+        }
+
+        if (sender is Button { Tag: ClientGroupFolderRecord folder })
+        {
+            viewModel.BrowseIntoPreviousFyGroup(folder);
+            e.Handled = true;
+        }
+    }
 }

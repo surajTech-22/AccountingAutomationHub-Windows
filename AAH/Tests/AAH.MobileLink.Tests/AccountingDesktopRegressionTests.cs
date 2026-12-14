@@ -65,7 +65,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400730AutomationFolderZipCopyProtectionAndVaultMove();
         TestV400731MoveFolderPreviousFyCarryForwardAndModernPanels();
         TestV400732CreateClientStudioModalAndOverlays();
-        Console.WriteLine("PASS all v4.0.0.732 Accounting desktop regression tests.");
+        TestV400733GroupWisePreviousFyImportAll();
+        Console.WriteLine("PASS all v4.0.0.733 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -1895,5 +1896,224 @@ internal static class AccountingDesktopRegressionTests
         var folderRegXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "FolderRegistrationWindow.xaml"));
         Check(folderRegXaml.Contains("Kind=\"FolderPlusOutline\"", StringComparison.Ordinal),
             "FolderRegistrationWindow.xaml must display the modern header icon badge.");
+    }
+
+    private static void TestV400733GroupWisePreviousFyImportAll()
+    {
+        var desktopDir = FindDesktopSourceDir();
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-v400733-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+        try
+        {
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+            var cs = $"Data Source={dbPath};Pooling=False;";
+
+            var clients = new SqliteClientRepository(dbPath);
+            var masters = new SqliteMasterRepository(cs);
+            var banking = new SqliteBankingRepository(cs);
+            var governance = new SqliteGovernanceRepository();
+            var prefs = new SqliteApplicationPreferenceRepository();
+            clients.Initialize();
+            masters.Initialize();
+            banking.Initialize();
+            governance.Initialize();
+            prefs.Initialize();
+
+            // Create nested Groups: CA / Santosh Kumar S -> Company Group / Branch Clients
+            var grouping = new ClientGroupCatalogData();
+            var caGroup = new ClientGroupFolderRecord { Id = "grp-ca-733", Name = "Santosh Kumar S", Type = "CA", ParentId = "" };
+            var firmGroup = new ClientGroupFolderRecord { Id = "grp-cg-733", Name = "Branch Clients", Type = "Company Group", ParentId = caGroup.Id };
+            grouping.Folders.Add(caGroup);
+            grouping.Folders.Add(firmGroup);
+
+            var alphaPy = clients.Save(new ClientProfile
+            {
+                ClientCode = "CL001", ClientName = "Alpha Traders", LegalName = "Alpha Traders", TradeName = "Alpha Traders",
+                Gstin = "29ABCDE1234F1Z5", Pan = "ABCDE1234F", State = "Karnataka", FinancialYear = "2024-25"
+            });
+            var betaPy = clients.Save(new ClientProfile
+            {
+                ClientCode = "CL002", ClientName = "Beta Enterprises", LegalName = "Beta Enterprises", TradeName = "Beta Enterprises",
+                Gstin = "29FGHIJ5678K1Z2", AdditionalGstins = ["29FGHIJ5678K2Z1"], Pan = "FGHIJ5678K", State = "Karnataka", FinancialYear = "2024-25"
+            });
+            var gammaPy = clients.Save(new ClientProfile
+            {
+                ClientCode = "CL003", ClientName = "Gamma Corp", LegalName = "Gamma Corp", TradeName = "Gamma Corp",
+                Gstin = "29LMNOP9012Q1Z8", Pan = "LMNOP9012Q", State = "Karnataka", FinancialYear = "2024-25"
+            });
+            var gammaCy = clients.Save(new ClientProfile
+            {
+                ClientCode = "CL004", ClientName = "Gamma Corp", LegalName = "Gamma Corp", TradeName = "Gamma Corp",
+                Gstin = "29LMNOP9012Q1Z8", Pan = "LMNOP9012Q", State = "Karnataka", FinancialYear = "2025-26"
+            });
+            var archivedPy = clients.Save(new ClientProfile
+            {
+                ClientCode = "CL005", ClientName = "Archived Old Co", LegalName = "Archived Old Co", TradeName = "Archived Old Co",
+                Gstin = "29QRSTU3456V1Z1", Pan = "QRSTU3456V", State = "Karnataka", FinancialYear = "2024-25"
+            });
+            clients.Archive(archivedPy.Id);
+
+            grouping.Assignments.Add(new ClientGroupAssignmentRecord { ClientId = alphaPy.Id, FolderId = caGroup.Id });
+            grouping.Assignments.Add(new ClientGroupAssignmentRecord { ClientId = betaPy.Id, FolderId = firmGroup.Id });
+            grouping.Assignments.Add(new ClientGroupAssignmentRecord { ClientId = gammaPy.Id, FolderId = caGroup.Id });
+            grouping.Assignments.Add(new ClientGroupAssignmentRecord { ClientId = gammaCy.Id, FolderId = caGroup.Id });
+            grouping.Assignments.Add(new ClientGroupAssignmentRecord { ClientId = archivedPy.Id, FolderId = firmGroup.Id });
+            prefs.Set(ClientGroupingCatalog.PreferenceKey, ClientGroupingCatalog.Save(grouping));
+
+            // Seed carry-forward data on Alpha (master, bank account + rule, AND PY statement/txn that must NOT be copied)
+            masters.Upsert(alphaPy.Id, alphaPy.FinancialYear,
+            [
+                new MasterRecord
+                {
+                    ClientId = alphaPy.Id, FinancialYear = alphaPy.FinancialYear, Type = "Ledger",
+                    Name = "Office Rent Expense", Parent = "Indirect Expenses"
+                }
+            ]);
+            var bankAcct = banking.UpsertAccount(new BankAccountRecord
+            {
+                ClientId = alphaPy.Id, FinancialYear = alphaPy.FinancialYear, BankName = "ICICI Bank",
+                AccountNumber = "000901234567", AccountType = "Current", LedgerName = "ICICI Current A/c",
+                TallyLedgerMasterId = "TALLY-M-733", TallyLedgerGuid = "GUID-733", TallyLedgerAlterId = 77
+            });
+            banking.UpsertLedgerMapping(new BankLedgerMapping
+            {
+                ClientId = alphaPy.Id, FinancialYear = alphaPy.FinancialYear,
+                BankFilter = "All", VoucherType = "Payment", SummaryName = "AWS CLOUD",
+                LedgerName = "Cloud Hosting", MasterGroup = "Indirect Expenses", Status = "Mapped"
+            });
+            var pyStmtId = banking.SaveStatement(new BankStatementRecord
+            {
+                ClientId = alphaPy.Id, FinancialYear = alphaPy.FinancialYear, BankAccountId = bankAcct.Id,
+                SourceFile = "py_733.pdf", FileHash = "HASH-PY-733", ImportedUtc = DateTime.UtcNow
+            });
+            banking.InsertTransactions(
+            [
+                new BankTransactionRecord
+                {
+                    ClientId = alphaPy.Id, FinancialYear = alphaPy.FinancialYear, BankAccountId = bankAcct.Id,
+                    StatementId = pyStmtId, TransactionDate = new DateTime(2024, 6, 15),
+                    Narration = "PY TXN NEVER COPY", NormalizedNarration = "PY TXN NEVER COPY",
+                    Debit = 12000m, TransactionId = "TXN-PY-733", Fingerprint = "FP-PY-733",
+                    ImportedUtc = DateTime.UtcNow
+                }
+            ]);
+
+            // Seed Branch + separate branch books flag on Beta
+            prefs.Set(ClientBranchCatalog.Key(betaPy.Id), ClientBranchCatalog.Serialize(new[]
+            {
+                new ClientBranchRecord { BranchId = "BR-BLR", Name = "Bengaluru HO", Gstin = betaPy.Gstin },
+                new ClientBranchRecord { BranchId = "BR-MYS", Name = "Mysuru Branch", Gstin = "29FGHIJ5678K2Z1" }
+            }));
+            prefs.Set(BranchAccountingModePreference.Key(betaPy.Id), "true");
+
+            string ResolvePath(ClientGroupCatalogData data, string folderId)
+            {
+                var names = new List<string>();
+                var byId = data.Folders.ToDictionary(f => f.Id, StringComparer.OrdinalIgnoreCase);
+                var cursor = folderId;
+                var guard = 0;
+                while (!string.IsNullOrWhiteSpace(cursor) && byId.TryGetValue(cursor, out var f) && guard++ < 16)
+                {
+                    names.Insert(0, f.Name);
+                    cursor = f.ParentId;
+                }
+                return string.Join(" / ", names);
+            }
+
+            var allClients = clients.GetAll(includeArchived: true);
+            var caPlan = ClientPreviousFyCarryForwardService.BuildGroupBatchPlan(
+                grouping, allClients, caGroup.Id, "2024-25", ResolvePath);
+            Check(caPlan.Count == 3, $"CA group 2024-25 plan must list 3 active clients (Alpha, Beta, Gamma) excluding archived; got {caPlan.Count}.");
+            Check(caPlan.Count(x => x.IsEligible) == 2, "Only Alpha and Beta should be eligible; Gamma already exists in 2025-26.");
+            Check(caPlan.Single(x => x.SourceClient.Id == gammaPy.Id).IsEligible == false &&
+                  caPlan.Single(x => x.SourceClient.Id == gammaPy.Id).StatusText.Contains("2025-26", StringComparison.Ordinal),
+                "Gamma must be marked ineligible as already existing in FY 2025-26.");
+            Check(caPlan.Single(x => x.SourceClient.Id == betaPy.Id).GroupPath == "Santosh Kumar S / Branch Clients",
+                "Nested child Group path must be preserved in batch plan.");
+
+            var firmPlan = ClientPreviousFyCarryForwardService.BuildGroupBatchPlan(
+                grouping, allClients, firmGroup.Id, "2024-25", ResolvePath);
+            Check(firmPlan.Count == 1 && firmPlan[0].SourceClient.Id == betaPy.Id && firmPlan[0].IsEligible,
+                "Child Firm group 2024-25 plan must contain only eligible Beta.");
+
+            // Execute batch import for CA group (eligible items: Alpha + Beta)
+            var carryService = new ClientPreviousFyCarryForwardService(
+                clientRepository: clients, masterRepository: masters, bankingRepository: banking,
+                governanceRepository: governance, preferenceRepository: prefs);
+            var summary = carryService.ImportGroupBatch(
+                caPlan.Where(x => x.IsEligible).ToArray(),
+                new PreviousFyCarryForwardOptions(true, true, true, true));
+
+            Check(summary.CreatedCount == 2 && summary.FailedCount == 0 && summary.SkippedExistingCount == 0,
+                $"Expected 2 created, 0 skipped, 0 failed; got {summary.CreatedCount}/{summary.SkippedExistingCount}/{summary.FailedCount}.");
+            Check(summary.CreatedClients.Select(c => c.ClientCode).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 2 &&
+                  summary.CreatedClients.All(c => c.FinancialYear == "2025-26"),
+                "Created clients must have unique sequential CL### codes and target FY 2025-26.");
+
+            var alphaCy = summary.CreatedClients.Single(c => c.ClientName == "Alpha Traders");
+            var betaCy = summary.CreatedClients.Single(c => c.ClientName == "Beta Enterprises");
+
+            // Group assignments preserved verbatim (Alpha -> CA, Beta -> nested Firm)
+            var reloadedGrouping = ClientGroupingCatalog.Load(prefs.Get(ClientGroupingCatalog.PreferenceKey));
+            Check(reloadedGrouping.Assignments.LastOrDefault(a => a.ClientId == alphaCy.Id)?.FolderId == caGroup.Id,
+                "Alpha 2025-26 must retain original CA group assignment.");
+            Check(reloadedGrouping.Assignments.LastOrDefault(a => a.ClientId == betaCy.Id)?.FolderId == firmGroup.Id,
+                "Beta 2025-26 must retain original nested Firm sub-group assignment.");
+
+            // Alpha carry-forward verified + zero PY vouchers/transactions
+            Check(masters.Get(alphaCy.Id, "2025-26", false, "Office Rent Expense").Count == 1,
+                "Alpha 2025-26 must inherit accounting Masters from PY.");
+            var alphaCyAcct = banking.GetAccounts(alphaCy.Id, "2025-26").Single(a => a.AccountNumber == "000901234567");
+            Check(string.IsNullOrEmpty(alphaCyAcct.TallyLedgerMasterId) && alphaCyAcct.TallyLedgerAlterId == 0 &&
+                  banking.GetLedgerMappings(alphaCy.Id, "2025-26", false).Any(m => m.SummaryName == "AWS CLOUD" && m.Status == "Mapped"),
+                "Alpha 2025-26 must inherit Bank Account (cleared Tally IDs) and confirmed Bank Ledger Mappings.");
+            Check(banking.GetStatements(alphaCy.Id, "2025-26").Count == 0 &&
+                  banking.GetTransactions(alphaCy.Id, "2025-26").Count == 0,
+                "CRITICAL: Batch Group PY import must NEVER copy prior-year statements or transactions.");
+
+            // Beta branch catalog & separate branch books flag preserved
+            var betaCyBranches = ClientBranchCatalog.Resolve(betaCy, prefs.Get(ClientBranchCatalog.Key(betaCy.Id)));
+            Check(betaCyBranches.Count == 2 &&
+                  betaCyBranches.Any(b => b.Name == "Mysuru Branch") &&
+                  BranchAccountingModePreference.IsEnabled(prefs.Get(BranchAccountingModePreference.Key(betaCy.Id))),
+                "Beta 2025-26 must preserve branch list and EnableSeparateBranchBooks setting.");
+
+            // Re-running plan must show 0 eligible left (all 3 now exist in 2025-26)
+            var refreshedClients = clients.GetAll(includeArchived: true);
+            var postPlan = ClientPreviousFyCarryForwardService.BuildGroupBatchPlan(
+                reloadedGrouping, refreshedClients, caGroup.Id, "2024-25", ResolvePath);
+            Check(postPlan.Count == 3 && postPlan.All(x => !x.IsEligible),
+                "After batch import, re-planning CA group for 2024-25 must mark all 3 clients as already existing in 2025-26.");
+
+            // XAML & code-behind contract checks
+            var clientXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "ClientManagementView.xaml"));
+            Check(clientXaml.Contains("x:Name=\"PreviousFyBrowserList\"", StringComparison.Ordinal) &&
+                  clientXaml.Contains("PreviousFyGroupWise", StringComparison.Ordinal) &&
+                  clientXaml.Contains("PreviousFyClientWise", StringComparison.Ordinal) &&
+                  clientXaml.Contains("PreviousFySearchText", StringComparison.Ordinal) &&
+                  clientXaml.Contains("NavigatePreviousFyUpCommand", StringComparison.Ordinal) &&
+                  clientXaml.Contains("PreviousFyBrowseGroup_Click", StringComparison.Ordinal) &&
+                  clientXaml.Contains("x:Name=\"PreviousFyGroupSourceFyCombo\"", StringComparison.Ordinal) &&
+                  clientXaml.Contains("x:Name=\"PreviousFyGroupBatchGrid\"", StringComparison.Ordinal) &&
+                  clientXaml.Contains("IsPreviousFyGroupBatchMode", StringComparison.Ordinal) &&
+                  clientXaml.Contains("ShowSingleClientEditorForm", StringComparison.Ordinal) &&
+                  clientXaml.Contains("SaveClientButtonText", StringComparison.Ordinal) &&
+                  clientXaml.Contains("SelectAllPreviousFyBatchCommand", StringComparison.Ordinal) &&
+                  clientXaml.Contains("ClearPreviousFyBatchCommand", StringComparison.Ordinal),
+                "ClientManagementView.xaml must wire the Group-Wise PY Directory Browser and Batch Group Import Preview.");
+
+            var viewCs = File.ReadAllText(Path.Combine(desktopDir, "Views", "ClientManagementView.xaml.cs"));
+            Check(viewCs.Contains("PreviousFyBrowserList_MouseDoubleClick", StringComparison.Ordinal) &&
+                  viewCs.Contains("PreviousFyBrowseGroup_Click", StringComparison.Ordinal),
+                "ClientManagementView.xaml.cs must support drilling into Groups via double-click and Browse button.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
     }
 }

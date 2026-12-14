@@ -920,41 +920,277 @@
                                                            FontSize="14"
                                                            FontWeight="Bold"
                                                            Foreground="{DynamicResource TextPrimaryBrush}" />
-                                                <TextBlock Text="Select an earlier Client/FY to advance the year and copy setup, masters, rules &amp; logins."
+                                                <TextBlock Text="Select any Group to batch-import all clients in it (including sub-groups), or pick a single Client/FY."
                                                            Style="{DynamicResource FieldHintStyle}" />
                                             </StackPanel>
                                         </StackPanel>
                                     </DockPanel>
 
-                                    <Grid Margin="0,0,0,10">
+                                    <!-- Group-Wise PY Directory Browser Toolbar -->
+                                    <Grid Margin="0,0,0,8">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="1.15*" />
-                                            <ColumnDefinition Width="14" />
-                                            <ColumnDefinition Width="0.95*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="10" />
+                                            <ColumnDefinition Width="230" />
+                                            <ColumnDefinition Width="10" />
+                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <ComboBox Grid.Column="0"
-                                                  ItemsSource="{Binding PreviousFyClientOptions}"
-                                                  SelectedItem="{Binding SelectedPreviousFyClient, Mode=TwoWay}"
-                                                  Padding="10,8"
-                                                  MinHeight="36">
-                                            <ComboBox.ItemTemplate>
-                                                <DataTemplate>
-                                                    <TextBlock><Run Text="{Binding ClientCode}"/><Run Text=" · "/><Run Text="{Binding ClientName}"/><Run Text=" · FY "/><Run Text="{Binding FinancialYear}"/></TextBlock>
-                                                </DataTemplate>
-                                            </ComboBox.ItemTemplate>
-                                        </ComboBox>
-                                        <Border Grid.Column="2"
+
+                                        <Button Grid.Column="0"
+                                                Command="{Binding NavigatePreviousFyUpCommand}"
+                                                Style="{DynamicResource SecondaryButtonStyle}"
+                                                Padding="10,6"
+                                                Margin="0,0,8,0"
+                                                Visibility="{Binding CanNavigatePreviousFyUp, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                                ToolTip="Go up to parent Group">
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <iconPacks:PackIconMaterial Kind="ArrowLeft" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                                <TextBlock Text="Up" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Button>
+
+                                        <Border Grid.Column="1"
                                                 Background="{DynamicResource SurfaceBrush}"
                                                 BorderBrush="{DynamicResource BorderBrush}"
                                                 BorderThickness="1"
                                                 CornerRadius="8"
-                                                Padding="10,7"
+                                                Padding="10,6"
                                                 VerticalAlignment="Center">
-                                            <TextBlock Text="{Binding PreviousFyImportStatus}"
-                                                       Style="{DynamicResource FieldHintStyle}"
-                                                       Foreground="{DynamicResource TextPrimaryBrush}" />
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <iconPacks:PackIconMaterial Kind="FolderMultipleOutline" Width="14" Height="14" Foreground="{DynamicResource AccentBrush}" Margin="0,0,7,0" VerticalAlignment="Center" />
+                                                <TextBlock Text="{Binding PreviousFyBrowseBreadcrumb}"
+                                                           FontSize="12"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource TextPrimaryBrush}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           VerticalAlignment="Center" />
+                                            </StackPanel>
+                                        </Border>
+
+                                        <Border Grid.Column="3"
+                                                Background="{DynamicResource SurfaceBrush}"
+                                                BorderBrush="{DynamicResource BorderBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="8"
+                                                Padding="8,4"
+                                                VerticalAlignment="Center">
+                                            <DockPanel LastChildFill="True">
+                                                <iconPacks:PackIconMaterial DockPanel.Dock="Left" Kind="Magnify" Width="14" Height="14" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,6,0" VerticalAlignment="Center" />
+                                                <TextBox Text="{Binding PreviousFySearchText, UpdateSourceTrigger=PropertyChanged}"
+                                                         BorderThickness="0"
+                                                         Background="Transparent"
+                                                         Padding="0,2"
+                                                         FontSize="12"
+                                                         ToolTip="Search Groups, Clients, Codes, GSTIN or FY" />
+                                            </DockPanel>
+                                        </Border>
+
+                                        <Border Grid.Column="5"
+                                                Background="{DynamicResource SurfaceBrush}"
+                                                BorderBrush="{DynamicResource BorderBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="8"
+                                                Padding="3"
+                                                VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal">
+                                                <RadioButton GroupName="PreviousFyBrowseMode"
+                                                             Content="Group Wise"
+                                                             IsChecked="{Binding PreviousFyGroupWise, Mode=TwoWay}"
+                                                             Padding="10,5"
+                                                             FontSize="11.5"
+                                                             FontWeight="SemiBold"
+                                                             Cursor="Hand">
+                                                    <RadioButton.Template>
+                                                        <ControlTemplate TargetType="RadioButton">
+                                                            <Border x:Name="Pill" CornerRadius="6" Padding="{TemplateBinding Padding}" Background="Transparent">
+                                                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            </Border>
+                                                            <ControlTemplate.Triggers>
+                                                                <Trigger Property="IsChecked" Value="True">
+                                                                    <Setter TargetName="Pill" Property="Background" Value="{DynamicResource AccentBrush}" />
+                                                                    <Setter Property="Foreground" Value="White" />
+                                                                </Trigger>
+                                                                <Trigger Property="IsChecked" Value="False">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+                                                                </Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </RadioButton.Template>
+                                                </RadioButton>
+                                                <RadioButton GroupName="PreviousFyBrowseMode"
+                                                             Content="Client Wise"
+                                                             IsChecked="{Binding PreviousFyClientWise, Mode=TwoWay}"
+                                                             Padding="10,5"
+                                                             FontSize="11.5"
+                                                             FontWeight="SemiBold"
+                                                             Cursor="Hand">
+                                                    <RadioButton.Template>
+                                                        <ControlTemplate TargetType="RadioButton">
+                                                            <Border x:Name="Pill" CornerRadius="6" Padding="{TemplateBinding Padding}" Background="Transparent">
+                                                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                                            </Border>
+                                                            <ControlTemplate.Triggers>
+                                                                <Trigger Property="IsChecked" Value="True">
+                                                                    <Setter TargetName="Pill" Property="Background" Value="{DynamicResource AccentBrush}" />
+                                                                    <Setter Property="Foreground" Value="White" />
+                                                                </Trigger>
+                                                                <Trigger Property="IsChecked" Value="False">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+                                                                </Trigger>
+                                                            </ControlTemplate.Triggers>
+                                                        </ControlTemplate>
+                                                    </RadioButton.Template>
+                                                </RadioButton>
+                                            </StackPanel>
                                         </Border>
                                     </Grid>
+
+                                    <!-- Directory ListBox (Groups + Clients) -->
+                                    <Border Background="{DynamicResource SurfaceBrush}"
+                                            BorderBrush="{DynamicResource BorderBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="10"
+                                            Margin="0,0,0,8">
+                                        <ListBox x:Name="PreviousFyBrowserList"
+                                                 ItemsSource="{Binding PreviousFyDirectoryItems}"
+                                                 SelectedItem="{Binding SelectedPreviousFyEntry, Mode=TwoWay}"
+                                                 MaxHeight="195"
+                                                 BorderThickness="0"
+                                                 Background="Transparent"
+                                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                                 MouseDoubleClick="PreviousFyBrowserList_MouseDoubleClick">
+                                            <ListBox.ItemContainerStyle>
+                                                <Style TargetType="ListBoxItem">
+                                                    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                                                    <Setter Property="Padding" Value="0" />
+                                                    <Setter Property="Margin" Value="0" />
+                                                    <Setter Property="Background" Value="Transparent" />
+                                                    <Setter Property="BorderThickness" Value="0" />
+                                                    <Setter Property="Template">
+                                                        <Setter.Value>
+                                                            <ControlTemplate TargetType="ListBoxItem">
+                                                                <Border x:Name="RowBorder"
+                                                                        Background="{TemplateBinding Background}"
+                                                                        BorderBrush="{DynamicResource BorderBrush}"
+                                                                        BorderThickness="0,0,0,1"
+                                                                        Padding="11,8">
+                                                                    <ContentPresenter />
+                                                                </Border>
+                                                                <ControlTemplate.Triggers>
+                                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                                        <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                                                                    </Trigger>
+                                                                    <Trigger Property="IsSelected" Value="True">
+                                                                        <Setter TargetName="RowBorder" Property="Background" Value="{DynamicResource InfoSoftBrush}" />
+                                                                    </Trigger>
+                                                                </ControlTemplate.Triggers>
+                                                            </ControlTemplate>
+                                                        </Setter.Value>
+                                                    </Setter>
+                                                </Style>
+                                            </ListBox.ItemContainerStyle>
+                                            <ListBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+
+                                                        <!-- Entry Icon -->
+                                                        <Border Grid.Column="0"
+                                                                Width="30"
+                                                                Height="30"
+                                                                CornerRadius="7"
+                                                                Background="{DynamicResource AccentSoftBrush}"
+                                                                Margin="0,0,10,0"
+                                                                VerticalAlignment="Center">
+                                                            <Grid>
+                                                                <iconPacks:PackIconMaterial Kind="ArrowLeft"
+                                                                                            Width="15"
+                                                                                            Height="15"
+                                                                                            Foreground="{DynamicResource AccentBrush}"
+                                                                                            HorizontalAlignment="Center"
+                                                                                            VerticalAlignment="Center"
+                                                                                            Visibility="{Binding IsBack, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                                                <iconPacks:PackIconMaterial Kind="FolderMultipleOutline"
+                                                                                            Width="15"
+                                                                                            Height="15"
+                                                                                            Foreground="{DynamicResource AccentBrush}"
+                                                                                            HorizontalAlignment="Center"
+                                                                                            VerticalAlignment="Center"
+                                                                                            Visibility="{Binding IsGroup, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                                                <iconPacks:PackIconMaterial Kind="AccountOutline"
+                                                                                            Width="15"
+                                                                                            Height="15"
+                                                                                            Foreground="{DynamicResource InfoBrush}"
+                                                                                            HorizontalAlignment="Center"
+                                                                                            VerticalAlignment="Center"
+                                                                                            Visibility="{Binding IsClient, Converter={StaticResource BooleanToVisibilityConverter}}" />
+                                                            </Grid>
+                                                        </Border>
+
+                                                        <!-- Title + Badge + Subtitle -->
+                                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                                <Border Background="{DynamicResource AccentSoftBrush}"
+                                                                        BorderBrush="{DynamicResource AccentBrush}"
+                                                                        BorderThickness="1"
+                                                                        CornerRadius="4"
+                                                                        Padding="6,1"
+                                                                        Margin="0,0,8,0"
+                                                                        VerticalAlignment="Center">
+                                                                    <TextBlock Text="{Binding TypeBadge}"
+                                                                               FontSize="10.5"
+                                                                               FontWeight="SemiBold"
+                                                                               Foreground="{DynamicResource AccentBrush}" />
+                                                                </Border>
+                                                                <TextBlock Text="{Binding Title}"
+                                                                           FontSize="13"
+                                                                           FontWeight="SemiBold"
+                                                                           Foreground="{DynamicResource TextPrimaryBrush}"
+                                                                           VerticalAlignment="Center" />
+                                                            </StackPanel>
+                                                            <TextBlock Text="{Binding Subtitle}"
+                                                                       FontSize="11.5"
+                                                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                                                       Margin="0,2,0,0"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                        </StackPanel>
+
+                                                        <!-- Browse into Group button -->
+                                                        <Button Grid.Column="2"
+                                                                Style="{DynamicResource SecondaryButtonStyle}"
+                                                                Padding="9,4"
+                                                                Margin="10,0,0,0"
+                                                                VerticalAlignment="Center"
+                                                                Tag="{Binding Folder}"
+                                                                Click="PreviousFyBrowseGroup_Click"
+                                                                Visibility="{Binding IsGroup, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                                                ToolTip="Open this Group to view nested sub-groups and individual clients">
+                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                                <TextBlock Text="Browse" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                                <iconPacks:PackIconMaterial Kind="ChevronRight" Width="13" Height="13" Margin="3,0,0,0" VerticalAlignment="Center" />
+                                                            </StackPanel>
+                                                        </Button>
+                                                    </Grid>
+                                                </DataTemplate>
+                                            </ListBox.ItemTemplate>
+                                        </ListBox>
+                                    </Border>
+
+                                    <Border Background="{DynamicResource SurfaceBrush}"
+                                            BorderBrush="{DynamicResource BorderBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="8"
+                                            Padding="10,7"
+                                            Margin="0,0,0,10">
+                                        <TextBlock Text="{Binding PreviousFyImportStatus}"
+                                                   Style="{DynamicResource FieldHintStyle}"
+                                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+                                    </Border>
 
                                     <UniformGrid Columns="2">
                                         <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,7" Margin="0,0,6,6">
@@ -977,8 +1213,88 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- Batch Group PY Import Preview Card (shown when a Group is selected in Import from PY) -->
+                            <Border Style="{DynamicResource DialogSectionCardStyle}"
+                                    Margin="0,0,0,14"
+                                    Visibility="{Binding IsPreviousFyGroupBatchMode, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                <StackPanel>
+                                    <DockPanel LastChildFill="True" Margin="0,0,0,12">
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="Source FY:"
+                                                       FontSize="12"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                                       VerticalAlignment="Center"
+                                                       Margin="0,0,7,0" />
+                                            <ComboBox x:Name="PreviousFyGroupSourceFyCombo"
+                                                      ItemsSource="{Binding PreviousFyGroupSourceFyOptions}"
+                                                      SelectedItem="{Binding SelectedPreviousFyGroupSourceFy, Mode=TwoWay}"
+                                                      MinWidth="168"
+                                                      Padding="9,6"
+                                                      Margin="0,0,8,0"
+                                                      VerticalAlignment="Center" />
+                                            <Button Content="Select All"
+                                                    Style="{DynamicResource SecondaryButtonStyle}"
+                                                    Command="{Binding SelectAllPreviousFyBatchCommand}"
+                                                    Padding="11,6"
+                                                    Margin="0,0,6,0" />
+                                            <Button Content="Clear"
+                                                    Style="{DynamicResource SecondaryButtonStyle}"
+                                                    Command="{Binding ClearPreviousFyBatchCommand}"
+                                                    Padding="11,6" />
+                                        </StackPanel>
+
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Border Width="30" Height="30" CornerRadius="8" Background="{DynamicResource AccentSoftBrush}" Margin="0,0,10,0">
+                                                <iconPacks:PackIconMaterial Kind="FolderMultipleOutline" Width="16" Height="16" Foreground="{DynamicResource AccentBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                            </Border>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding SelectedPreviousFyGroupPath}"
+                                                           FontSize="14.5"
+                                                           FontWeight="Bold"
+                                                           Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                <TextBlock Text="{Binding PreviousFyGroupBatchSummary}"
+                                                           Style="{DynamicResource FieldHintStyle}"
+                                                           Margin="0,2,0,0" />
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </DockPanel>
+
+                                    <DataGrid x:Name="PreviousFyGroupBatchGrid"
+                                              ItemsSource="{Binding PreviousFyGroupBatchItems}"
+                                              AutoGenerateColumns="False"
+                                              CanUserAddRows="False"
+                                              CanUserDeleteRows="False"
+                                              HeadersVisibility="Column"
+                                              RowHeaderWidth="0"
+                                              MaxHeight="250"
+                                              GridLinesVisibility="Horizontal"
+                                              BorderThickness="1"
+                                              BorderBrush="{DynamicResource BorderBrush}">
+                                        <DataGrid.Columns>
+                                            <DataGridTemplateColumn Header="Import" Width="62">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                  IsEnabled="{Binding IsEligible}"
+                                                                  HorizontalAlignment="Center"
+                                                                  VerticalAlignment="Center" />
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                            <DataGridTextColumn Header="Client Name" Binding="{Binding ClientName}" Width="1.4*" IsReadOnly="True" />
+                                            <DataGridTextColumn Header="Code" Binding="{Binding ClientCode}" Width="78" IsReadOnly="True" />
+                                            <DataGridTextColumn Header="Group / Sub-Group" Binding="{Binding GroupPath}" Width="1.2*" IsReadOnly="True" />
+                                            <DataGridTextColumn Header="GSTIN" Binding="{Binding Gstin}" Width="135" IsReadOnly="True" />
+                                            <DataGridTextColumn Header="FY Advance" Binding="{Binding FyTransitionText}" Width="125" IsReadOnly="True" />
+                                            <DataGridTextColumn Header="Status" Binding="{Binding StatusText}" Width="1.35*" IsReadOnly="True" />
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                </StackPanel>
+                            </Border>
+
                             <!-- Main 2-Column Studio Grid -->
-                            <Grid>
+                            <Grid Visibility="{Binding ShowSingleClientEditorForm, Converter={StaticResource BooleanToVisibilityConverter}}">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="1.15*" />
                                     <ColumnDefinition Width="16" />
@@ -1293,7 +1609,7 @@
                                         VerticalAlignment="Center"
                                         Visibility="{Binding IsCreatingNewClient, Converter={StaticResource BooleanToVisibilityConverter}}">
                                 <iconPacks:PackIconMaterial Kind="LightbulbOutline" Width="15" Height="15" Foreground="{DynamicResource AccentBrush}" Margin="0,0,8,0" VerticalAlignment="Center" />
-                                <TextBlock Text="Tip: Switch to 'Import from PY' in the header to roll over masters, rules &amp; portal logins from last year."
+                                <TextBlock Text="Tip: Switch to 'Import from PY' to pick a single client or select any Group to batch-import all clients in it."
                                            Foreground="{DynamicResource TextSecondaryBrush}"
                                            FontSize="12"
                                            VerticalAlignment="Center" />
@@ -1329,7 +1645,7 @@
                                         Padding="20,9">
                                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                         <iconPacks:PackIconMaterial Kind="ContentSaveOutline" Width="15" Height="15" Foreground="White" Margin="0,0,7,0" VerticalAlignment="Center" />
-                                        <TextBlock Text="Save Client" Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                        <TextBlock Text="{Binding SaveClientButtonText}" Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center" />
                                     </StackPanel>
                                 </Button>
                             </StackPanel>
