@@ -249,15 +249,16 @@ internal static class Gstr1ReportWorksheetNormalizer
         }
         string[] formats =
         [
-            "dd/MM/yyyy", "d/M/yyyy", "dd-MM-yyyy", "d-M-yyyy",
-            "yyyy-MM-dd", "dd.MM.yyyy", "d-MMM-yyyy", "dd-MMM-yyyy"
+            "dd/MM/yyyy", "d/M/yyyy", "dd/M/yyyy", "d/MM/yyyy",
+            "dd-MM-yyyy", "d-M-yyyy", "dd-M-yyyy", "d-MM-yyyy",
+            "yyyy-MM-dd", "dd.MM.yyyy", "d.M.yyyy", "d-MMM-yyyy", "dd-MMM-yyyy"
         ];
         if (DateTime.TryParseExact(text, formats, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out date))
         {
             date = date.Date;
             return true;
         }
-        return DateTime.TryParse(text, CultureInfo.CurrentCulture, DateTimeStyles.AllowWhiteSpaces, out date);
+        return DateTime.TryParse(text, CultureInfo.GetCultureInfo("en-IN"), DateTimeStyles.AllowWhiteSpaces, out date);
     }
 
     private static bool IsInFinancialYear(DateTime date, string financialYear)

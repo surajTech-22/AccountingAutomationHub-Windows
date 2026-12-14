@@ -1366,7 +1366,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         }
     }
 
-    internal void ApplyVerifiedInvoiceVisionJson(string resultJson)
+    internal void ApplyVerifiedInvoiceVisionJson(string resultJson, bool skipAgentPhotoRender = false)
     {
         var doc = JsonNode.Parse(resultJson)?.AsObject();
         if (doc is null || HeaderFields.Count == 0) return;
@@ -1423,10 +1423,13 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 var bDesc = $"{JStr(buyer["name"])} / {MobileInvoicePartyIdentityResolver.NormalizeGstin(JStr(buyer["gstin"]))}".Trim(' ', '/');
                 InvoiceSourceParties = $"Supplier: {sDesc}     Buyer: {bDesc}";
             }
-            RenderAgentPhotoForCurrentPage();
+            if (!skipAgentPhotoRender)
+                RenderAgentPhotoForCurrentPage();
 
             var invNo = JStr(doc["invoiceNumber"]);
-            var invDate = JStr(doc["invoiceDate"]);
+            var invDateRaw = JStr(doc["invoiceDate"]);
+            var parsedInvDate = ParseInvoiceDate(invDateRaw);
+            var invDate = parsedInvDate?.ToString("dd-MM-yyyy", System.Globalization.CultureInfo.InvariantCulture) ?? invDateRaw;
             var pos = JStr(doc["placeOfSupply"]);
             if (invNo.Length > 0) SetHeader("invoiceNo", invNo);
             if (invDate.Length > 0) SetHeader("invoiceDate", invDate);
@@ -1783,7 +1786,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                             isUserSaved = true;
                         }
                         if (isUserSaved && !string.IsNullOrWhiteSpace(handoffRaw))
-                            ApplyVerifiedInvoiceVisionJson(handoffRaw);
+                            ApplyVerifiedInvoiceVisionJson(handoffRaw, skipAgentPhotoRender: true);
                     }
                     catch { /* Ignore transient or malformed handoff JSON on initial scan load. */ }
                 }
@@ -2743,11 +2746,24 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         return result;
     }
 
-    private static DateTime? ParseInvoiceDate(string value)
+    internal static DateTime? ParseInvoiceDate(string? value)
     {
-        foreach (var format in new[] { "dd-MM-yyyy", "dd/MM/yyyy", "yyyy-MM-dd" })
-            if (DateTime.TryParseExact(value, format, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var parsed)) return parsed;
-        return DateTime.TryParse(value, out var fallback) ? fallback : null;
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var clean = value.Trim();
+        string[] formats =
+        [
+            "dd-MM-yyyy", "d-M-yyyy", "dd-M-yyyy", "d-MM-yyyy",
+            "dd/MM/yyyy", "d/M/yyyy", "dd/M/yyyy", "d/MM/yyyy",
+            "dd.MM.yyyy", "d.M.yyyy", "dd.M.yyyy", "d.MM.yyyy",
+            "yyyy-MM-dd", "yyyy/MM/dd",
+            "dd-MMM-yyyy", "d-MMM-yyyy", "dd/MMM/yyyy", "d/MMM/yyyy",
+            "dd-MM-yy", "d-M-yy", "dd/MM/yy", "d/M/yy",
+            "dd-MMM-yy", "d-MMM-yy"
+        ];
+        if (DateTime.TryParseExact(clean, formats, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AllowWhiteSpaces, out var parsed))
+            return parsed.Date;
+        var enIn = System.Globalization.CultureInfo.GetCultureInfo("en-IN");
+        return DateTime.TryParse(clean, enIn, System.Globalization.DateTimeStyles.AllowWhiteSpaces, out var fallback) ? fallback.Date : null;
     }
 
     private string BuildConfirmedPayload(string original)
@@ -3036,12 +3052,17 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
         if (dispatcher is null)
         {
-            var prepared = PrepareAgentPhotoData(scan, pageIndex, scanPath, scanBmp);
+            var resolvedBmp = scanBmp ?? LoadBitmapNoLock(scanPath);
+            var prepared = PrepareAgentPhotoData(scan, pageIndex, scanPath, resolvedBmp);
             ApplyPreparedAgentPhoto(prepared, pageIndex);
             return;
         }
 
-        _ = Task.Run(() => PrepareAgentPhotoData(scan, pageIndex, scanPath, scanBmp))
+        _ = Task.Run(() =>
+        {
+            var resolvedBmp = scanBmp ?? LoadBitmapNoLock(scanPath);
+            return PrepareAgentPhotoData(scan, pageIndex, scanPath, resolvedBmp);
+        })
             .ContinueWith(t =>
             {
                 if (_disposed) return;

@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.734)"
+        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.735)"
         required: true
-        default: "v4.0.0.734"
+        default: "v4.0.0.735"
         type: string
       publish_signed_draft:
         description: "Legacy signed DRAFT mode; requires PFX secrets"
@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   build-android-signed:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.734]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.735]') }}
     name: Build signed AAHMobile APK (optional if secrets configured)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -120,16 +120,16 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/aah-upload.jks"
 
-  # v4.0.0.734: Parallel Remote GPU InvoiceVision Queue Throughput (scales InvoiceOcrChildBridge concurrency dynamically to ocrParallelSlots + 1 when Remote CUDA GPU worker is healthy while keeping local CPU strictly single-slot, exposes live parallel OCR slot telemetry in Mobile Link status & ETA, paired with InvoiceVision-Child v2.10.21 multi-slot LightOnOCR-2-1B -np 3 & 6GB-safe Qwen3-VL-4B -c 5120 --no-mmap). Android remains 4.0.0.719-mobile48.
+  # v4.0.0.735: Indian dd-MM-yyyy date lock (en-IN WPF + Purchase/Sales/MobileLink), Agent Photo async race fix, ChildHandoff/result.json restart preservation without redundant re-OCR, and stale InvoiceVision warm-daemon recycling on auto-update (paired with InvoiceVision-Child v2.10.22). Android remains 4.0.0.719-mobile48.
   build-channel:
     needs: [build-android-signed]
     # pull requests, branch drift, failed builds, or unrelated commits.
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.734]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.735]') }}
     name: Build AAH Setup and verified auto-update release
     runs-on: windows-latest
     timeout-minutes: 85
     env:
-      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.734' }}
+      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.735' }}
       PUBLISH_DRAFT: ${{ inputs.publish_signed_draft }}
       PUBLISH_CHECKSUM: ${{ inputs.publish_checksum_release || github.event_name == 'workflow_run' }}
       AAH_CODESIGN_PFX_B64: ${{ secrets.AAH_CODESIGN_PFX_B64 }}
@@ -439,7 +439,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.734: Unlocks full Remote GPU throughput for InvoiceVision queues — dynamically scales in-flight invoice extractions to (ocrParallelSlots + 1) when Remote CUDA GPU worker is healthy (4 in-flight on 6 GB RTX 3050: 3 parallel GPU slots + 1 CPU prep overlap) while keeping local CPU strictly single-slot, paired with InvoiceVision-Child v2.10.21 (-np 3 LightOnOCR-2-1B, role-grouped batch scheduling, and 6GB-safe Qwen3-VL-4B -c 5120 --no-mmap); AAHMobile 4.0.0.719-mobile48."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.735: Enforces Indian dd-MM-yyyy dates across WPF DatePickers, Mobile Link, InvoiceVision handoff, Purchase and Sales imports (no US MM/dd day-month flips), fixes the Agent Photo async render race on scan load, preserves ChildHandoff/result.json and completed OCR state across AAH restarts (avoiding redundant re-OCR), and recycles stale local InvoiceVision warm daemons after auto-update — paired with InvoiceVision-Child v2.10.22 (GPU -lm none fix, Region Re-OCR QR/fallback fix, stacked <br> BILL NO parsing, and rejected-bill agent boxes); AAHMobile 4.0.0.719-mobile48."
           if ($LASTEXITCODE -ne 0) { throw 'Draft release publishing failed.' }
           Write-Host "Signed DRAFT created. No end-user device was updated. Stable release remains disabled."
 
@@ -473,7 +473,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.734: Unlocks full Remote GPU throughput for InvoiceVision queues — dynamically scales in-flight invoice extractions to (ocrParallelSlots + 1) when Remote CUDA GPU worker is healthy (4 in-flight on 6 GB RTX 3050: 3 parallel GPU slots + 1 CPU prep overlap) while keeping local CPU strictly single-slot, paired with InvoiceVision-Child v2.10.21 (-np 3 LightOnOCR-2-1B, role-grouped batch scheduling, and 6GB-safe Qwen3-VL-4B -c 5120 --no-mmap); AAHMobile 4.0.0.719-mobile48."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.735: Enforces Indian dd-MM-yyyy dates across WPF DatePickers, Mobile Link, InvoiceVision handoff, Purchase and Sales imports (no US MM/dd day-month flips), fixes the Agent Photo async render race on scan load, preserves ChildHandoff/result.json and completed OCR state across AAH restarts (avoiding redundant re-OCR), and recycles stale local InvoiceVision warm daemons after auto-update — paired with InvoiceVision-Child v2.10.22 (GPU -lm none fix, Region Re-OCR QR/fallback fix, stacked <br> BILL NO parsing, and rejected-bill agent boxes); AAHMobile 4.0.0.719-mobile48."
           if ($LASTEXITCODE -ne 0) { throw 'Verified GitHub checksum release creation failed.' }
           $release=gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
           if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or

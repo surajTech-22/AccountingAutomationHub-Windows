@@ -285,18 +285,27 @@ internal static partial class PurchaseImportUtilities
         string[] formats =
         [
             "dd-MM-yyyy",
-            "dd/MM/yyyy",
-            "dd.MM.yyyy",
-            "yyyy-MM-dd",
             "d-M-yyyy",
+            "dd-M-yyyy",
+            "d-MM-yyyy",
+            "dd/MM/yyyy",
             "d/M/yyyy",
+            "dd/M/yyyy",
+            "d/MM/yyyy",
+            "dd.MM.yyyy",
             "d.M.yyyy",
+            "dd.M.yyyy",
+            "d.MM.yyyy",
+            "yyyy-MM-dd",
+            "yyyy/MM/dd",
             "dd-MMM-yyyy",
             "d-MMM-yyyy",
             "dd/MMM/yyyy",
             "d/MMM/yyyy",
             "dd-MM-yy",
+            "d-M-yy",
             "dd/MM/yy",
+            "d/M/yy",
             "dd-MMM-yy",
             "d-MMM-yy"
         ];
@@ -313,7 +322,7 @@ internal static partial class PurchaseImportUtilities
 
         return DateTime.TryParse(
             normalized,
-            CultureInfo.CurrentCulture,
+            CultureInfo.GetCultureInfo("en-IN"),
             DateTimeStyles.None,
             out var parsedDate)
             ? parsedDate.Date

@@ -5393,6 +5393,30 @@ public sealed class SecureLanServerService : IDisposable
                 fileCount++;
             }
 
+            var childResultRel = string.Empty;
+            var childFlagRel = string.Empty;
+            if (!string.IsNullOrWhiteSpace(scan.EvidenceFolder))
+            {
+                try
+                {
+                    var srcResult = Path.Combine(scan.EvidenceFolder, "ChildHandoff", "result.json");
+                    if (File.Exists(srcResult))
+                    {
+                        var dstHandoffDir = Path.Combine(subDir, "ChildHandoff");
+                        Directory.CreateDirectory(dstHandoffDir);
+                        File.Copy(srcResult, Path.Combine(dstHandoffDir, "result.json"), overwrite: true);
+                        childResultRel = Path.Combine(subDirName, "ChildHandoff", "result.json");
+                        var srcFlag = Path.Combine(scan.EvidenceFolder, "ChildHandoff", "handoff_updated.flag");
+                        if (File.Exists(srcFlag))
+                        {
+                            File.Copy(srcFlag, Path.Combine(dstHandoffDir, "handoff_updated.flag"), overwrite: true);
+                            childFlagRel = Path.Combine(subDirName, "ChildHandoff", "handoff_updated.flag");
+                        }
+                    }
+                }
+                catch { /* Best-effort preservation of ChildHandoff OCR cache across restarts. */ }
+            }
+
             entries.Add(new MobileQueueBackupEntry
             {
                 ScanId = scan.ScanId,
@@ -5401,7 +5425,19 @@ public sealed class SecureLanServerService : IDisposable
                 RecognitionMode = string.IsNullOrWhiteSpace(scan.RecognitionMode) ? "Accounting Invoice" : scan.RecognitionMode,
                 Direction = string.IsNullOrWhiteSpace(scan.Direction) ? "Auto" : scan.Direction,
                 PageFiles = relFiles,
-                CreatedUtc = scan.ReceivedUtc
+                CreatedUtc = scan.ReceivedUtc,
+                InvoiceNumber = scan.InvoiceNumber,
+                InvoiceDate = scan.InvoiceDate,
+                Counterparty = scan.Counterparty,
+                InvoiceTotal = scan.InvoiceTotal,
+                PayloadJson = scan.PayloadJson,
+                RawOcr = scan.RawOcr,
+                DocumentOcrState = scan.DocumentOcrState,
+                DocumentOcrMessage = scan.DocumentOcrMessage,
+                DocumentOcrAuthority = scan.DocumentOcrAuthority,
+                ChildStage1Status = scan.ChildStage1Status,
+                ChildResultJsonRelPath = childResultRel,
+                ChildHandoffFlagRelPath = childFlagRel
             });
         }
 
@@ -5512,13 +5548,85 @@ public sealed class SecureLanServerService : IDisposable
                     totalFiles++;
                 }
 
-                var payloadJson = JsonSerializer.Serialize(new
+                var hasRestoredResultJson = false;
+                if (!string.IsNullOrWhiteSpace(entry.ChildResultJsonRelPath))
                 {
-                    clientId,
-                    financialYear = client.FinancialYear,
-                    direction = string.IsNullOrWhiteSpace(entry.Direction) ? "Auto" : entry.Direction,
-                    recognitionMode = normalizedMode
-                });
+                    try
+                    {
+                        var srcResult = Path.IsPathRooted(entry.ChildResultJsonRelPath)
+                            ? entry.ChildResultJsonRelPath
+                            : Path.Combine(baseDir, entry.ChildResultJsonRelPath);
+                        if (File.Exists(srcResult))
+                        {
+                            var dstHandoff = Path.Combine(folder, "ChildHandoff");
+                            Directory.CreateDirectory(dstHandoff);
+                            var dstResult = Path.Combine(dstHandoff, "result.json");
+                            var rawJson = File.ReadAllText(srcResult, Encoding.UTF8);
+                            try
+                            {
+                                if (System.Text.Json.Nodes.JsonNode.Parse(rawJson) is System.Text.Json.Nodes.JsonObject resObj)
+                                {
+                                    static void RemapMissingPageList(System.Text.Json.Nodes.JsonObject rootObj, string key, IReadOnlyList<string> pages)
+                                    {
+                                        if (rootObj[key] is System.Text.Json.Nodes.JsonArray arr && arr.Count > 0)
+                                        {
+                                            var allExist = true;
+                                            foreach (var item in arr)
+                                            {
+                                                var p = item?.ToString()?.Trim() ?? string.Empty;
+                                                if (string.IsNullOrWhiteSpace(p) || !File.Exists(p))
+                                                {
+                                                    allExist = false;
+                                                    break;
+                                                }
+                                            }
+                                            if (!allExist)
+                                            {
+                                                var replacement = new System.Text.Json.Nodes.JsonArray();
+                                                foreach (var pg in pages) replacement.Add(pg);
+                                                rootObj[key] = replacement;
+                                            }
+                                        }
+                                    }
+                                    RemapMissingPageList(resObj, "preprocessedImages", copiedPages);
+                                    RemapMissingPageList(resObj, "renderedPageImages", copiedPages);
+                                    rawJson = resObj.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+                                }
+                            }
+                            catch { /* Keep original result.json text if remapping is not applicable. */ }
+                            File.WriteAllText(dstResult, rawJson, new UTF8Encoding(false));
+                            hasRestoredResultJson = true;
+
+                            if (!string.IsNullOrWhiteSpace(entry.ChildHandoffFlagRelPath))
+                            {
+                                var srcFlag = Path.IsPathRooted(entry.ChildHandoffFlagRelPath)
+                                    ? entry.ChildHandoffFlagRelPath
+                                    : Path.Combine(baseDir, entry.ChildHandoffFlagRelPath);
+                                if (File.Exists(srcFlag))
+                                    File.Copy(srcFlag, Path.Combine(dstHandoff, "handoff_updated.flag"), overwrite: true);
+                            }
+                        }
+                    }
+                    catch { /* Fall back to fresh OCR if backed-up result.json cannot be read. */ }
+                }
+
+                var savedOcrState = (entry.DocumentOcrState ?? string.Empty).Trim();
+                var canSkipReocr = hasRestoredResultJson
+                    && !string.IsNullOrWhiteSpace(entry.PayloadJson)
+                    && !string.IsNullOrWhiteSpace(savedOcrState)
+                    && !savedOcrState.Equals("Pending", StringComparison.OrdinalIgnoreCase)
+                    && !savedOcrState.Equals("Processing", StringComparison.OrdinalIgnoreCase)
+                    && !savedOcrState.Equals("Failed", StringComparison.OrdinalIgnoreCase);
+
+                var payloadJson = canSkipReocr
+                    ? entry.PayloadJson!
+                    : JsonSerializer.Serialize(new
+                    {
+                        clientId,
+                        financialYear = client.FinancialYear,
+                        direction = string.IsNullOrWhiteSpace(entry.Direction) ? "Auto" : entry.Direction,
+                        recognitionMode = normalizedMode
+                    });
                 var row = new MobileInvoiceQueueItem
                 {
                     ScanId = scanId,
@@ -5528,8 +5636,13 @@ public sealed class SecureLanServerService : IDisposable
                     DeviceId = "BACKUP-RESTORE",
                     ReceivedUtc = entry.CreatedUtc != default ? entry.CreatedUtc : DateTime.UtcNow.AddMilliseconds(idx),
                     Status = "Queued",
+                    InvoiceNumber = canSkipReocr ? (entry.InvoiceNumber ?? string.Empty) : string.Empty,
+                    InvoiceDate = canSkipReocr ? (entry.InvoiceDate ?? string.Empty) : string.Empty,
+                    Counterparty = canSkipReocr ? (entry.Counterparty ?? string.Empty) : string.Empty,
+                    Direction = string.IsNullOrWhiteSpace(entry.Direction) ? "Auto" : entry.Direction,
+                    InvoiceTotal = canSkipReocr ? (entry.InvoiceTotal ?? string.Empty) : string.Empty,
                     PayloadJson = payloadJson,
-                    RawOcr = string.Empty,
+                    RawOcr = canSkipReocr ? (entry.RawOcr ?? string.Empty) : string.Empty,
                     PhoneRawOcr = string.Empty,
                     CandidatesJson = "{}",
                     RelationshipsJson = "{}",
@@ -5537,9 +5650,16 @@ public sealed class SecureLanServerService : IDisposable
                     ImagePaths = copiedPages,
                     LinkedScanIds = [scanId],
                     RecognitionMode = normalizedMode,
-                    DocumentOcrState = triggerOcr ? "Processing" : "Pending",
-                    DocumentOcrMessage = $"Restored from backup ({copiedPages.Count} page(s)) · queued for InvoiceVision v2.",
-                    DocumentOcrAuthority = "InvoiceVision v2 pending"
+                    DocumentOcrState = canSkipReocr ? savedOcrState : (triggerOcr ? "Processing" : "Pending"),
+                    DocumentOcrMessage = canSkipReocr && !string.IsNullOrWhiteSpace(entry.DocumentOcrMessage)
+                        ? entry.DocumentOcrMessage
+                        : $"Restored from backup ({copiedPages.Count} page(s)) · queued for InvoiceVision v2.",
+                    DocumentOcrAuthority = canSkipReocr && !string.IsNullOrWhiteSpace(entry.DocumentOcrAuthority)
+                        ? entry.DocumentOcrAuthority
+                        : "InvoiceVision v2 pending",
+                    ChildStage1Status = canSkipReocr && !string.IsNullOrWhiteSpace(entry.ChildStage1Status)
+                        ? entry.ChildStage1Status
+                        : "Not yet sent to Invoice OCR Child"
                 };
                 EnsurePageSha256List(row);
                 _mobileInvoiceQueue[MobileQueueKey(clientId, client.FinancialYear, scanId)] = row;
@@ -5556,6 +5676,10 @@ public sealed class SecureLanServerService : IDisposable
         {
             var exactPhotoDup = string.Equals(row.DuplicateKind, "ExactPhotoInQueue", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(row.DuplicateKind, "ExactPhotoConfirmed", StringComparison.OrdinalIgnoreCase);
+            var alreadyRestoredComplete = !string.IsNullOrWhiteSpace(row.DocumentOcrState)
+                && !row.DocumentOcrState.Equals("Pending", StringComparison.OrdinalIgnoreCase)
+                && !row.DocumentOcrState.Equals("Processing", StringComparison.OrdinalIgnoreCase)
+                && !row.DocumentOcrState.Equals("Failed", StringComparison.OrdinalIgnoreCase);
             if (exactPhotoDup)
             {
                 dupCount++;
@@ -5565,7 +5689,7 @@ public sealed class SecureLanServerService : IDisposable
                 row.ChildStage1Status = "Skipped automatic OCR — exact duplicate photo detected.";
                 row.RaiseUiPropertiesChanged();
             }
-            else if (triggerOcr)
+            else if (triggerOcr && !alreadyRestoredComplete)
             {
                 _ = RunMobileInvoiceDocumentOcrAsync(row, client);
             }
@@ -7370,6 +7494,18 @@ public sealed class MobileQueueBackupEntry
     public string Direction { get; set; } = "Auto";
     public List<string> PageFiles { get; set; } = new();
     public DateTime CreatedUtc { get; set; }
+    public string InvoiceNumber { get; set; } = string.Empty;
+    public string InvoiceDate { get; set; } = string.Empty;
+    public string Counterparty { get; set; } = string.Empty;
+    public string InvoiceTotal { get; set; } = string.Empty;
+    public string PayloadJson { get; set; } = string.Empty;
+    public string RawOcr { get; set; } = string.Empty;
+    public string DocumentOcrState { get; set; } = string.Empty;
+    public string DocumentOcrMessage { get; set; } = string.Empty;
+    public string DocumentOcrAuthority { get; set; } = string.Empty;
+    public string ChildStage1Status { get; set; } = string.Empty;
+    public string ChildResultJsonRelPath { get; set; } = string.Empty;
+    public string ChildHandoffFlagRelPath { get; set; } = string.Empty;
 }
 
 public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged

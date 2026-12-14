@@ -31,9 +31,31 @@ internal static class InvoiceOcrChildBridge
 
     // Local CPU single-invoice extraction gate so CPU RapidOCR / local GGUF never thrash RAM across concurrent scans.
     private static readonly SemaphoreSlim ExtractionQueue = new(1, 1);
+    internal static bool HasActiveLocalExtraction => ExtractionQueue.CurrentCount == 0;
     // Remote GPU dynamic multi-slot gate: scales automatically to (ocrParallelSlots + 1) when remote CUDA GPU worker is healthy.
     internal static readonly DynamicExtractionSlotGate RemoteGpuExtractionGate = new();
     private static readonly TimeSpan ExtractionInactivityTimeout = TimeSpan.FromMinutes(8);
+
+    internal static string NormalizeInvoiceDateForAah(string? isoOrRaw)
+    {
+        var clean = (isoOrRaw ?? string.Empty).Trim();
+        if (clean.Length == 0) return string.Empty;
+        string[] formats =
+        [
+            "yyyy-MM-dd", "yyyy/MM/dd",
+            "dd-MM-yyyy", "d-M-yyyy", "dd-M-yyyy", "d-MM-yyyy",
+            "dd/MM/yyyy", "d/M/yyyy", "dd/M/yyyy", "d/MM/yyyy",
+            "dd.MM.yyyy", "d.M.yyyy", "dd.M.yyyy", "d.MM.yyyy",
+            "dd-MMM-yyyy", "d-MMM-yyyy", "dd/MMM/yyyy", "d/MMM/yyyy",
+            "dd-MM-yy", "d-M-yy", "dd/MM/yy", "d/M/yy",
+            "dd-MMM-yy", "d-MMM-yy"
+        ];
+        if (DateTime.TryParseExact(clean, formats, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out var parsed))
+            return parsed.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture);
+        if (DateTime.TryParse(clean, CultureInfo.GetCultureInfo("en-IN"), DateTimeStyles.AllowWhiteSpaces, out var fallback))
+            return fallback.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture);
+        return clean;
+    }
 
     internal sealed class DynamicExtractionSlotGate
     {
@@ -414,13 +436,7 @@ internal static class InvoiceOcrChildBridge
         }
         static string Money(decimal value) => Math.Abs(value).ToString("0.00", CultureInfo.InvariantCulture);
         static string SignedMoney(decimal value) => value.ToString("0.00;-0.00;0.00", CultureInfo.InvariantCulture);
-        static string NormalizeDateForAah(string isoOrRaw)
-        {
-            foreach (var fmt in new[] { "yyyy-MM-dd", "dd-MM-yyyy", "dd/MM/yyyy" })
-                if (DateTime.TryParseExact(isoOrRaw, fmt, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
-                    return parsed.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture);
-            return isoOrRaw;
-        }
+        static string NormalizeDateForAah(string isoOrRaw) => NormalizeInvoiceDateForAah(isoOrRaw);
 
         var sellerEl = src.TryGetProperty("seller", out var se) ? se : default;
         var buyerEl = src.TryGetProperty("buyer", out var be) ? be : default;

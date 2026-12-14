@@ -67,7 +67,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400732CreateClientStudioModalAndOverlays();
         TestV400733GroupWisePreviousFyImportAll();
         TestV400734InvoiceVisionRemoteGpuParallelQueue();
-        Console.WriteLine("PASS all v4.0.0.734 Accounting desktop regression tests.");
+        TestV400735IndianDatesAgentPhotoBackupAndDaemonRecycle();
+        Console.WriteLine("PASS all v4.0.0.735 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -2212,5 +2213,106 @@ internal static class AccountingDesktopRegressionTests
             try { listener.Stop(); } catch { }
             try { serverTask.Wait(TimeSpan.FromSeconds(1)); } catch { }
         }
+    }
+
+    private static void TestV400735IndianDatesAgentPhotoBackupAndDaemonRecycle()
+    {
+        // 1. Indian dd-MM-yyyy date parsing must NEVER flip day/month even when Windows thread culture is en-US
+        var prevCulture = Thread.CurrentThread.CurrentCulture;
+        var prevUiCulture = Thread.CurrentThread.CurrentUICulture;
+        try
+        {
+            var enUs = System.Globalization.CultureInfo.GetCultureInfo("en-US");
+            Thread.CurrentThread.CurrentCulture = enUs;
+            Thread.CurrentThread.CurrentUICulture = enUs;
+
+            var purchaseUtilsType = typeof(SqlitePurchaseRecordRepository).Assembly
+                .GetType("AccountingAutomationHub.Infrastructure.Purchases.PurchaseImportUtilities")!;
+            var parsePurchaseDate = purchaseUtilsType.GetMethod("ParseExcelDate",
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+
+            foreach (var raw in new[] { "5/8/2026", "5-8-2026", "05-08-2026", "05/08/2026", "05.08.2026", "5.8.2026", "2026-08-05", "5-Aug-2026" })
+            {
+                var parsed = MobileLinkViewModel.ParseInvoiceDate(raw);
+                Check(parsed == new DateTime(2026, 8, 5),
+                    $"MobileLinkViewModel.ParseInvoiceDate('{raw}') under en-US must be 2026-08-05, got {parsed:yyyy-MM-dd}.");
+
+                var normalized = InvoiceOcrChildBridge.NormalizeInvoiceDateForAah(raw);
+                Check(normalized == "05-08-2026",
+                    $"InvoiceOcrChildBridge.NormalizeInvoiceDateForAah('{raw}') under en-US must be '05-08-2026', got '{normalized}'.");
+
+                var purchaseParsed = (DateTime?)parsePurchaseDate.Invoke(null, [raw, false]);
+                Check(purchaseParsed == new DateTime(2026, 8, 5),
+                    $"PurchaseImportUtilities.ParseDate('{raw}') under en-US must be 2026-08-05, got {purchaseParsed:yyyy-MM-dd}.");
+            }
+        }
+        finally
+        {
+            Thread.CurrentThread.CurrentCulture = prevCulture;
+            Thread.CurrentThread.CurrentUICulture = prevUiCulture;
+        }
+
+        // 2. StopLocalWarmDaemons cleans up stale warm_daemon.json safely without touching non-Python PIDs
+        var tempDaemonDir = Path.Combine(Path.GetTempPath(), $"aah-warm-daemon-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDaemonDir);
+        try
+        {
+            var daemonJson = Path.Combine(tempDaemonDir, "warm_daemon.json");
+            File.WriteAllText(daemonJson, $"{{\"pid\": {Environment.ProcessId}, \"port\": 59999}}", Encoding.UTF8);
+            InvoiceVisionAutoUpdateService.StopLocalWarmDaemons(daemonJson);
+            Check(!File.Exists(daemonJson), "StopLocalWarmDaemons must remove stale warm_daemon.json file safely.");
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDaemonDir)) Directory.Delete(tempDaemonDir, true); } catch { }
+        }
+
+        // 3. MobileQueueBackupEntry preserves ChildHandoff result.json & OCR metadata across serialization
+        var entry = new MobileQueueBackupEntry
+        {
+            ScanId = "SCAN-84",
+            ClientId = 1,
+            FinancialYear = "2026-27",
+            InvoiceNumber = "INV 7267",
+            InvoiceDate = "14-08-2026",
+            Counterparty = "SRI VENKATESHWARA AGENCIES",
+            InvoiceTotal = "10500.00",
+            PayloadJson = "{\"invoiceNumber\":\"INV 7267\",\"invoiceDate\":\"14-08-2026\"}",
+            DocumentOcrState = "Ready",
+            ChildResultJsonRelPath = Path.Combine("scan_001_SCAN-84", "ChildHandoff", "result.json"),
+            ChildHandoffFlagRelPath = Path.Combine("scan_001_SCAN-84", "ChildHandoff", "handoff_updated.flag")
+        };
+        var roundTrip = System.Text.Json.JsonSerializer.Deserialize<MobileQueueBackupEntry>(
+            System.Text.Json.JsonSerializer.Serialize(entry));
+        Check(roundTrip is not null &&
+              roundTrip.ChildResultJsonRelPath == entry.ChildResultJsonRelPath &&
+              roundTrip.DocumentOcrState == "Ready" &&
+              roundTrip.InvoiceNumber == "INV 7267" &&
+              roundTrip.InvoiceDate == "14-08-2026" &&
+              roundTrip.PayloadJson == entry.PayloadJson,
+            "MobileQueueBackupEntry must preserve ChildHandoff result.json path and extracted OCR fields across restarts.");
+
+        // 4. Desktop source wiring checks for en-IN culture, Agent Photo race guard, backup restore & warm-daemon recycle
+        var desktopDir = FindDesktopSourceDir();
+        var appCs = File.ReadAllText(Path.Combine(desktopDir, "App.xaml.cs"));
+        Check(appCs.Contains("CultureInfo.GetCultureInfo(\"en-IN\")", StringComparison.Ordinal) &&
+              appCs.Contains("FrameworkElement.LanguageProperty.OverrideMetadata", StringComparison.Ordinal),
+            "App.xaml.cs must force en-IN thread culture and WPF XmlLanguage at startup.");
+
+        var mobileVmCs = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "MobileLinkViewModel.cs"));
+        Check(mobileVmCs.Contains("ApplyVerifiedInvoiceVisionJson(handoffRaw, skipAgentPhotoRender: true)", StringComparison.Ordinal) &&
+              mobileVmCs.Contains("var parsedInvDate = ParseInvoiceDate(invDateRaw);", StringComparison.Ordinal) &&
+              mobileVmCs.Contains("var resolvedBmp = scanBmp ?? LoadBitmapNoLock(scanPath);", StringComparison.Ordinal),
+            "MobileLinkViewModel must avoid Agent Photo async race, normalize invoiceDate to dd-MM-yyyy, and load scanBmp if null.");
+
+        var lanCs = File.ReadAllText(Path.Combine(desktopDir, "Services", "SecureLanServerService.cs"));
+        Check(lanCs.Contains("ChildResultJsonRelPath", StringComparison.Ordinal) &&
+              lanCs.Contains("alreadyRestoredComplete", StringComparison.Ordinal),
+            "SecureLanServerService must preserve ChildHandoff/result.json across restarts and skip redundant re-OCR.");
+
+        var ivAutoCs = File.ReadAllText(Path.Combine(desktopDir, "Services", "InvoiceVisionAutoUpdateService.cs"));
+        Check(ivAutoCs.Contains("StopLocalWarmDaemons();", StringComparison.Ordinal) &&
+              ivAutoCs.Contains("InvoiceOcrChildBridge.RemoteGpuExtractionGate.InFlight", StringComparison.Ordinal),
+            "InvoiceVisionAutoUpdateService must wait for active OCR extractions and recycle stale local warm daemons.");
     }
 }

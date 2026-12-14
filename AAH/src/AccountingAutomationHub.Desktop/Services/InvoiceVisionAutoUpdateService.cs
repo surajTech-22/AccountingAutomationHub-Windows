@@ -391,11 +391,13 @@ internal static class InvoiceVisionAutoUpdateService
 
             ExtractSafeSkippingRuntime(zipPath, extractDir);
 
-            // Wait up to 3 minutes for active InvoiceVisionChild / GPU worker requests to go idle
+            // Wait up to 3 minutes for active InvoiceVisionChild / AAH OCR extractions / GPU worker requests to go idle
             var waitUntil = DateTime.UtcNow.AddMinutes(3);
             while (DateTime.UtcNow < waitUntil)
             {
-                var busy = Process.GetProcessesByName("InvoiceVisionChild").Length > 0;
+                var busy = Process.GetProcessesByName("InvoiceVisionChild").Length > 0
+                    || InvoiceOcrChildBridge.RemoteGpuExtractionGate.InFlight > 0
+                    || InvoiceOcrChildBridge.HasActiveLocalExtraction;
                 if (!busy && workerStatus.Running)
                 {
                     var probe = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
@@ -405,9 +407,11 @@ internal static class InvoiceVisionAutoUpdateService
                 await Task.Delay(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
             }
 
-            if (Process.GetProcessesByName("InvoiceVisionChild").Length > 0)
+            if (Process.GetProcessesByName("InvoiceVisionChild").Length > 0
+                || InvoiceOcrChildBridge.RemoteGpuExtractionGate.InFlight > 0
+                || InvoiceOcrChildBridge.HasActiveLocalExtraction)
             {
-                Log($"deferring InvoiceVision {tag} update because InvoiceVisionChild is busy");
+                Log($"deferring InvoiceVision {tag} update because InvoiceVisionChild or background OCR is busy");
                 return;
             }
             var finalProbe = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
@@ -423,9 +427,11 @@ internal static class InvoiceVisionAutoUpdateService
                 StopLocalGpuWorker();
                 await Task.Delay(1500).ConfigureAwait(false);
             }
+            StopLocalWarmDaemons();
 
             CopyDirectoryOverwrite(extractDir, installRoot);
             TryDeletePycache(Path.Combine(installRoot, "Engine", "__pycache__"));
+            TryDeletePycache(Path.Combine(installRoot, "gpu_worker", "__pycache__"));
             var cleanVer = ParseNormalizedVersion(tag)?.ToString() ?? tag.TrimStart('v', 'V');
             File.WriteAllText(Path.Combine(installRoot, "VERSION.txt"), cleanVer + Environment.NewLine, new UTF8Encoding(false));
 
@@ -501,6 +507,68 @@ internal static class InvoiceVisionAutoUpdateService
     private static void TryDeletePycache(string pycacheDir)
     {
         try { if (Directory.Exists(pycacheDir)) Directory.Delete(pycacheDir, true); } catch { }
+    }
+
+    internal static void StopLocalWarmDaemons(string? warmDaemonJsonPath = null)
+    {
+        var isDefaultPath = string.IsNullOrWhiteSpace(warmDaemonJsonPath);
+        var stateFile = isDefaultPath
+            ? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "InvoiceVisionChild", "Cache", "warm_daemon.json")
+            : warmDaemonJsonPath!;
+
+        try
+        {
+            if (File.Exists(stateFile))
+            {
+                var raw = File.ReadAllText(stateFile, Encoding.UTF8);
+                using var doc = JsonDocument.Parse(raw);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("pid", out var pidEl) &&
+                    pidEl.TryGetInt32(out var pid) &&
+                    pid > 0)
+                {
+                    try
+                    {
+                        using var proc = Process.GetProcessById(pid);
+                        var pname = (proc.ProcessName ?? string.Empty).Trim();
+                        if (pname.Equals("python", StringComparison.OrdinalIgnoreCase) ||
+                            pname.Equals("pythonw", StringComparison.OrdinalIgnoreCase))
+                        {
+                            proc.Kill(entireProcessTree: true);
+                            proc.WaitForExit(3000);
+                            Log($"recycled stale InvoiceVision warm daemon (pid={pid})");
+                        }
+                    }
+                    catch { /* Process already exited or inaccessible. */ }
+                }
+                try { File.Delete(stateFile); } catch { }
+            }
+        }
+        catch { }
+
+        if (!isDefaultPath) return;
+
+        try
+        {
+            var psi = new ProcessStartInfo("powershell.exe")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-NonInteractive");
+            psi.ArgumentList.Add("-Command");
+            psi.ArgumentList.Add(
+                "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | " +
+                "Where-Object { $_.CommandLine -match 'extract_worker\\.py.*--daemon' } | " +
+                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }");
+            using var p = Process.Start(psi);
+            p?.WaitForExit(5000);
+        }
+        catch { }
     }
 
     private static void StopLocalGpuWorker()

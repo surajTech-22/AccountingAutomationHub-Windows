@@ -2733,7 +2733,7 @@ public sealed class SalesAutoImportService :
 
         return DateTime.TryParse(
             value,
-            CultureInfo.InvariantCulture,
+            CultureInfo.GetCultureInfo("en-IN"),
             DateTimeStyles.AllowWhiteSpaces,
             out var parsed)
             ? parsed
@@ -2751,10 +2751,18 @@ public sealed class SalesAutoImportService :
         string[] formats =
         [
             "dd-MM-yyyy",
-            "dd/MM/yyyy",
-            "yyyy-MM-dd",
             "d-M-yyyy",
-            "d/M/yyyy"
+            "dd-M-yyyy",
+            "d-MM-yyyy",
+            "dd/MM/yyyy",
+            "d/M/yyyy",
+            "dd/M/yyyy",
+            "d/MM/yyyy",
+            "dd.MM.yyyy",
+            "d.M.yyyy",
+            "yyyy-MM-dd",
+            "dd-MMM-yyyy",
+            "d-MMM-yyyy"
         ];
 
         if (DateTime.TryParseExact(
@@ -2769,7 +2777,7 @@ public sealed class SalesAutoImportService :
 
         return DateTime.TryParse(
             value,
-            CultureInfo.InvariantCulture,
+            CultureInfo.GetCultureInfo("en-IN"),
             DateTimeStyles.None,
             out var parsed)
             ? parsed.Date

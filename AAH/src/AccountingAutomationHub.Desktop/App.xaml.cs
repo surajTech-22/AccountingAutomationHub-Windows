@@ -81,6 +81,19 @@ public partial class App : System.Windows.Application
 
     protected override async void OnStartup(StartupEventArgs e)
     {
+        var enIn = System.Globalization.CultureInfo.GetCultureInfo("en-IN");
+        System.Globalization.CultureInfo.DefaultThreadCurrentCulture = enIn;
+        System.Globalization.CultureInfo.DefaultThreadCurrentUICulture = enIn;
+        System.Threading.Thread.CurrentThread.CurrentCulture = enIn;
+        System.Threading.Thread.CurrentThread.CurrentUICulture = enIn;
+        try
+        {
+            FrameworkElement.LanguageProperty.OverrideMetadata(
+                typeof(FrameworkElement),
+                new FrameworkPropertyMetadata(System.Windows.Markup.XmlLanguage.GetLanguage(enIn.IetfLanguageTag)));
+        }
+        catch { /* Ignore if already overridden in test host. */ }
+
         DispatcherUnhandledException += OnDispatcherUnhandledException;
         AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
         TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
