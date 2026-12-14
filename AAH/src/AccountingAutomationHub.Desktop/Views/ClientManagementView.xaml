@@ -73,7 +73,7 @@
                             </StackPanel>
                         </Button>
                         <Button Command="{Binding NewCommand}"
-                                Style="{StaticResource PrimaryButtonStyle}">
+                                Style="{DynamicResource PrimaryButtonStyle}">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <iconPacks:PackIconMaterial Kind="Plus" Width="15" Height="15" Foreground="White" Margin="0,0,6,0" VerticalAlignment="Center" />
                                 <TextBlock Text="Add New Client" Foreground="White" FontWeight="SemiBold" VerticalAlignment="Center" />
@@ -742,8 +742,8 @@
 
         <Border x:Name="LanAdministrationPanel" Grid.RowSpan="5"
                 HorizontalAlignment="Right"
-                Width="500"
-                Background="{DynamicResource SurfaceBrush}"
+                Width="530"
+                Background="{DynamicResource AppBackgroundBrush}"
                 BorderBrush="{DynamicResource BorderBrush}"
                 BorderThickness="1,0,0,0"
                 Visibility="{Binding IsEditorOpen, Converter={StaticResource BooleanToVisibilityConverter}}"
@@ -756,178 +756,274 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <Border Padding="22,18"
-                        BorderBrush="{DynamicResource BorderBrush}"
-                        BorderThickness="0,0,0,1">
+                <Border Style="{DynamicResource DialogHeaderBorderStyle}">
                     <Grid>
-                        <StackPanel>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <Border Grid.Column="0" Style="{DynamicResource DialogIconBadgeStyle}" Margin="0,0,12,0">
+                            <TextBlock Text="&#xE77B;"
+                                       FontFamily="Segoe MDL2 Assets"
+                                       FontSize="16"
+                                       Foreground="{DynamicResource AccentBrush}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center" />
+                        </Border>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
                             <TextBlock Text="{Binding EditorModeText}"
-                                       FontSize="21"
-                                       FontWeight="SemiBold" />
+                                       FontSize="19"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" />
                             <TextBlock Text="{Binding EditorStatusText}"
-                                       Foreground="{DynamicResource TextSecondaryBrush}"
-                                       Margin="0,4,0,0" />
+                                       Style="{DynamicResource FieldHintStyle}"
+                                       Margin="0,3,0,0" />
                         </StackPanel>
-                        <Button Content="✕"
+                        <Button Grid.Column="2"
+                                Content="✕"
+                                Style="{DynamicResource SecondaryButtonStyle}"
                                 ToolTip="Close Client editor panel"
                                 Command="{Binding CloseEditorCommand}"
-                                HorizontalAlignment="Right"
                                 VerticalAlignment="Top"
-                                Padding="10,5" />
+                                Padding="10,6" />
                     </Grid>
                 </Border>
 
-                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-                    <StackPanel Margin="22,18">
-                        <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="8" Padding="12" Margin="0,0,0,14" IsEnabled="{Binding CanImportPreviousFy}">
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Background="{DynamicResource AppBackgroundBrush}">
+                    <StackPanel Margin="18,16">
+                        <Border Style="{DynamicResource DialogSectionCardStyle}" Margin="0,0,0,12" IsEnabled="{Binding CanImportPreviousFy}">
                             <StackPanel>
-                                <CheckBox Content="Import from PY (Previous FY)" IsChecked="{Binding ImportFromPreviousFy, Mode=TwoWay}" FontWeight="SemiBold" />
-                                <TextBlock Text="Choose the earlier Client/FY here. AAH fills the new-client profile and advances the FY; prior-year vouchers are never copied into the new year." TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" Margin="0,4,0,7" />
-                                <ComboBox ItemsSource="{Binding PreviousFyClientOptions}" SelectedItem="{Binding SelectedPreviousFyClient, Mode=TwoWay}" IsEnabled="{Binding ImportFromPreviousFy}" Padding="8,6">
+                                <DockPanel LastChildFill="True" Margin="0,0,0,6">
+                                    <Border DockPanel.Dock="Right"
+                                            Background="{DynamicResource AccentSoftBrush}"
+                                            CornerRadius="6"
+                                            Padding="8,3"
+                                            VerticalAlignment="Center">
+                                        <TextBlock Text="PY Carry-Forward" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" />
+                                    </Border>
+                                    <CheckBox Content="Import from PY (Previous FY)"
+                                              IsChecked="{Binding ImportFromPreviousFy, Mode=TwoWay}"
+                                              FontWeight="SemiBold"
+                                              FontSize="13" />
+                                </DockPanel>
+                                <TextBlock Text="Choose an earlier Client/FY to advance the FY and carry forward reusable setup &amp; rules. Prior-year vouchers, balances, and live Tally IDs are never copied."
+                                           Style="{DynamicResource FieldHintStyle}"
+                                           Margin="0,0,0,8" />
+                                <ComboBox ItemsSource="{Binding PreviousFyClientOptions}"
+                                          SelectedItem="{Binding SelectedPreviousFyClient, Mode=TwoWay}"
+                                          IsEnabled="{Binding ImportFromPreviousFy}"
+                                          Padding="9,7">
                                     <ComboBox.ItemTemplate>
                                         <DataTemplate>
                                             <TextBlock><Run Text="{Binding ClientCode}"/><Run Text=" · "/><Run Text="{Binding ClientName}"/><Run Text=" · FY "/><Run Text="{Binding FinancialYear}"/></TextBlock>
                                         </DataTemplate>
                                     </ComboBox.ItemTemplate>
                                 </ComboBox>
-                                <TextBlock Text="{Binding PreviousFyImportStatus}" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" Margin="0,5,0,0" />
+                                <TextBlock Text="{Binding PreviousFyImportStatus}"
+                                           Style="{DynamicResource FieldHintStyle}"
+                                           Margin="0,7,0,0" />
+                                <Border Style="{DynamicResource DialogSubtleCardStyle}"
+                                        Margin="0,10,0,0"
+                                        IsEnabled="{Binding ImportFromPreviousFy}">
+                                    <StackPanel>
+                                        <TextBlock Text="Carry-Forward Scope (New FY)"
+                                                   FontSize="11.5"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                                   Margin="0,0,0,6" />
+                                        <CheckBox Content="Masters, Stock Items, Units, Item Aliases &amp; Conversions"
+                                                  IsChecked="{Binding CarryForwardMastersAndStock, Mode=TwoWay}"
+                                                  Margin="0,0,0,4" />
+                                        <CheckBox Content="Bank Accounts (no balances/Tally IDs) &amp; Confirmed Bank Ledger Rules"
+                                                  IsChecked="{Binding CarryForwardBankAndPartyMappings, Mode=TwoWay}"
+                                                  Margin="0,0,0,4" />
+                                        <CheckBox Content="Party Ledger Rules, Mobile Aliases, Sales/Purchase Maps, Journal/Cash/FA &amp; Recurring (+1 yr)"
+                                                  IsChecked="{Binding CarryForwardSalesPurchaseJournalCash, Mode=TwoWay}"
+                                                  Margin="0,0,0,4" />
+                                        <CheckBox Content="Portal Logins, Holiday/Schedule Override, Auto-Import Policy, LAN &amp; User Access"
+                                                  IsChecked="{Binding CarryForwardPortalAndAccess, Mode=TwoWay}" />
+                                    </StackPanel>
+                                </Border>
                             </StackPanel>
                         </Border>
 
-                        <TextBlock Text="Client Code" FontWeight="SemiBold" />
-                        <TextBox x:Name="ClientCodeBox"
-                                 Text="{Binding ClientCode, UpdateSourceTrigger=PropertyChanged}"
-                                 Padding="10,7"
-                                 Margin="0,5,0,13" />
+                        <Border Style="{DynamicResource DialogSectionCardStyle}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="Client Identity &amp; Tax Registration"
+                                           FontSize="14"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextPrimaryBrush}"
+                                           Margin="0,0,0,12" />
 
-                        <TextBlock Text="Client Name (or GSTIN)" FontWeight="SemiBold" />
-                        <TextBox Text="{Binding ClientName, UpdateSourceTrigger=PropertyChanged}"
-                                 Padding="10,7"
-                                 Margin="0,5,0,13" />
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="150" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Client Code" Style="{DynamicResource FieldLabelStyle}" />
+                                        <TextBox x:Name="ClientCodeBox"
+                                                 Text="{Binding ClientCode, UpdateSourceTrigger=PropertyChanged}"
+                                                 Padding="10,7" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Financial Year" Style="{DynamicResource FieldLabelStyle}" />
+                                        <ComboBox ItemsSource="{Binding FinancialYearOptions}"
+                                                  Text="{Binding FinancialYear, UpdateSourceTrigger=PropertyChanged}"
+                                                  IsEditable="True"
+                                                  Padding="8,7" />
+                                    </StackPanel>
+                                </Grid>
 
-                        <TextBlock Text="GSTIN (or Client Name)" FontWeight="SemiBold" />
-                        <TextBox Text="{Binding Gstin, UpdateSourceTrigger=PropertyChanged}"
-                                 MaxLength="15"
-                                 Padding="10,7"
-                                 Margin="0,5,0,5" />
-                        <TextBlock Text="Only Client Name or GSTIN is required. With GSTIN, AAH reads available GST JSON/profile sources and fills the name automatically when found."
-                                   Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,0,0,9" />
-                        <TextBlock Text="Branches (optional)" FontWeight="SemiBold" />
-                        <TextBlock Text="A client stays one Client/FY in the Directory. Enter one branch per line: Branch Name, GSTIN, or Branch Name | GSTIN. Names without GSTIN are allowed."
-                                   Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,5,0,5" />
-                        <TextBox Text="{Binding BranchEntriesText, UpdateSourceTrigger=PropertyChanged}"
-                                 AcceptsReturn="True" Height="94" TextWrapping="Wrap"
-                                 VerticalScrollBarVisibility="Auto" Padding="10,7" Margin="0,5,0,5"
-                                 ToolTip="Examples: Head Office | 29ABCDE1234F1Z5; South Branch; 27ABCDE1234F1Z5. GSTINs must have the same PAN as the client." />
-                        <TextBlock Text="Branch names and GSTINs are saved with the parent client. The existing multi-GSTIN/GST-wise import workflow stays unchanged unless separate branch accounting is explicitly enabled."
-                                   Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,0,0,7" />
-                        <CheckBox Content="Enable separate branch accounting books and named Auto Import folders"
-                                  IsChecked="{Binding EnableSeparateBranchBooks, Mode=TwoWay}"
-                                  FontWeight="SemiBold" Margin="0,3,0,4" />
-                        <TextBlock Text="When enabled, branches use separate protected accounting IDs. Existing records are not moved automatically. Branch folders are prepared, but automatic posting from them and Tally transfers remain blocked until source and ledger reconciliation. Use manual imports inside each branch for now."
-                                   Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,0,0,13" />
-
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="12" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0">
-                                <TextBlock Text="PAN" FontWeight="SemiBold" />
-                                <TextBox Text="{Binding Pan, UpdateSourceTrigger=PropertyChanged}"
+                                <TextBlock Text="Client Name (or GSTIN)" Style="{DynamicResource FieldLabelStyle}" />
+                                <TextBox Text="{Binding ClientName, UpdateSourceTrigger=PropertyChanged}"
                                          Padding="10,7"
-                                         Margin="0,5,0,13" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="2">
-                                <TextBlock Text="State" FontWeight="SemiBold" />
-                                <TextBox Text="{Binding State, UpdateSourceTrigger=PropertyChanged}"
+                                         Margin="0,0,0,12" />
+
+                                <TextBlock Text="GSTIN (or Client Name)" Style="{DynamicResource FieldLabelStyle}" />
+                                <TextBox Text="{Binding Gstin, UpdateSourceTrigger=PropertyChanged}"
+                                         MaxLength="15"
                                          Padding="10,7"
-                                         Margin="0,5,0,13" />
+                                         Margin="0,0,0,4" />
+                                <TextBlock Text="Only Client Name or GSTIN is required. With GSTIN, AAH reads available GST JSON/profile sources and fills the name automatically when found."
+                                           Style="{DynamicResource FieldHintStyle}"
+                                           Margin="0,0,0,12" />
+
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="PAN" Style="{DynamicResource FieldLabelStyle}" />
+                                        <TextBox Text="{Binding Pan, UpdateSourceTrigger=PropertyChanged}"
+                                                 Padding="10,7" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="State" Style="{DynamicResource FieldLabelStyle}" />
+                                        <TextBox Text="{Binding State, UpdateSourceTrigger=PropertyChanged}"
+                                                 Padding="10,7" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <TextBlock Text="Group Selection" Style="{DynamicResource FieldLabelStyle}" />
+                                <Button x:Name="ClientEditorGroupButton"
+                                        Click="ClientEditorGroupButton_Click"
+                                        Style="{DynamicResource SecondaryButtonStyle}"
+                                        HorizontalContentAlignment="Stretch"
+                                        Padding="11,8"
+                                        Margin="0,0,0,5">
+                                    <DockPanel LastChildFill="True">
+                                        <TextBlock DockPanel.Dock="Right" Text="▶" Foreground="{DynamicResource TextSecondaryBrush}" Margin="10,0,0,0"/>
+                                        <TextBlock Text="{Binding ClientEditorGroupPath}" TextTrimming="CharacterEllipsis"/>
+                                    </DockPanel>
+                                </Button>
+                                <TextBlock Text="Choose an existing Group from the cascading Windows-style menu, select an upper Group directly, drill into child Groups, or create a new Group at the current menu level."
+                                           Style="{DynamicResource FieldHintStyle}" />
                             </StackPanel>
-                        </Grid>
+                        </Border>
 
-                        <TextBlock Text="Financial Year" FontWeight="SemiBold" />
-                        <ComboBox ItemsSource="{Binding FinancialYearOptions}"
-                                  Text="{Binding FinancialYear, UpdateSourceTrigger=PropertyChanged}"
-                                  IsEditable="True"
-                                  Padding="8,6"
-                                  Margin="0,5,0,13" />
+                        <Border Style="{DynamicResource DialogSectionCardStyle}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="Branches &amp; Separate Books"
+                                           FontSize="14"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextPrimaryBrush}"
+                                           Margin="0,0,0,4" />
+                                <TextBlock Text="A client stays one Client/FY in the Directory. Enter one branch per line: Branch Name, GSTIN, or Branch Name | GSTIN. Names without GSTIN are allowed."
+                                           Style="{DynamicResource FieldHintStyle}"
+                                           Margin="0,0,0,8" />
+                                <TextBox Text="{Binding BranchEntriesText, UpdateSourceTrigger=PropertyChanged}"
+                                         AcceptsReturn="True" Height="88" TextWrapping="Wrap"
+                                         VerticalScrollBarVisibility="Auto" Padding="10,7" Margin="0,0,0,6"
+                                         ToolTip="Examples: Head Office | 29ABCDE1234F1Z5; South Branch; 27ABCDE1234F1Z5. GSTINs must have the same PAN as the client." />
+                                <TextBlock Text="Branch names and GSTINs are saved with the parent client. The existing multi-GSTIN/GST-wise import workflow stays unchanged unless separate branch accounting is explicitly enabled."
+                                           Style="{DynamicResource FieldHintStyle}"
+                                           Margin="0,0,0,10" />
+                                <Border Style="{DynamicResource DialogSubtleCardStyle}">
+                                    <StackPanel>
+                                        <CheckBox Content="Enable separate branch accounting books and named Auto Import folders"
+                                                  IsChecked="{Binding EnableSeparateBranchBooks, Mode=TwoWay}"
+                                                  FontWeight="SemiBold"
+                                                  Margin="0,0,0,5" />
+                                        <TextBlock Text="When enabled, branches use separate protected accounting IDs. Existing records are not moved automatically. Branch folders are prepared, but automatic posting from them and Tally transfers remain blocked until source and ledger reconciliation. Use manual imports inside each branch for now."
+                                                   Style="{DynamicResource FieldHintStyle}" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </Border>
 
-                        <TextBlock Text="Group Selection" FontWeight="SemiBold" />
-                        <Button x:Name="ClientEditorGroupButton" Click="ClientEditorGroupButton_Click" HorizontalContentAlignment="Left" Padding="10,8" Margin="0,5,0,5">
-                            <DockPanel LastChildFill="True">
-                                <TextBlock DockPanel.Dock="Right" Text="▶" Foreground="{DynamicResource TextSecondaryBrush}" Margin="10,0,0,0"/>
-                                <TextBlock Text="{Binding ClientEditorGroupPath}" TextTrimming="CharacterEllipsis"/>
-                            </DockPanel>
-                        </Button>
-                        <TextBlock Text="Choose an existing Group from the cascading Windows-style menu, select an upper Group directly, drill into child Groups, or create a new Group at the current menu level."
-                                   Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,0,0,13" />
+                        <Border Style="{DynamicResource DialogSectionCardStyle}" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock Text="Legal Names &amp; Contact Information"
+                                           FontSize="14"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextPrimaryBrush}"
+                                           Margin="0,0,0,12" />
 
-                        <TextBlock Text="Trade Name" FontWeight="SemiBold" />
-                        <TextBox Text="{Binding TradeName, UpdateSourceTrigger=PropertyChanged}"
-                                 Padding="10,7"
-                                 Margin="0,5,0,13" />
-
-                        <TextBlock Text="Legal Name" FontWeight="SemiBold" />
-                        <TextBox Text="{Binding LegalName, UpdateSourceTrigger=PropertyChanged}"
-                                 Padding="10,7"
-                                 Margin="0,5,0,13" />
-
-                        <TextBlock Text="Address" FontWeight="SemiBold" />
-                        <TextBox Text="{Binding Address, UpdateSourceTrigger=PropertyChanged}"
-                                 AcceptsReturn="True"
-                                 Height="72"
-                                 TextWrapping="Wrap"
-                                 Padding="10,7"
-                                 Margin="0,5,0,13" />
-
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="12" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0">
-                                <TextBlock Text="Phone" FontWeight="SemiBold" />
-                                <TextBox Text="{Binding Phone, UpdateSourceTrigger=PropertyChanged}"
+                                <TextBlock Text="Trade Name" Style="{DynamicResource FieldLabelStyle}" />
+                                <TextBox Text="{Binding TradeName, UpdateSourceTrigger=PropertyChanged}"
                                          Padding="10,7"
-                                         Margin="0,5,0,13" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="2">
-                                <TextBlock Text="Email" FontWeight="SemiBold" />
-                                <TextBox Text="{Binding Email, UpdateSourceTrigger=PropertyChanged}"
+                                         Margin="0,0,0,12" />
+
+                                <TextBlock Text="Legal Name" Style="{DynamicResource FieldLabelStyle}" />
+                                <TextBox Text="{Binding LegalName, UpdateSourceTrigger=PropertyChanged}"
                                          Padding="10,7"
-                                         Margin="0,5,0,13" />
+                                         Margin="0,0,0,12" />
+
+                                <TextBlock Text="Address" Style="{DynamicResource FieldLabelStyle}" />
+                                <TextBox Text="{Binding Address, UpdateSourceTrigger=PropertyChanged}"
+                                         AcceptsReturn="True"
+                                         Height="68"
+                                         TextWrapping="Wrap"
+                                         Padding="10,7"
+                                         Margin="0,0,0,12" />
+
+                                <Grid Margin="0,0,0,12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Phone" Style="{DynamicResource FieldLabelStyle}" />
+                                        <TextBox Text="{Binding Phone, UpdateSourceTrigger=PropertyChanged}"
+                                                 Padding="10,7" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Email" Style="{DynamicResource FieldLabelStyle}" />
+                                        <TextBox Text="{Binding Email, UpdateSourceTrigger=PropertyChanged}"
+                                                 Padding="10,7" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <TextBlock Text="Notes" Style="{DynamicResource FieldLabelStyle}" />
+                                <TextBox Text="{Binding Notes, UpdateSourceTrigger=PropertyChanged}"
+                                         AcceptsReturn="True"
+                                         Height="74"
+                                         TextWrapping="Wrap"
+                                         Padding="10,7" />
                             </StackPanel>
-                        </Grid>
+                        </Border>
 
-                        <TextBlock Text="Notes" FontWeight="SemiBold" />
-                        <TextBox Text="{Binding Notes, UpdateSourceTrigger=PropertyChanged}"
-                                 AcceptsReturn="True"
-                                 Height="80"
-                                 TextWrapping="Wrap"
-                                 Padding="10,7"
-                                 Margin="0,5,0,13" />
-
-                        <Border Background="{DynamicResource AccentSoftBrush}"
-                                CornerRadius="8"
-                                Padding="12"
-                                Margin="0,4,0,10">
+                        <Border Style="{DynamicResource DialogSubtleCardStyle}" Margin="0,0,0,10">
                             <StackPanel>
                                 <TextBlock Text="{Binding Gstr3bProfileText}"
                                            FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextPrimaryBrush}"
                                            TextWrapping="Wrap" />
                                 <TextBlock Text="{Binding GstProfileSourceText}"
-                                           Foreground="{DynamicResource TextSecondaryBrush}"
-                                           FontSize="10"
-                                           TextWrapping="Wrap"
+                                           Style="{DynamicResource FieldHintStyle}"
                                            Margin="0,4,0,0" />
                                 <Button Content="Refresh GST Profile"
+                                        Style="{DynamicResource SecondaryButtonStyle}"
                                         Command="{Binding RefreshProfileCommand}"
                                         HorizontalAlignment="Left"
                                         Padding="12,6"
-                                        Margin="0,9,0,0" />
+                                        Margin="0,10,0,0" />
                             </StackPanel>
                         </Border>
 
@@ -935,39 +1031,40 @@
                                    Foreground="{DynamicResource TextSecondaryBrush}"
                                    TextWrapping="Wrap" />
                         <TextBlock Text="{Binding ValidationText}"
-                                   Foreground="#B91C1C"
+                                   Foreground="{DynamicResource ActionRequiredTextBrush}"
                                    FontWeight="SemiBold"
                                    TextWrapping="Wrap"
                                    Margin="0,6,0,0" />
                     </StackPanel>
                 </ScrollViewer>
 
-                <Border Grid.Row="2"
-                        Padding="18,14"
-                        BorderBrush="{DynamicResource BorderBrush}"
-                        BorderThickness="0,1,0,0">
+                <Border Grid.Row="2" Style="{DynamicResource DialogFooterBorderStyle}">
                     <Grid>
                         <StackPanel Orientation="Horizontal">
                             <Button Content="Archive"
+                                    Style="{DynamicResource SecondaryButtonStyle}"
                                     Command="{Binding ArchiveCommand}"
                                     Padding="12,7"
                                     Margin="0,0,8,0" />
                             <Button Content="Restore"
+                                    Style="{DynamicResource SecondaryButtonStyle}"
                                     Command="{Binding RestoreCommand}"
                                     Padding="12,7" Margin="0,0,8,0" />
                             <Button Content="Delete Permanently"
+                                    Style="{DynamicResource SecondaryButtonStyle}"
                                     Command="{Binding DeleteClientCommand}"
                                     Padding="12,7" ToolTip="Available only after Archive. Deletes this local Client/FY; Tally is never altered." />
                         </StackPanel>
                         <StackPanel Orientation="Horizontal"
                                     HorizontalAlignment="Right">
                             <Button Content="Cancel"
+                                    Style="{DynamicResource SecondaryButtonStyle}"
                                     Command="{Binding CloseEditorCommand}"
                                     Padding="14,8"
                                     Margin="0,0,8,0" />
                             <Button Content="Save Client"
                                     Command="{Binding SaveCommand}"
-                                    Style="{StaticResource PrimaryButtonStyle}" />
+                                    Style="{DynamicResource PrimaryButtonStyle}" />
                         </StackPanel>
                     </Grid>
                 </Border>
@@ -1112,7 +1209,7 @@
                                     </HierarchicalDataTemplate>
                                 </TreeView.ItemTemplate>
                             </TreeView>
-                            <Border Grid.Row="2" Padding="10,8" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Background="#FAFBFC">
+                            <Border Grid.Row="2" Padding="10,8" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Background="{DynamicResource SurfaceAltBrush}">
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                     <StackPanel>
@@ -1296,7 +1393,7 @@
                         <TextBlock Text="{Binding LanAccessStatusText}" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,180,0" />
                         <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                             <Button Content="Close" Command="{Binding CloseClientLanAccessCommand}" Padding="14,8" Margin="0,0,8,0" />
-                            <Button Content="Save Access" Command="{Binding SaveClientLanAccessCommand}" Style="{StaticResource PrimaryButtonStyle}" />
+                            <Button Content="Save Access" Command="{Binding SaveClientLanAccessCommand}" Style="{DynamicResource PrimaryButtonStyle}" />
                         </StackPanel>
                     </Grid>
                 </Border>

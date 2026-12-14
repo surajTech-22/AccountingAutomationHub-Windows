@@ -1280,4 +1280,44 @@ internal static class MobileSupplierMemoryStore
             rows = sampleRows
         });
     }
+
+    public static int CarryForwardPartyNameAliases(
+        long sourceClientId,
+        string sourceFinancialYear,
+        long targetClientId,
+        string targetFinancialYear)
+    {
+        if (sourceClientId <= 0 || targetClientId <= 0 ||
+            string.IsNullOrWhiteSpace(sourceFinancialYear) ||
+            string.IsNullOrWhiteSpace(targetFinancialYear) ||
+            !File.Exists(DatabasePath))
+            return 0;
+
+        try
+        {
+            var nowUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
+            lock (Gate)
+            {
+                using var conn = OpenConnection();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = """
+                    INSERT OR IGNORE INTO party_name_aliases
+                    (client_id, financial_year, module, source_key, source_name, source_gstin, target_ledger_name, updated_utc)
+                    SELECT $targetClientId, $targetFy, module, source_key, source_name, source_gstin, target_ledger_name, $nowUtc
+                    FROM party_name_aliases
+                    WHERE client_id = $sourceClientId AND financial_year = $sourceFy;
+                    """;
+                cmd.Parameters.AddWithValue("$targetClientId", targetClientId);
+                cmd.Parameters.AddWithValue("$targetFy", targetFinancialYear.Trim());
+                cmd.Parameters.AddWithValue("$nowUtc", nowUtc);
+                cmd.Parameters.AddWithValue("$sourceClientId", sourceClientId);
+                cmd.Parameters.AddWithValue("$sourceFy", sourceFinancialYear.Trim());
+                return Math.Max(0, cmd.ExecuteNonQuery());
+            }
+        }
+        catch
+        {
+            return 0;
+        }
+    }
 }

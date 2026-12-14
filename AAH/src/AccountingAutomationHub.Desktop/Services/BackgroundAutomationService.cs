@@ -2956,6 +2956,212 @@ public sealed class BackgroundAutomationService : IDisposable
         return new AutomationRenameResult(renamed, skipped, issues);
     }
 
+    /// <summary>
+    /// Moves a linked Automation Folder safely to another location or drive inside the local PC:
+    /// temporarily releases the exclusive lock and watcher, moves (with verified cross-drive rollback
+    /// when roots differ), rebases the DB/cache/shortcut path with zero re-imports, and re-locks.
+    /// </summary>
+    public (bool Success, string NewPath, string Message) MoveLinkedFolder(
+        AutomationFolderRegistration folder,
+        string destinationParentFolder)
+    {
+        if (folder is null)
+            return (false, string.Empty, "Select a linked Automation Folder to move.");
+        if (string.IsNullOrWhiteSpace(folder.FolderPath) || !Directory.Exists(folder.FolderPath))
+            return (false, string.Empty, "The selected Automation Folder does not exist on disk.");
+        if (string.IsNullOrWhiteSpace(destinationParentFolder) || !Directory.Exists(destinationParentFolder))
+            return (false, string.Empty, "Choose an existing destination parent folder.");
+
+        string sourcePath;
+        string destParent;
+        try
+        {
+            sourcePath = Path.GetFullPath(folder.FolderPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            destParent = Path.GetFullPath(destinationParentFolder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+        catch (Exception ex)
+        {
+            return (false, string.Empty, $"Invalid folder path: {ex.Message}");
+        }
+
+        var folderName = Path.GetFileName(sourcePath);
+        if (string.IsNullOrWhiteSpace(folderName))
+            return (false, string.Empty, "Root drive folders cannot be moved as Automation Folders.");
+
+        var targetPath = Path.Combine(destParent, folderName);
+        if (PathsEqual(sourcePath, targetPath))
+            return (false, sourcePath, $"The Automation Folder is already located at {targetPath}.");
+
+        var sourcePrefix = sourcePath + Path.DirectorySeparatorChar;
+        if (targetPath.StartsWith(sourcePrefix, StringComparison.OrdinalIgnoreCase))
+            return (false, string.Empty, "Cannot move an Automation Folder inside itself.");
+
+        if (Directory.Exists(targetPath) || File.Exists(targetPath))
+            return (false, string.Empty, $"Destination already contains '{folderName}': {targetPath}");
+
+        var sourceRoot = Path.GetPathRoot(sourcePath) ?? string.Empty;
+        var targetRoot = Path.GetPathRoot(targetPath) ?? string.Empty;
+        var sameDrive = sourceRoot.Equals(targetRoot, StringComparison.OrdinalIgnoreCase);
+
+        _folderMoveQuiesce[folder.FolderId] = 0;
+        RemoveWatcher(folder.FolderId);
+        _folderProtection.ReleaseFolderLock(folder.FolderId, deleteGuardFile: true);
+
+        var physicalMoveCompleted = false;
+        try
+        {
+            if (sameDrive)
+                MoveDirectoryWithRetry(sourcePath, targetPath, TimeSpan.FromSeconds(8));
+            else
+                MoveDirectoryCrossDriveWithRollback(sourcePath, targetPath);
+
+            physicalMoveCompleted = true;
+            RebaseAutomationFolderPaths([
+                (folder.FolderId, sourcePath, targetPath, folderName)
+            ]);
+
+            if (_settings.GetBool(ApplicationSettingKeys.AutomationRestrictStaffNtfsRead))
+                AutomationFolderProtectionService.ApplyNonAdminDropBoxAcl(targetPath);
+
+            AutomationDiagnosticLog.Write(
+                "FOLDER-MOVE",
+                $"Moved linked Automation Folder inside system cleanly (zero re-imports). Old={sourcePath}; New={targetPath}",
+                targetPath);
+        }
+        catch (Exception exception)
+        {
+            if (physicalMoveCompleted && Directory.Exists(targetPath) && !Directory.Exists(sourcePath))
+            {
+                try
+                {
+                    if (sameDrive) MoveDirectoryWithRetry(targetPath, sourcePath, TimeSpan.FromSeconds(3));
+                    else MoveDirectoryCrossDriveWithRollback(targetPath, sourcePath);
+                }
+                catch (Exception rollbackException)
+                {
+                    AutomationDiagnosticLog.Write(
+                        "FOLDER-MOVE",
+                        $"Database rebase failed after physical move and rollback also failed: {rollbackException.Message}",
+                        targetPath);
+                }
+            }
+            return (false, string.Empty, $"Could not move Automation Folder: {exception.Message}");
+        }
+        finally
+        {
+            _folderMoveQuiesce.TryRemove(folder.FolderId, out _);
+            var refreshed = _automationRepository.GetByFolderId(folder.FolderId);
+            if (refreshed is not null && Directory.Exists(refreshed.FolderPath))
+            {
+                EnsureWatcher(refreshed);
+            }
+        }
+
+        FoldersChanged?.Invoke(this, EventArgs.Empty);
+        var lockNote = _settings.GetBool(ApplicationSettingKeys.AutomationProtectBlockZipCopy)
+            ? " and re-locked it"
+            : string.Empty;
+        return (true, targetPath, $"Moved Automation Folder to {targetPath}{lockNote} (zero re-imports).");
+    }
+
+    internal static void MoveDirectoryCrossDriveWithRollback(string sourceDir, string targetDir)
+    {
+        var fullSource = Path.GetFullPath(sourceDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        var fullTarget = Path.GetFullPath(targetDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        if (Directory.Exists(fullTarget) || File.Exists(fullTarget))
+            throw new IOException($"Destination path already exists: '{fullTarget}'. Choose a destination that does not already exist.");
+
+        long expectedFiles = 0;
+        long expectedBytes = 0;
+
+        Directory.CreateDirectory(fullTarget);
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(fullSource, "*", SearchOption.AllDirectories))
+            {
+                var rel = Path.GetRelativePath(fullSource, dir);
+                var destSubDir = Path.Combine(fullTarget, rel);
+                Directory.CreateDirectory(destSubDir);
+                try
+                {
+                    var attrs = File.GetAttributes(dir);
+                    if ((attrs & (FileAttributes.Hidden | FileAttributes.System)) != 0)
+                        File.SetAttributes(destSubDir, attrs);
+                }
+                catch { }
+            }
+
+            foreach (var file in Directory.EnumerateFiles(fullSource, "*", SearchOption.AllDirectories))
+            {
+                var rel = Path.GetRelativePath(fullSource, file);
+                var destFile = Path.Combine(fullTarget, rel);
+                Directory.CreateDirectory(Path.GetDirectoryName(destFile)!);
+                var srcInfo = new FileInfo(file);
+                File.Copy(file, destFile, overwrite: false);
+                var dstInfo = new FileInfo(destFile);
+                if (!dstInfo.Exists || dstInfo.Length != srcInfo.Length)
+                    throw new IOException($"Cross-drive copy size verification failed for '{rel}'.");
+                try
+                {
+                    var attrs = srcInfo.Attributes;
+                    if (attrs != FileAttributes.Normal)
+                        File.SetAttributes(destFile, attrs);
+                }
+                catch { }
+                expectedFiles++;
+                expectedBytes += srcInfo.Length;
+            }
+
+            long actualFiles = 0;
+            long actualBytes = 0;
+            foreach (var copied in Directory.EnumerateFiles(fullTarget, "*", SearchOption.AllDirectories))
+            {
+                actualFiles++;
+                actualBytes += new FileInfo(copied).Length;
+            }
+            if (actualFiles != expectedFiles || actualBytes != expectedBytes)
+                throw new IOException($"Cross-drive move verification failed (expected {expectedFiles} file(s)/{expectedBytes} bytes, got {actualFiles}/{actualBytes}).");
+        }
+        catch
+        {
+            try { if (Directory.Exists(fullTarget)) Directory.Delete(fullTarget, recursive: true); } catch { }
+            throw;
+        }
+
+        // Delete original only after 100% file count and byte verification succeeded.
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(8);
+        Exception? lastDeleteError = null;
+        while (Directory.Exists(fullSource))
+        {
+            try
+            {
+                // Clear ReadOnly attributes inside source before recursive delete.
+                foreach (var file in Directory.EnumerateFiles(fullSource, "*", SearchOption.AllDirectories))
+                {
+                    try
+                    {
+                        var attrs = File.GetAttributes(file);
+                        if ((attrs & FileAttributes.ReadOnly) != 0)
+                            File.SetAttributes(file, attrs & ~FileAttributes.ReadOnly);
+                    }
+                    catch { }
+                }
+                Directory.Delete(fullSource, recursive: true);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                lastDeleteError = ex;
+                if (DateTime.UtcNow >= deadline) break;
+                Thread.Sleep(200);
+            }
+        }
+
+        if (Directory.Exists(fullSource))
+            throw new IOException($"Files copied to {fullTarget}, but original folder {fullSource} could not be removed cleanly: {lastDeleteError?.Message}", lastDeleteError);
+    }
+
     private void RebaseAutomationFolderPaths(
         IReadOnlyList<(string FolderId, string OldFolderPath, string NewFolderPath, string FolderName)> rebases)
     {

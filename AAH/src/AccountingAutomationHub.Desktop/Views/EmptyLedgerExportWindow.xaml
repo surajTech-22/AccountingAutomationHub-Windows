@@ -17,31 +17,33 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <DockPanel LastChildFill="True">
-            <StackPanel>
-                <TextBlock Text="Empty Ledger Export" FontSize="22" FontWeight="SemiBold"/>
-                <TextBlock Text="Choose the Ledger used only when a Bank Statement Final Ledger is empty. Existing mapped Ledgers are never overwritten."
-                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
-            </StackPanel>
-            <Button DockPanel.Dock="Right" Content="Close" Click="Close_Click" Padding="14,7" Margin="16,0,0,0"/>
-        </DockPanel>
-
-        <UniformGrid Grid.Row="1" Columns="2" Margin="0,14,0,12">
-            <Border Margin="0,0,6,0" Padding="12" Background="#F8FAFC" BorderBrush="#D8E0EB" BorderThickness="1" CornerRadius="7">
+        <Border Style="{DynamicResource DialogHeroCardStyle}" Margin="0,0,0,12">
+            <DockPanel LastChildFill="True">
+                <Button DockPanel.Dock="Right" Content="Close" Click="Close_Click" Style="{DynamicResource SecondaryButtonStyle}" Padding="14,7" Margin="16,0,0,0" VerticalAlignment="Center"/>
                 <StackPanel>
-                    <TextBlock Text="Full Statement Empty Ledgers" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                    <TextBlock Text="{Binding EmptyLedgerFullStatementCount, Mode=OneWay, StringFormat={}{0:N0}}" FontSize="24" FontWeight="SemiBold" Margin="0,4,0,0"/>
+                    <TextBlock Text="Empty Ledger Export" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                    <TextBlock Text="Choose the Ledger used only when a Bank Statement Final Ledger is empty. Existing mapped Ledgers are never overwritten."
+                               Style="{DynamicResource FieldHintStyle}" Margin="0,4,0,0"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+
+        <UniformGrid Grid.Row="1" Columns="2" Margin="0,0,0,12">
+            <Border Margin="0,0,6,0" Style="{DynamicResource DialogSectionCardStyle}" Padding="14,12">
+                <StackPanel>
+                    <TextBlock Text="Full Statement Empty Ledgers" Style="{DynamicResource FieldHintStyle}"/>
+                    <TextBlock Text="{Binding EmptyLedgerFullStatementCount, Mode=OneWay, StringFormat={}{0:N0}}" FontSize="24" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,4,0,0"/>
                 </StackPanel>
             </Border>
-            <Border Margin="6,0,0,0" Padding="12" Background="#F8FAFC" BorderBrush="#D8E0EB" BorderThickness="1" CornerRadius="7">
+            <Border Margin="6,0,0,0" Style="{DynamicResource DialogSectionCardStyle}" Padding="14,12">
                 <StackPanel>
-                    <TextBlock Text="Selected Tally Export Period Empty Ledgers" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                    <TextBlock Text="{Binding EmptyLedgerExportPeriodCount, Mode=OneWay, StringFormat={}{0:N0}}" FontSize="24" FontWeight="SemiBold" Margin="0,4,0,0"/>
+                    <TextBlock Text="Selected Tally Export Period Empty Ledgers" Style="{DynamicResource FieldHintStyle}"/>
+                    <TextBlock Text="{Binding EmptyLedgerExportPeriodCount, Mode=OneWay, StringFormat={}{0:N0}}" FontSize="24" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,4,0,0"/>
                 </StackPanel>
             </Border>
         </UniformGrid>
 
-        <Border Grid.Row="2" Padding="16" Background="White" BorderBrush="#D8E0EB" BorderThickness="1" CornerRadius="8">
+        <Border Grid.Row="2" Style="{DynamicResource DialogSectionCardStyle}">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="165"/>
@@ -80,20 +82,20 @@
                 </StackPanel>
 
                 <TextBlock Grid.Row="4" Text="3-Layer Hierarchy" VerticalAlignment="Center" Margin="0,12,0,0"/>
-                <Border Grid.Row="4" Grid.Column="1" Margin="0,12,0,0" Padding="9,6" Background="#F0FDF4" CornerRadius="5">
-                    <TextBlock Text="{Binding EmptyLedgerHierarchyText, Mode=OneWay}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                <Border Grid.Row="4" Grid.Column="1" Margin="0,12,0,0" Padding="9,6" Background="{DynamicResource SuccessSoftBrush}" BorderBrush="{DynamicResource SuccessBrush}" BorderThickness="1" CornerRadius="6">
+                    <TextBlock Text="{Binding EmptyLedgerHierarchyText, Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource SuccessTextBrush}" TextWrapping="Wrap"/>
                 </Border>
 
                 <TextBlock Grid.Row="5" Text="Existing Master" VerticalAlignment="Top" Margin="0,12,0,0"/>
                 <StackPanel Grid.Row="5" Grid.Column="1" Margin="0,12,0,0">
-                    <TextBlock Text="{Binding EmptyLedgerResolvedName, Mode=OneWay}" FontWeight="SemiBold"/>
+                    <TextBlock Text="{Binding EmptyLedgerResolvedName, Mode=OneWay}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
                     <TextBlock Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"><Run Text="Group: "/><Run Text="{Binding EmptyLedgerResolvedGroup, Mode=OneWay}"/></TextBlock>
                     <TextBlock Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"><Run Text="Parent: "/><Run Text="{Binding EmptyLedgerResolvedParentGroup, Mode=OneWay}"/></TextBlock>
                     <TextBlock Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"><Run Text="Source: "/><Run Text="{Binding EmptyLedgerMasterSourceText, Mode=OneWay}"/></TextBlock>
                 </StackPanel>
 
                 <TextBlock Grid.Row="6" Text="Master / Group Status" VerticalAlignment="Top" Margin="0,12,0,0"/>
-                <Border Grid.Row="6" Grid.Column="1" Margin="0,12,0,0" Padding="10" Background="#F5F8FC" CornerRadius="5">
+                <Border Grid.Row="6" Grid.Column="1" Margin="0,12,0,0" Style="{DynamicResource DialogSubtleCardStyle}">
                     <StackPanel>
                         <TextBlock Text="{Binding EmptyLedgerMasterStatusText, Mode=OneWay}" TextWrapping="Wrap"/>
                         <TextBlock Text="{Binding EmptyLedgerGroupStatusText, Mode=OneWay}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,5,0,0" TextWrapping="Wrap"/>
@@ -101,9 +103,9 @@
                 </Border>
 
                 <StackPanel Grid.Row="7" Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,16,0,0">
-                    <Button Content="Create Manual Master" Command="{Binding CreateEmptyLedgerManualMasterCommand}" Padding="14,7" Margin="0,0,8,0"
+                    <Button Content="Create Manual Master" Style="{DynamicResource SecondaryButtonStyle}" Command="{Binding CreateEmptyLedgerManualMasterCommand}" Padding="14,8" Margin="0,0,8,0"
                             ToolTip="Creates a local Manual Ledger only when no equivalent active Ledger Master already exists and the selected Ledger Group is valid."/>
-                    <Button Content="Use as Empty Ledger Default" Command="{Binding UseEmptyLedgerMasterCommand}" Padding="14,7"
+                    <Button Content="Use as Empty Ledger Default" Style="{DynamicResource PrimaryButtonStyle}" Command="{Binding UseEmptyLedgerMasterCommand}" Padding="16,8"
                             ToolTip="Uses the exact existing Master name/group. A missing Master must be created manually first."/>
                 </StackPanel>
             </Grid>

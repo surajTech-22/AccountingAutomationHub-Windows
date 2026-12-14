@@ -211,6 +211,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         RepairAutoImportCommand = new RelayCommand(RepairAutoImport);
         RunAutoImportHealthCheckCommand = new RelayCommand(LoadAutomationHealth);
         OpenFolderCommand = new RelayCommand(OpenSelectedFolder, () => SelectedAutomationFolder is not null);
+        MoveSelectedFolderCommand = new RelayCommand(MoveSelectedFolder, () => SelectedAutomationFolder is not null && !NetworkClientRuntime.IsNetworkClient);
         PauseResumeFolderCommand = new RelayCommand(PauseResumeSelectedFolder, () => SelectedAutomationFolder is not null);
         ScanFolderCommand = new RelayCommand(ScanSelectedFolder, () => SelectedAutomationFolder is not null);
         UnlinkFolderCommand = new RelayCommand(UnlinkSelectedFolder, () => SelectedAutomationFolder is not null);
@@ -393,6 +394,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     public RelayCommand RepairAutoImportCommand { get; }
     public RelayCommand RunAutoImportHealthCheckCommand { get; }
     public RelayCommand OpenFolderCommand { get; }
+    public RelayCommand MoveSelectedFolderCommand { get; }
     public RelayCommand PauseResumeFolderCommand { get; }
     public RelayCommand ScanFolderCommand { get; }
     public RelayCommand UnlinkFolderCommand { get; }
@@ -689,6 +691,7 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         {
             if (!SetProperty(ref _selectedAutomationFolder, value)) return;
             OpenFolderCommand.RaiseCanExecuteChanged();
+            MoveSelectedFolderCommand.RaiseCanExecuteChanged();
             PauseResumeFolderCommand.RaiseCanExecuteChanged();
             ScanFolderCommand.RaiseCanExecuteChanged();
             UnlinkFolderCommand.RaiseCanExecuteChanged();
@@ -2311,6 +2314,26 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     {
         if (SelectedAutomationFolder is null) return;
         _automation.OpenFolder(SelectedAutomationFolder);
+    }
+
+    private void MoveSelectedFolder()
+    {
+        var folder = SelectedAutomationFolder;
+        if (folder is null) return;
+        var currentName = Path.GetFileName(folder.FolderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        var dialog = new OpenFolderDialog
+        {
+            Title = $"Choose new parent folder for {folder.ClientName} ({currentName})",
+            Multiselect = false
+        };
+        if (dialog.ShowDialog() != true) return;
+
+        var result = _automation.MoveLinkedFolder(folder, dialog.FolderName);
+        LoadFolders();
+        AutomationProtectionStatus = _automation.GetFolderProtectionStatusSummary();
+        StatusText = result.Message;
+        if (!result.Success)
+            MessageBox.Show(result.Message, "Move Automation Folder", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     private void PauseResumeSelectedFolder()

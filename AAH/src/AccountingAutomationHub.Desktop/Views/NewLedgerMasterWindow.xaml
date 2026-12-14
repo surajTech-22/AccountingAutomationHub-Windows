@@ -16,14 +16,15 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <StackPanel>
-            <TextBlock x:Name="HeaderText" Text="New Ledger" FontSize="24" FontWeight="SemiBold"/>
-            <TextBlock x:Name="IntroText" Text="Create one accounting Ledger under an existing Group. Type and source are fixed so a Ledger cannot accidentally become another Master type."
-                       Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,5,0,0" TextWrapping="Wrap"/>
-        </StackPanel>
+        <Border Style="{DynamicResource DialogHeroCardStyle}">
+            <StackPanel>
+                <TextBlock x:Name="HeaderText" Text="New Ledger" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                <TextBlock x:Name="IntroText" Text="Create one accounting Ledger under an existing Group. Type and source are fixed so a Ledger cannot accidentally become another Master type."
+                           Style="{DynamicResource FieldHintStyle}" Margin="0,5,0,0"/>
+            </StackPanel>
+        </Border>
 
-        <Border Grid.Row="1" Margin="0,16,0,12" Padding="18"
-                Background="White" BorderBrush="#D8E0EB" BorderThickness="1" CornerRadius="8">
+        <Border Grid.Row="1" Margin="0,12,0,12" Style="{DynamicResource DialogSectionCardStyle}">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="170"/>
@@ -38,40 +39,40 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <TextBlock Text="Ledger Name" VerticalAlignment="Center"/>
+                <TextBlock Text="Ledger Name" Style="{DynamicResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0"/>
                 <TextBox x:Name="LedgerNameBox" Grid.Column="1" MinHeight="34" Padding="9,6"/>
 
-                <TextBlock Grid.Row="1" Text="Under / Ledger Group" VerticalAlignment="Center" Margin="0,12,0,0"/>
+                <TextBlock Grid.Row="1" Text="Under / Ledger Group" Style="{DynamicResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0,12,0,0"/>
                 <ComboBox x:Name="GroupBox" Grid.Row="1" Grid.Column="1" Margin="0,12,0,0" MinHeight="34"
                           SelectionChanged="GroupBox_SelectionChanged"/>
 
-                <TextBlock Grid.Row="2" Text="Parent Group" VerticalAlignment="Center" Margin="0,12,0,0"/>
+                <TextBlock Grid.Row="2" Text="Parent Group" Style="{DynamicResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0,12,0,0"/>
                 <TextBlock x:Name="ParentGroupText" Grid.Row="2" Grid.Column="1" Margin="0,12,0,0"
-                           FontWeight="SemiBold" VerticalAlignment="Center"/>
+                           FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
 
-                <TextBlock Grid.Row="3" Text="Opening Balance" VerticalAlignment="Center" Margin="0,12,0,0"/>
+                <TextBlock Grid.Row="3" Text="Opening Balance" Style="{DynamicResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0,12,0,0"/>
                 <StackPanel Grid.Row="3" Grid.Column="1" Margin="0,12,0,0">
                     <TextBox x:Name="OpeningBalanceBox" MinHeight="34" Padding="9,6"/>
                     <TextBlock Text="Optional. Leave blank when no opening balance is required."
-                               Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11" Margin="0,3,0,0"/>
+                               Style="{DynamicResource FieldHintStyle}" Margin="0,3,0,0"/>
                 </StackPanel>
 
-                <TextBlock Grid.Row="4" Text="Company" VerticalAlignment="Center" Margin="0,12,0,0"/>
-                <TextBlock x:Name="CompanyText" Grid.Row="4" Grid.Column="1" Margin="0,12,0,0" VerticalAlignment="Center"/>
+                <TextBlock Grid.Row="4" Text="Company" Style="{DynamicResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0,12,0,0"/>
+                <TextBlock x:Name="CompanyText" Grid.Row="4" Grid.Column="1" Margin="0,12,0,0" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
 
-                <TextBlock Grid.Row="5" Text="Master Source" VerticalAlignment="Center" Margin="0,12,0,0"/>
-                <Border Grid.Row="5" Grid.Column="1" Margin="0,12,0,0" Padding="9,6" Background="#F5F8FC" CornerRadius="5">
-                    <TextBlock Text="Manual Ledger" FontWeight="SemiBold"/>
+                <TextBlock Grid.Row="5" Text="Master Source" Style="{DynamicResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0,12,0,0"/>
+                <Border Grid.Row="5" Grid.Column="1" Margin="0,12,0,0" Style="{DynamicResource DialogSubtleCardStyle}" Padding="10,7">
+                    <TextBlock Text="Manual Ledger" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
                 </Border>
             </Grid>
         </Border>
 
         <DockPanel Grid.Row="2" LastChildFill="True">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Content="Cancel" Click="Cancel_Click" Padding="15,8" Margin="8,0,0,0"/>
-                <Button x:Name="ActionButton" Content="Create Ledger" Click="Create_Click" Style="{StaticResource PrimaryButtonStyle}" Padding="15,8" Margin="8,0,0,0"/>
+                <Button Content="Cancel" Click="Cancel_Click" Style="{DynamicResource SecondaryButtonStyle}" Padding="15,8" Margin="8,0,0,0"/>
+                <Button x:Name="ActionButton" Content="Create Ledger" Click="Create_Click" Style="{DynamicResource PrimaryButtonStyle}" Padding="16,8" Margin="8,0,0,0"/>
             </StackPanel>
-            <TextBlock x:Name="ValidationText" Foreground="#B42318" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            <TextBlock x:Name="ValidationText" Foreground="{DynamicResource ActionRequiredTextBrush}" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
         </DockPanel>
     </Grid>
 </Window>

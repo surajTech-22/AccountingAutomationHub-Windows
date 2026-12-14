@@ -109,6 +109,10 @@ public sealed partial class ClientManagementViewModel :
     private bool _editingArchived;
     private bool _importFromPreviousFy;
     private ClientProfile? _selectedPreviousFyClient;
+    private bool _carryForwardMastersAndStock = true;
+    private bool _carryForwardBankAndPartyMappings = true;
+    private bool _carryForwardSalesPurchaseJournalCash = true;
+    private bool _carryForwardPortalAndAccess = true;
     private DateTime _createdUtc;
     private DateTime _updatedUtc;
 
@@ -860,8 +864,32 @@ public sealed partial class ClientManagementViewModel :
     }
 
     public string PreviousFyImportStatus => SelectedPreviousFyClient is null
-        ? "Choose an existing Client/FY. AAH copies the client profile and advances the Financial Year; prior-year vouchers are not copied."
+        ? "Choose an existing Client/FY. AAH carries forward setup, masters & rules and advances the FY; prior-year vouchers and opening balances are not copied."
         : $"Source: {SelectedPreviousFyClient.ClientCode} · {SelectedPreviousFyClient.ClientName} · FY {SelectedPreviousFyClient.FinancialYear}. New FY: {NextFinancialYear(SelectedPreviousFyClient.FinancialYear)}.";
+
+    public bool CarryForwardMastersAndStock
+    {
+        get => _carryForwardMastersAndStock;
+        set => SetProperty(ref _carryForwardMastersAndStock, value);
+    }
+
+    public bool CarryForwardBankAndPartyMappings
+    {
+        get => _carryForwardBankAndPartyMappings;
+        set => SetProperty(ref _carryForwardBankAndPartyMappings, value);
+    }
+
+    public bool CarryForwardSalesPurchaseJournalCash
+    {
+        get => _carryForwardSalesPurchaseJournalCash;
+        set => SetProperty(ref _carryForwardSalesPurchaseJournalCash, value);
+    }
+
+    public bool CarryForwardPortalAndAccess
+    {
+        get => _carryForwardPortalAndAccess;
+        set => SetProperty(ref _carryForwardPortalAndAccess, value);
+    }
 
     public bool EditingArchived
     {
@@ -3016,11 +3044,19 @@ public sealed partial class ClientManagementViewModel :
         EditingId = 0;
         _importFromPreviousFy = false;
         _selectedPreviousFyClient = null;
+        _carryForwardMastersAndStock = true;
+        _carryForwardBankAndPartyMappings = true;
+        _carryForwardSalesPurchaseJournalCash = true;
+        _carryForwardPortalAndAccess = true;
         SelectClientEditorGroup(string.Empty);
         OnPropertyChanged(nameof(ClientEditorGroupFolders));
         OnPropertyChanged(nameof(ImportFromPreviousFy));
         OnPropertyChanged(nameof(SelectedPreviousFyClient));
         OnPropertyChanged(nameof(PreviousFyImportStatus));
+        OnPropertyChanged(nameof(CarryForwardMastersAndStock));
+        OnPropertyChanged(nameof(CarryForwardBankAndPartyMappings));
+        OnPropertyChanged(nameof(CarryForwardSalesPurchaseJournalCash));
+        OnPropertyChanged(nameof(CarryForwardPortalAndAccess));
         RebuildPreviousFyClientOptions();
 
         _isApplyingGstinData = true;
@@ -3327,6 +3363,7 @@ public sealed partial class ClientManagementViewModel :
             // Fix137 R41: every newly-created Client/FY starts with the canonical Tally
             // chart instead of an empty Master Centre. This includes Previous-FY profile
             // creation. Existing Client/FY edits never reseed or overwrite live masters.
+            PreviousFyCarryForwardResult? carryForwardResult = null;
             if (isNewClientFinancialYear)
             {
                 var company = string.IsNullOrWhiteSpace(saved.LegalName)
@@ -3336,6 +3373,22 @@ public sealed partial class ClientManagementViewModel :
                     saved.Id,
                     saved.FinancialYear,
                     MasterSynchronizationService.StandardStructure(company));
+                if (ImportFromPreviousFy && SelectedPreviousFyClient is not null)
+                {
+                    var carryService = new ClientPreviousFyCarryForwardService(
+                        clientRepository: _repository as SqliteClientRepository,
+                        masterRepository: _masterRepository,
+                        governanceRepository: _governanceRepository,
+                        preferenceRepository: _preferenceRepository);
+                    carryForwardResult = carryService.CarryForward(
+                        SelectedPreviousFyClient,
+                        saved,
+                        new PreviousFyCarryForwardOptions(
+                            IncludeMastersAndStock: CarryForwardMastersAndStock,
+                            IncludeBankAccountsAndMappings: CarryForwardBankAndPartyMappings,
+                            IncludePartyAndModuleMappings: CarryForwardSalesPurchaseJournalCash,
+                            IncludePortalCredentialsAndAccess: CarryForwardPortalAndAccess));
+                }
             }
 
             var grouping = ClientGroupingCatalog.Load(_preferenceRepository.Get(ClientGroupingCatalog.PreferenceKey));
@@ -3357,6 +3410,7 @@ public sealed partial class ClientManagementViewModel :
             SelectedClient = Clients.FirstOrDefault(
                 client => client.Id == saved.Id);
             IsEditorOpen = false;
+            var carrySuffix = carryForwardResult is null ? string.Empty : $" {carryForwardResult.BuildSummaryText()}";
             // The saved registration is now authoritative. Kick off automatic
             // Sales/Purchase source imports immediately, not after a full
             // historical Downloads scan. Show when existing Auto Import policy
@@ -3377,12 +3431,14 @@ public sealed partial class ClientManagementViewModel :
                         $"{saved.Id}|{saved.FinancialYear}");
                 }
                 StatusText = started
-                    ? $"Client {saved.ClientCode} saved. Automatic Sales/Purchase discovery started for {string.Join(", ", newlyAdded)}."
-                    : $"Client {saved.ClientCode} saved. Added GSTIN auto-import did not start; check Auto Import settings and the linked Automation Folder.";
+                    ? $"Client {saved.ClientCode} saved. Automatic Sales/Purchase discovery started for {string.Join(", ", newlyAdded)}.{carrySuffix}"
+                    : $"Client {saved.ClientCode} saved. Added GSTIN auto-import did not start; check Auto Import settings and the linked Automation Folder.{carrySuffix}";
             }
             else
             {
-                StatusText = $"Client {saved.ClientCode} saved successfully.";
+                StatusText = carryForwardResult is null
+                    ? $"Client {saved.ClientCode} saved successfully."
+                    : $"Client {saved.ClientCode} saved.{carrySuffix}";
             }
         }
         catch (Exception exception)
@@ -3448,6 +3504,8 @@ public sealed partial class ClientManagementViewModel :
             AdditionalGstinsText = string.Join(Environment.NewLine, source.AdditionalGstins ?? []);
             BranchEntriesText = ClientBranchCatalog.Format(ClientBranchCatalog.Resolve(
                 source, _preferenceRepository.Get(ClientBranchCatalog.Key(source.Id))));
+            EnableSeparateBranchBooks = BranchAccountingModePreference.IsEnabled(
+                _preferenceRepository.Get(BranchAccountingModePreference.Key(source.Id)));
             Pan = source.Pan;
             State = source.State;
             FinancialYear = NextFinancialYear(source.FinancialYear);

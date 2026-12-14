@@ -16,14 +16,15 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <StackPanel>
-            <TextBlock x:Name="HeaderText" Text="New Group" FontSize="24" FontWeight="SemiBold"/>
-            <TextBlock x:Name="IntroText" Text="Create a new accounting Group separately from Ledger creation. For automatic Tally CREATE, place the Manual Group under an existing accounting Group. A local top-level Primary Group is allowed, but Tally export will require its Group Nature before it can be auto-created."
-                       Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,5,0,0" TextWrapping="Wrap"/>
-        </StackPanel>
+        <Border Style="{DynamicResource DialogHeroCardStyle}">
+            <StackPanel>
+                <TextBlock x:Name="HeaderText" Text="New Group" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                <TextBlock x:Name="IntroText" Text="Create a new accounting Group separately from Ledger creation. For automatic Tally CREATE, place the Manual Group under an existing accounting Group. A local top-level Primary Group is allowed, but Tally export will require its Group Nature before it can be auto-created."
+                           Style="{DynamicResource FieldHintStyle}" Margin="0,5,0,0"/>
+            </StackPanel>
+        </Border>
 
-        <Border Grid.Row="1" Margin="0,16,0,12" Padding="18"
-                Background="White" BorderBrush="#D8E0EB" BorderThickness="1" CornerRadius="8">
+        <Border Grid.Row="1" Margin="0,12,0,12" Style="{DynamicResource DialogSectionCardStyle}">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="170"/>
@@ -37,33 +38,33 @@
                     <RowDefinition Height="Auto"/>
                 </Grid.RowDefinitions>
 
-                <TextBlock Text="Group Name" VerticalAlignment="Center"/>
+                <TextBlock Text="Group Name" Style="{DynamicResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0"/>
                 <TextBox x:Name="GroupNameBox" Grid.Column="1" MinHeight="34" Padding="9,6"/>
 
-                <TextBlock Grid.Row="1" Text="Under / Parent Group" VerticalAlignment="Center" Margin="0,12,0,0"/>
+                <TextBlock Grid.Row="1" Text="Under / Parent Group" Style="{DynamicResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0,12,0,0"/>
                 <ComboBox x:Name="ParentBox" Grid.Row="1" Grid.Column="1" Margin="0,12,0,0" MinHeight="34"
                           SelectionChanged="ParentBox_SelectionChanged"/>
 
-                <TextBlock Grid.Row="2" Text="Parent's Parent" VerticalAlignment="Center" Margin="0,12,0,0"/>
+                <TextBlock Grid.Row="2" Text="Parent's Parent" Style="{DynamicResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0,12,0,0"/>
                 <TextBlock x:Name="ParentParentText" Grid.Row="2" Grid.Column="1" Margin="0,12,0,0"
-                           FontWeight="SemiBold" VerticalAlignment="Center"/>
+                           FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
 
-                <TextBlock Grid.Row="3" Text="Company" VerticalAlignment="Center" Margin="0,12,0,0"/>
-                <TextBlock x:Name="CompanyText" Grid.Row="3" Grid.Column="1" Margin="0,12,0,0" VerticalAlignment="Center"/>
+                <TextBlock Grid.Row="3" Text="Company" Style="{DynamicResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0,12,0,0"/>
+                <TextBlock x:Name="CompanyText" Grid.Row="3" Grid.Column="1" Margin="0,12,0,0" Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center"/>
 
-                <TextBlock Grid.Row="4" Text="Master Source" VerticalAlignment="Center" Margin="0,12,0,0"/>
-                <Border Grid.Row="4" Grid.Column="1" Margin="0,12,0,0" Padding="9,6" Background="#F5F8FC" CornerRadius="5">
-                    <TextBlock Text="Manual Group" FontWeight="SemiBold"/>
+                <TextBlock Grid.Row="4" Text="Master Source" Style="{DynamicResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0,12,0,0"/>
+                <Border Grid.Row="4" Grid.Column="1" Margin="0,12,0,0" Style="{DynamicResource DialogSubtleCardStyle}" Padding="10,7">
+                    <TextBlock Text="Manual Group" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
                 </Border>
             </Grid>
         </Border>
 
         <DockPanel Grid.Row="2" LastChildFill="True">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Content="Cancel" Click="Cancel_Click" Padding="15,8" Margin="8,0,0,0"/>
-                <Button x:Name="ActionButton" Content="Create Group" Click="Create_Click" Style="{StaticResource PrimaryButtonStyle}" Padding="15,8" Margin="8,0,0,0"/>
+                <Button Content="Cancel" Click="Cancel_Click" Style="{DynamicResource SecondaryButtonStyle}" Padding="15,8" Margin="8,0,0,0"/>
+                <Button x:Name="ActionButton" Content="Create Group" Click="Create_Click" Style="{DynamicResource PrimaryButtonStyle}" Padding="16,8" Margin="8,0,0,0"/>
             </StackPanel>
-            <TextBlock x:Name="ValidationText" Foreground="#B42318" VerticalAlignment="Center" TextWrapping="Wrap"/>
+            <TextBlock x:Name="ValidationText" Foreground="{DynamicResource ActionRequiredTextBrush}" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
         </DockPanel>
     </Grid>
 </Window>

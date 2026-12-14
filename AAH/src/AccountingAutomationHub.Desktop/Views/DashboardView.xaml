@@ -1,4 +1,4 @@
-﻿<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:iconPacks="http://metro.mahapps.com/winfx/xaml/iconpacks" xmlns:behaviors="clr-namespace:AccountingAutomationHub.Desktop.Behaviors" x:Class="AccountingAutomationHub.Desktop.Views.DashboardView" x:Name="DashboardRoot" Loaded="DashboardView_Loaded" Unloaded="DashboardView_Unloaded" PreviewMouseDown="DashboardView_PreviewMouseDown">
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:iconPacks="http://metro.mahapps.com/winfx/xaml/iconpacks" xmlns:behaviors="clr-namespace:AccountingAutomationHub.Desktop.Behaviors" x:Class="AccountingAutomationHub.Desktop.Views.DashboardView" x:Name="DashboardRoot" Loaded="DashboardView_Loaded" Unloaded="DashboardView_Unloaded" PreviewMouseDown="DashboardView_PreviewMouseDown">
     <UserControl.Resources>
         <Style x:Key="DashboardSecondaryButtonStyle" TargetType="Button">
             <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
@@ -256,7 +256,7 @@
                         </Grid.ColumnDefinitions>
                         <TextBlock Text="Client Identity" behaviors:MotionBehaviors.ScrambleOnHover="True" Style="{StaticResource SectionTitleStyle}" Margin="0"/>
                         <WrapPanel Grid.Column="1" HorizontalAlignment="Right">
-                            <Button Content="Open / Link Folder" Command="{Binding OpenLinkedFolderCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True" Margin="0,0,8,0" ToolTip="Open the linked folder. If it moved, locate and recover it; if no folder is linked, link one to this Client/FY."/><Button Content="Generate Excel" Command="{Binding ExportDiagnosticExcelCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True" Margin="0,0,8,0"/>
+                            <Button Content="Open / Link Folder" Command="{Binding OpenLinkedFolderCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True" Margin="0,0,8,0" ToolTip="Open the linked folder. If it moved, locate and recover it; if no folder is linked, link one to this Client/FY."/><Button Content="Move Folder" Command="{Binding MoveLinkedFolderCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True" Margin="0,0,8,0" ToolTip="Safely move this client's Automation Folder to another location or drive inside your PC (releases lock, moves, rebases, and re-locks automatically)."/><Button Content="Generate Excel" Command="{Binding ExportDiagnosticExcelCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True" Margin="0,0,8,0"/>
                             <Button Content="Generate CSV" Command="{Binding ExportDiagnosticCsvCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" behaviors:MotionBehaviors.ClickEffect="True" Margin="0,0,8,0"/>
                             <Button Content="Clear All Data" Command="{Binding ClearAllDataCommand}" behaviors:MotionBehaviors.ShakeOnClick="True" behaviors:MotionBehaviors.HoverWiggle="True" Padding="13,8" FontWeight="SemiBold" Cursor="Hand" Background="{DynamicResource ActionRequiredSoftBrush}" Foreground="{DynamicResource ActionRequiredTextBrush}" BorderBrush="{DynamicResource ActionRequiredBrush}" BorderThickness="1" ToolTip="Clear all accounting/module data for the selected Client/FY while preserving the Client, Settings, Automation Folder and Tally link"/>
                         </WrapPanel>
@@ -431,7 +431,7 @@
                         </Grid>
 
                         <StackPanel Grid.Column="1" Margin="14,0,0,0" VerticalAlignment="Center">
-                            <Button Click="UniversalDumpBrowseFiles_Click" Style="{StaticResource PrimaryButtonStyle}"
+                            <Button Click="UniversalDumpBrowseFiles_Click" Style="{DynamicResource PrimaryButtonStyle}"
                                     behaviors:MotionBehaviors.ClickEffect="True" Padding="12,9" HorizontalContentAlignment="Center"
                                     ToolTip="Browse and immediately dump one or more accounting files">
                                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
@@ -665,7 +665,7 @@
                                 <TextBlock Text="{Binding TallyIdentityMatchText}" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" FontSize="11" Margin="0,5,0,0"/>
                                 <TextBlock Text="{Binding TallyActionStatus}" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" FontSize="10" Margin="0,5,0,0"/>
                                 <WrapPanel>
-                                    <Button Content="🔗 Link / Confirm" Command="{Binding ConfirmTallyLinkCommand}" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,8,0" Visibility="{Binding HasPendingTallySelection, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                                    <Button Content="🔗 Link / Confirm" Command="{Binding ConfirmTallyLinkCommand}" Style="{DynamicResource PrimaryButtonStyle}" Margin="0,0,8,0" Visibility="{Binding HasPendingTallySelection, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                                     <Button Content="Cancel" Command="{Binding CancelTallySelectionCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}" Margin="0,0,8,0" Visibility="{Binding HasPendingTallySelection, Converter={StaticResource BooleanToVisibilityConverter}}"/>
                                     <Button Content="⛓ Unlink Company" Command="{Binding RequestUnlinkTallyCommand}" behaviors:MotionBehaviors.ShakeOnClick="True" behaviors:MotionBehaviors.HoverWiggle="True" Style="{StaticResource DashboardSecondaryButtonStyle}" Visibility="{Binding HasConfirmedTallyLink, Converter={StaticResource BooleanToVisibilityConverter}}" Background="{DynamicResource ActionRequiredSoftBrush}" Foreground="{DynamicResource ActionRequiredTextBrush}" BorderBrush="{DynamicResource ActionRequiredBrush}"/>
                                 </WrapPanel>
@@ -673,7 +673,7 @@
                                     <StackPanel>
                                         <TextBlock Text="Unlink this Tally company from the client? Existing masters, accounting data and history will be retained." TextWrapping="Wrap"/>
                                         <WrapPanel Margin="0,8,0,0">
-                                            <Button Content="⛓ Confirm Unlink" Command="{Binding ConfirmUnlinkTallyCommand}" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,8,0"/>
+                                            <Button Content="⛓ Confirm Unlink" Command="{Binding ConfirmUnlinkTallyCommand}" Style="{DynamicResource PrimaryButtonStyle}" Margin="0,0,8,0"/>
                                             <Button Content="🔗 Keep Link" Command="{Binding CancelUnlinkTallyCommand}" Style="{StaticResource DashboardSecondaryButtonStyle}"/>
                                         </WrapPanel>
                                     </StackPanel>
@@ -1111,7 +1111,7 @@
                                                             ToolTip="This separate action may CREATE missing branch groups, voucher types or cash ledgers in Tally. It never creates vouchers."
                                                             Style="{StaticResource DashboardSecondaryButtonStyle}" Margin="0,0,8,6"/>
                                                     <Button Content="Export Consolidated to Tally" Command="{Binding ImportConsolidatedVouchersCommand}"
-                                                            Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,8,6"/>
+                                                            Style="{DynamicResource PrimaryButtonStyle}" Margin="0,0,8,6"/>
                                                 </WrapPanel>
                                                 <TextBlock Text="Export Consolidated to Tally prepares and verifies the current branch XML internally. Import / Verify Branch Masters is a separate master-only action."
                                                            FontSize="10" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,4"/>
@@ -1309,7 +1309,7 @@
                 <Button Content="Cancel" Click="GstinManagementClose_Click"
                         Style="{StaticResource DashboardSecondaryButtonStyle}" Margin="0,0,9,0"/>
                 <Button Content="Save GSTINs" Click="GstinManagementSave_Click"
-                        Style="{StaticResource PrimaryButtonStyle}" Padding="14,8"/>
+                        Style="{DynamicResource PrimaryButtonStyle}" Padding="14,8"/>
             </StackPanel>
         </Grid>
     </Border>

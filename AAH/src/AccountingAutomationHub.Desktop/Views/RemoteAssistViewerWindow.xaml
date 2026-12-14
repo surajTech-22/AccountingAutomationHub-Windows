@@ -7,17 +7,17 @@
         Background="{DynamicResource AppBackgroundBrush}">
     <Grid Margin="10">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,8" Padding="10">
+        <Border Style="{DynamicResource DialogHeroCardStyle}" Margin="0,0,0,8" Padding="14,12">
             <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <StackPanel>
-                    <TextBlock Text="Live AAH Remote Assist" FontSize="18" FontWeight="SemiBold"/>
+                    <TextBlock Text="Live AAH Remote Assist" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
                     <TextBlock Text="{Binding RemoteTargetSummary, Mode=OneWay}" TextWrapping="Wrap" Margin="0,3,0,0"/>
                     <TextBlock Text="{Binding RemoteAssistAccessSummary, Mode=OneWay}" TextWrapping="Wrap" FontWeight="SemiBold" Margin="0,3,0,0"/>
-                    <TextBlock Text="{Binding RemoteAssistTransportSummary, Mode=OneWay}" TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0"/>
+                    <TextBlock Text="{Binding RemoteAssistTransportSummary, Mode=OneWay}" Style="{DynamicResource FieldHintStyle}" Margin="0,3,0,0"/>
                 </StackPanel>
                 <WrapPanel Grid.Column="1" VerticalAlignment="Center">
-                    <Button Content="End Access" Command="{Binding EndRemoteAssistCommand}" Padding="10,6" Margin="0,0,8,0"/>
-                    <Button Content="Force Open AAH" Command="{Binding ForceOpenAahCommand}" Padding="10,6"/>
+                    <Button Content="End Access" Style="{DynamicResource SecondaryButtonStyle}" Command="{Binding EndRemoteAssistCommand}" Padding="12,7" Margin="0,0,8,0"/>
+                    <Button Content="Force Open AAH" Style="{DynamicResource PrimaryButtonStyle}" Command="{Binding ForceOpenAahCommand}" Padding="12,7"/>
                 </WrapPanel>
             </Grid>
         </Border>

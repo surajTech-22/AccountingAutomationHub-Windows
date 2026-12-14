@@ -10,16 +10,20 @@
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <StackPanel>
-            <TextBlock Text="Ledger-wise Reverse Entry Plan" FontSize="20" FontWeight="SemiBold"/>
-            <TextBlock x:Name="LedgerCaption" Margin="0,3,0,0" Foreground="{DynamicResource TextSecondaryBrush}"/>
-        </StackPanel>
+        <Border Style="{DynamicResource DialogHeroCardStyle}" Margin="0,0,0,12">
+            <StackPanel>
+                <TextBlock Text="Ledger-wise Reverse Entry Plan" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                <TextBlock x:Name="LedgerCaption" Margin="0,4,0,0" Style="{DynamicResource FieldHintStyle}"/>
+            </StackPanel>
+        </Border>
 
-        <Grid x:Name="JournalLedgerPanel" Grid.Row="1" Margin="0,12,0,10">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <TextBlock Text="Opposite Ledger" VerticalAlignment="Center"/>
-            <ComboBox x:Name="OppositeLedgerBox" Grid.Column="1" IsEditable="True" IsTextSearchEnabled="True" MinHeight="34" LostFocus="OppositeLedgerBox_LostFocus" SelectionChanged="OppositeLedgerBox_SelectionChanged"/>
-        </Grid>
+        <Border x:Name="JournalLedgerPanel" Grid.Row="1" Style="{DynamicResource DialogSectionCardStyle}" Padding="14,10" Margin="0,0,0,10">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="150"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <TextBlock Text="Opposite Ledger" Style="{DynamicResource FieldLabelStyle}" VerticalAlignment="Center" Margin="0"/>
+                <ComboBox x:Name="OppositeLedgerBox" Grid.Column="1" IsEditable="True" IsTextSearchEnabled="True" MinHeight="34" LostFocus="OppositeLedgerBox_LostFocus" SelectionChanged="OppositeLedgerBox_SelectionChanged"/>
+            </Grid>
+        </Border>
 
         <TabControl Grid.Row="2" Margin="0,4,0,0">
             <TabItem Header="Source Entries for Closure">
@@ -106,7 +110,7 @@
         </TabControl>
 
         <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="Close" IsCancel="True" Padding="14,7"/>
+            <Button Content="Close" IsCancel="True" Style="{DynamicResource SecondaryButtonStyle}" Padding="16,8"/>
         </StackPanel>
     </Grid>
 </Window>

@@ -5,19 +5,26 @@
         Background="{DynamicResource AppBackgroundBrush}">
     <Grid Margin="16">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-        <TextBlock Text="Selected recurring dates" FontSize="18" FontWeight="SemiBold"/>
-        <WrapPanel Grid.Row="1" Margin="0,12,0,10">
+        <Border Style="{DynamicResource DialogHeroCardStyle}" Padding="14,12" Margin="0,0,0,10">
+            <StackPanel>
+                <TextBlock Text="Selected Recurring Dates" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                <TextBlock Text="Add or remove specific run dates for this schedule." Style="{DynamicResource FieldHintStyle}" Margin="0,3,0,0"/>
+            </StackPanel>
+        </Border>
+        <WrapPanel Grid.Row="1" Margin="0,2,0,10">
             <DatePicker x:Name="AddDatePicker" Width="150"/>
-            <Button Content="Add Date" Click="AddDate_Click" Padding="10,6" Margin="8,0,0,0"/>
-            <Button Content="Delete Selected" Click="DeleteDate_Click" Padding="10,6" Margin="8,0,0,0"/>
+            <Button Content="Add Date" Click="AddDate_Click" Style="{DynamicResource SecondaryButtonStyle}" Padding="12,6" Margin="8,0,0,0"/>
+            <Button Content="Delete Selected" Click="DeleteDate_Click" Style="{DynamicResource SecondaryButtonStyle}" Padding="12,6" Margin="8,0,0,0"/>
         </WrapPanel>
-        <DataGrid x:Name="DatesGrid" Grid.Row="2" ItemsSource="{Binding Dates}" SelectedItem="{Binding SelectedDate, Mode=TwoWay}"
-                  AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" RowHeaderWidth="0">
-            <DataGrid.Columns><DataGridTextColumn Header="Date" Binding="{Binding StringFormat={}{0:dd-MMM-yyyy}}" Width="*"/></DataGrid.Columns>
-        </DataGrid>
+        <Border Grid.Row="2" Style="{DynamicResource DialogSectionCardStyle}" Padding="0">
+            <DataGrid x:Name="DatesGrid" ItemsSource="{Binding Dates}" SelectedItem="{Binding SelectedDate, Mode=TwoWay}"
+                      AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" RowHeaderWidth="0">
+                <DataGrid.Columns><DataGridTextColumn Header="Date" Binding="{Binding StringFormat={}{0:dd-MMM-yyyy}}" Width="*"/></DataGrid.Columns>
+            </DataGrid>
+        </Border>
         <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="Cancel" IsCancel="True" MinWidth="85" Margin="0,0,8,0"/>
-            <Button Content="Use Dates" Click="UseDates_Click" IsDefault="True" MinWidth="100"/>
+            <Button Content="Cancel" IsCancel="True" Style="{DynamicResource SecondaryButtonStyle}" MinWidth="88" Margin="0,0,8,0"/>
+            <Button Content="Use Dates" Click="UseDates_Click" Style="{DynamicResource PrimaryButtonStyle}" IsDefault="True" MinWidth="104"/>
         </StackPanel>
     </Grid>
 </Window>

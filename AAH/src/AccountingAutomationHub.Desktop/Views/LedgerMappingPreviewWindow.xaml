@@ -14,8 +14,9 @@
         <Style x:Key="PreviewMappingSelectorStyle" TargetType="{x:Type controls:SuggestTextBox}">
             <Setter Property="MinHeight" Value="34"/>
             <Setter Property="Padding" Value="8,3"/>
-            <Setter Property="Background" Value="White"/>
-            <Setter Property="BorderBrush" Value="#C9D4E2"/>
+            <Setter Property="Background" Value="{DynamicResource InputBackgroundBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource InputBorderBrush}"/>
             <Setter Property="BorderThickness" Value="1"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
         </Style>
@@ -30,28 +31,28 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <Grid>
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="Auto"/>
-            </Grid.ColumnDefinitions>
-            <StackPanel Grid.Column="0" Margin="0,0,16,0">
-                <TextBlock Text="Ledger Mapping Preview" FontSize="22" FontWeight="SemiBold"/>
-                <TextBlock Text="{Binding SelectedLedgerSummary, Mode=OneWay}"
-                           Foreground="{DynamicResource TextSecondaryBrush}"
-                           Margin="0,4,0,0"
-                           TextTrimming="CharacterEllipsis"/>
-                <TextBlock Text="{Binding SelectedLedgerDetailStatistics, Mode=OneWay}"
-                           Foreground="#235F9C" FontWeight="SemiBold" FontSize="11"
-                           Margin="0,5,0,0" TextWrapping="Wrap"/>
-            </StackPanel>
-            <Button Grid.Column="1" Content="Close" Click="Close_Click" Padding="14,7"
-                    MinWidth="92" Height="34" VerticalAlignment="Top"/>
-        </Grid>
+        <Border Style="{DynamicResource DialogHeroCardStyle}">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                    <TextBlock Text="Ledger Mapping Preview" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                    <TextBlock Text="{Binding SelectedLedgerSummary, Mode=OneWay}"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               Margin="0,4,0,0"
+                               TextTrimming="CharacterEllipsis"/>
+                    <TextBlock Text="{Binding SelectedLedgerDetailStatistics, Mode=OneWay}"
+                               Foreground="{DynamicResource AccentBrush}" FontWeight="SemiBold" FontSize="11.5"
+                               Margin="0,5,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+                <Button Grid.Column="1" Content="Close" Click="Close_Click" Style="{DynamicResource SecondaryButtonStyle}" Padding="14,7"
+                        MinWidth="94" Height="34" VerticalAlignment="Top"/>
+            </Grid>
+        </Border>
 
-        <Border Grid.Row="1" Margin="0,14,0,12" Padding="14"
-                Background="#F5F8FC" CornerRadius="8"
-                BorderBrush="#D8E0EB" BorderThickness="1">
+        <Border Grid.Row="1" Margin="0,12,0,10" Style="{DynamicResource DialogSectionCardStyle}">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="110"/>
@@ -96,12 +97,13 @@
                 <TextBlock Grid.Row="2" Text="Suggested Match" VerticalAlignment="Center" Margin="0,12,0,0"/>
                 <Border Grid.Row="2" Grid.Column="1"
                         Margin="0,12,0,0" Padding="9,6"
-                        Background="#EAF2FB" CornerRadius="5"
+                        Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6"
                         Cursor="Hand"
                         MouseLeftButtonDown="SuggestedMatch_MouseLeftButtonDown"
                         ToolTip="Double-click to place this value in Final Ledger">
                     <TextBlock Text="{Binding SelectedLedgerMappingRow.SuggestedMatch, Mode=OneWay}"
-                               Foreground="#235F9C"
+                               Foreground="{DynamicResource AccentBrush}"
+                               FontWeight="SemiBold"
                                VerticalAlignment="Center"
                                TextTrimming="CharacterEllipsis"/>
                 </Border>
@@ -113,13 +115,12 @@
             </Grid>
         </Border>
 
-        <Border Grid.Row="2" Margin="0,0,0,10" Padding="10"
-                Background="#FAFBFD" CornerRadius="6" BorderBrush="#D8E0EB" BorderThickness="1">
+        <Border Grid.Row="2" Margin="0,0,0,10" Style="{DynamicResource DialogSubtleCardStyle}" Padding="12,10">
             <DockPanel LastChildFill="True">
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
-                    <Button Content="Clear Visible Selection" Click="ClearVisibleSelection_Click" Padding="10,5" Margin="0,0,6,0"
+                    <Button Content="Clear Visible Selection" Click="ClearVisibleSelection_Click" Style="{DynamicResource SecondaryButtonStyle}" Padding="10,5" Margin="0,0,6,0"
                             ToolTip="Uncheck only the rows currently visible after search/filter."/>
-                    <Button Content="Clear All Selection" Click="ClearAllSelection_Click" Padding="10,5"
+                    <Button Content="Clear All Selection" Click="ClearAllSelection_Click" Style="{DynamicResource SecondaryButtonStyle}" Padding="10,5"
                             ToolTip="Uncheck every row in this expanded Summary Name."/>
                 </StackPanel>
                 <WrapPanel VerticalAlignment="Center">
@@ -131,12 +132,12 @@
                              Width="250" MinHeight="28" Padding="7,3" Margin="0,0,6,0"
                              VerticalContentAlignment="Center"
                              ToolTip="Search or filter detail rows (Comma = AND). Supports comparison symbols on amounts and dates: &gt; Greater Than, &gt;= Greater Than or Equal, &lt; Less Than, &lt;= Less Than or Equal, = Exact Match (e.g. &gt;5000 or &gt;1000, &lt;=10000). ALL COLUMNS searches Date, Narration, Debit, Credit, Mode, Method, Ledger, Bank and Row No."/>
-                    <Button Content="Clear Filter" Click="ClearDetailFilter_Click" Padding="10,5" Margin="0,0,6,0"/>
-                    <Button Content="Clear Sort &amp; Filter" Click="ClearDetailSortFilter_Click" Padding="10,5" Margin="0,0,10,0"
+                    <Button Content="Clear Filter" Click="ClearDetailFilter_Click" Style="{DynamicResource SecondaryButtonStyle}" Padding="10,5" Margin="0,0,6,0"/>
+                    <Button Content="Clear Sort &amp; Filter" Click="ClearDetailSortFilter_Click" Style="{DynamicResource SecondaryButtonStyle}" Padding="10,5" Margin="0,0,10,0"
                             ToolTip="Clear the detail search/filter and every sort/filter applied to this grid."/>
                     <TextBlock Text="Visible" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}"/>
                     <TextBlock Text="{Binding LedgerMappingDetailFilterCountText, Mode=OneWay}" VerticalAlignment="Center"
-                               FontWeight="SemiBold" Foreground="#235F9C" Margin="6,0,0,0"/>
+                               FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Margin="6,0,0,0"/>
                 </WrapPanel>
             </DockPanel>
         </Border>
@@ -188,13 +189,13 @@
             </Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,16,0">
                 <TextBlock Text="{Binding LedgerMappingDetailSelectionText, Mode=OneWay}"
-                           FontWeight="SemiBold" Foreground="#235F9C"/>
+                           FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/>
                 <TextBlock Text="Checked rows form a separate group named from the Final Ledger; unchecked rows remain in the original Summary Name."
-                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+                           Style="{DynamicResource FieldHintStyle}" Margin="0,3,0,0"/>
             </StackPanel>
-            <Button Grid.Column="1" Content="Clear Final Ledger" Command="{Binding ClearFinalLedgerCommand}"
+            <Button Grid.Column="1" Content="Clear Final Ledger" Style="{DynamicResource SecondaryButtonStyle}" Command="{Binding ClearFinalLedgerCommand}"
                     Padding="16,8" MinWidth="138" Margin="0,0,8,0" VerticalAlignment="Center"/>
-            <Button Grid.Column="2" Content="Apply Selected" Command="{Binding ApplyLedgerMappingDetailSelectionCommand}"
+            <Button Grid.Column="2" Content="Apply Selected" Style="{DynamicResource PrimaryButtonStyle}" Command="{Binding ApplyLedgerMappingDetailSelectionCommand}"
                     Padding="16,8" MinWidth="128" VerticalAlignment="Center"
                     ToolTip="Apply the Final Ledger only to checked expanded transactions. Unchecked transactions are not changed."/>
         </Grid>

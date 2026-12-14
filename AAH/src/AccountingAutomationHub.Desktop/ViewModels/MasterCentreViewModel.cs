@@ -747,10 +747,10 @@ public sealed class MasterCentreViewModel : PageViewModel
         if (client is null) return;
 
         var confirmation = System.Windows.MessageBox.Show(
-            $"Import reusable Masters and related Stock configuration from the immediate Previous FY into {client.ClientCode} · FY {client.FinancialYear}?\n\n" +
-            "This carries the chart/custom Masters, Stock Items, Groups/Categories, Units, Godowns, Cost Centres/Categories, tax classifications, item aliases, unit mappings, quantity conversions and Stock Item Unit Profiles.\n\n" +
-            "Previous-year Banking, Purchase, Sales, Journal, GST and Tally voucher transactions are NOT copied. Previous-year opening balances and live Tally MASTERID bindings are also not transplanted.",
-            "Import Masters + Related Data from PY",
+            $"Import all reusable setup and mappings from the immediate Previous FY into {client.ClientCode} · FY {client.FinancialYear}?\n\n" +
+            "This carries forward Accounting Masters, Stock Items & Units/Aliases/Conversions, Bank Accounts (without balances/Tally IDs), Bank & Party Ledger rules, Mobile aliases, Sales & Purchase header profiles, Journal/Cash/Fixed Asset settings, active Recurring Profiles (+1 yr), Portal logins, and LAN/User access.\n\n" +
+            "Previous-year Banking, Purchase, Sales, Cash, Journal and GST vouchers/balances and live Tally MASTERID bindings are NEVER copied.",
+            "Import Previous FY Setup + Masters",
             System.Windows.MessageBoxButton.YesNo,
             System.Windows.MessageBoxImage.Question);
         if (confirmation != System.Windows.MessageBoxResult.Yes) return;
@@ -758,17 +758,17 @@ public sealed class MasterCentreViewModel : PageViewModel
         IsBusy = true;
         try
         {
-            var result = _previousFyImportService.Import(client);
+            var carryService = new ClientPreviousFyCarryForwardService(
+                masterRepository: _repository,
+                governanceRepository: _governanceRepository);
+            var result = carryService.CarryForwardFromImmediatePreviousFy(client);
             _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Masters, "Previous FY Master carry-forward");
             _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.StockMasters, "Previous FY Stock Master carry-forward");
             Refresh();
             StatusText =
-                $"Imported Previous FY structure from {result.SourceClient.ClientCode} · FY {result.SourceClient.FinancialYear}: " +
-                $"{result.AccountingMasters:N0} accounting Masters, {result.StockItems:N0} Stock Items, {result.Units:N0} Units, " +
-                $"{result.SimpleMasters:N0} Stock/Cost/Tax Masters, {result.ItemAliases:N0} item aliases, " +
-                $"{result.UnitMappings:N0} unit mappings, {result.QuantityConversions:N0} quantity conversions and {result.UnitProfiles:N0} unit profiles. " +
-                "Transactions were not copied; current-FY Tally identity will be re-verified by the normal live sync.";
-            System.Windows.MessageBox.Show(StatusText, "Previous FY Masters Imported", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+                result.BuildSummaryText() +
+                " Transactions and opening balances were not copied; current-FY Tally identity will be verified on normal live sync.";
+            System.Windows.MessageBox.Show(StatusText, "Previous FY Setup & Masters Imported", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
         }
         catch (Exception exception)
         {

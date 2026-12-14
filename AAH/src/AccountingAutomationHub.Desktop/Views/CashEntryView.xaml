@@ -32,24 +32,26 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <Grid Margin="20,16,20,10">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-            <StackPanel>
-                <TextBlock Text="Cash Center" FontSize="24" FontWeight="SemiBold"/>
-                <TextBlock Text="Cash Book with Payment, Receipt, Contra, recurring, reversal, clone, approval and workbook-equivalent mapping"
-                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
-                <TextBlock Text="{Binding Core.AccountingPermissionSummary}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" Margin="0,3,0,0"/>
-            </StackPanel>
-            <Button Grid.Column="1" Content="Refresh" Command="{Binding Core.RefreshCommand}" Margin="5" Padding="14,8"/>
-        </Grid>
+        <Border Grid.Row="0" Margin="20,16,20,10" Style="{DynamicResource DialogHeroCardStyle}">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Text="Cash Center" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                    <TextBlock Text="Cash Book with Payment, Receipt, Contra, recurring, reversal, clone, approval and workbook-equivalent mapping"
+                               Style="{DynamicResource FieldHintStyle}" Margin="0,4,0,0"/>
+                    <TextBlock Text="{Binding Core.AccountingPermissionSummary}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10.5" Margin="0,3,0,0"/>
+                </StackPanel>
+                <Button Grid.Column="1" Content="Refresh" Style="{DynamicResource SecondaryButtonStyle}" Command="{Binding Core.RefreshCommand}" Margin="5" Padding="14,8" VerticalAlignment="Center"/>
+            </Grid>
+        </Border>
 
-        <UniformGrid Grid.Row="1" Columns="6" Margin="20,0,20,10" DataContext="{Binding Core}">
-            <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashOpeningBalance, Mode=OneWay, StringFormat=N2}" FontSize="20"/><TextBlock Text="Opening Cash" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
-            <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashReceiptTotal, Mode=OneWay, StringFormat=N2}" FontSize="20"/><TextBlock Text="Receipts" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
-            <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashPaymentTotal, Mode=OneWay, StringFormat=N2}" FontSize="20"/><TextBlock Text="Payments" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
-            <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashClosingBalance, Mode=OneWay, StringFormat=N2}" FontSize="20" FontWeight="SemiBold"><TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/><Style.Triggers><DataTrigger Binding="{Binding IsCashClosingNegative}" Value="True"><Setter Property="Foreground" Value="{DynamicResource ActionRequiredTextBrush}"/></DataTrigger></Style.Triggers></Style></TextBlock.Style></TextBlock><TextBlock Text="Closing Cash" Foreground="{DynamicResource TextSecondaryBrush}"/><TextBlock Text="{Binding CashNegativeBalanceWarning, Mode=OneWay}" FontSize="10" Foreground="{DynamicResource ActionRequiredTextBrush}" TextWrapping="Wrap" Visibility="{Binding HasNegativeCashDay, Converter={StaticResource BooleanToVisibilityConverter}}"/></StackPanel></Border>
-            <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashApprovedCount, Mode=OneWay}" FontSize="22"/><TextBlock Text="Approved" Foreground="{DynamicResource TextSecondaryBrush}"/><TextBlock Text="{Binding CashReadyCount, StringFormat=Ready: {0:N0}}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
-            <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8"><StackPanel><TextBlock Text="{Binding CashAttentionCount, Mode=OneWay}" FontSize="22"/><TextBlock Text="Attention" Foreground="{DynamicResource TextSecondaryBrush}"/><TextBlock Text="{Binding CashContraCount, StringFormat=Contra: {0:N0}}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
+        <UniformGrid Grid.Row="1" Columns="6" Margin="16,0,16,10" DataContext="{Binding Core}">
+            <Border Margin="4" Style="{DynamicResource DialogSectionCardStyle}" Padding="14,12"><StackPanel><TextBlock Text="{Binding CashOpeningBalance, Mode=OneWay, StringFormat=N2}" FontSize="20" FontWeight="SemiBold"/><TextBlock Text="Opening Cash" Style="{DynamicResource FieldHintStyle}"/></StackPanel></Border>
+            <Border Margin="4" Style="{DynamicResource DialogSectionCardStyle}" Padding="14,12"><StackPanel><TextBlock Text="{Binding CashReceiptTotal, Mode=OneWay, StringFormat=N2}" FontSize="20" FontWeight="SemiBold"/><TextBlock Text="Receipts" Style="{DynamicResource FieldHintStyle}"/></StackPanel></Border>
+            <Border Margin="4" Style="{DynamicResource DialogSectionCardStyle}" Padding="14,12"><StackPanel><TextBlock Text="{Binding CashPaymentTotal, Mode=OneWay, StringFormat=N2}" FontSize="20" FontWeight="SemiBold"/><TextBlock Text="Payments" Style="{DynamicResource FieldHintStyle}"/></StackPanel></Border>
+            <Border Margin="4" Style="{DynamicResource DialogSectionCardStyle}" Padding="14,12"><StackPanel><TextBlock Text="{Binding CashClosingBalance, Mode=OneWay, StringFormat=N2}" FontSize="20" FontWeight="SemiBold"><TextBlock.Style><Style TargetType="TextBlock"><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/><Style.Triggers><DataTrigger Binding="{Binding IsCashClosingNegative}" Value="True"><Setter Property="Foreground" Value="{DynamicResource ActionRequiredTextBrush}"/></DataTrigger></Style.Triggers></Style></TextBlock.Style></TextBlock><TextBlock Text="Closing Cash" Style="{DynamicResource FieldHintStyle}"/><TextBlock Text="{Binding CashNegativeBalanceWarning, Mode=OneWay}" FontSize="10" Foreground="{DynamicResource ActionRequiredTextBrush}" TextWrapping="Wrap" Visibility="{Binding HasNegativeCashDay, Converter={StaticResource BooleanToVisibilityConverter}}"/></StackPanel></Border>
+            <Border Margin="4" Style="{DynamicResource DialogSectionCardStyle}" Padding="14,12"><StackPanel><TextBlock Text="{Binding CashApprovedCount, Mode=OneWay}" FontSize="22" FontWeight="SemiBold"/><TextBlock Text="Approved" Style="{DynamicResource FieldHintStyle}"/><TextBlock Text="{Binding CashReadyCount, StringFormat=Ready: {0:N0}}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
+            <Border Margin="4" Style="{DynamicResource DialogSectionCardStyle}" Padding="14,12"><StackPanel><TextBlock Text="{Binding CashAttentionCount, Mode=OneWay}" FontSize="22" FontWeight="SemiBold"/><TextBlock Text="Attention" Style="{DynamicResource FieldHintStyle}"/><TextBlock Text="{Binding CashContraCount, StringFormat=Contra: {0:N0}}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"/></StackPanel></Border>
         </UniformGrid>
 
         <controls:MultiSearchFilterBar x:Name="CashSearchFilterBar" Grid.Row="2" Margin="20,0,20,8" />

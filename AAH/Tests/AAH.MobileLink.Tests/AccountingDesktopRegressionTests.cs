@@ -6,6 +6,8 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json.Nodes;
 using System.Xml.Linq;
+using AccountingAutomationHub.Application.Purchases;
+using AccountingAutomationHub.Application.Sales;
 using AccountingAutomationHub.Desktop.Behaviors;
 using AccountingAutomationHub.Desktop.Commands;
 using AccountingAutomationHub.Desktop.Models;
@@ -14,11 +16,22 @@ using AccountingAutomationHub.Desktop.ViewModels;
 using AccountingAutomationHub.Domain.Automation;
 using AccountingAutomationHub.Domain.Banking;
 using AccountingAutomationHub.Domain.Clients;
+using AccountingAutomationHub.Domain.Finance;
+using AccountingAutomationHub.Domain.Governance;
+using AccountingAutomationHub.Domain.Journals;
 using AccountingAutomationHub.Domain.Masters;
+using AccountingAutomationHub.Domain.Purchases;
+using AccountingAutomationHub.Domain.Sales;
 using AccountingAutomationHub.Infrastructure.Automation;
+using AccountingAutomationHub.Infrastructure.Banking;
 using AccountingAutomationHub.Infrastructure.Clients;
+using AccountingAutomationHub.Infrastructure.Finance;
+using AccountingAutomationHub.Infrastructure.Governance;
+using AccountingAutomationHub.Infrastructure.Journals;
 using AccountingAutomationHub.Infrastructure.Masters;
 using AccountingAutomationHub.Infrastructure.Persistence;
+using AccountingAutomationHub.Infrastructure.Purchases;
+using AccountingAutomationHub.Infrastructure.Sales;
 using AccountingAutomationHub.Infrastructure.Settings;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
@@ -50,7 +63,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400728BankOcrSettledFastPathAndSummaryDetection();
         TestV400729StandaloneAahGpuShareHostAndCoexistence();
         TestV400730AutomationFolderZipCopyProtectionAndVaultMove();
-        Console.WriteLine("PASS all v4.0.0.730 Accounting desktop regression tests.");
+        TestV400731MoveFolderPreviousFyCarryForwardAndModernPanels();
+        Console.WriteLine("PASS all v4.0.0.731 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -1545,6 +1559,305 @@ internal static class AccountingDesktopRegressionTests
             ApplicationDataPaths.ConfigureRootOverride(null);
             SqliteConnection.ClearAllPools();
             try { AutomationFolderProtectionService.RestoreStandardNtfsAcl(xyzDir); } catch { }
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void TestV400731MoveFolderPreviousFyCarryForwardAndModernPanels()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-v731-{Guid.NewGuid():N}");
+        var appDataRoot = Path.Combine(tempRoot, "AppData");
+        Directory.CreateDirectory(appDataRoot);
+
+        try
+        {
+            // A. Automation Folder move with byte-exact copy, source cleanup & conflict safety
+            var srcFolder = Path.Combine(tempRoot, "MoveSrc", "XYZ");
+            var subFolder = Path.Combine(srcFolder, "2025-26");
+            Directory.CreateDirectory(subFolder);
+            var bankBytes = Encoding.UTF8.GetBytes("%PDF-1.4 MOVE-TEST-BANK-BYTES");
+            var invBytes = Encoding.UTF8.GetBytes("INVOICE,AMOUNT\nINV-01,2500.00\n");
+            File.WriteAllBytes(Path.Combine(srcFolder, "stmt.pdf"), bankBytes);
+            File.WriteAllBytes(Path.Combine(subFolder, "sales.csv"), invBytes);
+
+            var dstFolder = Path.Combine(tempRoot, "MoveDst", "XYZ");
+            BackgroundAutomationService.MoveDirectoryCrossDriveWithRollback(srcFolder, dstFolder);
+            Check(!Directory.Exists(srcFolder) &&
+                  File.ReadAllBytes(Path.Combine(dstFolder, "stmt.pdf")).SequenceEqual(bankBytes) &&
+                  File.ReadAllBytes(Path.Combine(dstFolder, "2025-26", "sales.csv")).SequenceEqual(invBytes),
+                "MoveDirectoryCrossDriveWithRollback must relocate nested folder contents accurately and clean up source.");
+
+            var srcConflict = Path.Combine(tempRoot, "ConflictSrc");
+            Directory.CreateDirectory(srcConflict);
+            File.WriteAllText(Path.Combine(srcConflict, "new.txt"), "new-data");
+            var dstConflict = Path.Combine(tempRoot, "ConflictDst");
+            Directory.CreateDirectory(dstConflict);
+            File.WriteAllText(Path.Combine(dstConflict, "existing.txt"), "keep-me");
+            var conflictRejected = false;
+            try { BackgroundAutomationService.MoveDirectoryCrossDriveWithRollback(srcConflict, dstConflict); }
+            catch (IOException) { conflictRejected = true; }
+            Check(conflictRejected &&
+                  File.ReadAllText(Path.Combine(dstConflict, "existing.txt")) == "keep-me" &&
+                  File.ReadAllText(Path.Combine(srcConflict, "new.txt")) == "new-data",
+                "MoveDirectoryCrossDriveWithRollback must refuse overwriting a non-empty destination without data loss.");
+
+            var desktopDir = FindDesktopSourceDir();
+            var bgSrc = File.ReadAllText(Path.Combine(desktopDir, "Services", "BackgroundAutomationService.cs"));
+            Check(bgSrc.Contains("MoveLinkedFolder(", StringComparison.Ordinal) &&
+                  bgSrc.Contains("MoveDirectoryCrossDriveWithRollback(", StringComparison.Ordinal),
+                "BackgroundAutomationService must expose MoveLinkedFolder and MoveDirectoryCrossDriveWithRollback.");
+            Check(File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "SettingsViewModel.cs")).Contains("MoveSelectedFolderCommand", StringComparison.Ordinal) &&
+                  File.ReadAllText(Path.Combine(desktopDir, "Views", "SettingsView.xaml")).Contains("MoveSelectedFolderCommand", StringComparison.Ordinal) &&
+                  File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "DashboardViewModel.cs")).Contains("MoveLinkedFolderCommand", StringComparison.Ordinal) &&
+                  File.ReadAllText(Path.Combine(desktopDir, "Views", "DashboardView.xaml")).Contains("MoveLinkedFolderCommand", StringComparison.Ordinal),
+                "Both Settings and Dashboard must wire Move Folder commands.");
+
+            // B. Complete Previous FY carry-forward without leaking PY transactions/balances/Tally IDs
+            ApplicationDataPaths.ConfigureRootOverride(appDataRoot);
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+            var cs = $"Data Source={dbPath};Pooling=False;";
+
+            var clients = new SqliteClientRepository(dbPath);
+            clients.Initialize();
+            var pyGstin = MakeValidGstin("29CARRY7311A1Z");
+            var source = clients.Save(new ClientProfile { ClientCode = "PY731-24", ClientName = "Omega Trading Co", Gstin = pyGstin, FinancialYear = "2024-25" });
+            var target = clients.Save(new ClientProfile { ClientCode = "CY731-25", ClientName = "Omega Trading Co", Gstin = pyGstin, FinancialYear = "2025-26" });
+
+            var masters = new SqliteMasterRepository(cs);
+            masters.Initialize();
+            masters.Upsert(source.Id, source.FinancialYear,
+            [
+                new MasterRecord
+                {
+                    ClientId = source.Id, FinancialYear = source.FinancialYear,
+                    Type = "Ledger", Name = "Cloud Hosting Vendors", Parent = "Sundry Creditors"
+                }
+            ]);
+
+            var stock = new SqliteStockMasterRepository();
+            stock.Initialize();
+            stock.UpsertUnits(source.Id, source.FinancialYear,
+            [
+                new StockUnitRecord
+                {
+                    ClientId = source.Id, FinancialYear = source.FinancialYear,
+                    Name = "NOS", FormalName = "Numbers", ReportingUqc = "NOS-NUMBERS"
+                }
+            ]);
+            stock.UpsertStockItems(source.Id, source.FinancialYear,
+            [
+                new StockItemRecord
+                {
+                    ClientId = source.Id, FinancialYear = source.FinancialYear,
+                    Name = "Steel Pipe", BaseUnit = "NOS", HsnSac = "7304"
+                }
+            ]);
+
+            var banking = new SqliteBankingRepository(cs);
+            banking.Initialize();
+            var pyAcct = banking.UpsertAccount(new BankAccountRecord
+            {
+                ClientId = source.Id, FinancialYear = source.FinancialYear,
+                BankName = "HDFC Bank", AccountNumber = "502000123456", AccountType = "Current",
+                IfscCode = "HDFC0000123", LedgerName = "HDFC Bank - 3456",
+                TallyLedgerMasterId = "MID-OLD-731", TallyLedgerGuid = "GUID-OLD-731", TallyLedgerAlterId = 99
+            });
+            var pyStmtId = banking.SaveStatement(new BankStatementRecord
+            {
+                ClientId = source.Id, FinancialYear = source.FinancialYear, BankAccountId = pyAcct.Id,
+                SourceFile = "py_hdfc.pdf", FileHash = "HASH-PY-731", ImportedUtc = DateTime.UtcNow
+            });
+            banking.InsertTransactions(
+            [
+                new BankTransactionRecord
+                {
+                    ClientId = source.Id, FinancialYear = source.FinancialYear, StatementId = pyStmtId,
+                    BankAccountId = pyAcct.Id, TransactionDate = new DateTime(2024, 9, 10),
+                    Narration = "PY RENT TRANSFER", NormalizedNarration = "PY RENT TRANSFER",
+                    Debit = 15000m, TransactionId = "TXN-PY-731", Fingerprint = "FP-PY-731",
+                    ImportedUtc = DateTime.UtcNow
+                }
+            ]);
+            banking.UpsertLedgerMapping(new BankLedgerMapping
+            {
+                ClientId = source.Id, FinancialYear = source.FinancialYear,
+                BankFilter = "All", VoucherType = "Payment", SummaryName = "CLOUD HOSTING",
+                LedgerName = "Cloud Hosting Vendors", MasterGroup = "Sundry Creditors", Status = "Mapped"
+            });
+            banking.SaveCashSettings(new CashEntrySettings
+            {
+                ClientId = source.Id, FinancialYear = source.FinancialYear,
+                LayoutMode = "Single Amount", DefaultCommonLedger = "Petty Cash", OpeningBalance = 98765m
+            });
+
+            var partyRepo = new SqlitePartyLedgerMappingRepository(dbPath);
+            partyRepo.Initialize();
+            partyRepo.SaveRules(source.Id, source.FinancialYear, GstAccountLedgerModules.Purchase,
+            [
+                new PartyLedgerMappingRule(
+                    0, source.Id, source.FinancialYear, GstAccountLedgerModules.Purchase,
+                    "ABC SUPPLIER", "abcsupplier", "abcsupplier", MakeValidGstin("29ABCSU1234F1Z"),
+                    "ABC Suppliers Pvt Ltd", "MID-PARTY-731", DateTime.UtcNow)
+            ]);
+
+            var salesMap = new SqliteSalesMappingRepository();
+            salesMap.Initialize();
+            salesMap.SaveProfile(source.Id, source.FinancialYear, new SalesMappingProfile
+            {
+                HeaderSignature = "SIG-SALES-731", SheetName = "Sales", HeaderRow = 2, DataStartRow = 3,
+                GstTreatment = "AUTO", TaxColumnMode = "SINGLE",
+                Mapping = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Party"] = "Customer Name" }
+            });
+
+            var purchMap = new SqlitePurchaseMappingRepository();
+            purchMap.Initialize();
+            purchMap.Save(source.Id, source.FinancialYear, new PurchaseMappingProfile
+            {
+                HeaderSignature = "SIG-PURCH-731", SheetName = "Purchases", HeaderRow = 1, DataStartRow = 2,
+                Mapping = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Vendor"] = "Supplier Name" }
+            });
+
+            var journalRepo = new SqliteJournalRepository();
+            journalRepo.Initialize();
+            journalRepo.SaveSettings(new JournalGenerationSettings
+            {
+                ClientId = source.Id, FinancialYear = source.FinancialYear,
+                FilingFrequency = "Monthly", SettlementLedgerMode = "Single",
+                SingleSettlementLedger = "Electronic Credit Ledger",
+                OpeningBooksBalance = 44000m, UpdatedUtc = DateTime.UtcNow
+            });
+            journalRepo.UpsertPendingLedgerMappings(source.Id, source.FinancialYear, ["Internet Charges"]);
+            var srcJournalRow = journalRepo.GetLedgerMappings(source.Id, source.FinancialYear, pendingOnly: false).Single();
+            journalRepo.ResolveLedgerMapping(srcJournalRow.PersistentId, "Indirect Expenses");
+
+            var financeRepo = new SqliteFinanceControlRepository();
+            financeRepo.Initialize();
+            financeRepo.SaveFixedAssetPostingLedgerMapping(new FixedAssetPostingLedgerMappingRecord
+            {
+                ClientId = source.Id, FinancialYear = source.FinancialYear,
+                AssetLedgerName = "Laptop Computers", AssetLedgerMasterId = "MID-FA-731",
+                AccumulatedLedgerName = "Accumulated Dep - Laptops", AccumulatedLedgerMasterId = "MID-AD-731",
+                UpdatedUtc = DateTime.UtcNow
+            });
+            financeRepo.SaveFixedAssetDepreciationSettings(new FixedAssetDepreciationSettingsRecord
+            {
+                ClientId = source.Id, FinancialYear = source.FinancialYear,
+                DepreciationMethod = "WDV", CommonDepreciationRate = 40m, UpdatedUtc = DateTime.UtcNow
+            });
+
+            var governance = new SqliteGovernanceRepository();
+            governance.Initialize();
+            governance.SaveRecurringProfile(new RecurringTransactionProfile
+            {
+                ClientId = source.Id, FinancialYear = source.FinancialYear, Module = "Journal",
+                ProfileName = "Monthly Audit Fee", Frequency = "Monthly", Interval = 1,
+                StartDate = new DateTime(2024, 5, 1), NextRunDate = new DateTime(2025, 3, 1),
+                AutoCreateAsDraft = true, TemplateJson = "{\"amt\":5000}", IsActive = true
+            });
+            governance.SetClientLanAvailable(source.Id, true);
+            governance.SaveUser(new ApplicationUserRecord
+            {
+                WindowsUserName = "STAFF731", DisplayName = "Staff 731",
+                RoleName = GovernanceRoles.Accountant, IsActive = true
+            });
+            governance.SetUserClientAccess("STAFF731", source.Id, source.FinancialYear, true, null);
+
+            var prefs = new SqliteApplicationPreferenceRepository();
+            prefs.Initialize();
+            prefs.Set($"ClientSchedule.{source.Id}.{source.FinancialYear}.OverrideAdvancedRules", "True");
+            new ClientAutoImportPolicyService().Set(source.Id, false);
+
+            var carryResult = new ClientPreviousFyCarryForwardService(
+                clients, masters, stock, banking, partyRepo, salesMap, purchMap, journalRepo, financeRepo, governance, prefs)
+                .CarryForward(source, target);
+
+            Check(carryResult.AccountingMasters >= 1 &&
+                  masters.Get(target.Id, target.FinancialYear, false, "Cloud Hosting Vendors").Count == 1 &&
+                  stock.GetStockItems(target.Id, target.FinancialYear).Any(s => s.Name == "Steel Pipe") &&
+                  stock.GetUnits(target.Id, target.FinancialYear).Any(u => u.Name == "NOS"),
+                "PY carry-forward must clone accounting Masters, Stock Items, and Units.");
+
+            var cyAcct = banking.GetAccounts(target.Id, target.FinancialYear).Single(a => a.AccountNumber == "502000123456");
+            Check(cyAcct.LedgerName == "HDFC Bank - 3456" &&
+                  string.IsNullOrEmpty(cyAcct.TallyLedgerMasterId) &&
+                  string.IsNullOrEmpty(cyAcct.TallyLedgerGuid) &&
+                  cyAcct.TallyLedgerAlterId == 0 &&
+                  banking.GetLedgerMappings(target.Id, target.FinancialYear, false)
+                      .Any(m => m.SummaryName == "CLOUD HOSTING" && m.LedgerName == "Cloud Hosting Vendors" && m.Status == "Mapped"),
+                "PY carry-forward must clone Bank Accounts (clearing Tally IDs) and confirmed Bank Ledger Mappings.");
+
+            Check(banking.GetTransactions(target.Id, target.FinancialYear).Count == 0 &&
+                  banking.GetStatements(target.Id, target.FinancialYear).Count == 0,
+                "CRITICAL: PY carry-forward must NEVER copy prior-year bank statements or transactions.");
+
+            var cyCash = banking.GetCashSettings(target.Id, target.FinancialYear);
+            var cyJournal = journalRepo.GetSettings(target.Id, target.FinancialYear);
+            Check(partyRepo.GetRules(target.Id, target.FinancialYear, GstAccountLedgerModules.Purchase).Count == 1 &&
+                  salesMap.GetAllProfiles(target.Id, target.FinancialYear).Any(p => p.HeaderSignature == "SIG-SALES-731") &&
+                  purchMap.GetAll(target.Id, target.FinancialYear).Any(p => p.HeaderSignature == "SIG-PURCH-731") &&
+                  cyJournal.SingleSettlementLedger == "Electronic Credit Ledger" && cyJournal.OpeningBooksBalance == 0m &&
+                  journalRepo.GetLedgerMappings(target.Id, target.FinancialYear, false).Any(m => m.LedgerName == "Internet Charges" && m.Status == "Resolved") &&
+                  cyCash.DefaultCommonLedger == "Petty Cash" && cyCash.OpeningBalance == 0m &&
+                  financeRepo.GetFixedAssetPostingLedgerMappings(target.Id, target.FinancialYear).Any(f => f.AssetLedgerName == "Laptop Computers" && string.IsNullOrEmpty(f.AssetLedgerMasterId)) &&
+                  financeRepo.GetFixedAssetDepreciationSettings(target.Id, target.FinancialYear).CommonDepreciationRate == 40m &&
+                  governance.GetRecurringProfiles(target.Id, target.FinancialYear, "Journal").Single().NextRunDate == new DateTime(2026, 3, 1) &&
+                  prefs.Get($"ClientSchedule.{target.Id}.{target.FinancialYear}.OverrideAdvancedRules") == "True" &&
+                  !new ClientAutoImportPolicyService().Get(target.Id).Enabled &&
+                  governance.IsClientLanAvailable(target.Id) &&
+                  governance.HasExplicitClientAccess("STAFF731", target.Id, target.FinancialYear),
+                "PY carry-forward must transfer Party rules, Sales/Purchase maps, Journal/Cash/FA settings (zeroed balances), +1 yr Recurring profiles, schedule overrides, Auto-Import policy, LAN & User Access.");
+
+            // C. Modern UI theme & Create Client revamp XAML contracts (Accounting & shared only)
+            var controlsXaml = File.ReadAllText(Path.Combine(desktopDir, "Themes", "Controls.xaml"));
+            Check(controlsXaml.Contains("DialogHeaderBorderStyle", StringComparison.Ordinal) &&
+                  controlsXaml.Contains("DialogHeroCardStyle", StringComparison.Ordinal) &&
+                  controlsXaml.Contains("DialogSectionCardStyle", StringComparison.Ordinal) &&
+                  controlsXaml.Contains("DialogFooterBorderStyle", StringComparison.Ordinal),
+                "Themes/Controls.xaml must define modern reusable dialog panel styles.");
+
+            var clientViewXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "ClientManagementView.xaml"));
+            Check(clientViewXaml.Contains("DialogHeaderBorderStyle", StringComparison.Ordinal) &&
+                  clientViewXaml.Contains("DialogSectionCardStyle", StringComparison.Ordinal) &&
+                  clientViewXaml.Contains("CarryForwardMastersAndStock", StringComparison.Ordinal) &&
+                  clientViewXaml.Contains("CarryForwardBankAndPartyMappings", StringComparison.Ordinal) &&
+                  clientViewXaml.Contains("CarryForwardSalesPurchaseJournalCash", StringComparison.Ordinal) &&
+                  clientViewXaml.Contains("CarryForwardPortalAndAccess", StringComparison.Ordinal),
+                "ClientManagementView.xaml must use modern dialog cards and expose all 4 PY carry-forward scope toggles.");
+
+            var netCredXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "NetworkCredentialSetupWindow.xaml"));
+            Check(!netCredXaml.Contains("WindowBackgroundBrush", StringComparison.Ordinal) &&
+                  netCredXaml.Contains("{DynamicResource AppBackgroundBrush}", StringComparison.Ordinal),
+                "NetworkCredentialSetupWindow.xaml must replace WindowBackgroundBrush with DynamicResource AppBackgroundBrush.");
+
+            var revampedDialogs = new[]
+            {
+                "SalesHeaderMappingWindow.xaml", "PurchaseHeaderMappingWindow.xaml",
+                "InventoryItemNameAssignmentWindow.xaml", "SalesStockToolsWindow.xaml",
+                "SalesStockBulkReviewWindow.xaml", "SalesB2CCustomerNamesWindow.xaml",
+                "SalesB2BCustomerNamesWindow.xaml", "AdvancedReconciliationWindow.xaml",
+                "EmptyLedgerExportWindow.xaml", "LedgerMappingPreviewWindow.xaml",
+                "AdvancedClosingEntryDetailsWindow.xaml", "BalanceClosingEntryWindow.xaml",
+                "RecurringDateEditorWindow.xaml", "RecurringSetupWindow.xaml",
+                "AccountingGroupBrowserWindow.xaml", "NewGroupMasterWindow.xaml",
+                "NewLedgerMasterWindow.xaml", "MasterMergeWindow.xaml",
+                "FolderRegistrationWindow.xaml", "PortalCredentialPromptWindow.xaml",
+                "QuickLanUserWindow.xaml", "NetworkCredentialSetupWindow.xaml"
+            };
+            foreach (var dlgName in revampedDialogs)
+            {
+                var xaml = File.ReadAllText(Path.Combine(desktopDir, "Views", dlgName));
+                Check(xaml.Contains("{DynamicResource AppBackgroundBrush}", StringComparison.Ordinal) &&
+                      !xaml.Contains("Background=\"#F8FAFC\"", StringComparison.Ordinal) &&
+                      !xaml.Contains("Background=\"#F1F5F9\"", StringComparison.Ordinal) &&
+                      !xaml.Contains("Background=\"White\"", StringComparison.Ordinal),
+                    $"{dlgName} must use DynamicResource AppBackgroundBrush and contain no legacy hardcoded backgrounds.");
+            }
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
             try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
         }
     }

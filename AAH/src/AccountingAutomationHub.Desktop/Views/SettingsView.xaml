@@ -98,7 +98,7 @@
                     <Button Content="Import Settings" Command="{Binding ImportSettingsCommand}" Margin="0,0,8,0" Padding="11,6" />
                     <Button Content="Export Settings" Command="{Binding ExportSettingsCommand}" Margin="0,0,8,0" Padding="11,6" />
                     <Button Content="Restore Defaults" Command="{Binding RestoreDefaultsCommand}" Margin="0,0,8,0" Padding="11,6" />
-                    <Button Content="Save Settings" Command="{Binding SaveCommand}" Style="{StaticResource PrimaryButtonStyle}" Padding="14,7" />
+                    <Button Content="Save Settings" Command="{Binding SaveCommand}" Style="{DynamicResource PrimaryButtonStyle}" Padding="14,7" />
                 </WrapPanel>
             </Grid>
 
@@ -514,6 +514,7 @@
                                         <Button Content="Link / Relink Folder..." Command="{Binding LinkRelinkSelectedFolderCommand}" Padding="12,6" Margin="0,0,8,6" />
                                         <Button Content="Change FY..." Command="{Binding ChangeSelectedFolderFyCommand}" Padding="12,6" Margin="0,0,8,6" />
                                         <Button Content="Open Folder" Command="{Binding OpenFolderCommand}" Padding="10,6" Margin="0,0,8,6" />
+                                        <Button Content="Move Folder..." Command="{Binding MoveSelectedFolderCommand}" Padding="10,6" Margin="0,0,8,6" ToolTip="Safely move this linked Automation Folder to another local folder or drive inside your PC without breaking the link or re-importing files." />
                                         <Button Content="{Binding PauseResumeText}" Command="{Binding PauseResumeFolderCommand}" Padding="10,6" Margin="0,0,8,6" />
                                         <Button Content="Force Scan" Command="{Binding ScanFolderCommand}" Padding="10,6" Margin="0,0,8,6" />
                                         <Button Content="Unlink" Command="{Binding UnlinkFolderCommand}" Padding="10,6" Margin="0,0,8,6" />
@@ -647,7 +648,7 @@
                                                 </DataGrid>
                                                 <Button Content="Remove Selected Alias"
                                                         Command="{Binding DeleteGlobalHeaderMappingCommand}"
-                                                        Style="{StaticResource SecondaryButtonStyle}"
+                                                        Style="{DynamicResource SecondaryButtonStyle}"
                                                         Padding="10,5"
                                                         HorizontalAlignment="Right"
                                                         Margin="0,6,0,0" />
@@ -717,7 +718,7 @@
                                                     <DataGridTextColumn Header="Exact company folder (ends in number)" Binding="{Binding ExactCompanyFolder, Mode=TwoWay, UpdateSourceTrigger=LostFocus}" Width="2.5*" />
                                                 </DataGrid.Columns>
                                             </DataGrid>
-                                            <Button Grid.Row="2" Content="Save Auto Tally Import" Command="{Binding SaveAutoTallyImportClientsCommand}" Style="{StaticResource PrimaryButtonStyle}" Padding="12,7" HorizontalAlignment="Right" Margin="0,10,0,0" />
+                                            <Button Grid.Row="2" Content="Save Auto Tally Import" Command="{Binding SaveAutoTallyImportClientsCommand}" Style="{DynamicResource PrimaryButtonStyle}" Padding="12,7" HorizontalAlignment="Right" Margin="0,10,0,0" />
                                         </Grid>
                                     </Border>
                                 </Grid>
@@ -925,7 +926,7 @@
                                     <StackPanel Grid.Row="2" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,10,0,0">
                                         <Button Content="Add Firm" Command="{Binding AddFirmProfileCommand}" Padding="12,6" Margin="0,0,8,0" />
                                         <Button Content="Delete Selected" Command="{Binding DeleteFirmProfileCommand}" Padding="12,6" Margin="0,0,8,0" />
-                                        <Button Content="Save Firm Details" Command="{Binding SaveFirmProfilesCommand}" Style="{StaticResource PrimaryButtonStyle}" Padding="12,6" />
+                                        <Button Content="Save Firm Details" Command="{Binding SaveFirmProfilesCommand}" Style="{DynamicResource PrimaryButtonStyle}" Padding="12,6" />
                                     </StackPanel>
                                 </Grid>
                             </TabItem>
@@ -998,7 +999,7 @@
                                     <StackPanel Grid.Row="2" Grid.ColumnSpan="3" Orientation="Horizontal" Margin="0,10,0,0">
                                         <Button Content="Add CA" Command="{Binding AddCaProfileCommand}" Padding="12,6" Margin="0,0,8,0" />
                                         <Button Content="Delete Selected" Command="{Binding DeleteCaProfileCommand}" Padding="12,6" Margin="0,0,8,0" />
-                                        <Button Content="Save CA Details" Command="{Binding SaveCaProfilesCommand}" Style="{StaticResource PrimaryButtonStyle}" Padding="12,6" />
+                                        <Button Content="Save CA Details" Command="{Binding SaveCaProfilesCommand}" Style="{DynamicResource PrimaryButtonStyle}" Padding="12,6" />
                                     </StackPanel>
                                 </Grid>
                             </TabItem>
@@ -1065,7 +1066,7 @@
                                                     <TextBox Grid.Column="5" Text="{Binding FolderLinkExpiryDays}" Padding="6,4" />
                                                 </Grid>
                                                 <WrapPanel Margin="0,12,0,0">
-                                                    <Button Content="Create / Reset AAH User" Command="{Binding CreateLanUserCommand}" Style="{StaticResource PrimaryButtonStyle}" Padding="10,7" />
+                                                    <Button Content="Create / Reset AAH User" Command="{Binding CreateLanUserCommand}" Style="{DynamicResource PrimaryButtonStyle}" Padding="10,7" />
                                                     <Button Content="Add / Enroll LAN System" Command="{Binding GenerateLanPairingCodeCommand}" Margin="8,0,0,0" Padding="10,7" />
                                                     <Button Content="Refresh OTP List" Command="{Binding RefreshSecurityDiagnosticsCommand}" Margin="8,0,0,0" Padding="10,7" />
                                                 </WrapPanel>
@@ -1088,7 +1089,7 @@
                                                     <Button Grid.Column="2" Content="Browse" Command="{Binding BrowseExternalBackupFolderCommand}" Margin="8,0,0,0" Padding="8,5" />
                                                 </Grid>
                                                 <WrapPanel Margin="0,12,0,0">
-                                                    <Button Content="Run Server Replication Now" Command="{Binding RunServerReplicationCommand}" Style="{StaticResource PrimaryButtonStyle}" Padding="9,6" />
+                                                    <Button Content="Run Server Replication Now" Command="{Binding RunServerReplicationCommand}" Style="{DynamicResource PrimaryButtonStyle}" Padding="9,6" />
                                                     <Button Content="Open Server Root" Command="{Binding OpenServerRootFolderCommand}" Margin="8,0,0,0" Padding="9,6" />
                                                     <Button Content="Open Server CA Folder" Command="{Binding OpenLanCertificateFolderCommand}" Margin="8,0,0,0" Padding="9,6" />
                                                 </WrapPanel>
@@ -1115,7 +1116,7 @@
                                                     <TextBox Grid.Column="1" Text="{Binding NetworkClientPackagePath}" IsReadOnly="True" Padding="8,6" />
                                                 </Grid>
                                                 <WrapPanel Margin="0,10,0,0">
-                                                    <Button Content="Share LAN Application" Command="{Binding CreateWindowsDownloadTicketCommand}" Style="{StaticResource PrimaryButtonStyle}" Padding="10,7" />
+                                                    <Button Content="Share LAN Application" Command="{Binding CreateWindowsDownloadTicketCommand}" Style="{DynamicResource PrimaryButtonStyle}" Padding="10,7" />
                                                     <Button Content="Open LAN App Folder" Command="{Binding OpenNetworkClientPackageFolderCommand}" Margin="8,0,0,0" Padding="10,7" />
                                                     <Button Content="Publish LAN Update" Command="{Binding PublishLanUpdateCommand}" Margin="8,0,0,0" Padding="10,7" />
                                                     <Button Content="Force Update All LAN Apps" Command="{Binding ForceLanUpdateCommand}" Margin="8,0,0,0" Padding="10,7" />
@@ -1161,7 +1162,7 @@
                                                         <TextBlock Text="{Binding LanControlPanelStatus}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,12,0" />
                                                     </StackPanel>
                                                     <WrapPanel Grid.Column="1" VerticalAlignment="Center">
-                                                        <Button Content="Refresh Control Panel" Command="{Binding RefreshLanControlPanelCommand}" Style="{StaticResource PrimaryButtonStyle}" Padding="10,6" />
+                                                        <Button Content="Refresh Control Panel" Command="{Binding RefreshLanControlPanelCommand}" Style="{DynamicResource PrimaryButtonStyle}" Padding="10,6" />
                                                         <Button Content="Run Snapshot Diagnostic" Command="{Binding RunSnapshotDiagnosticCommand}" Padding="10,6" Margin="8,0,0,0" />
                                                         <Button Content="Refresh Network Policy" Command="{Binding RefreshSecurityDiagnosticsCommand}" Padding="10,6" Margin="8,0,0,0" />
                                                     </WrapPanel>
@@ -1322,7 +1323,7 @@
                     <TextBlock Text="Workstation preferences live outside the Main Server snapshot and survive refreshes."
                                Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,3,12,0" />
                 </StackPanel>
-                <Button Grid.Column="1" Content="Save LAN Settings" Command="{Binding SaveLanLocalSettingsCommand}" Style="{StaticResource PrimaryButtonStyle}" Padding="14,7" VerticalAlignment="Center" />
+                <Button Grid.Column="1" Content="Save LAN Settings" Command="{Binding SaveLanLocalSettingsCommand}" Style="{DynamicResource PrimaryButtonStyle}" Padding="14,7" VerticalAlignment="Center" />
             </Grid>
 
             <Grid Grid.Row="1">
@@ -1549,7 +1550,7 @@
                                     <StackPanel>
                                         <TextBlock Text="Remote Assist Consent" Style="{StaticResource SectionTitleStyle}" />
                                         <TextBlock Text="{Binding NetworkRemoteAssistSummary, Mode=OneWay}" FontWeight="SemiBold" Margin="0,4,0,0" TextWrapping="Wrap" />
-                                        <Button Content="Open Remote Assist Workspace" Command="{Binding OpenRemoteAssistWorkspaceCommand}" Style="{StaticResource PrimaryButtonStyle}" HorizontalAlignment="Left" Padding="11,7" Margin="0,10,0,0" />
+                                        <Button Content="Open Remote Assist Workspace" Command="{Binding OpenRemoteAssistWorkspaceCommand}" Style="{DynamicResource PrimaryButtonStyle}" HorizontalAlignment="Left" Padding="11,7" Margin="0,10,0,0" />
                                     </StackPanel>
                                 </Border>
                                 <Border Style="{StaticResource CardBorderStyle}">
@@ -1577,7 +1578,7 @@
                                                    Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,6,0,0" />
                                         <WrapPanel Margin="0,10,0,0">
                                             <Button Content="Check for Update" Command="{Binding CheckNetworkUpdateCommand}" Padding="10,6" Margin="0,0,8,0" />
-                                            <Button Content="Install Update" Command="{Binding InstallNetworkUpdateCommand}" Style="{StaticResource PrimaryButtonStyle}" Padding="10,6" />
+                                            <Button Content="Install Update" Command="{Binding InstallNetworkUpdateCommand}" Style="{DynamicResource PrimaryButtonStyle}" Padding="10,6" />
                                         </WrapPanel>
                                     </StackPanel>
                                 </Border>

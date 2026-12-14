@@ -49,6 +49,17 @@ public sealed class PreviousFinancialYearMasterImportService(
                 $"No matching Previous FY Client was found for FY {previousFy}. " +
                 "Create/import the Previous FY Client profile first, then retry.");
 
+        return ImportFromSource(target, source);
+    }
+
+    public Result ImportFromSource(ClientProfile target, ClientProfile source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        if (target.Id <= 0 || string.IsNullOrWhiteSpace(target.FinancialYear))
+            throw new InvalidOperationException("Select a saved Client / Financial Year first.");
+        if (source.Id <= 0 || source.Id == target.Id || string.IsNullOrWhiteSpace(source.FinancialYear))
+            throw new InvalidOperationException("Select a valid Previous FY source Client first.");
+
         var company = string.IsNullOrWhiteSpace(target.LegalName) ? target.ClientName : target.LegalName;
 
         // Always retain AAH's canonical Tally baseline in the target. Source standard

@@ -523,6 +523,7 @@ public sealed class DashboardViewModel :
         ExportDiagnosticExcelCommand = new RelayCommand(ExportDiagnosticExcel, () => _clientContext.CurrentClient is not null);
         ExportDiagnosticCsvCommand = new RelayCommand(ExportDiagnosticCsv, () => _clientContext.CurrentClient is not null);
         OpenLinkedFolderCommand = new RelayCommand(OpenLinkedFolder, CanOpenLinkedFolder);
+        MoveLinkedFolderCommand = new RelayCommand(MoveLinkedFolder, CanMoveLinkedFolder);
         ImportReviewExcelCommand = new RelayCommand(ImportReviewExcel, () => _clientContext.CurrentClient is not null);
         ConfirmTallyLinkCommand = new AsyncRelayCommand(
             ConfirmTallyLinkAsync,
@@ -623,6 +624,7 @@ public sealed class DashboardViewModel :
     public RelayCommand ExportDiagnosticExcelCommand { get; }
     public RelayCommand ExportDiagnosticCsvCommand { get; }
     public RelayCommand OpenLinkedFolderCommand { get; }
+    public RelayCommand MoveLinkedFolderCommand { get; }
     public RelayCommand ImportReviewExcelCommand { get; }
     public AsyncRelayCommand ConfirmTallyLinkCommand { get; }
     public RelayCommand CancelTallySelectionCommand { get; }
@@ -3645,6 +3647,54 @@ public sealed class DashboardViewModel :
     private bool CanOpenLinkedFolder() =>
         _clientContext.CurrentClient is not null;
 
+    private bool CanMoveLinkedFolder() =>
+        _clientContext.CurrentClient is not null && !NetworkClientRuntime.IsNetworkClient;
+
+    private void MoveLinkedFolder()
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null) return;
+
+        var folder = _automationService.GetFolders()
+            .Where(item => item.ClientId == client.Id &&
+                           item.FinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(item => Directory.Exists(item.FolderPath))
+            .ThenBy(item => item.FolderPath, StringComparer.OrdinalIgnoreCase)
+            .FirstOrDefault();
+
+        if (folder is null || !Directory.Exists(folder.FolderPath))
+        {
+            DiagnosticExportStatus = $"No active linked Automation Folder found on disk for {client.ClientName} • FY {client.FinancialYear}. Use Open / Link Folder first.";
+            return;
+        }
+
+        var currentName = Path.GetFileName(folder.FolderPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        var dialog = new OpenFolderDialog
+        {
+            Title = $"Choose new parent folder for {client.ClientName} ({currentName})",
+            Multiselect = false
+        };
+        if (dialog.ShowDialog() != true)
+        {
+            DiagnosticExportStatus = "Move folder cancelled.";
+            return;
+        }
+
+        var result = _automationService.MoveLinkedFolder(folder, dialog.FolderName);
+        DiagnosticExportStatus = result.Message;
+        AutoImportFolderStatus = result.Success ? $"Linked folder: {result.NewPath}" : result.Message;
+        OpenLinkedFolderCommand.RaiseCanExecuteChanged();
+        MoveLinkedFolderCommand.RaiseCanExecuteChanged();
+        if (!result.Success)
+        {
+            System.Windows.MessageBox.Show(
+                result.Message,
+                "Move Automation Folder",
+                System.Windows.MessageBoxButton.OK,
+                System.Windows.MessageBoxImage.Warning);
+        }
+    }
+
     private void OpenLinkedFolder()
     {
         var client = _clientContext.CurrentClient;
@@ -3701,6 +3751,7 @@ public sealed class DashboardViewModel :
                 ? $"Linked and opened folder: {linked.FolderPath}"
                 : $"Recovered moved linked folder and opened it: {linked.FolderPath}";
             OpenLinkedFolderCommand.RaiseCanExecuteChanged();
+        MoveLinkedFolderCommand.RaiseCanExecuteChanged();
         }
         catch (Exception exception)
         {
@@ -4634,6 +4685,7 @@ public sealed class DashboardViewModel :
         ExportSelectedToTallyCommand.RaiseCanExecuteChanged();
         OpenTallyDiagnosticFolderCommand.RaiseCanExecuteChanged();
         OpenLinkedFolderCommand.RaiseCanExecuteChanged();
+        MoveLinkedFolderCommand.RaiseCanExecuteChanged();
         ImportBankRangeCommand.RaiseCanExecuteChanged();
         RefreshTallyExportSummaryState();
     }
@@ -6110,6 +6162,8 @@ public sealed class DashboardViewModel :
         ClearAllDataCommand.RaiseCanExecuteChanged();
         ExportDiagnosticExcelCommand.RaiseCanExecuteChanged();
         ExportDiagnosticCsvCommand.RaiseCanExecuteChanged();
+        OpenLinkedFolderCommand.RaiseCanExecuteChanged();
+        MoveLinkedFolderCommand.RaiseCanExecuteChanged();
         ImportReviewExcelCommand.RaiseCanExecuteChanged();
 
         if (e.PropertyName == nameof(ActiveClientContext.CurrentClient))

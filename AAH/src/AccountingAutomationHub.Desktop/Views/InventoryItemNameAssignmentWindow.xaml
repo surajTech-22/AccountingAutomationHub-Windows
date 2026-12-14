@@ -4,8 +4,8 @@
         xmlns:controls="clr-namespace:AccountingAutomationHub.Desktop.Controls"
         Title="Item Name Assignment" Width="1080" Height="690"
         MinWidth="820" MinHeight="520" WindowStartupLocation="CenterOwner"
-        Background="#F8FAFC" PreviewKeyDown="Window_PreviewKeyDown">
-    <Border Margin="14" Padding="14" Background="White" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="8">
+        Background="{DynamicResource AppBackgroundBrush}" PreviewKeyDown="Window_PreviewKeyDown">
+    <Border Margin="16" Style="{DynamicResource DialogHeroCardStyle}" Padding="18">
         <Grid>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
@@ -16,33 +16,35 @@
             </Grid.RowDefinitions>
 
             <StackPanel Grid.Row="0" Margin="0,0,0,12">
-                <TextBlock Text="{Binding Heading}" FontSize="19" FontWeight="SemiBold"/>
-                <TextBlock Text="{Binding Explanation}" Margin="0,4,0,0" Foreground="#64748B" TextWrapping="Wrap"/>
-                <TextBlock Text="{Binding SummaryText}" Margin="0,6,0,0" FontWeight="SemiBold"/>
+                <TextBlock Text="{Binding Heading}" FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                <TextBlock Text="{Binding Explanation}" Margin="0,4,0,0" Style="{DynamicResource FieldHintStyle}"/>
+                <TextBlock Text="{Binding SummaryText}" Margin="0,6,0,0" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
             </StackPanel>
 
-            <Grid Grid.Row="1" Margin="0,0,0,10">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="125"/>
-                    <ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-                <TextBlock Text="Item Name" VerticalAlignment="Center" FontWeight="SemiBold"/>
-                <controls:SearchableComboBox Grid.Column="1" OpenOnFocus="True"
-                                             SourceItems="{Binding StockItems}"
-                                             Text="{Binding ItemName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
-                                             AllowCustomText="True"
-                                             EnableMouseWheelSelection="False"
-                                             MinHeight="32"/>
-            </Grid>
+            <Border Grid.Row="1" Style="{DynamicResource DialogSubtleCardStyle}" Margin="0,0,0,10">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="120"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="Item Name" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                    <controls:SearchableComboBox Grid.Column="1" OpenOnFocus="True"
+                                                 SourceItems="{Binding StockItems}"
+                                                 Text="{Binding ItemName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                 AllowCustomText="True"
+                                                 EnableMouseWheelSelection="False"
+                                                 MinHeight="32"/>
+                </Grid>
+            </Border>
 
             <TextBlock Grid.Row="2"
                        Text="Select rows with Ctrl/Shift. Apply Selected changes only those entries. Apply All changes every inventory-eligible entry shown below. A typed new Item Name is created as a Client + FY Stock Item when applied."
-                       Foreground="#64748B" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,10"/>
+                       Style="{DynamicResource FieldHintStyle}" Margin="0,0,0,10"/>
 
             <DataGrid x:Name="EntriesGrid" Grid.Row="3" ItemsSource="{Binding Entries}" AutoGenerateColumns="False"
                       CanUserAddRows="False" CanUserDeleteRows="False" IsReadOnly="True"
                       HeadersVisibility="Column" GridLinesVisibility="Horizontal" RowHeaderWidth="0"
-                      AlternatingRowBackground="#F8FAFC" SelectionMode="Extended"
+                      SelectionMode="Extended"
                       EnableRowVirtualization="True" EnableColumnVirtualization="True">
                 <DataGrid.Columns>
                     <DataGridTextColumn Header="Date" Binding="{Binding DateText}" Width="95"/>
@@ -59,11 +61,11 @@
 
             <Grid Grid.Row="4" Margin="0,12,0,0">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                <TextBlock Text="{Binding ValidationText}" Foreground="#B91C1C" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                <TextBlock Text="{Binding ValidationText}" Foreground="{DynamicResource ActionRequiredTextBrush}" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap"/>
                 <StackPanel Grid.Column="1" Orientation="Horizontal">
-                    <Button Content="Cancel" Width="90" Height="32" Margin="0,0,8,0" Click="Cancel_Click"/>
-                    <Button Content="Apply Selected" Width="125" Height="32" Margin="0,0,8,0" Click="ApplySelected_Click"/>
-                    <Button Content="Apply All" Width="105" Height="32" IsDefault="True" Click="ApplyAll_Click"/>
+                    <Button Content="Cancel" Width="92" Height="34" Style="{DynamicResource SecondaryButtonStyle}" Margin="0,0,8,0" Click="Cancel_Click"/>
+                    <Button Content="Apply Selected" Width="130" Height="34" Style="{DynamicResource SecondaryButtonStyle}" Margin="0,0,8,0" Click="ApplySelected_Click"/>
+                    <Button Content="Apply All" Width="110" Height="34" Style="{DynamicResource PrimaryButtonStyle}" IsDefault="True" Click="ApplyAll_Click"/>
                 </StackPanel>
             </Grid>
         </Grid>

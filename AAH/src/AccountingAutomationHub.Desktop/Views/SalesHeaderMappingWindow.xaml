@@ -3,8 +3,9 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:controls="clr-namespace:AccountingAutomationHub.Desktop.Controls"
         Title="Sales Register Mapping" Height="740" Width="1060" MinHeight="560" MinWidth="820"
-        WindowStartupLocation="CenterOwner" ResizeMode="CanResizeWithGrip">
-    <Grid Margin="14">
+        WindowStartupLocation="CenterOwner" ResizeMode="CanResizeWithGrip"
+        Background="{DynamicResource AppBackgroundBrush}">
+    <Grid Margin="16">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
@@ -15,13 +16,15 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <StackPanel>
-            <TextBlock Text="Manual Sales Register Mapping" FontSize="18" FontWeight="SemiBold"/>
-            <TextBlock Text="Choose the worksheet, exact Header Row and Data Start Row when needed. Type in any target field box to search readable AAH Sales headers. Confirmed mappings are saved once the import succeeds."
-                       Margin="0,4,0,10" TextWrapping="Wrap" Foreground="#475569"/>
-        </StackPanel>
+        <Border Style="{DynamicResource DialogHeroCardStyle}" Margin="0,0,0,10">
+            <StackPanel>
+                <TextBlock Text="Manual Sales Register Mapping" FontSize="19" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                <TextBlock Text="Choose the worksheet, exact Header Row and Data Start Row when needed. Type in any target field box to search readable AAH Sales headers. Confirmed mappings are saved once the import succeeds."
+                           Margin="0,4,0,0" TextWrapping="Wrap" Style="{DynamicResource FieldHintStyle}"/>
+            </StackPanel>
+        </Border>
 
-        <Border Grid.Row="1" BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="10" Background="#F8FAFC" Margin="0,0,0,8">
+        <Border Grid.Row="1" Style="{DynamicResource DialogSectionCardStyle}" Padding="14,12" Margin="0,0,0,10">
             <Grid>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="2.2*"/>
@@ -32,69 +35,74 @@
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <StackPanel Grid.Column="0">
-                    <TextBlock Text="WORKSHEET" FontSize="10" FontWeight="SemiBold" Foreground="#64748B"/>
+                    <TextBlock Text="WORKSHEET" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,4"/>
                     <ComboBox ItemsSource="{Binding AvailableSheets,RelativeSource={RelativeSource AncestorType=Window}}"
                               SelectedItem="{Binding SelectedSheetName,RelativeSource={RelativeSource AncestorType=Window},Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"
-                              SelectionChanged="Sheet_SelectionChanged" MinWidth="220" Height="30"/>
+                              SelectionChanged="Sheet_SelectionChanged" MinWidth="220" Height="32"/>
                 </StackPanel>
-                <TextBlock Grid.Column="1" Text="HEADER ROW" FontSize="10" FontWeight="SemiBold" Foreground="#64748B" VerticalAlignment="Center" Margin="18,0,8,0"/>
+                <TextBlock Grid.Column="1" Text="HEADER ROW" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Bottom" Margin="18,0,8,8"/>
                 <TextBox Grid.Column="2" Text="{Binding HeaderRowText,RelativeSource={RelativeSource AncestorType=Window},Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"
-                         VerticalContentAlignment="Center" Height="30"/>
-                <TextBlock Grid.Column="3" Text="DATA START ROW" FontSize="10" FontWeight="SemiBold" Foreground="#64748B" VerticalAlignment="Center" Margin="18,0,8,0"/>
+                         VerticalContentAlignment="Center" VerticalAlignment="Bottom" Height="32"/>
+                <TextBlock Grid.Column="3" Text="DATA START ROW" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Bottom" Margin="18,0,8,8"/>
                 <TextBox Grid.Column="4" Text="{Binding DataStartRowText,RelativeSource={RelativeSource AncestorType=Window},Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"
-                         VerticalContentAlignment="Center" Height="30"/>
-                <Button Grid.Column="5" Content="Rescan Headers" Click="Rescan_Click" Padding="16,7" Margin="12,0,0,0" VerticalAlignment="Bottom"/>
+                         VerticalContentAlignment="Center" VerticalAlignment="Bottom" Height="32"/>
+                <Button Grid.Column="5" Content="Rescan Headers" Click="Rescan_Click" Style="{DynamicResource SecondaryButtonStyle}" Padding="16,7" Margin="12,0,0,0" VerticalAlignment="Bottom"/>
             </Grid>
         </Border>
 
-        <Grid Grid.Row="2" Margin="0,0,0,6">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="260"/><ColumnDefinition Width="24"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="230"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <TextBlock Text="GST Treatment" VerticalAlignment="Center" FontWeight="SemiBold"/>
-            <controls:SearchableComboBox OpenOnFocus="True" Grid.Column="1" SourceItems="{Binding GstTreatments,RelativeSource={RelativeSource AncestorType=Window}}" Text="{Binding GstTreatment,RelativeSource={RelativeSource AncestorType=Window},Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" AllowCustomText="False" EnableMouseWheelSelection="False" SelectFirstVisibleOnNoMatch="False" Margin="8,0,0,0"/>
-            <TextBlock Grid.Column="3" Text="Tax Amount Columns" VerticalAlignment="Center" FontWeight="SemiBold"/>
-            <controls:SearchableComboBox OpenOnFocus="True" Grid.Column="4" SourceItems="{Binding TaxColumnModes,RelativeSource={RelativeSource AncestorType=Window}}" Text="{Binding TaxColumnMode,RelativeSource={RelativeSource AncestorType=Window},Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" AllowCustomText="False" EnableMouseWheelSelection="False" SelectFirstVisibleOnNoMatch="False" Margin="8,0,0,0"/>
-        </Grid>
+        <Border Grid.Row="2" Style="{DynamicResource DialogSubtleCardStyle}" Margin="0,0,0,8">
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="260"/><ColumnDefinition Width="24"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="230"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <TextBlock Text="GST Treatment" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                <controls:SearchableComboBox OpenOnFocus="True" Grid.Column="1" SourceItems="{Binding GstTreatments,RelativeSource={RelativeSource AncestorType=Window}}" Text="{Binding GstTreatment,RelativeSource={RelativeSource AncestorType=Window},Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" AllowCustomText="False" EnableMouseWheelSelection="False" SelectFirstVisibleOnNoMatch="False" Margin="8,0,0,0"/>
+                <TextBlock Grid.Column="3" Text="Tax Amount Columns" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                <controls:SearchableComboBox OpenOnFocus="True" Grid.Column="4" SourceItems="{Binding TaxColumnModes,RelativeSource={RelativeSource AncestorType=Window}}" Text="{Binding TaxColumnMode,RelativeSource={RelativeSource AncestorType=Window},Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}" AllowCustomText="False" EnableMouseWheelSelection="False" SelectFirstVisibleOnNoMatch="False" Margin="8,0,0,0"/>
+            </Grid>
+        </Border>
 
         <TextBlock Grid.Row="3" Text="{Binding DetectionText,RelativeSource={RelativeSource AncestorType=Window}}"
-                   Margin="0,0,0,8" TextWrapping="Wrap" Foreground="#475569"/>
+                   Margin="2,0,0,8" TextWrapping="Wrap" Style="{DynamicResource FieldHintStyle}"/>
 
-        <DataGrid Grid.Row="4" ItemsSource="{Binding Rows,RelativeSource={RelativeSource AncestorType=Window}}" AutoGenerateColumns="False" CanUserAddRows="False" RowHeaderWidth="0" GridLinesVisibility="Horizontal"
-                  CanUserSortColumns="False" EnableRowVirtualization="False" EnableColumnVirtualization="False" VirtualizingPanel.IsVirtualizing="False" ScrollViewer.CanContentScroll="False">
-            <DataGrid.Columns>
-                <DataGridTextColumn Header="COL" Binding="{Binding SourceColumn}" IsReadOnly="True" Width="55"/>
-                <DataGridTextColumn Header="ORIGINAL FILE HEADER" Binding="{Binding SourceHeader}" IsReadOnly="True" Width="1.8*"/>
-                <DataGridTextColumn Header="SAMPLE VALUE" Binding="{Binding SampleValue}" IsReadOnly="True" Width="1.5*"/>
-                <DataGridTemplateColumn Header="MAP TO SALES FIELD" Width="2*">
-                    <DataGridTemplateColumn.CellTemplate>
-                        <DataTemplate>
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <controls:SearchableComboBox Grid.Column="0"
-                                                             SourceItems="{Binding DataContext.TargetFieldOptions,RelativeSource={RelativeSource AncestorType=Window}}"
-                                                             Text="{Binding TargetFieldDisplay,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"
-                                                             UpdateSourceWhileTyping="False"
-                                                             AllowCustomText="False"
-                                                             OpenOnFocus="True"
-                                                             EnableMouseWheelSelection="False"
-                                                             SelectFirstVisibleOnNoMatch="False"
-                                                             MaxDropDownHeight="360"/>
-                                <Button Grid.Column="1" Content="×" Width="28" Height="26" Margin="6,0,0,0"
-                                        Padding="0" ToolTip="Clear only this mapping" Click="ClearMapping_Click"/>
-                            </Grid>
-                        </DataTemplate>
-                    </DataGridTemplateColumn.CellTemplate>
-                </DataGridTemplateColumn>
-                <DataGridTextColumn Header="RULE" Binding="{Binding Rule}" IsReadOnly="True" Width="1.3*"/>
-            </DataGrid.Columns>
-        </DataGrid>
-        <TextBlock Grid.Row="5" Text="{Binding ValidationText,RelativeSource={RelativeSource AncestorType=Window}}" Foreground="#B91C1C" Margin="0,8,0,0" TextWrapping="Wrap"/>
+        <Border Grid.Row="4" Style="{DynamicResource DialogSectionCardStyle}" Padding="0">
+            <DataGrid ItemsSource="{Binding Rows,RelativeSource={RelativeSource AncestorType=Window}}" AutoGenerateColumns="False" CanUserAddRows="False" RowHeaderWidth="0" GridLinesVisibility="Horizontal"
+                      CanUserSortColumns="False" EnableRowVirtualization="False" EnableColumnVirtualization="False" VirtualizingPanel.IsVirtualizing="False" ScrollViewer.CanContentScroll="False">
+                <DataGrid.Columns>
+                    <DataGridTextColumn Header="COL" Binding="{Binding SourceColumn}" IsReadOnly="True" Width="55"/>
+                    <DataGridTextColumn Header="ORIGINAL FILE HEADER" Binding="{Binding SourceHeader}" IsReadOnly="True" Width="1.8*"/>
+                    <DataGridTextColumn Header="SAMPLE VALUE" Binding="{Binding SampleValue}" IsReadOnly="True" Width="1.5*"/>
+                    <DataGridTemplateColumn Header="MAP TO SALES FIELD" Width="2*">
+                        <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <controls:SearchableComboBox Grid.Column="0"
+                                                                 SourceItems="{Binding DataContext.TargetFieldOptions,RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                 Text="{Binding TargetFieldDisplay,Mode=TwoWay,UpdateSourceTrigger=PropertyChanged}"
+                                                                 UpdateSourceWhileTyping="False"
+                                                                 AllowCustomText="False"
+                                                                 OpenOnFocus="True"
+                                                                 EnableMouseWheelSelection="False"
+                                                                 SelectFirstVisibleOnNoMatch="False"
+                                                                 MaxDropDownHeight="360"/>
+                                    <Button Grid.Column="1" Content="×" Width="28" Height="26" Margin="6,0,0,0"
+                                            Style="{DynamicResource SecondaryButtonStyle}"
+                                            Padding="0" ToolTip="Clear only this mapping" Click="ClearMapping_Click"/>
+                                </Grid>
+                            </DataTemplate>
+                        </DataGridTemplateColumn.CellTemplate>
+                    </DataGridTemplateColumn>
+                    <DataGridTextColumn Header="RULE" Binding="{Binding Rule}" IsReadOnly="True" Width="1.3*"/>
+                </DataGrid.Columns>
+            </DataGrid>
+        </Border>
+        <TextBlock Grid.Row="5" Text="{Binding ValidationText,RelativeSource={RelativeSource AncestorType=Window}}" Foreground="{DynamicResource ActionRequiredTextBrush}" FontWeight="SemiBold" Margin="2,8,0,0" TextWrapping="Wrap"/>
         <StackPanel Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
-            <Button Content="Validate" Click="Validate_Click" Padding="18,8" Margin="0,0,8,0"/>
-            <Button Content="Import &amp; Remember Mapping" Click="Import_Click" Padding="18,8" Margin="0,0,8,0" IsDefault="True"/>
-            <Button Content="Cancel" Click="Cancel_Click" Padding="18,8" Margin="8,0,0,0" IsCancel="True"/>
+            <Button Content="Validate" Click="Validate_Click" Style="{DynamicResource SecondaryButtonStyle}" Padding="18,8" Margin="0,0,8,0"/>
+            <Button Content="Import &amp; Remember Mapping" Click="Import_Click" Style="{DynamicResource PrimaryButtonStyle}" Padding="18,8" Margin="0,0,8,0" IsDefault="True"/>
+            <Button Content="Cancel" Click="Cancel_Click" Style="{DynamicResource SecondaryButtonStyle}" Padding="18,8" Margin="8,0,0,0" IsCancel="True"/>
         </StackPanel>
     </Grid>
 </Window>
