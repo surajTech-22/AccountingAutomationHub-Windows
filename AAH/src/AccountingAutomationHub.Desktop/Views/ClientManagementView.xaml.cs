@@ -147,9 +147,18 @@ public partial class ClientManagementView :
 
     private void ClientManagementView_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key != Key.Escape || DataContext is not ClientManagementViewModel viewModel || !viewModel.IsGroupManagerOpen) return;
-        viewModel.CloseGroupManager();
-        e.Handled = true;
+        if (e.Key != Key.Escape || DataContext is not ClientManagementViewModel viewModel) return;
+        if (viewModel.IsGroupManagerOpen)
+        {
+            viewModel.CloseGroupManager();
+            e.Handled = true;
+            return;
+        }
+        if (viewModel.IsEditorOpen && viewModel.CloseEditorCommand.CanExecute(null))
+        {
+            viewModel.CloseEditorCommand.Execute(null);
+            e.Handled = true;
+        }
     }
 
     private void GroupDestinationTree_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)

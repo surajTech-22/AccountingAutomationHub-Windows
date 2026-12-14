@@ -681,10 +681,16 @@ public sealed partial class ClientManagementViewModel :
             {
                 OnPropertyChanged(nameof(EditorModeText));
                 OnPropertyChanged(nameof(CanImportPreviousFy));
+                OnPropertyChanged(nameof(IsEditingExistingClient));
+                OnPropertyChanged(nameof(IsCreatingNewClient));
                 RefreshCommands();
             }
         }
     }
+
+    public bool IsEditingExistingClient => EditingId > 0;
+
+    public bool IsCreatingNewClient => EditingId == 0;
 
     public string ClientCode
     {
@@ -695,7 +701,13 @@ public sealed partial class ClientManagementViewModel :
     public string ClientName
     {
         get => _clientName;
-        set => SetProperty(ref _clientName, value);
+        set
+        {
+            if (SetProperty(ref _clientName, value))
+            {
+                OnPropertyChanged(nameof(LivePreviewClientTitle));
+            }
+        }
     }
 
     public string LegalName
@@ -726,6 +738,7 @@ public sealed partial class ClientManagementViewModel :
                 return;
             }
 
+            OnPropertyChanged(nameof(LivePreviewClientTitle));
             if (!_isApplyingGstinData)
             {
                 _tradeNameAutoFilled = false;
@@ -847,10 +860,24 @@ public sealed partial class ClientManagementViewModel :
         set
         {
             if (!SetProperty(ref _importFromPreviousFy, value)) return;
+            OnPropertyChanged(nameof(IsFreshNewClientMode));
             OnPropertyChanged(nameof(PreviousFyImportStatus));
             if (value && SelectedPreviousFyClient is not null) ApplyPreviousFyClient(SelectedPreviousFyClient);
         }
     }
+
+    public bool IsFreshNewClientMode
+    {
+        get => !ImportFromPreviousFy;
+        set => ImportFromPreviousFy = !value;
+    }
+
+    public string LivePreviewClientTitle =>
+        !string.IsNullOrWhiteSpace(ClientName)
+            ? ClientName.Trim()
+            : !string.IsNullOrWhiteSpace(TradeName)
+                ? TradeName.Trim()
+                : "New Client Profile";
 
     public ClientProfile? SelectedPreviousFyClient
     {
@@ -3051,6 +3078,8 @@ public sealed partial class ClientManagementViewModel :
         SelectClientEditorGroup(string.Empty);
         OnPropertyChanged(nameof(ClientEditorGroupFolders));
         OnPropertyChanged(nameof(ImportFromPreviousFy));
+        OnPropertyChanged(nameof(IsFreshNewClientMode));
+        OnPropertyChanged(nameof(LivePreviewClientTitle));
         OnPropertyChanged(nameof(SelectedPreviousFyClient));
         OnPropertyChanged(nameof(PreviousFyImportStatus));
         OnPropertyChanged(nameof(CarryForwardMastersAndStock));

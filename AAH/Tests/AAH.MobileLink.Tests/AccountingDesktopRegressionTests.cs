@@ -64,7 +64,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400729StandaloneAahGpuShareHostAndCoexistence();
         TestV400730AutomationFolderZipCopyProtectionAndVaultMove();
         TestV400731MoveFolderPreviousFyCarryForwardAndModernPanels();
-        Console.WriteLine("PASS all v4.0.0.731 Accounting desktop regression tests.");
+        TestV400732CreateClientStudioModalAndOverlays();
+        Console.WriteLine("PASS all v4.0.0.732 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -1860,5 +1861,39 @@ internal static class AccountingDesktopRegressionTests
             SqliteConnection.ClearAllPools();
             try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
         }
+    }
+
+    private static void TestV400732CreateClientStudioModalAndOverlays()
+    {
+        var desktopDir = FindDesktopSourceDir();
+        var vmCs = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "ClientManagementViewModel.cs"));
+        Check(vmCs.Contains("public bool IsEditingExistingClient => EditingId > 0;", StringComparison.Ordinal) &&
+              vmCs.Contains("public bool IsCreatingNewClient => EditingId == 0;", StringComparison.Ordinal) &&
+              vmCs.Contains("public bool IsFreshNewClientMode", StringComparison.Ordinal) &&
+              vmCs.Contains("public string LivePreviewClientTitle =>", StringComparison.Ordinal),
+            "ClientManagementViewModel.cs must expose Studio Modal helper properties for Fresh vs PY mode, New vs Edit footer, and live preview title.");
+
+        var viewCs = File.ReadAllText(Path.Combine(desktopDir, "Views", "ClientManagementView.xaml.cs"));
+        Check(viewCs.Contains("viewModel.IsEditorOpen && viewModel.CloseEditorCommand.CanExecute(null)", StringComparison.Ordinal) &&
+              viewCs.Contains("public void FocusClientCodeBox()", StringComparison.Ordinal),
+            "ClientManagementView.xaml.cs must close Client Editor Studio Modal on Escape and keep FocusClientCodeBox().");
+
+        var clientXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "ClientManagementView.xaml"));
+        Check(clientXaml.Contains("MaxWidth=\"1060\"", StringComparison.Ordinal) &&
+              clientXaml.Contains("IsFreshNewClientMode", StringComparison.Ordinal) &&
+              clientXaml.Contains("Kind=\"DomainPlus\"", StringComparison.Ordinal) &&
+              clientXaml.Contains("Kind=\"CardAccountDetailsOutline\"", StringComparison.Ordinal) &&
+              clientXaml.Contains("Kind=\"SourceBranch\"", StringComparison.Ordinal) &&
+              clientXaml.Contains("Kind=\"ShieldCheckOutline\"", StringComparison.Ordinal) &&
+              clientXaml.Contains("IsEditingExistingClient", StringComparison.Ordinal) &&
+              clientXaml.Contains("IsCreatingNewClient", StringComparison.Ordinal) &&
+              clientXaml.Contains("MotionBehaviors.SlideInFromRight", StringComparison.Ordinal) &&
+              clientXaml.Contains("x:Name=\"ClientCodeBox\"", StringComparison.Ordinal) &&
+              clientXaml.Contains("x:Name=\"ClientEditorGroupButton\"", StringComparison.Ordinal),
+            "ClientManagementView.xaml must render the centered 2-column Create/Edit Client Studio Modal and preserve User Access SlideInFromRight animation.");
+
+        var folderRegXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "FolderRegistrationWindow.xaml"));
+        Check(folderRegXaml.Contains("Kind=\"FolderPlusOutline\"", StringComparison.Ordinal),
+            "FolderRegistrationWindow.xaml must display the modern header icon badge.");
     }
 }
