@@ -10,6 +10,7 @@ using AccountingAutomationHub.Application.Purchases;
 using AccountingAutomationHub.Application.Sales;
 using AccountingAutomationHub.Desktop.Behaviors;
 using AccountingAutomationHub.Desktop.Commands;
+using AccountingAutomationHub.Desktop.Converters;
 using AccountingAutomationHub.Desktop.Models;
 using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Desktop.ViewModels;
@@ -18,6 +19,7 @@ using AccountingAutomationHub.Domain.Banking;
 using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Finance;
 using AccountingAutomationHub.Domain.Governance;
+using AccountingAutomationHub.Domain.Gst;
 using AccountingAutomationHub.Domain.Journals;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
@@ -27,6 +29,7 @@ using AccountingAutomationHub.Infrastructure.Banking;
 using AccountingAutomationHub.Infrastructure.Clients;
 using AccountingAutomationHub.Infrastructure.Finance;
 using AccountingAutomationHub.Infrastructure.Governance;
+using AccountingAutomationHub.Infrastructure.Gst;
 using AccountingAutomationHub.Infrastructure.Imports;
 using AccountingAutomationHub.Infrastructure.Journals;
 using AccountingAutomationHub.Infrastructure.Masters;
@@ -72,7 +75,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400735IndianDatesAgentPhotoBackupAndDaemonRecycle();
         TestV400736UnifiedSalesPurchasePathAndManualMapping();
         TestV400737PartialTwoBOnlyInclusionSkipsInvalidAndAlreadyIncluded();
-        Console.WriteLine("PASS all v4.0.0.737 Accounting desktop regression tests.");
+        TestV400738HeaderTotalsRecyclingIndianFormatAndGstBreakupUi();
+        Console.WriteLine("PASS all v4.0.0.738 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -2640,5 +2644,164 @@ internal static class AccountingDesktopRegressionTests
         var includedOnly = PurchaseImportViewModel.PartitionTwoBInclusionCandidates("2025-26", allRows, [alreadyIncluded]);
         Check(includedOnly.ValidInvoiceCount == 0 && includedOnly.InvalidInvoiceCount == 0 && includedOnly.AlreadyIncludedInvoiceCount == 1,
             "Already-included-only selection must report AlreadyIncludedInvoiceCount == 1 with 0 valid/invalid.");
+    }
+
+    private static void TestV400738HeaderTotalsRecyclingIndianFormatAndGstBreakupUi()
+    {
+        // 1. Indian grouping for header totals regardless of OS culture.
+        Check(DataGridColumnFilterBehavior.FormatHeaderTotal(1313404.86m) == "Σ 13,13,404.86",
+            $"Expected Indian formatted header total 'Σ 13,13,404.86', got '{DataGridColumnFilterBehavior.FormatHeaderTotal(1313404.86m)}'.");
+        Check(DataGridColumnFilterBehavior.FormatHeaderTotal(614457.41m) == "Σ 6,14,457.41",
+            $"Expected Indian formatted header total 'Σ 6,14,457.41', got '{DataGridColumnFilterBehavior.FormatHeaderTotal(614457.41m)}'.");
+        Check(DataGridColumnFilterBehavior.FormatHeaderTotal(100587.06m) == "Σ 1,00,587.06",
+            $"Expected Indian formatted header total 'Σ 1,00,587.06', got '{DataGridColumnFilterBehavior.FormatHeaderTotal(100587.06m)}'.");
+
+        // 2. Cumulative / point-in-time balance columns must NOT be summed across periods.
+        Check(!DataGridColumnFilterBehavior.IsSummablePath(nameof(GstReconciliationRow.BooksNetWithOpening)),
+            "BooksNetWithOpening is a cumulative running balance and must not be summed.");
+        Check(!DataGridColumnFilterBehavior.IsSummablePath(nameof(GstReconciliationRow.PortalLedgerBalance)),
+            "PortalLedgerBalance is a point-in-time balance and must not be summed.");
+        Check(!DataGridColumnFilterBehavior.IsSummablePath(nameof(GstReconciliationRow.LedgerDifference)),
+            "LedgerDifference is a point-in-time balance difference and must not be summed.");
+        Check(!DataGridColumnFilterBehavior.IsSummablePath(nameof(GstLedgerPeriodBalance.ClosingTotal)),
+            "ClosingTotal is a point-in-time balance and must not be summed.");
+        Check(DataGridColumnFilterBehavior.IsSummablePath(nameof(GstReconciliationRow.BooksItc)),
+            "BooksItc is a flow column and must remain summable.");
+        Check(DataGridColumnFilterBehavior.IsSummablePath(nameof(GstReconciliationRow.BooksOutput)),
+            "BooksOutput is a flow column and must remain summable.");
+
+        // 3. Recycling-safe DataGridColumnHeaderTotalConverter must read the live header.Column.
+        Exception? staError = null;
+        var staThread = new Thread(() =>
+        {
+            try
+            {
+                var sourceCol = new System.Windows.Controls.DataGridTextColumn { Header = "Source Value" };
+                var dateCol = new System.Windows.Controls.DataGridTextColumn { Header = "Document Date" };
+                DataGridColumnFilterBehavior.SetTotalText(sourceCol, "Σ 6,14,457.41");
+                DataGridColumnFilterBehavior.SetTotalText(dateCol, string.Empty);
+
+                var header = new System.Windows.Controls.Primitives.DataGridColumnHeader();
+                var colField = typeof(System.Windows.Controls.Primitives.DataGridColumnHeader)
+                    .GetField("_column", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                    ?? throw new InvalidOperationException("DataGridColumnHeader._column field not found.");
+                var converter = new DataGridColumnHeaderTotalConverter();
+
+                colField.SetValue(header, sourceCol);
+                var firstText = converter.Convert([header, 9, "Source Value", 1], typeof(string), null, System.Globalization.CultureInfo.InvariantCulture)?.ToString();
+                var firstTip = converter.Convert([header, 9, "Source Value", 1], typeof(string), "ToolTip", System.Globalization.CultureInfo.InvariantCulture)?.ToString();
+                Check(firstText == "Σ 6,14,457.41", $"Expected Source Value total, got '{firstText}'.");
+                Check(firstTip?.Contains("6,14,457.41", StringComparison.Ordinal) == true, $"Expected Source Value tooltip, got '{firstTip}'.");
+
+                // Simulate WPF recycling the same header container for Document Date.
+                colField.SetValue(header, dateCol);
+                var recycledText = converter.Convert([header, 7, "Document Date", 1], typeof(string), null, System.Globalization.CultureInfo.InvariantCulture)?.ToString();
+                var recycledTip = converter.Convert([header, 7, "Document Date", 1], typeof(string), "ToolTip", System.Globalization.CultureInfo.InvariantCulture);
+                Check(string.IsNullOrEmpty(recycledText), $"Recycled Document Date header must NOT retain stale total, got '{recycledText}'.");
+                Check(recycledTip is null, "Recycled Document Date header must have null ToolTip.");
+            }
+            catch (Exception ex)
+            {
+                staError = ex;
+            }
+        });
+        staThread.SetApartmentState(ApartmentState.STA);
+        staThread.Start();
+        staThread.Join();
+        if (staError is not null) throw new InvalidOperationException("STA header converter test failed.", staError);
+
+        // 4. GST Reconciliation ViewModel live click/select tax-head breakup & hidden mismatch warning.
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-dt-gstb-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+            new SqliteClientRepository(dbPath).Initialize();
+            var gstRepo = new SqliteGstRepository(dbPath);
+            gstRepo.Initialize();
+            var journalRepo = new SqliteJournalRepository();
+            journalRepo.Initialize();
+            var purchaseRepo = new SqlitePurchaseRecordRepository(dbPath);
+            purchaseRepo.Initialize();
+            var salesRepo = new SqliteSalesRecordRepository(dbPath);
+            salesRepo.Initialize();
+
+            var masterRepo = new SqliteMasterRepository();
+            masterRepo.Initialize();
+            var prefRepo = new SqliteApplicationPreferenceRepository();
+            prefRepo.Initialize();
+            var reconService = new GstReconciliationService(gstRepo, journalRepo, purchaseRepo);
+            var journalGen = new GstJournalGenerationService(journalRepo, purchaseRepo, salesRepo);
+            var masterSync = new MasterSynchronizationService(masterRepo, purchaseRepo, salesRepo, journalRepo);
+            var refreshCoordinator = new AccountingRefreshCoordinator(masterSync, journalGen, reconService, gstRepo, journalRepo);
+            var vm = new GstReconciliationViewModel(
+                gstRepo,
+                journalRepo,
+                new Gstr3bPdfImportService(gstRepo),
+                new GstLedgerImportService(gstRepo),
+                new GstPortalAutoImportService(gstRepo, new Gstr3bPdfImportService(gstRepo), new GstLedgerImportService(gstRepo)),
+                refreshCoordinator,
+                reconService,
+                new EReturnsRootContext(prefRepo),
+                new ActiveClientContext(),
+                new AccountingLiveChangeHub());
+
+            var row = new GstReconciliationRow
+            {
+                PeriodKey = "202507",
+                PeriodLabel = "Jul 2025",
+                BooksOutput = 81453.04m,
+                PortalOutput = 81453.06m,
+                BooksItc = 143833.90m,
+                PortalItc = 146863.70m,
+                CashPaid = 586.70m,
+                Status = "Mismatch",
+                TaxBreakup = new GstReconciliationTaxBreakup
+                {
+                    IsPopulated = true,
+                    BooksOutput = GstTaxHeadAmounts.Create(0m, 40726.52m, 40726.52m),
+                    PortalOutput = GstTaxHeadAmounts.Create(26260.20m, 27596.43m, 27596.43m),
+                    BooksNormalItc = GstTaxHeadAmounts.Create(123254.02m, 10049.84m, 10049.84m),
+                    BooksRcmClaimedItc = GstTaxHeadAmounts.Create(480.20m, 0m, 0m),
+                    BooksItc = GstTaxHeadAmounts.Create(123734.22m, 10049.84m, 10049.84m),
+                    PortalItc = GstTaxHeadAmounts.Create(126764.02m, 10049.84m, 10049.84m),
+                    CashPaid = GstTaxHeadAmounts.Create(586.70m, 0m, 0m)
+                }
+            };
+
+            vm.ShowBreakupForSelection(row, nameof(GstReconciliationRow.BooksOutput));
+            Check(vm.HasSelectedBreakup && vm.SelectedBreakupRows.Count == 3,
+                $"Expected 3 Output breakup rows, got {vm.SelectedBreakupRows.Count}.");
+            Check(vm.HasSelectedBreakupWarning,
+                "Hidden ₹26,260.20 IGST vs CGST/SGST swap with consolidated diff -0.02 must surface head-mismatch warning.");
+            var diffRow = vm.SelectedBreakupRows.Single(r => r.IsDifference);
+            Check(diffRow.Igst == -26260.20m && diffRow.Cgst == 13130.09m && diffRow.Sgst == 13130.09m,
+                $"Unexpected Output diff head breakup: IGST={diffRow.Igst}, CGST={diffRow.Cgst}, SGST={diffRow.Sgst}.");
+
+            vm.ShowBreakupForSelection(row, nameof(GstReconciliationRow.BooksItc));
+            Check(vm.SelectedBreakupRows.Any(r => r.Label == "Books Normal ITC") &&
+                  vm.SelectedBreakupRows.Any(r => r.Label == "Books RCM Claimed ITC") &&
+                  vm.SelectedBreakupRows.Single(r => r.IsDifference).Igst == -3029.80m,
+                "Books ITC click must include Normal ITC + RCM Claimed ITC split and IGST diff -3029.80.");
+
+            vm.ShowBreakupForSelection(row, nameof(GstReconciliationRow.CashPaid));
+            Check(vm.SelectedBreakupRows.Any(r => r.Label == "6.1 Cash Paid" && r.IsHighlighted && r.Igst == 586.70m),
+                "CashPaid click must highlight 6.1 Cash Paid with IGST 586.70.");
+
+            vm.ShowBreakupForSelection(row, null);
+            Check(vm.SelectedBreakupRows.Count >= 9, "Full-row selection must show complete period tax-head summary.");
+
+            vm.CloseBreakupCommand.Execute(null);
+            Check(!vm.HasSelectedBreakup && vm.SelectedBreakupRows.Count == 0,
+                "CloseBreakupCommand must close and clear breakup rows.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
     }
 }

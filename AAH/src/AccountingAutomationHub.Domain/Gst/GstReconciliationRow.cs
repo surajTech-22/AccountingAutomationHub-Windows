@@ -46,6 +46,7 @@ public sealed class GstReconciliationRow
     public bool HasCashLedger { get; set; }
     public string ReviewNotes { get; set; } = string.Empty;
     public DateTime RefreshedUtc { get; set; }
+    public GstReconciliationTaxBreakup TaxBreakup { get; set; } = new();
 
     // Compatibility aliases retained for older bindings/database fixtures.
     public decimal BooksNet { get => BooksNetWithOpening; set => BooksNetWithOpening = value; }

@@ -191,6 +191,7 @@ public sealed class SqliteGstRepository : IGstRepository
                     HasCashLedger       INTEGER NOT NULL DEFAULT 0,
                     ReviewNotes         TEXT NOT NULL DEFAULT '',
                     RefreshedUtc        TEXT NOT NULL,
+                    TaxBreakupJson      TEXT NOT NULL DEFAULT '',
                     FOREIGN KEY (ClientId) REFERENCES Clients(Id) ON DELETE CASCADE
                 );
 
@@ -788,7 +789,7 @@ public sealed class SqliteGstRepository : IGstRepository
                     TaxPayable, ItcUsed, CashPaid, Interest, LateFee, RcmCash,
                     OffsetTotal, PaymentDifference,
                     HasJournal, HasReturn, HasCreditLedger, HasCashLedger,
-                    ReviewNotes, RefreshedUtc
+                    ReviewNotes, RefreshedUtc, TaxBreakupJson
                 )
                 VALUES
                 (
@@ -801,7 +802,7 @@ public sealed class SqliteGstRepository : IGstRepository
                     $TaxPayable, $ItcUsed, $CashPaid, $Interest, $LateFee, $RcmCash,
                     $OffsetTotal, $PaymentDifference,
                     $HasJournal, $HasReturn, $HasCreditLedger, $HasCashLedger,
-                    $ReviewNotes, $RefreshedUtc
+                    $ReviewNotes, $RefreshedUtc, $TaxBreakupJson
                 )
                 ON CONFLICT(ClientId, FinancialYear, PeriodKey)
                 DO UPDATE SET
@@ -836,7 +837,8 @@ public sealed class SqliteGstRepository : IGstRepository
                     HasCreditLedger = excluded.HasCreditLedger,
                     HasCashLedger = excluded.HasCashLedger,
                     ReviewNotes = excluded.ReviewNotes,
-                    RefreshedUtc = excluded.RefreshedUtc;
+                    RefreshedUtc = excluded.RefreshedUtc,
+                    TaxBreakupJson = excluded.TaxBreakupJson;
                 """;
             AddReconciliationParameters(upsert, row);
             upsert.ExecuteNonQuery();
@@ -872,7 +874,11 @@ public sealed class SqliteGstRepository : IGstRepository
         left.OffsetTotal == right.OffsetTotal && left.PaymentDifference == right.PaymentDifference &&
         left.HasJournal == right.HasJournal && left.HasReturn == right.HasReturn &&
         left.HasCreditLedger == right.HasCreditLedger && left.HasCashLedger == right.HasCashLedger &&
-        string.Equals(left.ReviewNotes.Trim(), right.ReviewNotes.Trim(), StringComparison.Ordinal);
+        string.Equals(left.ReviewNotes.Trim(), right.ReviewNotes.Trim(), StringComparison.Ordinal) &&
+        string.Equals(
+            JsonSerializer.Serialize(left.TaxBreakup ?? new GstReconciliationTaxBreakup()),
+            JsonSerializer.Serialize(right.TaxBreakup ?? new GstReconciliationTaxBreakup()),
+            StringComparison.Ordinal);
 
     public IReadOnlyList<GstReconciliationRow> GetReconciliation(
         long clientId,
@@ -927,7 +933,8 @@ public sealed class SqliteGstRepository : IGstRepository
                 HasCreditLedger = ReadInt64(reader, "HasCreditLedger") == 1,
                 HasCashLedger = ReadInt64(reader, "HasCashLedger") == 1,
                 ReviewNotes = ReadString(reader, "ReviewNotes"),
-                RefreshedUtc = ParseDate(ReadString(reader, "RefreshedUtc"))
+                RefreshedUtc = ParseDate(ReadString(reader, "RefreshedUtc")),
+                TaxBreakup = ReadTaxBreakup(reader)
             });
         }
         return rows;
@@ -983,7 +990,8 @@ public sealed class SqliteGstRepository : IGstRepository
             ["LateFee"] = "REAL NOT NULL DEFAULT 0",
             ["RcmCash"] = "REAL NOT NULL DEFAULT 0",
             ["OffsetTotal"] = "REAL NOT NULL DEFAULT 0",
-            ["PaymentDifference"] = "REAL NOT NULL DEFAULT 0"
+            ["PaymentDifference"] = "REAL NOT NULL DEFAULT 0",
+            ["TaxBreakupJson"] = "TEXT NOT NULL DEFAULT ''"
         };
         foreach (var column in columns)
         {
@@ -1114,6 +1122,25 @@ public sealed class SqliteGstRepository : IGstRepository
         command.Parameters.AddWithValue("$HasCashLedger", row.HasCashLedger ? 1 : 0);
         command.Parameters.AddWithValue("$ReviewNotes", row.ReviewNotes.Trim());
         command.Parameters.AddWithValue("$RefreshedUtc", (row.RefreshedUtc == default ? DateTime.UtcNow : row.RefreshedUtc).ToString("O"));
+        command.Parameters.AddWithValue("$TaxBreakupJson", JsonSerializer.Serialize(row.TaxBreakup ?? new GstReconciliationTaxBreakup()));
+    }
+
+    private static GstReconciliationTaxBreakup ReadTaxBreakup(SqliteDataReader reader)
+    {
+        var json = ReadString(reader, "TaxBreakupJson");
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new GstReconciliationTaxBreakup();
+        }
+        try
+        {
+            return JsonSerializer.Deserialize<GstReconciliationTaxBreakup>(json)
+                ?? new GstReconciliationTaxBreakup();
+        }
+        catch
+        {
+            return new GstReconciliationTaxBreakup();
+        }
     }
 
     private static Gstr3bReturnRecord ReadReturn(SqliteDataReader reader)

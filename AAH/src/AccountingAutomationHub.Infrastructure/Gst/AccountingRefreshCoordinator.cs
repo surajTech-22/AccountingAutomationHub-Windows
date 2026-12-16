@@ -207,7 +207,7 @@ public sealed class AccountingRefreshCoordinator(
         });
     }
 
-    private static bool IsQuarterlyPeriodLabel(string value)
+    public static bool IsQuarterlyPeriodLabel(string value)
     {
         var normalized = (value ?? string.Empty)
             .Replace('–', '-')

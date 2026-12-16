@@ -67,8 +67,11 @@
             <EventSetter Event="PreviewKeyDown" Handler="FilterComboBox_PreviewKeyDown"/>
         </Style>
 
-        <Style x:Key="FilterableDataGridColumnHeaderStyle" TargetType="DataGridColumnHeader">
+        <Style x:Key="FilterableDataGridColumnHeaderStyle" TargetType="DataGridColumnHeader" BasedOn="{StaticResource GlobalFilterableDataGridColumnHeaderStyle}">
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="MinHeight" Value="36"/>
+            <Setter Property="Padding" Value="7,5,6,6"/>
             <Setter Property="ContentTemplate">
                 <Setter.Value>
                     <DataTemplate>
@@ -77,14 +80,34 @@
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <TextBlock Grid.Row="0"
-                                       Text="{Binding RelativeSource={RelativeSource AncestorType={x:Type DataGridColumnHeader}}, Path=Column.(behaviors:DataGridColumnFilterBehavior.TotalText)}"
-                                       ToolTip="{Binding RelativeSource={RelativeSource AncestorType={x:Type DataGridColumnHeader}}, Path=Column.(behaviors:DataGridColumnFilterBehavior.TotalToolTip)}"
-                                       FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Stretch" TextAlignment="Right"
+                            <DockPanel Grid.Row="0" LastChildFill="True" ClipToBounds="True">
+                                <Button DockPanel.Dock="Right" Content="▾" Width="19" Height="20" Padding="0" Margin="5,0,0,0"
+                                        Background="Transparent" BorderThickness="0" Foreground="{DynamicResource TextSecondaryBrush}"
+                                        Focusable="False" Cursor="Hand" Click="GridHeaderFilter_Click" ToolTip="Filter by values in this column"/>
+                                <TextBlock Text="{Binding}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                            </DockPanel>
+                            <TextBlock Grid.Row="1"
+                                       FontSize="10.5" FontWeight="SemiBold" HorizontalAlignment="Stretch" TextAlignment="Right"
                                        TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                       Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,2">
+                                       Foreground="{DynamicResource AccentBrush}" Margin="0,3,2,1">
+                                <TextBlock.Text>
+                                    <MultiBinding Converter="{StaticResource DataGridColumnHeaderTotalConverter}">
+                                        <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGridColumnHeader}}" />
+                                        <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGridColumnHeader}}" Path="DisplayIndex" />
+                                        <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGridColumnHeader}}" Path="Content" />
+                                        <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGrid}}" Path="(behaviors:DataGridColumnFilterBehavior.TotalsVersion)" />
+                                    </MultiBinding>
+                                </TextBlock.Text>
+                                <TextBlock.ToolTip>
+                                    <MultiBinding Converter="{StaticResource DataGridColumnHeaderTotalConverter}" ConverterParameter="ToolTip">
+                                        <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGridColumnHeader}}" />
+                                        <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGridColumnHeader}}" Path="DisplayIndex" />
+                                        <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGridColumnHeader}}" Path="Content" />
+                                        <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGrid}}" Path="(behaviors:DataGridColumnFilterBehavior.TotalsVersion)" />
+                                    </MultiBinding>
+                                </TextBlock.ToolTip>
                                 <TextBlock.Style>
-                                    <Style TargetType="TextBlock">
+                                    <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
                                         <Setter Property="Visibility" Value="Visible"/>
                                         <Style.Triggers>
                                             <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
@@ -92,12 +115,6 @@
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
-                            <DockPanel Grid.Row="1" LastChildFill="True" ClipToBounds="True">
-                                <Button DockPanel.Dock="Right" Content="▾" Width="19" Height="20" Padding="0" Margin="5,0,0,0"
-                                        Background="Transparent" BorderThickness="0" Foreground="{DynamicResource TextSecondaryBrush}"
-                                        Focusable="False" Cursor="Hand" Click="GridHeaderFilter_Click" ToolTip="Filter by values in this column"/>
-                                <TextBlock Text="{Binding}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                            </DockPanel>
                         </Grid>
                     </DataTemplate>
                 </Setter.Value>
@@ -794,7 +811,7 @@
                                   SelectionUnit="Cell" SelectionMode="Single"
                                   ColumnHeaderStyle="{StaticResource FilterableDataGridColumnHeaderStyle}"
                                   CellStyle="{StaticResource LedgerMappingCellStyle}"
-                                  RowHeight="36" ColumnHeaderHeight="38"
+                                  RowHeight="36"
                                   EnableRowVirtualization="True" EnableColumnVirtualization="True"
                                   VirtualizingPanel.VirtualizationMode="Recycling" ScrollViewer.CanContentScroll="True"
                                   AlternatingRowBackground="{DynamicResource SurfaceAltBrush}"

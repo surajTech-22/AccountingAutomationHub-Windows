@@ -28,7 +28,6 @@
             <Setter Property="BorderThickness" Value="0" />
             <Setter Property="AlternatingRowBackground" Value="{DynamicResource SurfaceAltBrush}" />
             <Setter Property="RowHeight" Value="38" />
-            <Setter Property="ColumnHeaderHeight" Value="34" />
             <Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource BorderBrush}" />
         </Style>
     </Window.Resources>

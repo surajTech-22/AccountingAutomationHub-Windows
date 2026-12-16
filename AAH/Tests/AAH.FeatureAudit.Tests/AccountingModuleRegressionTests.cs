@@ -45,7 +45,8 @@ internal static class AccountingModuleRegressionTests
         TestFixedAssetExpenseGroupHierarchy();
         TestFinanceControlInventoryAndCashFlow();
         TestPortalChromeProfilePruning();
-        Console.WriteLine("PASS all v4.0.0.721 Accounting module infrastructure regression tests.");
+        TestV400738GstTaxBreakupPersistenceAndHydration();
+        Console.WriteLine("PASS all v4.0.0.738 Accounting module infrastructure regression tests.");
     }
 
     private static void TestGstJournalManualSalesCessAndRule88ASetOff()
@@ -802,6 +803,142 @@ internal static class AccountingModuleRegressionTests
         finally
         {
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void TestV400738GstTaxBreakupPersistenceAndHydration()
+    {
+        Check(!AccountingRefreshCoordinator.IsQuarterlyPeriodLabel("Apr-2025"),
+            "Monthly period label 'Apr-2025' must NOT be misclassified as Quarterly.");
+        Check(AccountingRefreshCoordinator.IsQuarterlyPeriodLabel("Apr-Jun 2025"),
+            "Quarterly period label 'Apr-Jun 2025' must be detected as Quarterly.");
+        Check(AccountingRefreshCoordinator.IsQuarterlyPeriodLabel("Oct to Dec 2025"),
+            "Quarterly period label 'Oct to Dec 2025' must be detected as Quarterly.");
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-fa-gstb-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+
+            var clients = new SqliteClientRepository(dbPath);
+            clients.Initialize();
+            var client = clients.Save(new ClientProfile
+            {
+                ClientCode = "GSTB738",
+                ClientName = "Head Breakup Co",
+                Gstin = "29AAQCM7513B1ZC",
+                FinancialYear = "2025-26"
+            });
+
+            var gstRepo = new SqliteGstRepository(dbPath);
+            gstRepo.Initialize();
+            var journalRepo = new SqliteJournalRepository();
+            journalRepo.Initialize();
+            var purchaseRepo = new SqlitePurchaseRecordRepository(dbPath);
+            purchaseRepo.Initialize();
+
+            journalRepo.SaveVoucher(new JournalVoucher
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                PeriodKey = "202507",
+                PeriodLabel = "Jul 2025",
+                VoucherDate = new DateTime(2025, 7, 31),
+                VoucherNumber = "JV-202507",
+                OutputIgst = 0m,
+                OutputCgst = 40726.52m,
+                OutputSgst = 40726.52m,
+                RcmIgst = 586.70m,
+                NormalInputIgst = 103258.97m,
+                NormalInputCgst = 0.90m,
+                NormalInputSgst = 0.90m,
+                RcmClaimIgst = 586.70m,
+                InputIgst = 103845.67m,
+                InputCgst = 0.90m,
+                InputSgst = 0.90m
+            });
+
+            purchaseRepo.SaveManualImport(client.Id, client.FinancialYear, new PurchaseManualImportResult
+            {
+                SourcePath = @"C:\temp\rcm-jul.xlsx",
+                PurchaseRows = 1,
+                Records =
+                [
+                    new PurchaseImportRecord
+                    {
+                        Destination = "RCM",
+                        GstApplicability = PurchaseTreatmentPolicy.RcmSameMonth,
+                        SupplierGstin = "27AABCU9603R1ZM",
+                        SupplierName = "GTA Carrier",
+                        DocumentType = "Invoice",
+                        DocumentNumber = "RCM-01",
+                        DocumentDate = new DateTime(2025, 7, 10),
+                        GstDate = new DateTime(2025, 7, 10),
+                        TaxableValue = 11734m,
+                        Igst = 586.70m,
+                        DocumentValue = 12320.70m,
+                        Rate = 5m,
+                        RateKnown = true
+                    }
+                ]
+            }, replaceExisting: true);
+
+            gstRepo.ReplaceReturn(new Gstr3bReturnRecord
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                Gstin = client.Gstin,
+                PeriodKey = "202507",
+                PeriodLabel = "Jul-2025",
+                FilingFrequency = "Monthly",
+                OutwardIgst = 26260.20m,
+                OutwardCgst = 27596.43m,
+                OutwardSgst = 27596.43m,
+                RcmTaxable = 11734m,
+                RcmIgst = 586.70m,
+                NetItcIgst = 103845.67m,
+                NetItcCgst = 0.90m,
+                NetItcSgst = 0.90m,
+                ParseValid = true,
+                PaymentRows =
+                [
+                    new Gstr3bPaymentRow { Section = "Other than reverse charge", TaxHead = "IGST", NetTaxPayable = 26260.20m, ItcIntegrated = 26260.20m },
+                    new Gstr3bPaymentRow { Section = "Other than reverse charge", TaxHead = "CGST", NetTaxPayable = 27596.43m, ItcIntegrated = 27595.53m, ItcCentral = 0.90m },
+                    new Gstr3bPaymentRow { Section = "Other than reverse charge", TaxHead = "SGST", NetTaxPayable = 27596.43m, ItcIntegrated = 27595.53m, ItcState = 0.90m },
+                    new Gstr3bPaymentRow { Section = "Reverse charge", TaxHead = "IGST", NetTaxPayable = 586.70m, PaidCash = 586.70m }
+                ]
+            });
+
+            var reconService = new GstReconciliationService(gstRepo, journalRepo, purchaseRepo);
+            var count = reconService.Reconcile(client.Id, client.FinancialYear);
+            Check(count == 1, $"Expected 1 reconciliation row, got {count}.");
+
+            var row = gstRepo.GetReconciliation(client.Id, client.FinancialYear).Single();
+            Check(row.TaxBreakup.IsPopulated, "Persisted GstReconciliationRow must retain populated TaxBreakup.");
+            Check(row.TaxBreakup.BooksOutput.Igst == 0m && row.TaxBreakup.BooksOutput.Cgst == 40726.52m && row.TaxBreakup.BooksOutput.Sgst == 40726.52m,
+                "BooksOutput head-wise breakup mismatch.");
+            Check(row.TaxBreakup.PortalOutput.Igst == 26260.20m && row.TaxBreakup.PortalOutput.Cgst == 27596.43m && row.TaxBreakup.PortalOutput.Sgst == 27596.43m,
+                "PortalOutput head-wise breakup mismatch.");
+            Check(row.TaxBreakup.BooksNormalItc.Igst == 103258.97m && row.TaxBreakup.BooksRcmClaimedItc.Igst == 586.70m && row.TaxBreakup.BooksItc.Igst == 103845.67m,
+                "Books ITC Normal + RCM Claimed head-wise split mismatch.");
+            Check(row.TaxBreakup.RcmCash.Igst == 586.70m && row.TaxBreakup.CashPaid.Igst == 586.70m,
+                "Table 6.1 CashPaid / RcmCash head-wise breakup mismatch.");
+
+            // Legacy row without TaxBreakupJson must hydrate identically via BuildTaxBreakupsByPeriod.
+            var hydrated = reconService.BuildTaxBreakupsByPeriod(client.Id, client.FinancialYear, "Monthly");
+            Check(hydrated.TryGetValue("202507", out var liveBreakup) && liveBreakup is { IsPopulated: true },
+                "BuildTaxBreakupsByPeriod must hydrate period 202507.");
+            Check(liveBreakup!.PortalOutput.Igst == 26260.20m && liveBreakup.BooksOutput.Cgst == 40726.52m,
+                "Hydrated TaxBreakup values must match reconciled values.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
         }
     }
 }

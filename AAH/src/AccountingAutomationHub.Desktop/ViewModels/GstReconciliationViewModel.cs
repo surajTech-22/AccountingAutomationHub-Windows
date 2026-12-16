@@ -37,6 +37,11 @@ public sealed class GstReconciliationViewModel : PageViewModel
     private Gstr3bReturnRecord? _selectedReturn;
     private Gstr3bReturnRecord? _selectedSourceReturn;
     private string _selectedRawText = string.Empty;
+    private bool _hasSelectedBreakup;
+    private string _selectedBreakupTitle = string.Empty;
+    private string _selectedBreakupSubtitle = string.Empty;
+    private string _selectedBreakupWarning = string.Empty;
+    private bool _taxBreakupsHydrated;
     private bool _isPageActive;
     private long _preparedClientId;
     private string _preparedFinancialYear = string.Empty;
@@ -93,6 +98,7 @@ public sealed class GstReconciliationViewModel : PageViewModel
         EditPeriodCommand = new AsyncRelayCommand(
             EditSelectedPeriodAsync,
             () => SelectedSourceReturn is not null && CurrentClientId > 0 && !IsBusy && CanControlGst);
+        CloseBreakupCommand = new RelayCommand(ClearSelectedBreakup);
         // Hidden module construction must be passive. BackgroundAutomationService
         // owns automatic folder/Downloads processing; this ViewModel imports only
         // from explicit GST commands while the page is active.
@@ -117,8 +123,9 @@ public sealed class GstReconciliationViewModel : PageViewModel
 
         var detectedFrequency = snapshot.GstReturns.Any(record =>
                 record.FilingFrequency.Contains("Quarter", StringComparison.OrdinalIgnoreCase) ||
-                record.PeriodLabel.Contains(" to ", StringComparison.OrdinalIgnoreCase) ||
-                record.PeriodLabel.Contains("-", StringComparison.OrdinalIgnoreCase))
+                AccountingRefreshCoordinator.IsQuarterlyPeriodLabel(record.PeriodLabel) ||
+                (record.RawFields.TryGetValue("period", out var rawPeriod) &&
+                 AccountingRefreshCoordinator.IsQuarterlyPeriodLabel(rawPeriod)))
             ? "Quarterly"
             : snapshot.GstReturns.Any(record => record.FilingFrequency.Contains("Month", StringComparison.OrdinalIgnoreCase))
                 ? "Monthly"
@@ -128,6 +135,8 @@ public sealed class GstReconciliationViewModel : PageViewModel
             ? detectedFrequency
             : string.IsNullOrWhiteSpace(settingsFrequency) ? "Monthly" : settingsFrequency;
 
+        _taxBreakupsHydrated = false;
+        ClearSelectedBreakup();
         Rows.ReplaceRange(snapshot.GstReconciliation);
         SourceReturns.ReplaceRange(snapshot.GstReturns);
         Returns.ReplaceRange(GstReconciliationService.AggregateReturns(snapshot.GstReturns, ReportingFrequency));
@@ -152,6 +161,40 @@ public sealed class GstReconciliationViewModel : PageViewModel
     public BulkObservableCollection<Gstr3bPaymentRow> PaymentRows { get; } = [];
     public BulkObservableCollection<Gstr3bLiabilityBreakupRow> LiabilityBreakupRows { get; } = [];
     public BulkObservableCollection<GstRawFieldRow> RawFields { get; } = [];
+    public BulkObservableCollection<GstBreakupDisplayRow> SelectedBreakupRows { get; } = [];
+    public RelayCommand CloseBreakupCommand { get; }
+
+    public bool HasSelectedBreakup
+    {
+        get => _hasSelectedBreakup;
+        private set => SetProperty(ref _hasSelectedBreakup, value);
+    }
+
+    public string SelectedBreakupTitle
+    {
+        get => _selectedBreakupTitle;
+        private set => SetProperty(ref _selectedBreakupTitle, value);
+    }
+
+    public string SelectedBreakupSubtitle
+    {
+        get => _selectedBreakupSubtitle;
+        private set => SetProperty(ref _selectedBreakupSubtitle, value);
+    }
+
+    public string SelectedBreakupWarning
+    {
+        get => _selectedBreakupWarning;
+        private set
+        {
+            if (SetProperty(ref _selectedBreakupWarning, value))
+            {
+                OnPropertyChanged(nameof(HasSelectedBreakupWarning));
+            }
+        }
+    }
+
+    public bool HasSelectedBreakupWarning => !string.IsNullOrWhiteSpace(_selectedBreakupWarning);
     public int SelectedTabIndex
     {
         get => _selectedTabIndex;
@@ -264,6 +307,8 @@ public sealed class GstReconciliationViewModel : PageViewModel
         NilSalesOptions.Clear();
         SelectedReturn = null;
         SelectedSourceReturn = null;
+        _taxBreakupsHydrated = false;
+        ClearSelectedBreakup();
 
         var client = _clientContext.CurrentClient;
         if (client is null)
@@ -307,6 +352,7 @@ public sealed class GstReconciliationViewModel : PageViewModel
         {
             Rows.Add(row);
         }
+        EnsureTaxBreakupsHydrated();
 
         var sourceReturns = _repository.GetReturns(client.Id, client.FinancialYear);
         foreach (var row in sourceReturns)
@@ -966,6 +1012,8 @@ public sealed class GstReconciliationViewModel : PageViewModel
         {
             _preparedClientId = 0;
             _preparedFinancialYear = string.Empty;
+            _taxBreakupsHydrated = false;
+            ClearSelectedBreakup();
             if (_isPageActive) StatusText = "GSTR-3B is preparing in the background.";
             OnPropertyChanged(nameof(CanViewGst));
             OnPropertyChanged(nameof(CanImportGst));
@@ -989,6 +1037,259 @@ public sealed class GstReconciliationViewModel : PageViewModel
             if (_isPageActive) Refresh();
         }
     }
+
+    public void ShowBreakupForSelection(GstReconciliationRow? row, string? columnKey)
+    {
+        if (row is null)
+        {
+            ClearSelectedBreakup();
+            return;
+        }
+
+        EnsureTaxBreakupsHydrated();
+
+        var breakup = row.TaxBreakup ?? new GstReconciliationTaxBreakup();
+        var key = (columnKey ?? string.Empty).Trim();
+        var items = new List<GstBreakupDisplayRow>();
+        var title = string.Empty;
+        var subtitle = string.Empty;
+        var warning = string.Empty;
+
+        switch (key)
+        {
+            case nameof(GstReconciliationRow.BooksOutput):
+            case nameof(GstReconciliationRow.PortalOutput):
+            case nameof(GstReconciliationRow.OutputDifference):
+            {
+                title = $"{row.PeriodLabel} · Output Tax Breakup (Table 3.1a)";
+                subtitle = $"Selected: {FriendlyColumnName(key)} · IGST, CGST, SGST & Cess split";
+                var diff = GstTaxHeadAmounts.Subtract(breakup.BooksOutput, breakup.PortalOutput);
+                items.Add(BuildBreakupRow("Books Output", breakup.BooksOutput, useAllHeads: breakup.BooksOutput.HasCess, isHighlighted: key == nameof(GstReconciliationRow.BooksOutput)));
+                items.Add(BuildBreakupRow("3B Output", breakup.PortalOutput, useAllHeads: breakup.PortalOutput.HasCess, isHighlighted: key == nameof(GstReconciliationRow.PortalOutput)));
+                items.Add(BuildBreakupRow("Output Diff (Books - 3B)", diff, useAllHeads: diff.HasCess, isHighlighted: key == nameof(GstReconciliationRow.OutputDifference), isDifference: true));
+                warning = BuildHiddenHeadMismatchWarning("Output", row.OutputDifference, diff);
+                break;
+            }
+            case nameof(GstReconciliationRow.BooksRcmTaxable):
+            case nameof(GstReconciliationRow.PortalRcmTaxable):
+            case nameof(GstReconciliationRow.RcmTaxableDifference):
+            case nameof(GstReconciliationRow.BooksRcmLiabilityGst):
+            case nameof(GstReconciliationRow.PortalRcmGst):
+            case nameof(GstReconciliationRow.RcmGstDifference):
+            {
+                title = $"{row.PeriodLabel} · RCM Tax Breakup (Table 3.1d)";
+                subtitle = $"Selected: {FriendlyColumnName(key)} · Books RCM Taxable {FormatInr(row.BooksRcmTaxable)} vs 3B RCM Taxable {FormatInr(row.PortalRcmTaxable)}";
+                var diff = GstTaxHeadAmounts.Subtract(breakup.BooksRcmLiability, breakup.PortalRcmGst);
+                items.Add(BuildBreakupRow("Books RCM Liability GST", breakup.BooksRcmLiability, useAllHeads: breakup.BooksRcmLiability.HasCess, isHighlighted: key == nameof(GstReconciliationRow.BooksRcmLiabilityGst)));
+                items.Add(BuildBreakupRow("3B RCM GST", breakup.PortalRcmGst, useAllHeads: breakup.PortalRcmGst.HasCess, isHighlighted: key == nameof(GstReconciliationRow.PortalRcmGst)));
+                items.Add(BuildBreakupRow("RCM GST Diff (Books - 3B)", diff, useAllHeads: diff.HasCess, isHighlighted: key == nameof(GstReconciliationRow.RcmGstDifference), isDifference: true));
+                if (breakup.BooksRcmClaimedItc.HasAny)
+                {
+                    items.Add(BuildBreakupRow("Books RCM ITC Claimed", breakup.BooksRcmClaimedItc, useAllHeads: breakup.BooksRcmClaimedItc.HasCess));
+                }
+                warning = BuildHiddenHeadMismatchWarning("RCM GST", row.RcmGstDifference, diff);
+                break;
+            }
+            case nameof(GstReconciliationRow.BooksItc):
+            case nameof(GstReconciliationRow.PortalItc):
+            case nameof(GstReconciliationRow.ItcDifference):
+            {
+                title = $"{row.PeriodLabel} · Input Tax Credit Breakup (Table 4C)";
+                subtitle = $"Selected: {FriendlyColumnName(key)} · Books Normal + RCM Claimed ITC vs 3B Net ITC";
+                var diff = GstTaxHeadAmounts.Subtract(breakup.BooksItc, breakup.PortalItc);
+                if (breakup.BooksRcmClaimedItc.HasAny)
+                {
+                    items.Add(BuildBreakupRow("Books Normal ITC", breakup.BooksNormalItc, useAllHeads: breakup.BooksNormalItc.HasCess));
+                    items.Add(BuildBreakupRow("Books RCM Claimed ITC", breakup.BooksRcmClaimedItc, useAllHeads: breakup.BooksRcmClaimedItc.HasCess));
+                }
+                items.Add(BuildBreakupRow("Books ITC Total", breakup.BooksItc, useAllHeads: breakup.BooksItc.HasCess, isHighlighted: key == nameof(GstReconciliationRow.BooksItc)));
+                items.Add(BuildBreakupRow("3B Net ITC", breakup.PortalItc, useAllHeads: breakup.PortalItc.HasCess, isHighlighted: key == nameof(GstReconciliationRow.PortalItc)));
+                items.Add(BuildBreakupRow("ITC Diff (Books - 3B)", diff, useAllHeads: diff.HasCess, isHighlighted: key == nameof(GstReconciliationRow.ItcDifference), isDifference: true));
+                warning = BuildHiddenHeadMismatchWarning("ITC", row.ItcDifference, diff);
+                break;
+            }
+            case nameof(GstReconciliationRow.PortalNet):
+            case nameof(GstReconciliationRow.BooksNetWithOpening):
+            case nameof(GstReconciliationRow.PortalLedgerBalance):
+            case nameof(GstReconciliationRow.LedgerDifference):
+            case nameof(GstReconciliationRow.BooksPosition):
+            {
+                title = $"{row.PeriodLabel} · Period Net & Portal Ledger Breakup";
+                subtitle = $"Selected: {FriendlyColumnName(key)} · Cumulative Books Net incl. Opening: {FormatInr(row.BooksNetWithOpening)} ({row.BooksPosition})";
+                var netDiff = GstTaxHeadAmounts.Subtract(breakup.BooksPeriodNet, breakup.PortalNet);
+                items.Add(BuildBreakupRow("Books Period Net (ITC - Output - RCM)", breakup.BooksPeriodNet, useAllHeads: breakup.BooksPeriodNet.HasCess, isHighlighted: key == nameof(GstReconciliationRow.BooksNetWithOpening)));
+                items.Add(BuildBreakupRow("3B Period Net (ITC - Output - RCM)", breakup.PortalNet, useAllHeads: breakup.PortalNet.HasCess, isHighlighted: key == nameof(GstReconciliationRow.PortalNet)));
+                items.Add(BuildBreakupRow("Period Net Diff (Books - 3B)", netDiff, useAllHeads: netDiff.HasCess, isDifference: true));
+                items.Add(BuildBreakupRow("Electronic Credit Ledger Closing", breakup.CreditLedgerClosing, useAllHeads: true));
+                items.Add(BuildBreakupRow("Electronic Cash Ledger Closing", breakup.CashLedgerClosing, useAllHeads: true));
+                items.Add(BuildBreakupRow("Cash + Credit Ledger Balance", breakup.PortalLedgerClosing, useAllHeads: true, isHighlighted: key == nameof(GstReconciliationRow.PortalLedgerBalance) || key == nameof(GstReconciliationRow.LedgerDifference)));
+                warning = BuildHiddenHeadMismatchWarning("Period Net", breakup.BooksPeriodNet.ThreeHeadTotal - breakup.PortalNet.ThreeHeadTotal, netDiff);
+                break;
+            }
+            case nameof(GstReconciliationRow.TaxPayable):
+            case nameof(GstReconciliationRow.ItcUsed):
+            case nameof(GstReconciliationRow.CashPaid):
+            case nameof(GstReconciliationRow.Interest):
+            case nameof(GstReconciliationRow.LateFee):
+            case nameof(GstReconciliationRow.RcmCash):
+            case nameof(GstReconciliationRow.OffsetTotal):
+            case nameof(GstReconciliationRow.PaymentDifference):
+            {
+                title = $"{row.PeriodLabel} · Table 6.1 Payment & Utilisation Breakup";
+                subtitle = $"Selected: {FriendlyColumnName(key)} · Tax-head split from GSTR-3B Table 6.1";
+                items.Add(BuildBreakupRow("6.1 Tax Payable", breakup.TaxPayable, useAllHeads: true, isHighlighted: key == nameof(GstReconciliationRow.TaxPayable)));
+                items.Add(BuildBreakupRow("6.1 ITC Used", breakup.ItcUsed, useAllHeads: true, isHighlighted: key == nameof(GstReconciliationRow.ItcUsed)));
+                items.Add(BuildBreakupRow("6.1 Cash Paid", breakup.CashPaid, useAllHeads: true, isHighlighted: key == nameof(GstReconciliationRow.CashPaid)));
+                if (breakup.Interest.HasAny || key == nameof(GstReconciliationRow.Interest))
+                    items.Add(BuildBreakupRow("6.1 Interest", breakup.Interest, useAllHeads: true, isHighlighted: key == nameof(GstReconciliationRow.Interest)));
+                if (breakup.LateFee.HasAny || key == nameof(GstReconciliationRow.LateFee))
+                    items.Add(BuildBreakupRow("6.1 Late Fee", breakup.LateFee, useAllHeads: true, isHighlighted: key == nameof(GstReconciliationRow.LateFee)));
+                if (breakup.RcmCash.HasAny || key == nameof(GstReconciliationRow.RcmCash))
+                    items.Add(BuildBreakupRow("RCM Cash", breakup.RcmCash, useAllHeads: true, isHighlighted: key == nameof(GstReconciliationRow.RcmCash)));
+                items.Add(BuildBreakupRow("6.1 Offset Total", breakup.OffsetTotal, useAllHeads: true, isHighlighted: key == nameof(GstReconciliationRow.OffsetTotal)));
+                items.Add(BuildBreakupRow("Payment Diff", breakup.PaymentDifference, useAllHeads: true, isHighlighted: key == nameof(GstReconciliationRow.PaymentDifference), isDifference: true));
+                break;
+            }
+            default:
+            {
+                title = $"{row.PeriodLabel} · Complete Tax-Head Summary";
+                subtitle = $"Status: {row.Status} · Click any specific tax column to focus its Books vs 3B comparison";
+                var outDiff = GstTaxHeadAmounts.Subtract(breakup.BooksOutput, breakup.PortalOutput);
+                var itcDiff = GstTaxHeadAmounts.Subtract(breakup.BooksItc, breakup.PortalItc);
+                items.Add(BuildBreakupRow("Books Output", breakup.BooksOutput, useAllHeads: breakup.BooksOutput.HasCess));
+                items.Add(BuildBreakupRow("3B Output", breakup.PortalOutput, useAllHeads: breakup.PortalOutput.HasCess));
+                items.Add(BuildBreakupRow("Output Diff", outDiff, useAllHeads: outDiff.HasCess, isDifference: true));
+                items.Add(BuildBreakupRow("Books RCM Liability", breakup.BooksRcmLiability, useAllHeads: breakup.BooksRcmLiability.HasCess));
+                items.Add(BuildBreakupRow("3B RCM GST", breakup.PortalRcmGst, useAllHeads: breakup.PortalRcmGst.HasCess));
+                items.Add(BuildBreakupRow("Books ITC (incl. RCM)", breakup.BooksItc, useAllHeads: breakup.BooksItc.HasCess));
+                items.Add(BuildBreakupRow("3B Net ITC", breakup.PortalItc, useAllHeads: breakup.PortalItc.HasCess));
+                items.Add(BuildBreakupRow("ITC Diff", itcDiff, useAllHeads: itcDiff.HasCess, isDifference: true));
+                items.Add(BuildBreakupRow("3B Period Net", breakup.PortalNet, useAllHeads: breakup.PortalNet.HasCess));
+                if (breakup.PortalLedgerClosing.HasAny)
+                    items.Add(BuildBreakupRow("Cash + Credit Ledger", breakup.PortalLedgerClosing, useAllHeads: true));
+                if (breakup.CashPaid.HasAny)
+                    items.Add(BuildBreakupRow("6.1 Cash Paid", breakup.CashPaid, useAllHeads: true));
+                var outWarn = BuildHiddenHeadMismatchWarning("Output", row.OutputDifference, outDiff);
+                var itcWarn = BuildHiddenHeadMismatchWarning("ITC", row.ItcDifference, itcDiff);
+                warning = string.Join("  ", new[] { outWarn, itcWarn }.Where(text => text.Length > 0));
+                break;
+            }
+        }
+
+        SelectedBreakupRows.ReplaceRange(items);
+        SelectedBreakupTitle = title;
+        SelectedBreakupSubtitle = subtitle;
+        SelectedBreakupWarning = warning;
+        HasSelectedBreakup = items.Count > 0;
+    }
+
+    public void ClearSelectedBreakup()
+    {
+        SelectedBreakupRows.Clear();
+        SelectedBreakupTitle = string.Empty;
+        SelectedBreakupSubtitle = string.Empty;
+        SelectedBreakupWarning = string.Empty;
+        HasSelectedBreakup = false;
+    }
+
+    private void EnsureTaxBreakupsHydrated()
+    {
+        if (_taxBreakupsHydrated || Rows.Count == 0) return;
+        if (Rows.All(row => row.TaxBreakup is { IsPopulated: true }))
+        {
+            _taxBreakupsHydrated = true;
+            return;
+        }
+
+        var client = _clientContext.CurrentClient;
+        if (client is null) return;
+        try
+        {
+            var hydrated = _reconciliationService.BuildTaxBreakupsByPeriod(
+                client.Id,
+                client.FinancialYear,
+                ReportingFrequency);
+            foreach (var row in Rows)
+            {
+                if (row.TaxBreakup is not { IsPopulated: true } &&
+                    hydrated.TryGetValue(row.PeriodKey, out var computed))
+                {
+                    row.TaxBreakup = computed;
+                }
+            }
+            _taxBreakupsHydrated = true;
+        }
+        catch
+        {
+            // Keep existing rows intact if read-only hydration cannot run yet.
+        }
+    }
+
+    private static GstBreakupDisplayRow BuildBreakupRow(
+        string label,
+        GstTaxHeadAmounts amounts,
+        bool useAllHeads,
+        bool isHighlighted = false,
+        bool isDifference = false) =>
+        new()
+        {
+            Label = label,
+            Igst = amounts.Igst,
+            Cgst = amounts.Cgst,
+            Sgst = amounts.Sgst,
+            Cess = amounts.Cess,
+            Total = useAllHeads ? amounts.Total : amounts.ThreeHeadTotal,
+            IsHighlighted = isHighlighted,
+            IsDifference = isDifference
+        };
+
+    private static string BuildHiddenHeadMismatchWarning(
+        string section,
+        decimal consolidatedDiff,
+        GstTaxHeadAmounts headDiff)
+    {
+        var maxHeadDiff = Math.Max(
+            Math.Abs(headDiff.Igst),
+            Math.Max(Math.Abs(headDiff.Cgst), Math.Abs(headDiff.Sgst)));
+        if (maxHeadDiff > 1m && Math.Abs(consolidatedDiff) < maxHeadDiff - 1m)
+        {
+            return $"Head-wise {section} mismatch hidden by consolidated total: consolidated diff is {FormatInr(consolidatedDiff)}, while IGST/CGST/SGST differ by up to {FormatInr(maxHeadDiff)}.";
+        }
+        return string.Empty;
+    }
+
+    private static string FormatInr(decimal value) =>
+        value.ToString("N2", System.Globalization.CultureInfo.GetCultureInfo("en-IN"));
+
+    private static string FriendlyColumnName(string key) => key switch
+    {
+        nameof(GstReconciliationRow.BooksOutput) => "Books Output",
+        nameof(GstReconciliationRow.PortalOutput) => "3B Output",
+        nameof(GstReconciliationRow.OutputDifference) => "Output Diff",
+        nameof(GstReconciliationRow.BooksRcmTaxable) => "Books RCM Taxable",
+        nameof(GstReconciliationRow.PortalRcmTaxable) => "3B RCM Taxable",
+        nameof(GstReconciliationRow.RcmTaxableDifference) => "RCM Taxable Diff",
+        nameof(GstReconciliationRow.BooksRcmLiabilityGst) => "Books RCM Liability GST",
+        nameof(GstReconciliationRow.PortalRcmGst) => "3B RCM GST",
+        nameof(GstReconciliationRow.RcmGstDifference) => "RCM GST Diff",
+        nameof(GstReconciliationRow.BooksItc) => "Books ITC incl. Claimed RCM",
+        nameof(GstReconciliationRow.PortalItc) => "3B ITC",
+        nameof(GstReconciliationRow.ItcDifference) => "ITC Diff",
+        nameof(GstReconciliationRow.PortalNet) => "3B Net",
+        nameof(GstReconciliationRow.BooksNetWithOpening) => "Books Net incl. Opening",
+        nameof(GstReconciliationRow.PortalLedgerBalance) => "Cash + Credit Ledger Balance",
+        nameof(GstReconciliationRow.LedgerDifference) => "Ledger Diff",
+        nameof(GstReconciliationRow.BooksPosition) => "Books Position",
+        nameof(GstReconciliationRow.TaxPayable) => "6.1 Tax Payable",
+        nameof(GstReconciliationRow.ItcUsed) => "6.1 ITC Used",
+        nameof(GstReconciliationRow.CashPaid) => "6.1 Cash Paid",
+        nameof(GstReconciliationRow.Interest) => "6.1 Interest",
+        nameof(GstReconciliationRow.LateFee) => "6.1 Late Fee",
+        nameof(GstReconciliationRow.RcmCash) => "RCM Cash",
+        nameof(GstReconciliationRow.OffsetTotal) => "6.1 Offset Total",
+        nameof(GstReconciliationRow.PaymentDifference) => "Payment Diff",
+        _ => "Period Summary"
+    };
 
     private void NotifySummary()
     {

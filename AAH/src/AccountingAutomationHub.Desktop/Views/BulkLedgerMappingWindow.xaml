@@ -146,7 +146,7 @@
                       IsReadOnly="False"
                       Visibility="{Binding BulkMappingIsMixed, Converter={StaticResource BooleanToVisibilityConverter}}"
                       MaxHeight="155" Margin="0,0,0,10"
-                      RowHeight="42" ColumnHeaderHeight="38"
+                      RowHeight="42"
                       GridLinesVisibility="Horizontal"
                       HorizontalGridLinesBrush="#E3E9F1">
                 <DataGrid.Columns>
@@ -193,7 +193,7 @@
                               CanUserAddRows="False" CanUserDeleteRows="False"
                               IsReadOnly="True"
                               EnableRowVirtualization="True"
-                              RowHeight="30" ColumnHeaderHeight="34"
+                              RowHeight="30"
                               GridLinesVisibility="Horizontal"
                               HorizontalGridLinesBrush="#EDF2F7">
                         <DataGrid.Columns>

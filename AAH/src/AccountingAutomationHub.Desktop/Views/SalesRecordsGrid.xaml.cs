@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Threading;
+using AccountingAutomationHub.Desktop.Behaviors;
 using AccountingAutomationHub.Desktop.Controls;
 using AccountingAutomationHub.Desktop.ViewModels;
 using AccountingAutomationHub.Domain.Sales;
@@ -100,14 +101,20 @@ public partial class SalesRecordsGrid : UserControl
             _lastRateOptions = rateOptions;
         }
 
+        var visibilityChanged = false;
         foreach (var (descriptor, column) in _builtColumns)
         {
             var visible = descriptor.Core || rows.Any(row => HasValue(row, descriptor.PropertyName));
             var targetVisibility = visible ? Visibility.Visible : Visibility.Collapsed;
             if (column.Visibility != targetVisibility)
+            {
                 column.Visibility = targetVisibility;
+                visibilityChanged = true;
+            }
         }
         SearchFilterBar.RefreshFields();
+        if (visibilityChanged)
+            DataGridColumnFilterBehavior.RefreshTotals(RecordsGrid);
     }
 
     private DataGridColumn CreateColumn(ColumnDescriptor descriptor, IReadOnlyList<decimal> rateOptions)

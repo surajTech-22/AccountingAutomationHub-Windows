@@ -16,6 +16,7 @@
 
             <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
             <converters:ClientDisplayNameConverter x:Key="ClientDisplayNameConverter" />
+            <converters:DataGridColumnHeaderTotalConverter x:Key="DataGridColumnHeaderTotalConverter" />
             <converters:FinancialStatementBalanceDisplayConverter x:Key="FinancialStatementBalanceDisplayConverter" />
             <converters:NavigationIconKindConverter x:Key="NavigationIconKindConverter" />
             <sys:Double x:Key="GridRowHeight">34</sys:Double>
@@ -30,7 +31,9 @@
                 <Setter Property="BorderThickness" Value="0,0,1,1" />
                 <Setter Property="FontWeight" Value="SemiBold" />
                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-                <Setter Property="Padding" Value="6,4" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+                <Setter Property="MinHeight" Value="36" />
+                <Setter Property="Padding" Value="7,5,6,6" />
                 <Setter Property="ContentTemplate">
                     <Setter.Value>
                         <DataTemplate>
@@ -48,16 +51,37 @@
                                             Command="{x:Static behaviors:DataGridColumnFilterBehavior.OpenFilterCommand}"
                                             CommandParameter="{Binding RelativeSource={RelativeSource AncestorType={x:Type DataGridColumnHeader}}}"
                                             ToolTip="Filter this column by its values" />
-                                    <ContentPresenter Content="{Binding}" VerticalAlignment="Center" RecognizesAccessKey="True" />
+                                    <ContentPresenter Content="{Binding}" VerticalAlignment="Center" RecognizesAccessKey="True">
+                                        <ContentPresenter.Resources>
+                                            <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+                                                <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+                                                <Setter Property="TextWrapping" Value="NoWrap" />
+                                            </Style>
+                                        </ContentPresenter.Resources>
+                                    </ContentPresenter>
                                 </DockPanel>
                                 <TextBlock Grid.Row="1"
-                                           Text="{Binding RelativeSource={RelativeSource AncestorType={x:Type DataGridColumnHeader}}, Path=Column.(behaviors:DataGridColumnFilterBehavior.TotalText)}"
-                                           ToolTip="{Binding RelativeSource={RelativeSource AncestorType={x:Type DataGridColumnHeader}}, Path=Column.(behaviors:DataGridColumnFilterBehavior.TotalToolTip)}"
-                                           FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Stretch" TextAlignment="Right"
+                                           FontSize="10.5" FontWeight="SemiBold" HorizontalAlignment="Stretch" TextAlignment="Right"
                                            TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"
-                                           Foreground="{DynamicResource AccentBrush}" Margin="0,2,0,0">
+                                           Foreground="{DynamicResource AccentBrush}" Margin="0,3,2,1">
+                                    <TextBlock.Text>
+                                        <MultiBinding Converter="{StaticResource DataGridColumnHeaderTotalConverter}">
+                                            <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGridColumnHeader}}" />
+                                            <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGridColumnHeader}}" Path="DisplayIndex" />
+                                            <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGridColumnHeader}}" Path="Content" />
+                                            <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGrid}}" Path="(behaviors:DataGridColumnFilterBehavior.TotalsVersion)" />
+                                        </MultiBinding>
+                                    </TextBlock.Text>
+                                    <TextBlock.ToolTip>
+                                        <MultiBinding Converter="{StaticResource DataGridColumnHeaderTotalConverter}" ConverterParameter="ToolTip">
+                                            <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGridColumnHeader}}" />
+                                            <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGridColumnHeader}}" Path="DisplayIndex" />
+                                            <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGridColumnHeader}}" Path="Content" />
+                                            <Binding RelativeSource="{RelativeSource AncestorType={x:Type DataGrid}}" Path="(behaviors:DataGridColumnFilterBehavior.TotalsVersion)" />
+                                        </MultiBinding>
+                                    </TextBlock.ToolTip>
                                     <TextBlock.Style>
-                                        <Style TargetType="TextBlock">
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
                                             <Setter Property="Visibility" Value="Visible"/>
                                             <Style.Triggers>
                                                 <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>

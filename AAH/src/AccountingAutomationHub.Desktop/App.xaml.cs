@@ -79,13 +79,24 @@ public partial class App : System.Windows.Application
     public WorkNotificationAgentService? WorkNotifications { get; private set; }
     public NetworkDistributedSyncAgentService? DistributedSyncAgent { get; private set; }
 
-    protected override async void OnStartup(StartupEventArgs e)
+    static App()
+    {
+        ApplyIndianCulture();
+    }
+
+    private static void ApplyIndianCulture()
     {
         var enIn = System.Globalization.CultureInfo.GetCultureInfo("en-IN");
         System.Globalization.CultureInfo.DefaultThreadCurrentCulture = enIn;
         System.Globalization.CultureInfo.DefaultThreadCurrentUICulture = enIn;
         System.Threading.Thread.CurrentThread.CurrentCulture = enIn;
         System.Threading.Thread.CurrentThread.CurrentUICulture = enIn;
+    }
+
+    protected override async void OnStartup(StartupEventArgs e)
+    {
+        ApplyIndianCulture();
+        var enIn = System.Globalization.CultureInfo.GetCultureInfo("en-IN");
         try
         {
             FrameworkElement.LanguageProperty.OverrideMetadata(

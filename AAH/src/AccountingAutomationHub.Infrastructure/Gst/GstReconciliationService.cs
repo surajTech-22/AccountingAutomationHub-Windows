@@ -184,12 +184,234 @@ public sealed class GstReconciliationService(
                     filingFrequency,
                     rcm,
                     finalDifference),
-                RefreshedUtc = DateTime.UtcNow
+                RefreshedUtc = DateTime.UtcNow,
+                TaxBreakup = BuildPeriodTaxBreakup(
+                    journalRows,
+                    rcm,
+                    portal,
+                    creditRow,
+                    cashRow)
             });
         }
 
         gstRepository.ReplaceReconciliation(clientId, financialYear, rows);
         return rows.Count;
+    }
+
+    public Dictionary<string, GstReconciliationTaxBreakup> BuildTaxBreakupsByPeriod(
+        long clientId,
+        string financialYear,
+        string? filingFrequencyOverride = null)
+    {
+        var settings = journalRepository.GetSettings(clientId, financialYear);
+        var filingFrequency = !string.IsNullOrWhiteSpace(filingFrequencyOverride)
+            ? filingFrequencyOverride
+            : string.IsNullOrWhiteSpace(settings.FilingFrequency)
+                ? "Monthly"
+                : settings.FilingFrequency;
+        var rawReturns = gstRepository.GetReturns(clientId, financialYear);
+        var rawLedgers = gstRepository.GetLedgerPeriods(clientId, financialYear);
+        var aggregatedReturns = AggregateReturns(rawReturns, filingFrequency);
+        var aggregatedLedgers = AggregateLedgerPeriods(rawLedgers, filingFrequency);
+
+        IReadOnlyList<PurchaseImportRecord> purchases;
+        try
+        {
+            purchases = purchaseRepository.GetRecords(clientId, financialYear);
+        }
+        catch
+        {
+            purchases = [];
+        }
+
+        var returns = aggregatedReturns.ToDictionary(
+            row => row.PeriodKey,
+            StringComparer.OrdinalIgnoreCase);
+        var vouchers = journalRepository.GetVouchers(clientId, financialYear)
+            .GroupBy(
+                voucher => NormalizeReportingKey(
+                    string.IsNullOrWhiteSpace(voucher.PeriodKey)
+                        ? GstJournalGenerationService.PeriodKey(voucher.VoucherDate, filingFrequency)
+                        : voucher.PeriodKey,
+                    filingFrequency),
+                StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                group => group.Key,
+                group => group.ToArray(),
+                StringComparer.OrdinalIgnoreCase);
+        var rcmBooks = BuildRcmBooks(purchases, filingFrequency);
+
+        var credit = aggregatedLedgers
+            .Where(row => row.LedgerType.Contains("Credit", StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(row => row.PeriodKey, StringComparer.OrdinalIgnoreCase);
+        var cash = aggregatedLedgers
+            .Where(row => row.LedgerType.Contains("Cash", StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(row => row.PeriodKey, StringComparer.OrdinalIgnoreCase);
+
+        var periods = returns.Keys
+            .Concat(vouchers.Keys)
+            .Concat(rcmBooks.Keys)
+            .Concat(credit.Keys)
+            .Concat(cash.Keys)
+            .Where(key => key.Length == 6)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(key => key, StringComparer.Ordinal)
+            .ToArray();
+
+        var result = new Dictionary<string, GstReconciliationTaxBreakup>(StringComparer.OrdinalIgnoreCase);
+        foreach (var period in periods)
+        {
+            returns.TryGetValue(period, out var portal);
+            vouchers.TryGetValue(period, out var journalRows);
+            rcmBooks.TryGetValue(period, out var rcm);
+            credit.TryGetValue(period, out var creditRow);
+            cash.TryGetValue(period, out var cashRow);
+            result[period] = BuildPeriodTaxBreakup(
+                journalRows ?? [],
+                rcm ?? new RcmBooksPeriod(),
+                portal,
+                creditRow,
+                cashRow);
+        }
+        return result;
+    }
+
+    private static GstReconciliationTaxBreakup BuildPeriodTaxBreakup(
+        JournalVoucher[] journalRows,
+        RcmBooksPeriod rcm,
+        Gstr3bReturnRecord? portal,
+        GstLedgerPeriodBalance? creditRow,
+        GstLedgerPeriodBalance? cashRow)
+    {
+        var booksOutput = GstTaxHeadAmounts.Create(
+            journalRows.Sum(voucher => voucher.OutputIgst),
+            journalRows.Sum(voucher => voucher.OutputCgst),
+            journalRows.Sum(voucher => voucher.OutputSgst));
+        var portalOutput = GstTaxHeadAmounts.Create(
+            portal?.OutwardIgst ?? 0m,
+            portal?.OutwardCgst ?? 0m,
+            portal?.OutwardSgst ?? 0m,
+            portal?.OutwardCess ?? 0m);
+
+        var booksRcmLiability = GstTaxHeadAmounts.Create(
+            rcm.Igst,
+            rcm.Cgst,
+            rcm.Sgst);
+        var portalRcmGst = GstTaxHeadAmounts.Create(
+            portal?.RcmIgst ?? 0m,
+            portal?.RcmCgst ?? 0m,
+            portal?.RcmSgst ?? 0m,
+            portal?.RcmCess ?? 0m);
+
+        var booksItc = GstTaxHeadAmounts.Create(
+            journalRows.Sum(voucher => voucher.InputIgst),
+            journalRows.Sum(voucher => voucher.InputCgst),
+            journalRows.Sum(voucher => voucher.InputSgst));
+        var booksRcmClaimedItc = GstTaxHeadAmounts.Create(
+            journalRows.Sum(voucher => voucher.RcmClaimIgst),
+            journalRows.Sum(voucher => voucher.RcmClaimCgst),
+            journalRows.Sum(voucher => voucher.RcmClaimSgst));
+        var booksNormalItc = GstTaxHeadAmounts.Create(
+            journalRows.Sum(voucher => voucher.NormalInputIgst),
+            journalRows.Sum(voucher => voucher.NormalInputCgst),
+            journalRows.Sum(voucher => voucher.NormalInputSgst));
+        if (!booksNormalItc.HasAny && !booksRcmClaimedItc.HasAny && booksItc.HasAny)
+        {
+            booksNormalItc = GstTaxHeadAmounts.Create(booksItc.Igst, booksItc.Cgst, booksItc.Sgst);
+        }
+
+        var portalItc = GstTaxHeadAmounts.Create(
+            portal?.NetItcIgst ?? 0m,
+            portal?.NetItcCgst ?? 0m,
+            portal?.NetItcSgst ?? 0m,
+            portal?.NetItcCess ?? 0m);
+
+        var booksPeriodNet = GstTaxHeadAmounts.Create(
+            booksItc.Igst - booksOutput.Igst - booksRcmLiability.Igst,
+            booksItc.Cgst - booksOutput.Cgst - booksRcmLiability.Cgst,
+            booksItc.Sgst - booksOutput.Sgst - booksRcmLiability.Sgst);
+        var portalNet = GstTaxHeadAmounts.Create(
+            portalItc.Igst - portalOutput.Igst - portalRcmGst.Igst,
+            portalItc.Cgst - portalOutput.Cgst - portalRcmGst.Cgst,
+            portalItc.Sgst - portalOutput.Sgst - portalRcmGst.Sgst,
+            portalItc.Cess - portalOutput.Cess - portalRcmGst.Cess);
+
+        var creditClosing = GstTaxHeadAmounts.Create(
+            creditRow?.ClosingIgst ?? 0m,
+            creditRow?.ClosingCgst ?? 0m,
+            creditRow?.ClosingSgst ?? 0m,
+            creditRow?.ClosingCess ?? 0m);
+        var cashClosing = GstTaxHeadAmounts.Create(
+            cashRow?.ClosingIgst ?? 0m,
+            cashRow?.ClosingCgst ?? 0m,
+            cashRow?.ClosingSgst ?? 0m,
+            cashRow?.ClosingCess ?? 0m);
+        var portalLedgerClosing = GstTaxHeadAmounts.Add(creditClosing, cashClosing);
+
+        var taxPayable = SumPaymentByHead(portal, row => row.NetTaxPayable);
+        var itcUsed = SumPaymentByHead(portal, row => row.ItcTotal);
+        var cashPaid = SumPaymentByHead(portal, row => row.PaidCash);
+        var interest = SumPaymentByHead(portal, row => row.InterestPaidCash);
+        var lateFee = SumPaymentByHead(portal, row => row.LateFeePaidCash);
+        var rcmCash = SumPaymentByHead(
+            portal,
+            row => row.Section.Contains("Reverse", StringComparison.OrdinalIgnoreCase)
+                ? row.PaidCash
+                : 0m);
+        var offsetTotal = SumPaymentByHead(portal, row => row.OffsetTotal);
+        var paymentDifference = GstTaxHeadAmounts.Create(
+            taxPayable.Igst + interest.Igst + lateFee.Igst - offsetTotal.Igst,
+            taxPayable.Cgst + interest.Cgst + lateFee.Cgst - offsetTotal.Cgst,
+            taxPayable.Sgst + interest.Sgst + lateFee.Sgst - offsetTotal.Sgst,
+            taxPayable.Cess + interest.Cess + lateFee.Cess - offsetTotal.Cess);
+
+        return new GstReconciliationTaxBreakup
+        {
+            IsPopulated = true,
+            BooksOutput = booksOutput,
+            PortalOutput = portalOutput,
+            BooksRcmLiability = booksRcmLiability,
+            PortalRcmGst = portalRcmGst,
+            BooksNormalItc = booksNormalItc,
+            BooksRcmClaimedItc = booksRcmClaimedItc,
+            BooksItc = booksItc,
+            PortalItc = portalItc,
+            BooksPeriodNet = booksPeriodNet,
+            PortalNet = portalNet,
+            CreditLedgerClosing = creditClosing,
+            CashLedgerClosing = cashClosing,
+            PortalLedgerClosing = portalLedgerClosing,
+            TaxPayable = taxPayable,
+            ItcUsed = itcUsed,
+            CashPaid = cashPaid,
+            Interest = interest,
+            LateFee = lateFee,
+            RcmCash = rcmCash,
+            OffsetTotal = offsetTotal,
+            PaymentDifference = paymentDifference
+        };
+    }
+
+    private static GstTaxHeadAmounts SumPaymentByHead(
+        Gstr3bReturnRecord? portal,
+        Func<Gstr3bPaymentRow, decimal> selector)
+    {
+        if (portal is null || portal.PaymentRows.Count == 0)
+        {
+            return new GstTaxHeadAmounts();
+        }
+
+        decimal igst = 0m, cgst = 0m, sgst = 0m, cess = 0m;
+        foreach (var row in portal.PaymentRows)
+        {
+            var amount = selector(row);
+            if (row.TaxHead.Equals("IGST", StringComparison.OrdinalIgnoreCase)) igst += amount;
+            else if (row.TaxHead.Equals("CGST", StringComparison.OrdinalIgnoreCase)) cgst += amount;
+            else if (row.TaxHead.Equals("SGST", StringComparison.OrdinalIgnoreCase)) sgst += amount;
+            else if (row.TaxHead.Equals("CESS", StringComparison.OrdinalIgnoreCase)) cess += amount;
+        }
+
+        return GstTaxHeadAmounts.Create(igst, cgst, sgst, cess);
     }
 
     public static IReadOnlyList<Gstr3bReturnRecord> AggregateReturns(

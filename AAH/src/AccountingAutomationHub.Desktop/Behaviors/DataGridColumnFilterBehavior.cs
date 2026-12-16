@@ -56,11 +56,25 @@ public static class DataGridColumnFilterBehavior
         typeof(DataGridColumnFilterBehavior),
         new PropertyMetadata(string.Empty));
 
+    private static readonly CultureInfo IndianCulture = CultureInfo.GetCultureInfo("en-IN");
+
     public static readonly DependencyProperty ShowTotalsProperty = DependencyProperty.RegisterAttached(
         "ShowTotals",
         typeof(bool),
         typeof(DataGridColumnFilterBehavior),
         new PropertyMetadata(true, OnShowTotalsChanged));
+
+    public static readonly DependencyProperty ExcludeFromTotalsProperty = DependencyProperty.RegisterAttached(
+        "ExcludeFromTotals",
+        typeof(bool),
+        typeof(DataGridColumnFilterBehavior),
+        new PropertyMetadata(false));
+
+    public static readonly DependencyProperty TotalsVersionProperty = DependencyProperty.RegisterAttached(
+        "TotalsVersion",
+        typeof(int),
+        typeof(DataGridColumnFilterBehavior),
+        new PropertyMetadata(0));
 
     private static readonly ConditionalWeakTable<DataGrid, GridFilterState> States = new();
     private static readonly ConditionalWeakTable<object, PersistedGridFilterState> PersistedStates = new();
@@ -83,6 +97,20 @@ public static class DataGridColumnFilterBehavior
     public static string GetTotalPath(DependencyObject element) => (string)element.GetValue(TotalPathProperty);
     public static void SetShowTotals(DependencyObject element, bool value) => element.SetValue(ShowTotalsProperty, value);
     public static bool GetShowTotals(DependencyObject element) => (bool)element.GetValue(ShowTotalsProperty);
+    public static void SetExcludeFromTotals(DependencyObject element, bool value) => element.SetValue(ExcludeFromTotalsProperty, value);
+    public static bool GetExcludeFromTotals(DependencyObject element) => (bool)element.GetValue(ExcludeFromTotalsProperty);
+    public static void SetTotalsVersion(DependencyObject element, int value) => element.SetValue(TotalsVersionProperty, value);
+    public static int GetTotalsVersion(DependencyObject element) => (int)element.GetValue(TotalsVersionProperty);
+
+    public static string FormatHeaderTotal(decimal total) =>
+        $"Σ {total.ToString("N2", IndianCulture)}";
+
+    public static void RefreshTotals(DataGrid? grid)
+    {
+        if (grid is null) return;
+        Attach(grid);
+        QueueTotalsRefresh(grid);
+    }
 
     /// <summary>
     /// Applies one or more module-level search terms without replacing Excel-style
@@ -176,6 +204,10 @@ public static class DataGridColumnFilterBehavior
         grid.DataContextChanged += Grid_DataContextChanged;
         grid.CellEditEnding += Grid_CellEditEnding;
         grid.RowEditEnding += Grid_RowEditEnding;
+        grid.Columns.CollectionChanged += state.ColumnsChangedHandler = (_, _) =>
+        {
+            if (grid.IsLoaded) QueueTotalsRefresh(grid);
+        };
         States.Add(grid, state);
     }
 
@@ -189,6 +221,11 @@ public static class DataGridColumnFilterBehavior
         grid.DataContextChanged -= Grid_DataContextChanged;
         grid.CellEditEnding -= Grid_CellEditEnding;
         grid.RowEditEnding -= Grid_RowEditEnding;
+        if (state.ColumnsChangedHandler is not null)
+        {
+            grid.Columns.CollectionChanged -= state.ColumnsChangedHandler;
+            state.ColumnsChangedHandler = null;
+        }
         UnsubscribeViewCollectionChanged(state);
         Interlocked.Increment(ref state.FilterGeneration);
         state.PreparedMatches = null;
@@ -660,6 +697,7 @@ public static class DataGridColumnFilterBehavior
         if (!GetShowTotals(grid))
         {
             foreach (var column in grid.Columns) SetTotalText(column, string.Empty);
+            NotifyHeaderTotalsChanged(grid);
             state.LastTotalsCollectionVersion = collectionVersion;
             state.LastTotalsColumnCount = grid.Columns.Count;
             return;
@@ -671,7 +709,9 @@ public static class DataGridColumnFilterBehavior
         var rows = state.View.Cast<object>().Where(IsRealItem).ToArray();
         var plans = grid.Columns.Select(column => new TotalColumnPlan(
             column,
-            column.Visibility == Visibility.Visible ? GetTotalCandidatePaths(column) : Array.Empty<string>()))
+            column.Visibility == Visibility.Visible && !GetExcludeFromTotals(column)
+                ? GetTotalCandidatePaths(column)
+                : Array.Empty<string>()))
             .ToArray();
 
         _ = Task.Run(() =>
@@ -686,7 +726,7 @@ public static class DataGridColumnFilterBehavior
                     if (TrySumPurchaseInvoiceLevel(rows, path, out var total) ||
                         TrySumVisibleRows(rows, path, out total))
                     {
-                        text = $"Σ {total:N2}";
+                        text = FormatHeaderTotal(total);
                         break;
                     }
                 }
@@ -705,10 +745,31 @@ public static class DataGridColumnFilterBehavior
                     !States.TryGetValue(grid, out var current) || !ReferenceEquals(current, state) ||
                     !grid.IsLoaded) return;
                 for (var i = 0; i < plans.Length; i++) SetTotalText(plans[i].Column, task.Result[i]);
+                NotifyHeaderTotalsChanged(grid);
                 state.LastTotalsCollectionVersion = collectionVersion;
                 state.LastTotalsColumnCount = plans.Length;
             }), System.Windows.Threading.DispatcherPriority.Background);
         }, TaskScheduler.Default);
+    }
+
+    private static void NotifyHeaderTotalsChanged(DataGrid grid)
+    {
+        SetTotalsVersion(grid, unchecked(GetTotalsVersion(grid) + 1));
+        FindVisualDescendant<DataGridColumnHeadersPresenter>(grid)?.InvalidateMeasure();
+    }
+
+    private static T? FindVisualDescendant<T>(DependencyObject? root) where T : DependencyObject
+    {
+        if (root is null) return null;
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match) return match;
+            var nested = FindVisualDescendant<T>(child);
+            if (nested is not null) return nested;
+        }
+        return null;
     }
 
     private static WeakReference<TabControl>? FindOwningTabControl(DependencyObject element)
@@ -1290,11 +1351,21 @@ public static class DataGridColumnFilterBehavior
         return any;
     }
 
-    private static bool IsSummablePath(string path)
+    public static bool IsSummablePath(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return false;
         var leaf = path.Split('.').Last();
-        var excluded = new[] { "Id", "PersistentId", "BatchId", "StatementId", "AccountId", "SourceRow", "Sequence", "LineNumber", "Rate", "Percent", "Percentage", "Days", "Age", "DecimalPlaces", "ConversionFactor", "RunningBalance" };
+        var excluded = new[]
+        {
+            "Id", "PersistentId", "BatchId", "StatementId", "AccountId",
+            "SourceRow", "Sequence", "LineNumber", "Rate", "Percent", "Percentage",
+            "Days", "Age", "DecimalPlaces", "ConversionFactor", "RunningBalance",
+            "BooksNetWithOpening", "PortalLedgerBalance", "PortalOpening", "PortalClosing",
+            "BooksClosing", "LedgerDifference", "ClosingDifference",
+            "OpeningIgst", "OpeningCgst", "OpeningSgst", "OpeningCess", "OpeningTotal",
+            "ClosingIgst", "ClosingCgst", "ClosingSgst", "ClosingCess", "ClosingTotal",
+            "Mrp"
+        };
         return !excluded.Any(token => leaf.Equals(token, StringComparison.OrdinalIgnoreCase) || leaf.EndsWith(token, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -1456,14 +1527,14 @@ public static class DataGridColumnFilterBehavior
     private static string FormatValue(object? value) => value switch
     {
         null => string.Empty,
-        DateTime date => date.ToString("dd.MM.yyyy"),
-        DateTimeOffset date => date.ToString("dd.MM.yyyy"),
-        decimal number => number.ToString("N2"),
-        double number => number.ToString("N2"),
-        float number => number.ToString("N2"),
-        byte or sbyte or short or ushort or int or uint or long or ulong => Convert.ToDecimal(value).ToString("N0"),
+        DateTime date => date.ToString("dd.MM.yyyy", IndianCulture),
+        DateTimeOffset date => date.ToString("dd.MM.yyyy", IndianCulture),
+        decimal number => number.ToString("N2", IndianCulture),
+        double number => number.ToString("N2", IndianCulture),
+        float number => number.ToString("N2", IndianCulture),
+        byte or sbyte or short or ushort or int or uint or long or ulong => Convert.ToDecimal(value, CultureInfo.InvariantCulture).ToString("N0", IndianCulture),
         bool flag => flag ? "Yes" : "No",
-        _ => Convert.ToString(value, CultureInfo.CurrentCulture)?.Trim() ?? string.Empty
+        _ => Convert.ToString(value, IndianCulture)?.Trim() ?? string.Empty
     };
 
     private static bool IsBlank(object? value) =>
@@ -1506,6 +1577,7 @@ public static class DataGridColumnFilterBehavior
         public CommandBinding? CommandBinding { get; set; }
         public INotifyCollectionChanged? CollectionChangedSource { get; set; }
         public NotifyCollectionChangedEventHandler? CollectionChangedHandler { get; set; }
+        public NotifyCollectionChangedEventHandler? ColumnsChangedHandler { get; set; }
         public int FilterGeneration;
         public int TotalsGeneration;
         public int CollectionVersion;
