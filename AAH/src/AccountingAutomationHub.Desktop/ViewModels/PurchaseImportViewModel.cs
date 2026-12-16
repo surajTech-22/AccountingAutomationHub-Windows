@@ -32,6 +32,13 @@ using Microsoft.Win32;
 
 namespace AccountingAutomationHub.Desktop.ViewModels;
 
+internal sealed record TwoBInclusionPartition(
+    IReadOnlyList<PurchaseImportRecord> ValidRows,
+    int ValidInvoiceCount,
+    int InvalidInvoiceCount,
+    int AlreadyIncludedInvoiceCount,
+    IReadOnlyList<string> ValidationErrors);
+
 public sealed class PurchaseImportViewModel :
     PageViewModel
 {
@@ -2603,32 +2610,20 @@ public sealed class PurchaseImportViewModel :
             return false;
         }
 
-        var selectedKeys = rows
-            .Where(row => row.ReconciliationStatus.Equals("2B Only", StringComparison.OrdinalIgnoreCase))
-            .Select(BuildTwoBOnlyDocumentIdentity)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        if (selectedKeys.Count == 0)
+        var partition = PartitionTwoBInclusionCandidates(FinancialYear, AllRows, rows);
+        if (partition.ValidInvoiceCount == 0 && partition.InvalidInvoiceCount == 0)
         {
-            EditStatusText = "The selection does not contain a retained 2B-only invoice.";
+            EditStatusText = partition.AlreadyIncludedInvoiceCount > 0
+                ? "Selected 2B-only invoice(s) are already included in Purchase accounting."
+                : "The selection does not contain a retained 2B-only invoice.";
             return false;
         }
 
-        var promoted = AllRows
-            .Where(row => row.PersistentId > 0 && row.IsTwoBOnlyEvidence &&
-                          selectedKeys.Contains(BuildTwoBOnlyDocumentIdentity(row)))
-            .ToArray();
-        if (promoted.Length == 0)
+        if (partition.ValidRows.Count == 0)
         {
-            EditStatusText = "No saved 2B-only rows were available to include.";
-            return false;
-        }
-
-        var validationErrors = ValidateTwoBInclusion(promoted);
-        if (validationErrors.Count > 0)
-        {
-            var detail = string.Join(Environment.NewLine, validationErrors.Take(12).Select(error => "• " + error));
-            if (validationErrors.Count > 12)
-                detail += $"{Environment.NewLine}• …and {validationErrors.Count - 12:N0} more issue(s).";
+            var detail = string.Join(Environment.NewLine, partition.ValidationErrors.Take(12).Select(error => "• " + error));
+            if (partition.ValidationErrors.Count > 12)
+                detail += $"{Environment.NewLine}• …and {partition.ValidationErrors.Count - 12:N0} more issue(s).";
             EditStatusText = "2B-only inclusion blocked until Purchase validation passes.";
             MessageBox.Show(
                 "The selected invoice(s) cannot be included yet. Correct every condition below first:\n\n" + detail,
@@ -2638,20 +2633,44 @@ public sealed class PurchaseImportViewModel :
             return false;
         }
 
-        var invoiceCount = promoted
-            .Select(BuildTwoBOnlyDocumentIdentity)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Count();
+        var promoted = partition.ValidRows.ToArray();
+        var invoiceCount = partition.ValidInvoiceCount;
 
         if (confirm)
         {
-            var answer = MessageBox.Show(
-                $"Include {invoiceCount:N0} validated GSTR-2B-only invoice(s) in Purchase accounting?\n\n" +
-                "The retained 2B evidence stays in All / Recon. The complete document is promoted to Purchase/RCM/Debit Notes/Debit Note Reverse only after FY, rate, tax arithmetic and duplicate/cross-match validation pass.",
-                "Include 2B Only",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Question);
-            if (answer != MessageBoxResult.Yes) return false;
+            if (partition.InvalidInvoiceCount > 0)
+            {
+                var detail = string.Join(Environment.NewLine, partition.ValidationErrors.Take(12).Select(error => "• " + error));
+                if (partition.ValidationErrors.Count > 12)
+                    detail += $"{Environment.NewLine}• …and {partition.ValidationErrors.Count - 12:N0} more issue(s).";
+                var answer = MessageBox.Show(
+                    $"{invoiceCount:N0} valid GSTR-2B-only invoice(s) passed validation and can be included now.\n\n" +
+                    $"{partition.InvalidInvoiceCount:N0} selected invoice(s) failed validation and will stay in 2B Only until corrected:\n\n" +
+                    detail +
+                    $"\n\nInclude the {invoiceCount:N0} valid invoice(s) now and keep the {partition.InvalidInvoiceCount:N0} uncorrected invoice(s) in 2B Only?",
+                    "Include Valid 2B Only Invoices",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (answer != MessageBoxResult.Yes)
+                {
+                    EditStatusText = "2B-only inclusion cancelled; no invoices were changed.";
+                    return false;
+                }
+            }
+            else
+            {
+                var alreadyNote = partition.AlreadyIncludedInvoiceCount > 0
+                    ? $"\n\n({partition.AlreadyIncludedInvoiceCount:N0} already-included invoice(s) in your selection will stay unchanged.)"
+                    : string.Empty;
+                var answer = MessageBox.Show(
+                    $"Include {invoiceCount:N0} validated GSTR-2B-only invoice(s) in Purchase accounting?\n\n" +
+                    "The retained 2B evidence stays in All / Recon. The complete document is promoted to Purchase/RCM/Debit Notes/Debit Note Reverse only after FY, rate, tax arithmetic and duplicate/cross-match validation pass." +
+                    alreadyNote,
+                    "Include 2B Only",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Question);
+                if (answer != MessageBoxResult.Yes) return false;
+            }
         }
 
         try
@@ -2681,7 +2700,9 @@ public sealed class PurchaseImportViewModel :
             LoadSavedAutomaticRows(client.Id, client.FinancialYear, Issues.ToArray());
             _liveChangeHub?.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Purchase, "Validated 2B-only invoice included in Purchase accounting");
             RefreshIndirectExpenseLedgerOptions();
-            EditStatusText = $"Included {invoiceCount:N0} validated 2B-only invoice(s) ({updated:N0} row(s)) in Purchase accounting; 2B evidence retained.";
+            EditStatusText = partition.InvalidInvoiceCount > 0
+                ? $"Included {invoiceCount:N0} validated 2B-only invoice(s) ({updated:N0} row(s)) in Purchase accounting; kept {partition.InvalidInvoiceCount:N0} uncorrected invoice(s) in 2B Only."
+                : $"Included {invoiceCount:N0} validated 2B-only invoice(s) ({updated:N0} row(s)) in Purchase accounting; 2B evidence retained.";
             return true;
         }
         catch (Exception exception)
@@ -2744,12 +2765,104 @@ public sealed class PurchaseImportViewModel :
         }
     }
 
-    private IReadOnlyList<string> ValidateTwoBInclusion(IReadOnlyCollection<PurchaseImportRecord> rows)
+    internal static TwoBInclusionPartition PartitionTwoBInclusionCandidates(
+        string? financialYear,
+        IReadOnlyCollection<PurchaseImportRecord> allRows,
+        IReadOnlyCollection<PurchaseImportRecord> selectedRows)
+    {
+        var selectedKeys = selectedRows
+            .Where(row => row.IsTwoBOnlyEvidence)
+            .Select(BuildTwoBOnlyDocumentIdentity)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (selectedKeys.Length == 0)
+            return new TwoBInclusionPartition([], 0, 0, 0, []);
+
+        var selectedKeySet = selectedKeys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var matchingSaved = allRows
+            .Where(row => row.PersistentId > 0 &&
+                          row.IsTwoBOnlyEvidence &&
+                          selectedKeySet.Contains(BuildTwoBOnlyDocumentIdentity(row)))
+            .ToArray();
+
+        var unpromotedGroups = matchingSaved
+            .Where(row => row.Destination.Equals("2B Only", StringComparison.OrdinalIgnoreCase))
+            .GroupBy(BuildTwoBOnlyDocumentIdentity, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var unpromotedKeySet = unpromotedGroups
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var alreadyIncludedKeys = matchingSaved
+            .Select(BuildTwoBOnlyDocumentIdentity)
+            .Where(key => !unpromotedKeySet.Contains(key))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Count();
+
+        if (unpromotedGroups.Length == 0)
+            return new TwoBInclusionPartition([], 0, 0, alreadyIncludedKeys, []);
+
+        if (!TryFinancialYearRange(financialYear, out _, out _))
+        {
+            return new TwoBInclusionPartition(
+                [],
+                0,
+                unpromotedGroups.Length,
+                alreadyIncludedKeys,
+                [$"Financial year '{financialYear}' is not valid."]);
+        }
+
+        var validRows = new List<PurchaseImportRecord>();
+        var validInvoiceCount = 0;
+        var invalidInvoiceCount = 0;
+        var validationErrors = new List<string>();
+        var acceptedDuplicateKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var group in unpromotedGroups)
+        {
+            var groupRows = group.OrderBy(row => row.ItemSequence).ToArray();
+            var groupErrors = ValidateTwoBInclusionCore(financialYear, allRows, groupRows, acceptedDuplicateKeys);
+            if (groupErrors.Count == 0)
+            {
+                validRows.AddRange(groupRows);
+                validInvoiceCount++;
+                acceptedDuplicateKeys.Add(BuildTwoBDuplicateKey(groupRows[0]));
+            }
+            else
+            {
+                invalidInvoiceCount++;
+                validationErrors.AddRange(groupErrors);
+            }
+        }
+
+        return new TwoBInclusionPartition(
+            validRows,
+            validInvoiceCount,
+            invalidInvoiceCount,
+            alreadyIncludedKeys,
+            validationErrors.Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+    }
+
+    private static string BuildTwoBDuplicateKey(PurchaseImportRecord row) =>
+        string.Join(
+            "\u001f",
+            (row.SupplierGstin ?? string.Empty).Trim().ToUpperInvariant(),
+            (row.DocumentNumber ?? string.Empty).Trim().ToUpperInvariant(),
+            row.DocumentDate?.Date.ToString("yyyyMMdd", CultureInfo.InvariantCulture) ?? string.Empty);
+
+    private IReadOnlyList<string> ValidateTwoBInclusion(IReadOnlyCollection<PurchaseImportRecord> rows) =>
+        ValidateTwoBInclusionCore(FinancialYear, AllRows, rows, acceptedDuplicateKeys: null);
+
+    private static IReadOnlyList<string> ValidateTwoBInclusionCore(
+        string? financialYear,
+        IReadOnlyCollection<PurchaseImportRecord> allRows,
+        IReadOnlyCollection<PurchaseImportRecord> rows,
+        IReadOnlySet<string>? acceptedDuplicateKeys)
     {
         var errors = new List<string>();
-        if (!TryFinancialYearRange(FinancialYear, out var fyStart, out var fyEnd))
+        if (!TryFinancialYearRange(financialYear, out var fyStart, out var fyEnd))
         {
-            errors.Add($"Financial year '{FinancialYear}' is not valid.");
+            errors.Add($"Financial year '{financialYear}' is not valid.");
             return errors;
         }
 
@@ -2770,7 +2883,7 @@ public sealed class PurchaseImportViewModel :
             if (first.GstDate is null)
                 errors.Add($"{label}: GST Date is required.");
             else if (first.GstDate.Value.Date < fyStart || first.GstDate.Value.Date > fyEnd)
-                errors.Add($"{label}: GST Date {first.GstDate.Value:dd-MM-yyyy} is outside FY {FinancialYear}.");
+                errors.Add($"{label}: GST Date {first.GstDate.Value:dd-MM-yyyy} is outside FY {financialYear}.");
 
             var gstin = Regex.Replace((first.SupplierGstin ?? string.Empty).ToUpperInvariant(), "[^A-Z0-9]", string.Empty);
             if (!Regex.IsMatch(gstin, "^[0-9]{2}[A-Z0-9]{13}$"))
@@ -2829,7 +2942,7 @@ public sealed class PurchaseImportViewModel :
                 Math.Abs(Math.Abs(invoiceEvidence.Value) - Math.Abs(calculatedInvoice)) > invoiceTolerance)
                 errors.Add($"{label}: calculated invoice value {calculatedInvoice:N2} does not cross-match 2B value {invoiceEvidence.Value:N2}.");
 
-            var duplicateExists = AllRows.Any(existing =>
+            var duplicateExists = allRows.Any(existing =>
                 !existing.IsTwoBOnlyEvidence &&
                 (existing.Destination.Equals("Purchase", StringComparison.OrdinalIgnoreCase) ||
                  existing.Destination.Equals("RCM", StringComparison.OrdinalIgnoreCase) ||
@@ -2838,6 +2951,8 @@ public sealed class PurchaseImportViewModel :
                 string.Equals(existing.SupplierGstin?.Trim(), first.SupplierGstin?.Trim(), StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(existing.DocumentNumber?.Trim(), first.DocumentNumber?.Trim(), StringComparison.OrdinalIgnoreCase) &&
                 existing.DocumentDate?.Date == first.DocumentDate?.Date);
+            if (!duplicateExists && acceptedDuplicateKeys is not null && acceptedDuplicateKeys.Contains(BuildTwoBDuplicateKey(first)))
+                duplicateExists = true;
             if (duplicateExists)
                 errors.Add($"{label}: a Purchase/RCM/Debit Note/Debit Note Reverse row already exists for this supplier, document number and date.");
         }

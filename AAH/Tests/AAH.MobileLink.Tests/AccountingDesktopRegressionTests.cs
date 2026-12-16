@@ -71,7 +71,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400734InvoiceVisionRemoteGpuParallelQueue();
         TestV400735IndianDatesAgentPhotoBackupAndDaemonRecycle();
         TestV400736UnifiedSalesPurchasePathAndManualMapping();
-        Console.WriteLine("PASS all v4.0.0.736 Accounting desktop regression tests.");
+        TestV400737PartialTwoBOnlyInclusionSkipsInvalidAndAlreadyIncluded();
+        Console.WriteLine("PASS all v4.0.0.737 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -2563,5 +2564,81 @@ internal static class AccountingDesktopRegressionTests
             SqliteConnection.ClearAllPools();
             try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
         }
+    }
+
+    private static void TestV400737PartialTwoBOnlyInclusionSkipsInvalidAndAlreadyIncluded()
+    {
+        static PurchaseImportRecord Make2BOnly(
+            long id,
+            string gstin,
+            string supplier,
+            string docNo,
+            DateTime date,
+            string destination,
+            decimal taxable,
+            decimal igst,
+            decimal cgst,
+            decimal sgst,
+            decimal rate,
+            bool rateKnown) =>
+            new()
+            {
+                PersistentId = id,
+                ReconciliationStatus = "2B Only",
+                Destination = destination,
+                GstApplicability = destination == "2B Only"
+                    ? PurchaseTreatmentPolicy.NotIncludedInPurchase
+                    : PurchaseTreatmentPolicy.IncludedInPurchase,
+                SupplierGstin = gstin,
+                SupplierName = supplier,
+                DocumentType = "Invoice",
+                DocumentNumber = docNo,
+                DocumentDate = date,
+                GstDate = date,
+                Rate = rate,
+                RateKnown = rateKnown,
+                TaxableValue = taxable,
+                Igst = igst,
+                Cgst = cgst,
+                Sgst = sgst,
+                SourceDocumentValue = taxable + igst + cgst + sgst,
+                DocumentValue = taxable + igst + cgst + sgst,
+                TwoBInvoiceValue = taxable + igst + cgst + sgst,
+                TwoBTaxableValue = taxable,
+                TwoBIgst = igst,
+                TwoBCgst = cgst,
+                TwoBSgst = sgst,
+                ItemSequence = 1,
+                Source2BFile = "gstr2b.json"
+            };
+
+        var alreadyIncluded = Make2BOnly(1, "24ASDPK3634P1ZI", "KRISHNA LAM", "4469", new DateTime(2026, 2, 3), "Purchase", 18728.81m, 3371.19m, 0m, 0m, 18m, true);
+        var valid1 = Make2BOnly(2, "36CKVPR6310K1ZH", "KREATIV AND CREATIVE", "KC1002993", new DateTime(2026, 3, 24), "2B Only", 37644.07m, 6775.93m, 0m, 0m, 18m, true);
+        var valid2 = Make2BOnly(3, "36CKVPR6310K1ZH", "KREATIV AND CREATIVE", "KC1003043", new DateTime(2026, 3, 28), "2B Only", 15542.37m, 2797.63m, 0m, 0m, 18m, true);
+        var invalid1 = Make2BOnly(4, "29AISPL6370J1ZH", "GAYATRI HARDWARE", "GHS/9262/25-26", new DateTime(2026, 2, 14), "2B Only", 33532.58m, 0m, 2269.90m, 2269.90m, 0m, false);
+        var invalid2 = Make2BOnly(5, "29AISPL6370J1ZH", "GAYATRI HARDWARE", "GHS/9507/25-26", new DateTime(2026, 2, 23), "2B Only", 17070.00m, 0m, 1025.55m, 1025.55m, 0m, false);
+
+        var allRows = new[] { alreadyIncluded, valid1, valid2, invalid1, invalid2 };
+
+        // Mixed selection: valid unpromoted rows must pass cleanly even when invalid or already-included rows are selected too.
+        var mixed = PurchaseImportViewModel.PartitionTwoBInclusionCandidates("2025-26", allRows, allRows);
+        Check(mixed.AlreadyIncludedInvoiceCount == 1, $"Expected AlreadyIncludedInvoiceCount == 1, got {mixed.AlreadyIncludedInvoiceCount}.");
+        Check(mixed.ValidInvoiceCount == 2 && mixed.ValidRows.Count == 2, $"Expected 2 valid invoices/rows, got {mixed.ValidInvoiceCount}/{mixed.ValidRows.Count}.");
+        Check(mixed.ValidRows.Select(r => r.DocumentNumber).SequenceEqual(["KC1002993", "KC1003043"]),
+            "ValidRows must contain only KC1002993 and KC1003043.");
+        Check(mixed.InvalidInvoiceCount == 2 &&
+              mixed.ValidationErrors.Any(e => e.Contains("GHS/9262/25-26", StringComparison.Ordinal)) &&
+              mixed.ValidationErrors.Any(e => e.Contains("GHS/9507/25-26", StringComparison.Ordinal)),
+            "Mixed partition must still report GHS/9262/25-26 and GHS/9507/25-26 validation errors.");
+
+        // Invalid-only selection: must keep blocking all rows.
+        var invalidOnly = PurchaseImportViewModel.PartitionTwoBInclusionCandidates("2025-26", allRows, [invalid1, invalid2]);
+        Check(invalidOnly.ValidRows.Count == 0 && invalidOnly.InvalidInvoiceCount == 2,
+            "Invalid-only selection must produce 0 valid rows and 2 invalid invoices.");
+
+        // Already-included-only selection: must cleanly report already-included and take no action.
+        var includedOnly = PurchaseImportViewModel.PartitionTwoBInclusionCandidates("2025-26", allRows, [alreadyIncluded]);
+        Check(includedOnly.ValidInvoiceCount == 0 && includedOnly.InvalidInvoiceCount == 0 && includedOnly.AlreadyIncludedInvoiceCount == 1,
+            "Already-included-only selection must report AlreadyIncludedInvoiceCount == 1 with 0 valid/invalid.");
     }
 }
