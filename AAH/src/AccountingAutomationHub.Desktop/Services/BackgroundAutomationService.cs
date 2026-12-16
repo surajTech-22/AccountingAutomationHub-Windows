@@ -4663,7 +4663,8 @@ public sealed class BackgroundAutomationService : IDisposable
         var token = NormalizeIdentityToken(path);
         if (token.Contains("GSTR1", StringComparison.OrdinalIgnoreCase) || token.Contains("SALES", StringComparison.OrdinalIgnoreCase))
             return AutomationFileKind.Sales;
-        if (token.Contains("GSTR2A", StringComparison.OrdinalIgnoreCase) ||
+        if (token.Contains("GSTR2", StringComparison.OrdinalIgnoreCase) ||
+            token.Contains("GSTR2A", StringComparison.OrdinalIgnoreCase) ||
             token.Contains("GSTR2B", StringComparison.OrdinalIgnoreCase) ||
             token.Contains("PURCHASE", StringComparison.OrdinalIgnoreCase))
             return AutomationFileKind.Purchase;
@@ -8885,19 +8886,56 @@ public sealed class BackgroundAutomationService : IDisposable
         }
     }
 
-    private async Task ProcessSalesCachedAsync(
+    private SalesUnifiedImportCoordinator CreateSalesUnifiedCoordinator() =>
+        new(
+            new SalesManualImportService(),
+            _salesMappingRepository,
+            _salesRecordRepository,
+            _masterRepository,
+            _stockMasterRepository,
+            _actionRepository);
+
+    private PurchaseUnifiedImportCoordinator CreatePurchaseUnifiedCoordinator() =>
+        new(
+            new PurchaseManualImportService(),
+            _purchaseMappingRepository,
+            _purchaseRecordRepository,
+            _stockMasterRepository,
+            _actionRepository);
+
+    private Task ProcessSalesCachedAsync(
         AutomationFolderRegistration folder,
         string path,
         string fileHash,
         OpenXmlWorkbookData workbook,
+        CancellationToken cancellationToken) =>
+        ExecuteUnifiedSalesAutomationAsync(
+            folder,
+            sourcePath: path,
+            inspectionPath: path,
+            fileHash,
+            cachedWorkbook: workbook,
+            isCached: true,
+            cancellationToken);
+
+    private async Task ExecuteUnifiedSalesAutomationAsync(
+        AutomationFolderRegistration folder,
+        string sourcePath,
+        string inspectionPath,
+        string fileHash,
+        OpenXmlWorkbookData? cachedWorkbook,
+        bool isCached,
         CancellationToken cancellationToken)
     {
-        var service = new SalesManualImportService();
-        var first = service.Inspect(workbook, path);
-        SalesMappingProfile? savedProfile = null;
-        var inspection = first;
-        if (_settings.GetBool(ApplicationSettingKeys.SalesUseSavedMappings))
-            (savedProfile, inspection) = ResolveSalesMappingProfile(service, workbook, path, folder.ClientId, folder.FinancialYear, first);
+        var coordinator = CreateSalesUnifiedCoordinator();
+        var resolution = coordinator.ResolveProfileAndInspect(
+            folder.ClientId,
+            folder.FinancialYear,
+            inspectionPath,
+            cachedWorkbook,
+            useSavedProfiles: _settings.GetBool(ApplicationSettingKeys.SalesUseSavedMappings));
+        var savedProfile = resolution.SavedProfile;
+        var inspection = resolution.Inspection;
         var client = _clientRepository.GetById(folder.ClientId)
             ?? throw new InvalidOperationException("The client linked to this Automation Folder no longer exists.");
 
@@ -8907,27 +8945,41 @@ public sealed class BackgroundAutomationService : IDisposable
         // SaveManualImport, which would either block the file or create duplicate vouchers.
         if (inspection.IsTallyRateSummaryMapping)
         {
-            var rateResult = await Task.Run(() => service.Import(
-                workbook,
-                path,
-                folder.ClientId,
-                client.Gstin,
-                client.ClientName,
-                folder.FinancialYear,
-                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
-                "LOCAL",
-                "SINGLE",
-                fileHash), cancellationToken).ConfigureAwait(false);
-            ApplyTallySalesRegisterRateSummary(folder, path, fileHash, rateResult);
+            var service = new SalesManualImportService();
+            var rateResult = await Task.Run(() => cachedWorkbook is not null
+                ? service.Import(
+                    cachedWorkbook,
+                    inspectionPath,
+                    folder.ClientId,
+                    client.Gstin,
+                    client.ClientName,
+                    folder.FinancialYear,
+                    new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+                    "LOCAL",
+                    "SINGLE",
+                    fileHash)
+                : service.Import(
+                    inspectionPath,
+                    folder.ClientId,
+                    client.Gstin,
+                    client.ClientName,
+                    folder.FinancialYear,
+                    new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
+                    "LOCAL",
+                    "SINGLE"), cancellationToken).ConfigureAwait(false);
+            ApplyTallySalesRegisterRateSummary(folder, sourcePath, fileHash, rateResult);
             return;
         }
 
-        if (!inspection.HeaderDetected || !inspection.IsComplete)
+        if (resolution.RequiresManualReview)
         {
-            RecordHistory(folder, path, fileHash, "Sales", "Needs Action", $"Sales header mapping is required. Signature: {inspection.HeaderSignature}");
-            var newAction = AddAction(folder, "Sales", "Header Mapping", Path.GetFileName(path), $"A Sales Register was detected but its header mapping is incomplete. Open Sales and map this format once.\nSource: {path}\nHeader signature: {inspection.HeaderSignature}", fileHash);
+            var reason = inspection.UnmappedImportantHeaders.Count > 0
+                ? $"A Sales Register was detected in sheet '{inspection.SheetName}' (row {inspection.HeaderRow:N0}), but important GST/POS columns are unmapped ({string.Join(", ", inspection.UnmappedImportantHeaders)}). Open Header Mapping and map this format once."
+                : "A Sales Register was detected but its header mapping is incomplete. Open Sales and map this format once.";
+            RecordHistory(folder, sourcePath, fileHash, "Sales", "Needs Action", $"Sales header mapping is required. Signature: {inspection.HeaderSignature}");
+            var newAction = AddAction(folder, "Sales", "Header Mapping", Path.GetFileName(sourcePath), $"{reason}\nSource: {sourcePath}\nHeader signature: {inspection.HeaderSignature}", fileHash);
             if (newAction && _settings.GetBool(ApplicationSettingKeys.NotifyActionRequired))
-                Notify("Sales mapping required", $"{folder.ClientName}: {Path.GetFileName(path)}", true);
+                Notify("Sales mapping required", $"{folder.ClientName}: {Path.GetFileName(sourcePath)}", true);
             return;
         }
 
@@ -8936,29 +8988,43 @@ public sealed class BackgroundAutomationService : IDisposable
         var selectedSheetName = savedProfile?.SheetName ?? inspection.SheetName;
         var selectedHeaderRow = savedProfile?.HeaderRow ?? inspection.HeaderRow;
         var selectedDataStartRow = savedProfile?.DataStartRow ?? inspection.DataStartRow;
-        var result = await Task.Run(() => service.Import(
-            workbook,
-            path,
+
+        var execution = await Task.Run(() => coordinator.ExecuteImport(
             folder.ClientId,
             client.Gstin,
             client.ClientName,
             folder.FinancialYear,
-            inspection.SuggestedMapping,
-            gstTreatment,
-            taxColumnMode,
-            fileHash,
-            selectedSheetName,
-            selectedHeaderRow,
-            selectedDataStartRow), cancellationToken).ConfigureAwait(false);
+            inspectionPath,
+            inspection,
+            mappingOverride: inspection.SuggestedMapping,
+            gstTreatmentOverride: gstTreatment,
+            taxColumnModeOverride: taxColumnMode,
+            selectedSheetName: selectedSheetName,
+            selectedHeaderRow: selectedHeaderRow,
+            selectedDataStartRow: selectedDataStartRow,
+            replaceAllExisting: false,
+            replaceSourceRows: false,
+            saveProfile: false,
+            verifyCommittedReadBack: true,
+            cachedWorkbook: cachedWorkbook,
+            precomputedSourceHash: cachedWorkbook is not null ? fileHash : null), cancellationToken).ConfigureAwait(false);
 
-        var masterSummary = new SalesAccountingMasterSyncService(_masterRepository).Ensure(
-            folder.ClientId, folder.FinancialYear, client.ClientName, result.Records);
-        var normalization = new SalesStockNormalizationService(_stockMasterRepository, _actionRepository);
-        var stockSummary = normalization.Normalize(folder.ClientId, folder.FinancialYear, client.ClientName, result.Records);
-        var inserted = _salesRecordRepository.SaveManualImport(folder.ClientId, folder.FinancialYear, result, replaceExisting: false);
-        RecordHistory(folder, path, fileHash, "Sales", "Imported", $"{inserted:N0} row(s) imported; {stockSummary.ActionsRequired:N0} stock review item(s).", inserted);
+        var result = execution.Result;
+        var embeddedTallyMasters = execution.EmbeddedTallyMasters;
+        var masterSummary = execution.MasterSummary;
+        var stockSummary = execution.StockSummary;
+        var inserted = execution.InsertedRows;
+
+        var historyDetail = embeddedTallyMasters > 0
+            ? $"{inserted:N0} row(s) imported; {embeddedTallyMasters + masterSummary.CreatedOrUpdated:N0} accounting Master(s); {stockSummary.ActionsRequired:N0} stock review item(s)."
+            : $"{inserted:N0} row(s) imported; {stockSummary.ActionsRequired:N0} stock review item(s).";
+        RecordHistory(folder, sourcePath, fileHash, "Sales", "Imported", historyDetail, inserted);
         ResolveAutomationAction(folder, "Sales", fileHash);
+
         var dates = result.Records.Where(row => row.DocumentDate.HasValue).Select(row => row.DocumentDate!.Value).ToArray();
+        var detailsPrefix = isCached
+            ? $"Cached source; saved header signature {inspection.HeaderSignature}; {stockSummary.ActionsRequired:N0} stock review item(s)."
+            : $"Saved header signature {inspection.HeaderSignature}; {stockSummary.ActionsRequired:N0} stock review item(s).";
         _activityRepository.Record(new ImportActivity
         {
             ClientId = folder.ClientId,
@@ -8966,16 +9032,18 @@ public sealed class BackgroundAutomationService : IDisposable
             PeriodFrom = dates.Length == 0 ? null : dates.Min(),
             PeriodTo = dates.Length == 0 ? null : dates.Max(),
             RecordCount = inserted,
-            SourceSummary = Path.GetFileName(path),
+            SourceSummary = Path.GetFileName(sourcePath),
             Status = "Auto Imported",
-            Details = $"Cached source; saved header signature {inspection.HeaderSignature}; {stockSummary.ActionsRequired:N0} stock review item(s).",
+            Details = detailsPrefix,
             ImportedUtc = DateTime.UtcNow
         });
-        RaiseAccountingDataChanged(folder, "Sales", inserted, path);
-        if (masterSummary.CreatedOrUpdated > 0) RaiseAccountingDataChanged(folder, "Masters", masterSummary.CreatedOrUpdated, path);
-        if (stockSummary.InventoryRows > 0) RaiseAccountingDataChanged(folder, "Stock", stockSummary.InventoryRows, path);
+        RaiseAccountingDataChanged(folder, "Sales", inserted, sourcePath);
+        if (embeddedTallyMasters + masterSummary.CreatedOrUpdated > 0)
+            RaiseAccountingDataChanged(folder, "Masters", embeddedTallyMasters + masterSummary.CreatedOrUpdated, sourcePath);
+        if (stockSummary.InventoryRows > 0)
+            RaiseAccountingDataChanged(folder, "Stock", stockSummary.InventoryRows, sourcePath);
         if (_settings.GetBool(ApplicationSettingKeys.NotifyImportComplete))
-            Notify("Sales Register auto-imported", $"{folder.ClientName}: {Path.GetFileName(path)} • {inserted:N0} row(s)", false);
+            Notify("Sales Register auto-imported", $"{folder.ClientName}: {Path.GetFileName(sourcePath)} • {inserted:N0} row(s)", false);
     }
 
     private async Task ProcessSalesAsync(
@@ -9027,97 +9095,14 @@ public sealed class BackgroundAutomationService : IDisposable
                 }
             }
 
-            var service = new SalesManualImportService();
-            var first = service.Inspect(importPath);
-            SalesMappingProfile? savedProfile = null;
-            var inspection = first;
-            if (_settings.GetBool(ApplicationSettingKeys.SalesUseSavedMappings))
-                (savedProfile, inspection) = ResolveSalesMappingProfile(service, importPath, folder.ClientId, folder.FinancialYear, first);
-            var client = _clientRepository.GetById(folder.ClientId)
-                ?? throw new InvalidOperationException("The client linked to this Automation Folder no longer exists.");
-
-            // R9 FIXED16 R13: direct-map printed Tally Sales Register rate evidence.
-            // Keep the original source path/hash as durable evidence even when a legacy
-            // .xls was temporarily converted to Open XML for inspection.
-            if (inspection.IsTallyRateSummaryMapping)
-            {
-                var rateResult = await Task.Run(() => service.Import(
-                    importPath,
-                    folder.ClientId,
-                    client.Gstin,
-                    client.ClientName,
-                    folder.FinancialYear,
-                    new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
-                    "LOCAL",
-                    "SINGLE"), cancellationToken).ConfigureAwait(false);
-                ApplyTallySalesRegisterRateSummary(folder, path, fileHash, rateResult);
-                return;
-            }
-
-            if (!inspection.HeaderDetected || !inspection.IsComplete)
-            {
-                RecordHistory(folder, path, fileHash, "Sales", "Needs Action", $"Sales header mapping is required. Signature: {inspection.HeaderSignature}");
-                var newAction = AddAction(folder, "Sales", "Header Mapping", Path.GetFileName(path), $"A Sales Register was detected but its header mapping is incomplete. Open Sales and map this format once.\nSource: {path}\nHeader signature: {inspection.HeaderSignature}", fileHash);
-                if (newAction && _settings.GetBool(ApplicationSettingKeys.NotifyActionRequired))
-                    Notify("Sales mapping required", $"{folder.ClientName}: {Path.GetFileName(path)}", true);
-                return;
-            }
-
-            var gstTreatment = string.IsNullOrWhiteSpace(savedProfile?.GstTreatment) ? "AUTO" : savedProfile!.GstTreatment;
-            var taxColumnMode = string.IsNullOrWhiteSpace(savedProfile?.TaxColumnMode) ? "SINGLE" : savedProfile!.TaxColumnMode;
-            var selectedSheetName = savedProfile?.SheetName ?? inspection.SheetName;
-            var selectedHeaderRow = savedProfile?.HeaderRow ?? inspection.HeaderRow;
-            var selectedDataStartRow = savedProfile?.DataStartRow ?? inspection.DataStartRow;
-            var result = await Task.Run(() => service.Import(
-                importPath,
-                folder.ClientId,
-                client.Gstin,
-                client.ClientName,
-                folder.FinancialYear,
-                inspection.SuggestedMapping,
-                gstTreatment,
-                taxColumnMode,
-                selectedSheetName,
-                selectedHeaderRow,
-                selectedDataStartRow), cancellationToken);
-
-            var embeddedTallyMasters = 0;
-            if (Path.GetExtension(importPath).Equals(".xml", StringComparison.OrdinalIgnoreCase))
-            {
-                var parsedMasters = new TallyMasterImportService().Parse(
-                    importPath, folder.ClientId, folder.FinancialYear, client.ClientName);
-                var accountingMasters = parsedMasters.Records
-                    .Where(master => master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) ||
-                                     master.Type.Equals("Group", StringComparison.OrdinalIgnoreCase))
-                    .ToArray();
-                embeddedTallyMasters = _masterRepository.Upsert(folder.ClientId, folder.FinancialYear, accountingMasters, markUserEdited: false);
-            }
-
-            var masterSummary = new SalesAccountingMasterSyncService(_masterRepository).Ensure(
-                folder.ClientId, folder.FinancialYear, client.ClientName, result.Records);
-            var normalization = new SalesStockNormalizationService(_stockMasterRepository, _actionRepository);
-            var stockSummary = normalization.Normalize(folder.ClientId, folder.FinancialYear, client.ClientName, result.Records);
-            var inserted = _salesRecordRepository.SaveManualImport(folder.ClientId, folder.FinancialYear, result, replaceExisting: false);
-            RecordHistory(folder, path, fileHash, "Sales", "Imported", $"{inserted:N0} row(s) imported; {embeddedTallyMasters + masterSummary.CreatedOrUpdated:N0} accounting Master(s); {stockSummary.ActionsRequired:N0} stock review item(s).", inserted);
-            ResolveAutomationAction(folder, "Sales", fileHash);
-            var dates = result.Records.Where(row => row.DocumentDate.HasValue).Select(row => row.DocumentDate!.Value).ToArray();
-            _activityRepository.Record(new ImportActivity
-            {
-                ClientId = folder.ClientId,
-                ImportType = "Sales",
-                PeriodFrom = dates.Length == 0 ? null : dates.Min(),
-                PeriodTo = dates.Length == 0 ? null : dates.Max(),
-                RecordCount = inserted,
-                SourceSummary = Path.GetFileName(path),
-                Status = "Auto Imported",
-                Details = $"Saved header signature {inspection.HeaderSignature}; {stockSummary.ActionsRequired:N0} stock review item(s).",
-                ImportedUtc = DateTime.UtcNow
-            });
-            RaiseAccountingDataChanged(folder, "Sales", inserted, path);
-            if (embeddedTallyMasters + masterSummary.CreatedOrUpdated > 0) RaiseAccountingDataChanged(folder, "Masters", embeddedTallyMasters + masterSummary.CreatedOrUpdated, path);
-            if (stockSummary.InventoryRows > 0) RaiseAccountingDataChanged(folder, "Stock", stockSummary.InventoryRows, path);
-            if (_settings.GetBool(ApplicationSettingKeys.NotifyImportComplete))
-                Notify("Sales Register auto-imported", $"{folder.ClientName}: {Path.GetFileName(path)} • {inserted:N0} row(s)", false);
+            await ExecuteUnifiedSalesAutomationAsync(
+                folder,
+                sourcePath: path,
+                inspectionPath: importPath,
+                fileHash,
+                cachedWorkbook: null,
+                isCached: false,
+                cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -9224,127 +9209,6 @@ public sealed class BackgroundAutomationService : IDisposable
         return updatedRows + summaryRows;
     }
 
-    private (SalesMappingProfile? Profile, SalesManualInspection Inspection) ResolveSalesMappingProfile(
-        SalesManualImportService service,
-        OpenXmlWorkbookData workbook,
-        string sourcePath,
-        long clientId,
-        string financialYear,
-        SalesManualInspection firstInspection) =>
-        ResolveSalesMappingProfile(
-            clientId,
-            financialYear,
-            firstInspection,
-            profile => service.Inspect(workbook, sourcePath, profile.Mapping, profile.SheetName, profile.HeaderRow, profile.DataStartRow));
-
-    private (SalesMappingProfile? Profile, SalesManualInspection Inspection) ResolveSalesMappingProfile(
-        SalesManualImportService service,
-        string sourcePath,
-        long clientId,
-        string financialYear,
-        SalesManualInspection firstInspection) =>
-        ResolveSalesMappingProfile(
-            clientId,
-            financialYear,
-            firstInspection,
-            profile => service.Inspect(sourcePath, profile.Mapping, profile.SheetName, profile.HeaderRow, profile.DataStartRow));
-
-    private (SalesMappingProfile? Profile, SalesManualInspection Inspection) ResolveSalesMappingProfile(
-        long clientId,
-        string financialYear,
-        SalesManualInspection firstInspection,
-        Func<SalesMappingProfile, SalesManualInspection> inspectWithProfile)
-    {
-        var candidates = new List<SalesMappingProfile>();
-        var exact = string.IsNullOrWhiteSpace(firstInspection.HeaderSignature)
-            ? null
-            : _salesMappingRepository.GetProfile(clientId, financialYear, firstInspection.HeaderSignature);
-        if (exact is not null) candidates.Add(exact);
-
-        foreach (var profile in _salesMappingRepository.GetReusableProfiles(clientId, financialYear))
-        {
-            if (candidates.Any(existing =>
-                existing.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(existing.SheetName ?? string.Empty, profile.SheetName ?? string.Empty, StringComparison.OrdinalIgnoreCase) &&
-                existing.HeaderRow == profile.HeaderRow &&
-                existing.DataStartRow == profile.DataStartRow))
-            {
-                continue;
-            }
-            candidates.Add(profile);
-        }
-
-        foreach (var profile in candidates)
-        {
-            try
-            {
-                var profiled = inspectWithProfile(profile);
-                if (!profiled.HeaderDetected ||
-                    !profiled.IsComplete ||
-                    !profiled.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                return (profile, profiled);
-            }
-            catch
-            {
-                // Saved layout may target a sheet absent from this workbook; keep checking.
-            }
-        }
-
-        return (null, firstInspection);
-    }
-
-    private (PurchaseMappingProfile? Profile, PurchaseManualInspection Inspection) ResolvePurchaseMappingProfile(
-        AutomationFolderRegistration folder,
-        PurchaseManualImportService service,
-        OpenXmlWorkbookData workbook,
-        string sourcePath)
-    {
-        var first = service.Inspect(workbook, sourcePath);
-        if (!_settings.GetBool(ApplicationSettingKeys.PurchaseUseSavedMappings))
-            return (null, first);
-
-        var profiles = new List<PurchaseMappingProfile>();
-        var exact = _purchaseMappingRepository.Get(folder.ClientId, folder.FinancialYear, first.HeaderSignature);
-        if (exact is not null) profiles.Add(exact);
-        foreach (var profile in _purchaseMappingRepository.GetReusableProfiles(folder.ClientId, folder.FinancialYear))
-        {
-            if (profiles.Any(existing =>
-                existing.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(existing.SheetName ?? string.Empty, profile.SheetName ?? string.Empty, StringComparison.OrdinalIgnoreCase) &&
-                existing.HeaderRow == profile.HeaderRow &&
-                existing.DataStartRow == profile.DataStartRow))
-                continue;
-            profiles.Add(profile);
-        }
-
-        foreach (var profile in profiles)
-        {
-            try
-            {
-                var profiled = service.Inspect(
-                    workbook,
-                    sourcePath,
-                    profile.Mapping,
-                    profile.SheetName,
-                    profile.HeaderRow,
-                    profile.DataStartRow);
-                if (!profiled.HeaderDetected ||
-                    !profiled.IsComplete ||
-                    !profiled.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                return (profile, profiled);
-            }
-            catch
-            {
-                // Profiles are format-specific. A profile whose sheet/layout is absent in
-                // this workbook is simply not a match; retain it for its own workbook type.
-            }
-        }
-
-        return (null, first);
-    }
-
     private async Task ProcessPurchaseWorkbookAsync(
         AutomationFolderRegistration folder,
         string sourcePath,
@@ -9354,12 +9218,21 @@ public sealed class BackgroundAutomationService : IDisposable
     {
         var client = _clientRepository.GetById(folder.ClientId)
             ?? throw new InvalidOperationException("The client linked to this Automation Folder no longer exists.");
-        var service = new PurchaseManualImportService();
-        var (profile, inspection) = ResolvePurchaseMappingProfile(folder, service, workbook, sourcePath);
+        var coordinator = CreatePurchaseUnifiedCoordinator();
+        var resolution = coordinator.ResolveProfileAndInspect(
+            folder.ClientId,
+            folder.FinancialYear,
+            sourcePath,
+            workbook,
+            useSavedProfiles: _settings.GetBool(ApplicationSettingKeys.PurchaseUseSavedMappings));
+        var profile = resolution.SavedProfile;
+        var inspection = resolution.Inspection;
 
-        if (!inspection.HeaderDetected || !inspection.IsComplete)
+        if (resolution.RequiresManualReview)
         {
-            var detail = $"Purchase header mapping is required. Signature: {inspection.HeaderSignature}. Open Purchase and map this workbook format once; Manual Import and Auto Import will then use the same Purchase profile.";
+            var detail = inspection.UnmappedImportantHeaders.Count > 0
+                ? $"Purchase header mapping is required in sheet '{inspection.SheetName}' (row {inspection.HeaderRow:N0}) because GST/POS columns are unmapped: {string.Join(", ", inspection.UnmappedImportantHeaders)}. Open Purchase or Header Mapping and map this workbook format once."
+                : $"Purchase header mapping is required. Signature: {inspection.HeaderSignature}. Open Purchase and map this workbook format once; Manual Import and Auto Import will then use the same Purchase profile.";
             RecordHistory(folder, sourcePath, fileHash, "Purchase", "Needs Action", detail);
             var newAction = AddAction(folder, "Purchase", "Header Mapping", Path.GetFileName(sourcePath), $"{detail}\nSource: {sourcePath}", fileHash);
             if (newAction && _settings.GetBool(ApplicationSettingKeys.NotifyActionRequired))
@@ -9367,22 +9240,27 @@ public sealed class BackgroundAutomationService : IDisposable
             return;
         }
 
-        var result = await Task.Run(() => service.Import(
-            workbook,
-            sourcePath,
+        var execution = await Task.Run(() => coordinator.ExecuteImport(
             folder.ClientId,
             client.Gstin,
             string.IsNullOrWhiteSpace(client.LegalName) ? client.ClientName : client.LegalName,
             folder.FinancialYear,
-            inspection.SuggestedMapping,
-            profile?.SheetName,
-            profile?.HeaderRow,
-            profile?.DataStartRow,
-            profile?.GstTreatment ?? PurchaseTreatmentPolicy.NotShownInTwoB), cancellationToken).ConfigureAwait(false);
+            sourcePath,
+            inspection,
+            mappingOverride: inspection.SuggestedMapping,
+            defaultGstTreatmentOverride: profile?.GstTreatment ?? PurchaseTreatmentPolicy.NotShownInTwoB,
+            selectedSheetName: profile?.SheetName ?? inspection.SheetName,
+            selectedHeaderRow: profile?.HeaderRow ?? inspection.HeaderRow,
+            selectedDataStartRow: profile?.DataStartRow ?? inspection.DataStartRow,
+            replaceAllExisting: false,
+            replaceSourceRows: false,
+            saveProfile: false,
+            verifyCommittedReadBack: true,
+            cachedWorkbook: workbook), cancellationToken).ConfigureAwait(false);
 
-        var normalization = new PurchaseStockNormalizationService(_stockMasterRepository, _actionRepository);
-        var stockSummary = normalization.Normalize(folder.ClientId, folder.FinancialYear, client.ClientName, result.Records);
-        var inserted = _purchaseRecordRepository.SaveManualImport(folder.ClientId, folder.FinancialYear, result, replaceExisting: false);
+        var result = execution.Result;
+        var stockSummary = execution.StockSummary;
+        var inserted = execution.InsertedRows;
         RecordHistory(folder, sourcePath, fileHash, "Purchase", "Imported", $"{inserted:N0} row(s) imported through the shared Purchase profile process; {stockSummary.ActionsRequired:N0} stock review item(s).", inserted);
         ResolveAutomationAction(folder, "Purchase", fileHash);
 

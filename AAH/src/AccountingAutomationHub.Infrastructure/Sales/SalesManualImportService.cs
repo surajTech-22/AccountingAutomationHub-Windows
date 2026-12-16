@@ -44,10 +44,6 @@ public sealed class SalesManualImportService : ISalesManualImportService
         var explicitSelection = !string.IsNullOrWhiteSpace(sheetName) && headerRow.HasValue;
         if (!explicitSelection)
         {
-            // Exact GST portal Excel layout: import invoice rows from "GSTR1 Report"
-            // only, never duplicate their summaries from the other workbook tabs.
-            if (Gstr1ReportWorksheetNormalizer.TryNormalize(workbook, out var invoiceWorkbook))
-                workbook = invoiceWorkbook;
             if (TryBuildTallySalesRegisterRateSummaryInspection(workbook, path, out var rateSummaryInspection))
                 return rateSummaryInspection;
         }
@@ -119,8 +115,20 @@ public sealed class SalesManualImportService : ISalesManualImportService
         var autoDetected = explicitSelection
             ? best.Headers.Any(value => !string.IsNullOrWhiteSpace(value))
             : best.Score >= 2 && !selectedSheetIsHidden;
+        var isComplete = IsComplete(mapping.Values, best.RateBuckets, best.IsB2cs);
+        var hasManualOverride = savedMapping is not null ||
+            ImportHeaderMappingRuntime.HasActiveOneShotMapping(path, ImportHeaderMappingCatalog.Sales);
+        var unmappedImportant = !hasManualOverride && best.RateBuckets.Count == 0 && !best.IsB2cs
+            ? ImportHeaderMappingCatalog.FindUnmappedImportantHeaders(
+                ImportHeaderMappingCatalog.Sales,
+                best.Headers,
+                mapping)
+            : [];
+        var needsManualMappingReview = !autoDetected || !isComplete || unmappedImportant.Count > 0;
         var detectionMessage = autoDetected
-            ? $"Sales headers detected in '{best.SheetName}' row {best.HeaderRow:N0}."
+            ? unmappedImportant.Count > 0
+                ? $"Sales headers detected in '{best.SheetName}' row {best.HeaderRow:N0}. Map unmapped GST/POS column(s): {string.Join(", ", unmappedImportant.Take(5))}."
+                : $"Sales headers detected in '{best.SheetName}' row {best.HeaderRow:N0}."
             : selectedSheetIsHidden
                 ? $"No usable visible-sheet Sales header was detected. '{best.SheetName}' is hidden in the workbook. Confirm the Header Row and Data Start Row, then rescan."
                 : $"No built-in Sales header matched automatically. Previewing the most likely header row ({best.HeaderRow:N0}) in '{best.SheetName}'. Map the columns you need or change the Header Row.";
@@ -132,9 +140,11 @@ public sealed class SalesManualImportService : ISalesManualImportService
             Headers = best.Headers,
             SuggestedMapping = mapping,
             SampleValues = best.SampleValues,
-            IsComplete = IsComplete(mapping.Values, best.RateBuckets, best.IsB2cs),
+            IsComplete = isComplete,
             HeaderDetected = autoDetected,
             SelectedSheetIsHidden = selectedSheetIsHidden,
+            UnmappedImportantHeaders = unmappedImportant,
+            NeedsManualMappingReview = needsManualMappingReview,
             DetectionMessage = detectionMessage,
             SheetName = best.SheetName,
             HeaderRow = best.HeaderRow,
@@ -191,17 +201,6 @@ public sealed class SalesManualImportService : ISalesManualImportService
         using var headerMappingScope = ImportHeaderMappingRuntime.BeginSource(sourcePath);
         var path = sourcePath;
         var explicitSelection = !string.IsNullOrWhiteSpace(selectedSheetName) && selectedHeaderRow.HasValue;
-        // This affects Excel Manual Sales only: validate the active branch and FY
-        // and preserve the original source IGST/CGST/SGST split, independently
-        // of the generic manual Sales "LOCAL"/"INTER" conversion selection.
-        if (!explicitSelection &&
-            Gstr1ReportWorksheetNormalizer.TryNormalize(
-                workbook, out var invoiceWorkbook, clientGstin, financialYear))
-        {
-            workbook = invoiceWorkbook;
-            gstTreatment = string.Empty;
-            taxColumnMode = string.Empty;
-        }
         var records = new List<SalesImportRecord>();
         var issues = new List<SalesImportIssue>();
         var itemSequence = 0;
@@ -433,6 +432,8 @@ public sealed class SalesManualImportService : ISalesManualImportService
                 }
             }
         }
+
+        ReconcileMultiLineVoucherTotals(records, issues, mapping, path);
 
         return new SalesManualImportResult
         {
@@ -1405,11 +1406,99 @@ public sealed class SalesManualImportService : ISalesManualImportService
             .Where(sheet => !visibleOnly ||
                             (!sheet.State.Equals("hidden", StringComparison.OrdinalIgnoreCase) &&
                              !sheet.State.Equals("veryHidden", StringComparison.OrdinalIgnoreCase)))
-            .Select(sheet => InspectSheet(sheet))
-            .OrderByDescending(item => IsComplete(item.Mapping.Values, item.RateBuckets, item.IsB2cs))
-            .ThenByDescending(item => item.Score)
-            .ThenBy(item => item.HeaderRow)
+            .Select(sheet =>
+            {
+                var inspection = InspectSheet(sheet);
+                var dataRows = sheet.Rows.Count(r =>
+                    r.Key >= inspection.DataStartRow &&
+                    r.Value.Values.Any(v => !string.IsNullOrWhiteSpace(v)));
+                return (Inspection: inspection, DataRows: dataRows);
+            })
+            .OrderByDescending(pair => IsComplete(pair.Inspection.Mapping.Values, pair.Inspection.RateBuckets, pair.Inspection.IsB2cs))
+            .ThenByDescending(pair => pair.DataRows > 0)
+            .ThenByDescending(pair => pair.Inspection.Score + (pair.DataRows > 0 ? Math.Min(6, (int)Math.Log2(pair.DataRows + 1)) : 0))
+            .ThenByDescending(pair => pair.DataRows)
+            .ThenByDescending(pair => pair.Inspection.Score)
+            .ThenBy(pair => pair.Inspection.HeaderRow)
+            .Select(pair => pair.Inspection)
             .FirstOrDefault();
+
+    private static void ReconcileMultiLineVoucherTotals(
+        IReadOnlyList<SalesImportRecord> records,
+        ICollection<SalesImportIssue> issues,
+        IReadOnlyDictionary<string, string> mapping,
+        string sourcePath)
+    {
+        if (records.Count < 2)
+            return;
+
+        var hasExplicitRoundOff = mapping.Values.Any(v => v.Equals("RoundOff", StringComparison.OrdinalIgnoreCase));
+        var sourceFile = Path.GetFileName(sourcePath);
+
+        foreach (var group in records.GroupBy(r => new
+                 {
+                     Destination = r.Destination.Trim().ToUpperInvariant(),
+                     DocNo = r.DocumentNumber.Trim().ToUpperInvariant(),
+                     DocDate = r.DocumentDate?.Date,
+                     Party = (string.IsNullOrWhiteSpace(r.CustomerGstin) ? r.CustomerName : r.CustomerGstin).Trim().ToUpperInvariant()
+                 }))
+        {
+            if (string.IsNullOrWhiteSpace(group.Key.DocNo))
+                continue;
+
+            var lines = group.ToList();
+            if (lines.Count < 2)
+                continue;
+
+            var firstGross = lines[0].SourceDocumentValue;
+            if (Math.Abs(firstGross) <= 0.005m)
+                continue;
+
+            if (!lines.All(r => Math.Abs(r.SourceDocumentValue - firstGross) <= 0.01m))
+                continue;
+
+            var sumNetTax = lines.Sum(r => r.TaxableValue + r.Igst + r.Cgst + r.Sgst + r.Cess);
+            if (Math.Abs(sumNetTax) <= 0.005m)
+                continue;
+
+            // If each line's SourceDocumentValue already matches its own taxable + tax amount,
+            // it is a per-line total rather than a repeated header invoice gross.
+            if (lines.All(r => Math.Abs(r.SourceDocumentValue - (r.TaxableValue + r.Igst + r.Cgst + r.Sgst + r.Cess)) <= 1m))
+                continue;
+
+            if (hasExplicitRoundOff)
+            {
+                foreach (var line in lines)
+                    line.DocumentValue = line.TaxableValue + line.Igst + line.Cgst + line.Sgst + line.Cess + line.RoundOff;
+                continue;
+            }
+
+            foreach (var line in lines)
+            {
+                line.RoundOff = 0m;
+                line.DocumentValue = line.TaxableValue + line.Igst + line.Cgst + line.Sgst + line.Cess;
+            }
+
+            var diff = Math.Round(firstGross - sumNetTax, 2, MidpointRounding.AwayFromZero);
+            if (Math.Abs(diff) <= 10m)
+            {
+                var last = lines[^1];
+                last.RoundOff = diff;
+                last.DocumentValue += diff;
+            }
+            else
+            {
+                issues.Add(new SalesImportIssue
+                {
+                    SourceFile = sourceFile,
+                    Section = lines[0].SourceSection,
+                    RowNumber = 0,
+                    Message =
+                        $"Invoice '{lines[0].DocumentNumber}': repeated header Invoice Value ({firstGross:N2}) differs from sum of Taxable + Tax ({sumNetTax:N2}) by {diff:N2}; kept exact line totals without auto RoundOff."
+                });
+            }
+        }
+    }
 
     private static SheetInspection? FindBestFallbackCandidate(OpenXmlWorkbookData workbook)
     {
@@ -1471,24 +1560,30 @@ public sealed class SalesManualImportService : ISalesManualImportService
                 var headers = BuildHeaders(sheet, row, depth, forcedHeaderRow.HasValue ? dataStart : null);
                 if (headers.Count == 0 && !forcedHeaderRow.HasValue) continue;
 
-                var mapping = headers.ToDictionary(
-                    header => header,
-                    header =>
-                    {
-                        if (string.IsNullOrWhiteSpace(header)) return string.Empty;
-                        var builtIn = SalesManualFieldCatalog.ResolveBuiltInOnly(header);
-                        return builtIn.Length > 0 ? builtIn : SalesManualFieldCatalog.Resolve(header);
-                    },
-                    StringComparer.OrdinalIgnoreCase);
+                var mapping = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var header in headers)
+                {
+                    if (string.IsNullOrWhiteSpace(header)) continue;
+                    var builtIn = SalesManualFieldCatalog.ResolveBuiltInOnly(header);
+                    mapping[header] = builtIn.Length > 0 ? builtIn : SalesManualFieldCatalog.Resolve(header);
+                }
                 if (!forcedHeaderRow.HasValue)
                     ApplyContextAwareHeaderRules(headers, mapping);
                 var rateBuckets = DetectRateBuckets(headers);
                 foreach (var bucket in rateBuckets)
-                    mapping[headers[bucket.ColumnIndex - 1]] = string.Empty;
+                {
+                    var bucketHeader = headers[bucket.ColumnIndex - 1];
+                    if (!string.IsNullOrWhiteSpace(bucketHeader))
+                        mapping[bucketHeader] = string.Empty;
+                }
                 var isB2cs = IsB2csSheet(sheet.Name, headers, mapping);
                 var monthColumn = FindHeaderColumn(headers, "MONTH");
                 if (isB2cs && monthColumn > 0)
-                    mapping[headers[monthColumn - 1]] = "DocumentDate";
+                {
+                    var monthHeader = headers[monthColumn - 1];
+                    if (!string.IsNullOrWhiteSpace(monthHeader))
+                        mapping[monthHeader] = "DocumentDate";
+                }
                 var mapped = mapping.Values.Count(value => value.Length > 0);
                 var required = RequiredScore(mapping.Values, rateBuckets, isB2cs);
                 var score = mapped + required * 3 + Math.Min(6, rateBuckets.Count);

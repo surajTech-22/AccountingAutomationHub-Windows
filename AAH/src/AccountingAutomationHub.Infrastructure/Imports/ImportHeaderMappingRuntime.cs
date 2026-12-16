@@ -62,6 +62,17 @@ public static class ImportHeaderMappingRuntime
         if (path.Length > 0) OneShot.TryRemove(path, out _);
     }
 
+    public static bool HasActiveOneShotMapping(string? sourcePath, string? module)
+    {
+        var path = NormalizePath(sourcePath);
+        var normalizedModule = ImportHeaderMappingCatalog.NormalizeModule(module);
+        return path.Length > 0 &&
+               normalizedModule.Length > 0 &&
+               OneShot.TryGetValue(path, out var oneShot) &&
+               oneShot.Module.Equals(normalizedModule, StringComparison.OrdinalIgnoreCase) &&
+               oneShot.ByNormalizedSource.Count > 0;
+    }
+
     public static ImportHeaderResolution ResolveDetailed(string module, string? sourceHeader)
     {
         var normalizedModule = ImportHeaderMappingCatalog.NormalizeModule(module);

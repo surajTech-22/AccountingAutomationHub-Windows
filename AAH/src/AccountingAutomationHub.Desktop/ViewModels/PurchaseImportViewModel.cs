@@ -1124,21 +1124,20 @@ public sealed class PurchaseImportViewModel :
             // the small set of saved Purchase layouts for this Client/FY. The fallback is
             // important for hidden-sheet templates: a saved B2B sheet/header remains usable
             // even when another visible sheet becomes the automatic inspection candidate.
-            var firstInspection = _manualImportService.Inspect(dialog.FileName);
-            var (savedProfile, inspection) = ResolveSavedPurchaseProfile(
-                client.Id,
-                FinancialYear,
-                dialog.FileName,
-                firstInspection);
+            var coordinator = CreatePurchaseUnifiedCoordinator();
+            var resolution = coordinator.ResolveProfileAndInspect(client.Id, FinancialYear, dialog.FileName);
+            var savedProfile = resolution.SavedProfile;
+            var inspection = resolution.Inspection;
 
             IReadOnlyDictionary<string, string> mapping = inspection.SuggestedMapping;
             string gstTreatment = savedProfile?.GstTreatment ?? PurchaseTreatmentPolicy.NotShownInTwoB;
-            string? selectedSheetName = savedProfile?.SheetName;
-            int? selectedHeaderRow = savedProfile?.HeaderRow;
-            int? selectedDataStartRow = savedProfile?.DataStartRow;
+            string? selectedSheetName = savedProfile?.SheetName ?? inspection.SheetName;
+            int? selectedHeaderRow = savedProfile?.HeaderRow ?? inspection.HeaderRow;
+            int? selectedDataStartRow = savedProfile?.DataStartRow ?? inspection.DataStartRow;
+            var resolvedHeaderSignature = inspection.HeaderSignature;
+            var confirmedViaDialog = false;
 
-            PurchaseMappingProfile? pendingProfileToSave = null;
-            if (!inspection.HeaderDetected || !inspection.IsComplete)
+            if (resolution.RequiresManualReview)
             {
                 StatusText = "This Purchase workbook format is not yet mapped. Map it once; the same profile will be used by Manual Import and Auto Import.";
 
@@ -1147,7 +1146,7 @@ public sealed class PurchaseImportViewModel :
                 var mappingWindow = new PurchaseHeaderMappingWindow(
                     _manualImportService,
                     dialog.FileName,
-                    firstInspection,
+                    inspection,
                     gstTreatment)
                 {
                     Owner = System.Windows.Application.Current?.MainWindow
@@ -1158,24 +1157,13 @@ public sealed class PurchaseImportViewModel :
                     return;
                 }
 
+                confirmedViaDialog = true;
                 mapping = mappingWindow.Mapping;
                 selectedSheetName = mappingWindow.SelectedSheetName;
                 selectedHeaderRow = mappingWindow.HeaderRow;
                 selectedDataStartRow = mappingWindow.DataStartRow;
                 gstTreatment = mappingWindow.GstTreatment;
-
-                if (PreferenceEnabled(ApplicationSettingKeys.PurchaseSaveConfirmedMappings))
-                {
-                    pendingProfileToSave = new PurchaseMappingProfile
-                    {
-                        HeaderSignature = mappingWindow.HeaderSignature,
-                        SheetName = mappingWindow.SelectedSheetName,
-                        HeaderRow = mappingWindow.HeaderRow,
-                        DataStartRow = mappingWindow.DataStartRow,
-                        GstTreatment = gstTreatment,
-                        Mapping = mapping
-                    };
-                }
+                resolvedHeaderSignature = mappingWindow.HeaderSignature;
             }
             else if (savedProfile is not null)
             {
@@ -1197,32 +1185,32 @@ public sealed class PurchaseImportViewModel :
                 return;
             }
 
-            var result = _manualImportService.Import(
-                dialog.FileName,
+            var shouldSaveProfile =
+                confirmedViaDialog &&
+                !string.IsNullOrWhiteSpace(resolvedHeaderSignature) &&
+                PreferenceEnabled(ApplicationSettingKeys.PurchaseSaveConfirmedMappings);
+
+            var execution = coordinator.ExecuteImport(
                 client.Id,
                 ClientGstin,
                 CompanyName,
                 FinancialYear,
-                mapping,
-                selectedSheetName,
-                selectedHeaderRow,
-                selectedDataStartRow,
-                gstTreatment);
+                dialog.FileName,
+                inspection,
+                mappingOverride: mapping,
+                defaultGstTreatmentOverride: gstTreatment,
+                selectedSheetName: selectedSheetName,
+                selectedHeaderRow: selectedHeaderRow,
+                selectedDataStartRow: selectedDataStartRow,
+                replaceAllExisting: replaceChoice == MessageBoxResult.Yes,
+                replaceSourceRows: false,
+                saveProfile: shouldSaveProfile,
+                profileHeaderSignature: resolvedHeaderSignature,
+                verifyCommittedReadBack: true);
 
-            var stockSummary = _stockNormalizationService?.Normalize(
-                client.Id,
-                FinancialYear,
-                CompanyName,
-                result.Records);
-
-            var inserted = _purchaseRecordRepository.SaveManualImport(
-                client.Id,
-                FinancialYear,
-                result,
-                replaceChoice == MessageBoxResult.Yes);
-
-            if (pendingProfileToSave is not null)
-                _purchaseMappingRepository.Save(client.Id, FinancialYear, pendingProfileToSave);
+            var result = execution.Result;
+            var stockSummary = _stockNormalizationService is null ? null : execution.StockSummary;
+            var inserted = execution.InsertedRows;
 
             _ledgerTotalService?.Invalidate(client.Id, client.FinancialYear);
             PublishCommittedImport(client.Id, FinancialYear, "Purchase", inserted, dialog.FileName, "Manual Import");
@@ -1277,13 +1265,14 @@ public sealed class PurchaseImportViewModel :
             IsBusy = true;
             ErrorText = string.Empty;
             StatusText = "Opening the saved Purchase mapping profile for remap...";
-            var firstInspection = _manualImportService.Inspect(dialog.FileName);
-            var (profile, inspection) = ResolveSavedPurchaseProfile(client.Id, FinancialYear, dialog.FileName, firstInspection);
-            var initial = profile is null ? firstInspection : inspection;
+            var coordinator = CreatePurchaseUnifiedCoordinator();
+            var resolution = coordinator.ResolveProfileAndInspect(client.Id, FinancialYear, dialog.FileName);
+            var profile = resolution.SavedProfile;
+            var inspection = resolution.Inspection;
             var window = new PurchaseHeaderMappingWindow(
                 _manualImportService,
                 dialog.FileName,
-                initial,
+                inspection,
                 profile?.GstTreatment ?? PurchaseTreatmentPolicy.NotShownInTwoB,
                 preserveInitialMapping: profile is not null)
             {
@@ -1299,39 +1288,27 @@ public sealed class PurchaseImportViewModel :
             // expectation that corrected headers take effect now rather than only on a
             // future Manual/Auto Import. Parse first so a bad remap cannot delete the
             // previously imported rows.
-            var result = _manualImportService.Import(
-                dialog.FileName,
+            var execution = coordinator.ExecuteImport(
                 client.Id,
                 ClientGstin,
                 CompanyName,
                 FinancialYear,
-                window.Mapping,
-                window.SelectedSheetName,
-                window.HeaderRow,
-                window.DataStartRow,
-                window.GstTreatment);
+                dialog.FileName,
+                inspection,
+                mappingOverride: window.Mapping,
+                defaultGstTreatmentOverride: window.GstTreatment,
+                selectedSheetName: window.SelectedSheetName,
+                selectedHeaderRow: window.HeaderRow,
+                selectedDataStartRow: window.DataStartRow,
+                replaceAllExisting: false,
+                replaceSourceRows: true,
+                saveProfile: true,
+                profileHeaderSignature: window.HeaderSignature,
+                verifyCommittedReadBack: true);
 
-            var stockSummary = _stockNormalizationService?.Normalize(
-                client.Id,
-                FinancialYear,
-                CompanyName,
-                result.Records);
-            var inserted = _purchaseRecordRepository.SaveManualImport(
-                client.Id,
-                FinancialYear,
-                result,
-                replaceExisting: false,
-                replaceSourcePath: result.SourcePath);
-
-            _purchaseMappingRepository.Save(client.Id, FinancialYear, new PurchaseMappingProfile
-            {
-                HeaderSignature = window.HeaderSignature,
-                SheetName = window.SelectedSheetName,
-                HeaderRow = window.HeaderRow,
-                DataStartRow = window.DataStartRow,
-                GstTreatment = window.GstTreatment,
-                Mapping = window.Mapping
-            });
+            var result = execution.Result;
+            var stockSummary = _stockNormalizationService is null ? null : execution.StockSummary;
+            var inserted = execution.InsertedRows;
 
             _ledgerTotalService?.Invalidate(client.Id, client.FinancialYear);
             PublishCommittedImport(client.Id, FinancialYear, "Purchase", inserted, dialog.FileName, "Manual Remap");
@@ -1369,48 +1346,20 @@ public sealed class PurchaseImportViewModel :
         string sourcePath,
         PurchaseManualInspection firstInspection)
     {
-        // Manual Import mirrors Sales: always honor a saved profile for the current
-        // Client/FY. The "Use saved mappings automatically" setting controls background
-        // Auto Import, not whether Manual Import forgets an already-confirmed mapping.
-        var profiles = new List<PurchaseMappingProfile>();
-        var exact = _purchaseMappingRepository.Get(clientId, financialYear, firstInspection.HeaderSignature);
-        if (exact is not null) profiles.Add(exact);
-        foreach (var profile in _purchaseMappingRepository.GetReusableProfiles(clientId, financialYear))
-        {
-            if (profiles.Any(existing =>
-                existing.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(existing.SheetName ?? string.Empty, profile.SheetName ?? string.Empty, StringComparison.OrdinalIgnoreCase) &&
-                existing.HeaderRow == profile.HeaderRow &&
-                existing.DataStartRow == profile.DataStartRow))
-                continue;
-            profiles.Add(profile);
-        }
-
-        foreach (var profile in profiles)
-        {
-            try
-            {
-                var profiled = _manualImportService.Inspect(
-                    sourcePath,
-                    profile.Mapping,
-                    profile.SheetName,
-                    profile.HeaderRow,
-                    profile.DataStartRow);
-                if (!profiled.HeaderDetected ||
-                    !profiled.IsComplete ||
-                    !profiled.HeaderSignature.Equals(profile.HeaderSignature, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                return (profile, profiled);
-            }
-            catch
-            {
-                // A profile for another workbook format may reference a sheet that does not
-                // exist here. Keep it for its own format and continue looking for a match.
-            }
-        }
-
-        return (null, firstInspection);
+        var resolution = CreatePurchaseUnifiedCoordinator().ResolveProfileAndInspect(
+            clientId,
+            financialYear,
+            sourcePath,
+            initialInspection: firstInspection);
+        return (resolution.SavedProfile, resolution.Inspection);
     }
+
+    private PurchaseUnifiedImportCoordinator CreatePurchaseUnifiedCoordinator() =>
+        new(
+            _manualImportService,
+            _purchaseMappingRepository,
+            _purchaseRecordRepository,
+            _stockNormalizationService);
 
     private bool PreferenceEnabled(string key)
     {

@@ -118,6 +118,24 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
         var autoDetected = explicitSelection
             ? best.Headers.Any(value => !string.IsNullOrWhiteSpace(value))
             : best.Score >= 2 && !selectedSheetIsHidden;
+        var isComplete = IsComplete(mapping.Values);
+        var hasManualOverride = savedMapping is not null ||
+            ImportHeaderMappingRuntime.HasActiveOneShotMapping(path, ImportHeaderMappingCatalog.Purchase);
+        var unmappedImportant = !hasManualOverride
+            ? ImportHeaderMappingCatalog.FindUnmappedImportantHeaders(
+                ImportHeaderMappingCatalog.Purchase,
+                best.Headers,
+                mapping)
+            : [];
+        var needsManualMappingReview = !autoDetected || !isComplete || unmappedImportant.Count > 0;
+        var detectionMessage = autoDetected
+            ? unmappedImportant.Count > 0
+                ? $"Purchase headers detected in '{best.Sheet.Name}' row {best.HeaderRow:N0}. Map unmapped GST/POS column(s): {string.Join(", ", unmappedImportant.Take(5))}."
+                : $"Purchase headers detected in '{best.Sheet.Name}' row {best.HeaderRow:N0}."
+            : selectedSheetIsHidden
+                ? $"No usable visible-sheet header was detected. '{best.Sheet.Name}' is hidden in the workbook and is the strongest Purchase candidate. Confirm the Header Row and Data Start Row, then rescan."
+                : $"Purchase headers were not detected with enough confidence. Confirm the worksheet, Header Row and Data Start Row, then rescan.";
+
         return new PurchaseManualInspection
         {
             SourcePath = path,
@@ -125,14 +143,12 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
             Headers = best.Headers,
             SuggestedMapping = mapping,
             SampleValues = best.SampleValues,
-            IsComplete = IsComplete(mapping.Values),
+            IsComplete = isComplete,
             HeaderDetected = autoDetected,
             SelectedSheetIsHidden = selectedSheetIsHidden,
-            DetectionMessage = autoDetected
-                ? $"Purchase headers detected in '{best.Sheet.Name}' row {best.HeaderRow:N0}."
-                : selectedSheetIsHidden
-                    ? $"No usable visible-sheet header was detected. '{best.Sheet.Name}' is hidden in the workbook and is the strongest Purchase candidate. Confirm the Header Row and Data Start Row, then rescan."
-                    : $"Purchase headers were not detected with enough confidence. Confirm the worksheet, Header Row and Data Start Row, then rescan.",
+            UnmappedImportantHeaders = unmappedImportant,
+            NeedsManualMappingReview = needsManualMappingReview,
+            DetectionMessage = detectionMessage,
             SheetName = best.Sheet.Name,
             HeaderRow = best.HeaderRow,
             DataStartRow = best.DataStartRow,
@@ -408,6 +424,8 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
             }
         }
 
+        ReconcileMultiLineVoucherTotals(records, issues, mapping, path);
+
         if (records.Count == 0 && issues.Count == 0)
             throw new InvalidDataException("No usable Purchase Register rows were found in the selected workbook.");
 
@@ -432,12 +450,97 @@ public sealed class PurchaseManualImportService : IPurchaseManualImportService
             .Where(sheet => !visibleOnly ||
                             (!sheet.State.Equals("hidden", StringComparison.OrdinalIgnoreCase) &&
                              !sheet.State.Equals("veryHidden", StringComparison.OrdinalIgnoreCase)))
-            .Select(sheet => InspectSheet(sheet))
-            .OrderByDescending(item => IsComplete(item.Mapping.Values))
-            .ThenByDescending(item => item.Score)
-            .ThenBy(item => item.HeaderRow)
+            .Select(sheet =>
+            {
+                var item = InspectSheet(sheet);
+                var dataRows = sheet.Rows.Count(r =>
+                    r.Key >= item.DataStartRow &&
+                    r.Value.Values.Any(v => !string.IsNullOrWhiteSpace(v)));
+                return (Item: item, DataRows: dataRows);
+            })
+            .OrderByDescending(pair => IsComplete(pair.Item.Mapping.Values))
+            .ThenByDescending(pair => pair.DataRows > 0)
+            .ThenByDescending(pair => pair.Item.Score + (pair.DataRows > 0 ? Math.Min(6, (int)Math.Log2(pair.DataRows + 1)) : 0))
+            .ThenByDescending(pair => pair.DataRows)
+            .ThenByDescending(pair => pair.Item.Score)
+            .ThenBy(pair => pair.Item.HeaderRow)
+            .Select(pair => pair.Item)
             .ToArray();
         return candidates.FirstOrDefault();
+    }
+
+    private static void ReconcileMultiLineVoucherTotals(
+        IReadOnlyList<PurchaseImportRecord> records,
+        ICollection<PurchaseImportIssue> issues,
+        IReadOnlyDictionary<string, string> mapping,
+        string sourcePath)
+    {
+        if (records.Count < 2)
+            return;
+
+        var hasExplicitRoundOff = mapping.Values.Any(v => v.Equals("RoundOff", StringComparison.OrdinalIgnoreCase));
+
+        foreach (var group in records.GroupBy(r => new
+                 {
+                     Destination = r.Destination.Trim().ToUpperInvariant(),
+                     DocNo = r.DocumentNumber.Trim().ToUpperInvariant(),
+                     DocDate = r.DocumentDate?.Date,
+                     Party = (string.IsNullOrWhiteSpace(r.SupplierGstin) ? r.SupplierName : r.SupplierGstin).Trim().ToUpperInvariant()
+                 }))
+        {
+            if (string.IsNullOrWhiteSpace(group.Key.DocNo))
+                continue;
+
+            var lines = group.ToList();
+            if (lines.Count < 2)
+                continue;
+
+            var firstGross = lines[0].SourceDocumentValue;
+            if (Math.Abs(firstGross) <= 0.005m)
+                continue;
+
+            if (!lines.All(r => Math.Abs(r.SourceDocumentValue - firstGross) <= 0.01m))
+                continue;
+
+            var sumNetTax = lines.Sum(r => r.TaxableValue + r.Igst + r.Cgst + r.Sgst + r.Cess);
+            if (Math.Abs(sumNetTax) <= 0.005m)
+                continue;
+
+            if (lines.All(r => Math.Abs(r.SourceDocumentValue - (r.TaxableValue + r.Igst + r.Cgst + r.Sgst + r.Cess)) <= 1m))
+                continue;
+
+            if (hasExplicitRoundOff)
+            {
+                foreach (var line in lines)
+                    line.DocumentValue = line.TaxableValue + line.Igst + line.Cgst + line.Sgst + line.Cess + line.RoundOff;
+                continue;
+            }
+
+            foreach (var line in lines)
+            {
+                line.RoundOff = 0m;
+                line.DocumentValue = line.TaxableValue + line.Igst + line.Cgst + line.Sgst + line.Cess;
+            }
+
+            var diff = Math.Round(firstGross - sumNetTax, 2, MidpointRounding.AwayFromZero);
+            if (Math.Abs(diff) <= 10m)
+            {
+                var last = lines[^1];
+                last.RoundOff = diff;
+                last.DocumentValue += diff;
+            }
+            else
+            {
+                issues.Add(new PurchaseImportIssue
+                {
+                    SourceFile = Path.GetFileName(sourcePath),
+                    SheetName = lines[0].SourceSection,
+                    RowNumber = 0,
+                    Message =
+                        $"Invoice '{lines[0].DocumentNumber}': repeated header Invoice Value ({firstGross:N2}) differs from sum of Taxable + Tax ({sumNetTax:N2}) by {diff:N2}; kept exact line totals without auto RoundOff."
+                });
+            }
+        }
     }
 
     private static HeaderInspection? FindBestFallbackHeaderCandidate(OpenXmlWorkbookData workbook)

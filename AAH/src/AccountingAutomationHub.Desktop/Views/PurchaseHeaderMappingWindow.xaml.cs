@@ -188,10 +188,22 @@ public partial class PurchaseHeaderMappingWindow : Window, INotifyPropertyChange
             HeaderRowText = Math.Max(1, inspection.HeaderRow).ToString(CultureInfo.InvariantCulture);
             DataStartRowText = Math.Max(inspection.HeaderRow + 1, inspection.DataStartRow).ToString(CultureInfo.InvariantCulture);
             HeaderSignature = inspection.HeaderSignature;
+            var unmappedImportantList = (inspection.UnmappedImportantHeaders ?? [])
+                .Where(header => !string.IsNullOrWhiteSpace(header))
+                .ToArray();
+            var unmappedImportantSet = new HashSet<string>(
+                unmappedImportantList,
+                StringComparer.OrdinalIgnoreCase);
             DetectionText = inspection.DetectionMessage +
                             (inspection.SelectedSheetIsHidden
                                 ? " The selected worksheet is hidden in Excel; saving this profile explicitly authorizes this exact sheet for future Manual and Auto Import."
                                 : string.Empty);
+            if (unmappedImportantList.Length > 0)
+            {
+                ValidationText =
+                    $"Unmapped GST/POS column(s): {string.Join(", ", unmappedImportantList)}. " +
+                    "Map these columns before importing so GST taxes and Place of Supply import accurately.";
+            }
 
             Rows.Clear();
             for (var index = 0; index < inspection.Headers.Count; index++)
@@ -212,7 +224,9 @@ public partial class PurchaseHeaderMappingWindow : Window, INotifyPropertyChange
                     SampleValue = sample ?? string.Empty,
                     TargetField = target ?? string.Empty,
                     Rule = string.IsNullOrWhiteSpace(target)
-                        ? "Unmapped — choose a field only if this column is needed"
+                        ? unmappedImportantSet.Contains(header)
+                            ? "Important GST / POS column — select a field before importing"
+                            : "Unmapped — choose a field only if this column is needed"
                         : target.Equals(builtIn, StringComparison.OrdinalIgnoreCase)
                             ? "Detected from this header name"
                             : "Saved / global Purchase profile"

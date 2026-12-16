@@ -66,10 +66,22 @@ public sealed class ImportHeaderInspectionService
         return ReadWithComFallback<ImportHeaderInspection>(_reader, sourcePath, "HeaderInspect", workbook =>
         {
             var best = workbook.Worksheets.Values
-                .Select(sheet => FindHeaderCandidate(sheet, module))
-                .OrderByDescending(item => item.MatchedCount)
-                .ThenByDescending(item => item.HeaderLikelihood)
-                .ThenBy(item => item.RowNumber)
+                .Select(sheet =>
+                {
+                    var item = FindHeaderCandidate(sheet, module);
+                    var dataRows = item.RowNumber > 0
+                        ? sheet.Rows.Count(r =>
+                            r.Key > item.RowNumber &&
+                            r.Value.Values.Any(v => !string.IsNullOrWhiteSpace(v)))
+                        : 0;
+                    return (Item: item, DataRows: dataRows);
+                })
+                .OrderByDescending(pair => pair.Item.MatchedCount)
+                .ThenByDescending(pair => pair.DataRows > 0)
+                .ThenByDescending(pair => pair.Item.HeaderLikelihood)
+                .ThenByDescending(pair => pair.DataRows)
+                .ThenBy(pair => pair.Item.RowNumber)
+                .Select(pair => pair.Item)
                 .FirstOrDefault();
             if (best is null || best.Cells.Count == 0)
                 return new(sourcePath, module, string.Empty, 0, false, Array.Empty<ImportHeaderColumnInspection>(),

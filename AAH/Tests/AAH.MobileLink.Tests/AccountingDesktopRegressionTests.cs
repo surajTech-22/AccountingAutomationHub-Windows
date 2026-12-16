@@ -27,12 +27,14 @@ using AccountingAutomationHub.Infrastructure.Banking;
 using AccountingAutomationHub.Infrastructure.Clients;
 using AccountingAutomationHub.Infrastructure.Finance;
 using AccountingAutomationHub.Infrastructure.Governance;
+using AccountingAutomationHub.Infrastructure.Imports;
 using AccountingAutomationHub.Infrastructure.Journals;
 using AccountingAutomationHub.Infrastructure.Masters;
 using AccountingAutomationHub.Infrastructure.Persistence;
 using AccountingAutomationHub.Infrastructure.Purchases;
 using AccountingAutomationHub.Infrastructure.Sales;
 using AccountingAutomationHub.Infrastructure.Settings;
+using AccountingAutomationHub.Infrastructure.Spreadsheets;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 
@@ -68,7 +70,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400733GroupWisePreviousFyImportAll();
         TestV400734InvoiceVisionRemoteGpuParallelQueue();
         TestV400735IndianDatesAgentPhotoBackupAndDaemonRecycle();
-        Console.WriteLine("PASS all v4.0.0.735 Accounting desktop regression tests.");
+        TestV400736UnifiedSalesPurchasePathAndManualMapping();
+        Console.WriteLine("PASS all v4.0.0.736 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -2314,5 +2317,251 @@ internal static class AccountingDesktopRegressionTests
         Check(ivAutoCs.Contains("StopLocalWarmDaemons();", StringComparison.Ordinal) &&
               ivAutoCs.Contains("InvoiceOcrChildBridge.RemoteGpuExtractionGate.InFlight", StringComparison.Ordinal),
             "InvoiceVisionAutoUpdateService must wait for active OCR extractions and recycle stale local warm daemons.");
+    }
+
+    private static void TestV400736UnifiedSalesPurchasePathAndManualMapping()
+    {
+        // 1. Classifier routes GSTR1 / GSTR2 workbooks deterministically without auto-mapping columns.
+        var gstr1Class = AutomationFileClassifier.ClassifyGstReportWorkbook(["GSTR1 Report", "b2b,sez,de", "b2cs"]);
+        var gstr1PortalClass = AutomationFileClassifier.ClassifyGstReportWorkbook(["b2b,sez,de", "b2cs"]);
+        var gstr2Class = AutomationFileClassifier.ClassifyGstReportWorkbook(["GSTR2 Report", "b2b", "b2bur", "itcr"]);
+        var gstr2TabsClass = AutomationFileClassifier.ClassifyGstReportWorkbook(["b2bur", "hsnsum"]);
+        Check(gstr1Class?.Kind == AutomationFileKind.Sales && gstr1PortalClass?.Kind == AutomationFileKind.Sales,
+            "AutomationFileClassifier must route GSTR1 Report and GSTR-1 portal workbooks to Sales.");
+        Check(gstr2Class?.Kind == AutomationFileKind.Purchase && gstr2TabsClass?.Kind == AutomationFileKind.Purchase,
+            "AutomationFileClassifier must route GSTR2 Report and GSTR-2 report workbooks to Purchase.");
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-v736-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+
+            var clients = new SqliteClientRepository();
+            clients.Initialize();
+            var client = clients.Save(new ClientProfile
+            {
+                ClientCode = "V736",
+                ClientName = "Mitansh Tech Pvt Ltd",
+                Gstin = "29AAQCM7513B1ZC",
+                FinancialYear = "2025-26"
+            });
+
+            var salesMapRepo = new SqliteSalesMappingRepository();
+            salesMapRepo.Initialize();
+            var salesRecRepo = new SqliteSalesRecordRepository();
+            salesRecRepo.Initialize();
+            var purchMapRepo = new SqlitePurchaseMappingRepository();
+            purchMapRepo.Initialize();
+            var purchRecRepo = new SqlitePurchaseRecordRepository();
+            purchRecRepo.Initialize();
+            var masterRepo = new SqliteMasterRepository();
+            masterRepo.Initialize();
+            var stockRepo = new SqliteStockMasterRepository();
+            stockRepo.Initialize();
+            var actionRepo = new SqliteActionRequiredRepository();
+            actionRepo.Initialize();
+
+            static IReadOnlyDictionary<int, string> Row(params string[] vals) =>
+                vals.Select((v, idx) => (v, col: idx + 1)).ToDictionary(x => x.col, x => x.v);
+
+            // 2. Sales multi-sheet GSTR1 workbook (blank-column summary tab + populated GSTR1 Report at row 9)
+            var salesPath = Path.Combine(tempRoot, "gstr1_sample.xlsx");
+            File.WriteAllBytes(salesPath, "gstr1-placeholder"u8.ToArray());
+
+            var gstr1Rows = new Dictionary<int, IReadOnlyDictionary<int, string>>
+            {
+                [1] = Row("Period", "April 2025 - March 2026"),
+                [9] = Row(
+                    "GSTIN/UIN", "Party Name", "Transaction Type", "Invoice No.", "Invoice Date",
+                    "Invoice Value", "Rate", "Cess Rate", "Taxable value",
+                    "Integrated Tax Amount", "Central Tax Amount", "State/UT Tax Amount",
+                    "Cess Amount", "Place of Supply(Name of state)")
+            };
+            // Repeated-gross 2-line invoice + 10 regular rows = 12 data rows
+            gstr1Rows[11] = Row("29ABCDE1234F1Z5", "Alpha Buyer", "Sale", "MTIPL-56", "23/04/2025", "38000", "18", "0", "17288.14", "0", "1555.93", "1555.93", "0", "Karnataka");
+            gstr1Rows[12] = Row("29ABCDE1234F1Z5", "Alpha Buyer", "Sale", "MTIPL-56", "23/04/2025", "38000", "18", "0", "14915.25", "2684.75", "0", "0", "0", "27");
+            for (var n = 1; n <= 10; n++)
+            {
+                gstr1Rows[12 + n] = Row("29ABCDE1234F1Z5", $"Buyer {n}", "Sale", $"MTIPL-{100 + n}", "24/04/2025", "1180", "18", "0", "1000", "0", "90", "90", "0", "Karnataka");
+            }
+
+            var b2bGapSummaryRows = new Dictionary<int, IReadOnlyDictionary<int, string>>
+            {
+                // Intentionally include blank col 9 and blank col 10 -> BuildHeaders produces two string.Empty slots.
+                [4] = new Dictionary<int, string>
+                {
+                    [1] = "GSTIN/UIN of Recipient", [2] = "Receiver Name", [3] = "Invoice Number",
+                    [4] = "Invoice date", [5] = "Invoice Value", [6] = "Place Of Supply",
+                    [7] = "Rate", [8] = "Taxable Value", [11] = "Cess Amount"
+                },
+                [5] = new Dictionary<int, string>
+                {
+                    [1] = "29ABCDE1234F1Z5", [2] = "Summary Row", [3] = "SUM-1",
+                    [4] = "24-Apr-2025", [5] = "999999", [6] = "29-Karnataka",
+                    [7] = "18", [8] = "847457", [11] = "0"
+                }
+            };
+
+            var gstr1Workbook = new OpenXmlWorkbookData
+            {
+                FilePath = salesPath,
+                Uses1904DateSystem = false,
+                Worksheets = new Dictionary<string, OpenXmlWorksheetData>
+                {
+                    ["b2b,sez,de"] = new OpenXmlWorksheetData { Name = "b2b,sez,de", State = "visible", MaxRow = 7, Rows = b2bGapSummaryRows },
+                    ["GSTR1 Report"] = new OpenXmlWorksheetData { Name = "GSTR1 Report", State = "visible", MaxRow = 22, Rows = gstr1Rows }
+                }
+            };
+
+            var salesCoord = new SalesUnifiedImportCoordinator(
+                new SalesManualImportService(),
+                salesMapRepo,
+                salesRecRepo,
+                masterRepo,
+                stockRepo,
+                actionRepo);
+
+            var sRes1 = salesCoord.ResolveProfileAndInspect(client.Id, client.FinancialYear, salesPath, gstr1Workbook);
+            Check(sRes1.SavedProfile is null && sRes1.RequiresManualReview,
+                "First GSTR1 inspection with unmapped GST/POS columns must require manual review.");
+            Check(sRes1.Inspection.SheetName == "GSTR1 Report" && sRes1.Inspection.HeaderRow == 9,
+                $"Expected GSTR1 Report row 9, got '{sRes1.Inspection.SheetName}' row {sRes1.Inspection.HeaderRow}.");
+            foreach (var col in new[] { "Integrated Tax Amount", "Central Tax Amount", "State/UT Tax Amount", "Place of Supply(Name of state)" })
+            {
+                Check(sRes1.Inspection.UnmappedImportantHeaders.Contains(col, StringComparer.OrdinalIgnoreCase) &&
+                      (!sRes1.Inspection.SuggestedMapping.TryGetValue(col, out var tgt) || string.IsNullOrWhiteSpace(tgt)),
+                    $"Sales column '{col}' must stay unmapped and flagged for manual mapping.");
+            }
+
+            var manualSalesMap = new Dictionary<string, string>(sRes1.Inspection.SuggestedMapping, StringComparer.OrdinalIgnoreCase)
+            {
+                ["Integrated Tax Amount"] = "Igst",
+                ["Central Tax Amount"] = "Cgst",
+                ["State/UT Tax Amount"] = "Sgst",
+                ["Place of Supply(Name of state)"] = "PlaceOfSupply",
+                ["Transaction Type"] = "DocumentType"
+            };
+            var sExec = salesCoord.ExecuteImport(
+                client.Id, client.Gstin, client.ClientName, client.FinancialYear, salesPath,
+                sRes1.Inspection, mappingOverride: manualSalesMap, gstTreatmentOverride: "AUTO",
+                selectedSheetName: sRes1.Inspection.SheetName, selectedHeaderRow: sRes1.Inspection.HeaderRow,
+                selectedDataStartRow: sRes1.Inspection.DataStartRow, saveProfile: true,
+                profileHeaderSignature: sRes1.Inspection.HeaderSignature,
+                cachedWorkbook: gstr1Workbook, precomputedSourceHash: "V736SALES");
+
+            Check(sExec.InsertedRows == 12 && !sExec.Result.Records.Any(r => r.DocumentNumber == "SUM-1"),
+                $"Sales unified import must import only 12 'GSTR1 Report' rows without summary tab SUM-1, got {sExec.InsertedRows}.");
+            var mtipl56 = sExec.Result.Records.Where(r => r.DocumentNumber == "MTIPL-56").ToArray();
+            Check(mtipl56.Length == 2 && mtipl56.Sum(r => r.DocumentValue) == 38000m &&
+                  Math.Abs(mtipl56.Sum(r => r.RoundOff)) <= 0.01m,
+                "Sales multi-line repeated-gross MTIPL-56 must reconcile to 38000 with ~0 RoundOff.");
+
+            var sRes2 = salesCoord.ResolveProfileAndInspect(client.Id, client.FinancialYear, salesPath, gstr1Workbook);
+            Check(sRes2.SavedProfile is not null && !sRes2.RequiresManualReview &&
+                  sRes2.Inspection.UnmappedImportantHeaders.Count == 0,
+                "Saved Sales profile must auto-reuse on subsequent GSTR1 imports without manual review.");
+
+            // 3. Purchase multi-sheet GSTR2 workbook (GSTR2 Report with repeated-gross multi-rate KC1000496 + b2b tab)
+            var purchPath = Path.Combine(tempRoot, "gstr2_sample.xlsx");
+            File.WriteAllBytes(purchPath, "gstr2-placeholder"u8.ToArray());
+
+            var gstr2Rows = new Dictionary<int, IReadOnlyDictionary<int, string>>
+            {
+                [1] = Row("Period", "April 2025 - March 2026"),
+                [9] = Row(
+                    "GSTIN/UIN", "Party Name", "Transaction Type", "Invoice No.", "Invoice Date",
+                    "Invoice Value", "Rate", "Cess Rate", "Taxable value",
+                    "Integrated Tax Amount", "Central Tax Amount", "State/UT Tax Amount",
+                    "Cess Amount", "Place of Supply(Name of state)"),
+                [11] = Row("27AAACB1234C1Z1", "Vendor Alpha", "Purchase", "KC1000496", "10/05/2025", "71540", "18", "0", "53152.54", "9567.46", "0", "0", "0", "27-Maharashtra"),
+                [12] = Row("27AAACB1234C1Z1", "Vendor Alpha", "Purchase", "KC1000496", "10/05/2025", "71540", "28", "0", "6890.63", "1929.38", "0", "0", "0", "27-Maharashtra"),
+                [13] = Row("29AAAAB2222B1Z9", "Vendor Beta", "Purchase", "INV-202", "12/05/2025", "1180", "18", "0", "1000", "0", "90", "90", "0", "29-Karnataka")
+            };
+            var b2bPurchRows = new Dictionary<int, IReadOnlyDictionary<int, string>>
+            {
+                [4] = Row("GSTIN of Supplier", "Invoice Number", "Invoice date", "Invoice Value", "Place Of Supply", "Rate", "Taxable Value"),
+                [5] = Row("27AAACB1234C1Z1", "KC1000496", "10-May-2025", "71540", "27-Maharashtra", "18", "60043.17")
+            };
+
+            var gstr2Workbook = new OpenXmlWorkbookData
+            {
+                FilePath = purchPath,
+                Uses1904DateSystem = false,
+                Worksheets = new Dictionary<string, OpenXmlWorksheetData>
+                {
+                    ["b2b"] = new OpenXmlWorksheetData { Name = "b2b", State = "visible", MaxRow = 5, Rows = b2bPurchRows },
+                    ["GSTR2 Report"] = new OpenXmlWorksheetData { Name = "GSTR2 Report", State = "visible", MaxRow = 13, Rows = gstr2Rows }
+                }
+            };
+
+            var purchCoord = new PurchaseUnifiedImportCoordinator(
+                new PurchaseManualImportService(),
+                purchMapRepo,
+                purchRecRepo,
+                stockRepo,
+                actionRepo);
+
+            var pRes1 = purchCoord.ResolveProfileAndInspect(client.Id, client.FinancialYear, purchPath, gstr2Workbook);
+            Check(pRes1.SavedProfile is null && pRes1.RequiresManualReview,
+                "First GSTR2 inspection with unmapped GST/POS columns must require manual review.");
+            Check(pRes1.Inspection.SheetName == "GSTR2 Report" && pRes1.Inspection.HeaderRow == 9,
+                $"Expected GSTR2 Report row 9, got '{pRes1.Inspection.SheetName}' row {pRes1.Inspection.HeaderRow}.");
+            foreach (var col in new[] { "Integrated Tax Amount", "Central Tax Amount", "State/UT Tax Amount", "Place of Supply(Name of state)" })
+            {
+                Check(pRes1.Inspection.UnmappedImportantHeaders.Contains(col, StringComparer.OrdinalIgnoreCase) &&
+                      (!pRes1.Inspection.SuggestedMapping.TryGetValue(col, out var tgt) || string.IsNullOrWhiteSpace(tgt)),
+                    $"Purchase column '{col}' must stay unmapped and flagged for manual mapping.");
+            }
+
+            var manualPurchMap = new Dictionary<string, string>(pRes1.Inspection.SuggestedMapping, StringComparer.OrdinalIgnoreCase)
+            {
+                ["Integrated Tax Amount"] = "IGST",
+                ["Central Tax Amount"] = "CGST",
+                ["State/UT Tax Amount"] = "SGST",
+                ["Place of Supply(Name of state)"] = "PlaceOfSupply",
+                ["Transaction Type"] = "DocumentType"
+            };
+            // Deliberately pass selectedSheetName: null to prove PurchaseUnifiedImportCoordinator still pins GSTR2 Report.
+            var pExec = purchCoord.ExecuteImport(
+                client.Id, client.Gstin, client.ClientName, client.FinancialYear, purchPath,
+                pRes1.Inspection, mappingOverride: manualPurchMap,
+                selectedSheetName: null, selectedHeaderRow: pRes1.Inspection.HeaderRow,
+                selectedDataStartRow: pRes1.Inspection.DataStartRow, saveProfile: true,
+                profileHeaderSignature: pRes1.Inspection.HeaderSignature,
+                cachedWorkbook: gstr2Workbook);
+
+            Check(pExec.AppliedSheetName == "GSTR2 Report" && pExec.InsertedRows == 3,
+                $"Purchase unified import must import only 3 'GSTR2 Report' rows without double-importing 'b2b', got {pExec.InsertedRows} from '{pExec.AppliedSheetName}'.");
+            var kc = pExec.Result.Records.Where(r => r.DocumentNumber == "KC1000496").ToArray();
+            Check(kc.Length == 2 && kc.Sum(r => r.DocumentValue) == 71540m &&
+                  Math.Abs(kc.Sum(r => r.RoundOff)) <= 0.05m,
+                $"KC1000496 multi-rate repeated-gross invoice must reconcile to 71540 with ~0 RoundOff, got {kc.Sum(r => r.DocumentValue)} / RO={kc.Sum(r => r.RoundOff)}.");
+
+            var pRes2 = purchCoord.ResolveProfileAndInspect(client.Id, client.FinancialYear, purchPath, gstr2Workbook);
+            Check(pRes2.SavedProfile is not null && !pRes2.RequiresManualReview &&
+                  pRes2.Inspection.UnmappedImportantHeaders.Count == 0,
+                "Saved Purchase profile must auto-reuse on subsequent GSTR2 imports without manual review.");
+
+            // 4. Verify single-path coordinator wiring in ViewModels & BackgroundAutomationService
+            var desktopDir = FindDesktopSourceDir();
+            var salesVmCs = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "SalesImportViewModel.cs"));
+            var purchVmCs = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "PurchaseImportViewModel.cs"));
+            var bgAutoCs = File.ReadAllText(Path.Combine(desktopDir, "Services", "BackgroundAutomationService.cs"));
+            Check(salesVmCs.Contains("CreateSalesUnifiedCoordinator()", StringComparison.Ordinal) &&
+                  purchVmCs.Contains("CreatePurchaseUnifiedCoordinator()", StringComparison.Ordinal) &&
+                  bgAutoCs.Contains("CreateSalesUnifiedCoordinator()", StringComparison.Ordinal) &&
+                  bgAutoCs.Contains("CreatePurchaseUnifiedCoordinator()", StringComparison.Ordinal) &&
+                  !bgAutoCs.Contains("ResolveSalesMappingProfile(", StringComparison.Ordinal) &&
+                  !bgAutoCs.Contains("ResolvePurchaseMappingProfile(", StringComparison.Ordinal),
+                "SalesImportViewModel, PurchaseImportViewModel, and BackgroundAutomationService must route through unified coordinators with no dead profile resolvers.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
     }
 }

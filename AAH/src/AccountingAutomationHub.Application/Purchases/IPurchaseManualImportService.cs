@@ -35,6 +35,8 @@ public sealed class PurchaseManualInspection
     public bool IsComplete { get; set; }
     public bool HeaderDetected { get; set; }
     public bool SelectedSheetIsHidden { get; set; }
+    public IReadOnlyList<string> UnmappedImportantHeaders { get; set; } = [];
+    public bool NeedsManualMappingReview { get; set; }
     public string DetectionMessage { get; set; } = string.Empty;
     public string SheetName { get; set; } = string.Empty;
     public int HeaderRow { get; set; }

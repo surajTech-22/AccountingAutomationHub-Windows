@@ -113,6 +113,79 @@ public static class ImportHeaderMappingCatalog
         return missing;
     }
 
+    public static IReadOnlyList<string> FindUnmappedImportantHeaders(
+        string? module,
+        IReadOnlyList<string>? headers,
+        IReadOnlyDictionary<string, string>? mapping)
+    {
+        _ = NormalizeModule(module);
+        if (headers is null || headers.Count == 0)
+            return [];
+
+        var unmapped = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var rawHeader in headers)
+        {
+            var header = rawHeader?.Trim() ?? string.Empty;
+            if (header.Length == 0 || !seen.Add(header))
+                continue;
+
+            if (mapping is not null &&
+                mapping.TryGetValue(header, out var target) &&
+                !string.IsNullOrWhiteSpace(target))
+            {
+                continue;
+            }
+
+            if (IsImportantGstOrDocumentHeader(header))
+                unmapped.Add(header);
+        }
+
+        return unmapped;
+    }
+
+    private static bool IsImportantGstOrDocumentHeader(string header)
+    {
+        var compact = new string(header.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
+        if (compact.Length == 0)
+            return false;
+
+        if (compact.Contains("integratedtax", StringComparison.Ordinal) ||
+            compact.Contains("centraltax", StringComparison.Ordinal) ||
+            compact.Contains("stateuttax", StringComparison.Ordinal) ||
+            compact.Contains("statetax", StringComparison.Ordinal) ||
+            compact.Contains("uttax", StringComparison.Ordinal) ||
+            compact.Contains("placeofsupply", StringComparison.Ordinal) ||
+            compact.Contains("taxablevalue", StringComparison.Ordinal) ||
+            compact.Contains("taxableamt", StringComparison.Ordinal) ||
+            compact.Contains("taxableamount", StringComparison.Ordinal) ||
+            compact.Contains("assessablevalue", StringComparison.Ordinal) ||
+            compact.Contains("gstin", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (compact.Contains("cess", StringComparison.Ordinal) &&
+            !compact.Contains("rate", StringComparison.Ordinal) &&
+            !header.Contains('%', StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var tokens = new string(header.Select(ch => char.IsLetterOrDigit(ch) ? char.ToLowerInvariant(ch) : ' ').ToArray())
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries);
+
+        if (tokens.Contains("pos", StringComparer.Ordinal))
+            return true;
+
+        var hasTaxToken = tokens.Any(token => token is "igst" or "cgst" or "sgst" or "utgst");
+        if (hasTaxToken && !tokens.Any(token => token is "rate" or "percent" or "pct") && !header.Contains('%', StringComparison.Ordinal))
+            return true;
+
+        return false;
+    }
+
     public static string NormalizeModule(string? module)
     {
         var value = (module ?? string.Empty).Trim();

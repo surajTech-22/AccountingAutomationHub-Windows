@@ -330,6 +330,9 @@ internal sealed class AutomationFileClassifier
                 BankScore: 10);
         }
 
+        if (ClassifyGstReportWorkbook(workbook.Worksheets.Values.Select(sheet => sheet.Name)) is { } gstReportClassification)
+            return gstReportClassification;
+
         var values = workbook.Worksheets.Values
             .SelectMany(sheet => sheet.Rows.OrderBy(pair => pair.Key).Take(35)
                 .SelectMany(pair => pair.Value.Values)
@@ -408,6 +411,9 @@ internal sealed class AutomationFileClassifier
                     "AAH Bank Suspense Mapping workbook metadata detected.",
                     BankScore: 10);
             }
+
+            if (ClassifyGstReportWorkbook(workbook.Worksheets.Values.Select(sheet => sheet.Name)) is { } gstReportClassification)
+                return gstReportClassification;
 
             var values = workbook.Worksheets.Values
                 .SelectMany(sheet => sheet.Rows.OrderBy(pair => pair.Key).Take(35)
@@ -738,6 +744,63 @@ internal sealed class AutomationFileClassifier
         "idfc", "yesbank", "union", "indusind", "federal", "karnataka", "karur",
         "southindian", "rbl", "citi", "hsbc", "standard"
     };
+
+    internal static AutomationFileClassification? ClassifyGstReportWorkbook(IEnumerable<string> sheetNames)
+    {
+        var names = sheetNames
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Select(name => name.Trim())
+            .ToArray();
+        if (names.Length == 0)
+            return null;
+
+        static string Compact(string value) =>
+            new(value.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+
+        bool HasExact(string candidate) =>
+            names.Any(name => name.Equals(candidate, StringComparison.OrdinalIgnoreCase));
+
+        bool HasCompact(string candidate) =>
+            names.Any(name => Compact(name).Equals(candidate, StringComparison.Ordinal));
+
+        if (HasCompact("GSTR1REPORT"))
+        {
+            return new(
+                AutomationFileKind.Sales,
+                95,
+                "GSTR-1 multi-sheet report workbook detected; routed to Sales pipeline.",
+                SalesScore: 10);
+        }
+
+        if (HasCompact("GSTR2REPORT"))
+        {
+            return new(
+                AutomationFileKind.Purchase,
+                95,
+                "GSTR-2 multi-sheet report workbook detected; routed to Purchase pipeline.",
+                PurchaseScore: 10);
+        }
+
+        if (HasExact("b2b,sez,de") && (HasExact("b2cs") || HasExact("hsn(b2b)")))
+        {
+            return new(
+                AutomationFileKind.Sales,
+                92,
+                "GSTR-1 GST portal workbook tabs detected; routed to Sales pipeline.",
+                SalesScore: 10);
+        }
+
+        if (HasExact("b2bur") && (HasExact("itcr") || HasExact("hsnsum")))
+        {
+            return new(
+                AutomationFileKind.Purchase,
+                92,
+                "GSTR-2 GST report workbook tabs detected; routed to Purchase pipeline.",
+                PurchaseScore: 10);
+        }
+
+        return null;
+    }
 
     internal static bool HasStrongInvoiceFileName(string path)
     {

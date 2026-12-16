@@ -63,52 +63,95 @@ internal static class Gstr1ReportSalesMappingTests
 
         var service = new SalesManualImportService();
         var inspection = service.Inspect(workbook, workbook.FilePath);
-        Check(inspection.IsComplete, "GSTR1 Report did not auto-map to complete Sales fields.");
-        Check(inspection.Headers.Contains("Invoice No."), "Normalized invoice identity header missing.");
-        Check(inspection.Headers.Contains("Integrated Tax"), "Normalized tax header missing.");
+        Check(inspection.HeaderDetected && inspection.IsComplete,
+            "GSTR1 Report core Sales columns were not detected.");
+        Check(inspection.SheetName.Equals("GSTR1 Report", StringComparison.OrdinalIgnoreCase) &&
+              inspection.HeaderRow == 9,
+            $"Expected 'GSTR1 Report' row 9, got '{inspection.SheetName}' row {inspection.HeaderRow}.");
+        Check(inspection.NeedsManualMappingReview,
+            "GSTR1 Report with unmapped GST tax and POS columns must require manual mapping review.");
+        foreach (var expectedUnmapped in new[]
+                 {
+                     "Integrated Tax Amount",
+                     "Central Tax Amount",
+                     "State/UT Tax Amount",
+                     "Place of Supply(Name of state)"
+                 })
+        {
+            Check(!inspection.SuggestedMapping.TryGetValue(expectedUnmapped, out var mapped) ||
+                  string.IsNullOrWhiteSpace(mapped),
+                $"Column '{expectedUnmapped}' must NOT be auto-mapped before manual review.");
+            Check(inspection.UnmappedImportantHeaders.Contains(expectedUnmapped, StringComparer.OrdinalIgnoreCase),
+                $"Column '{expectedUnmapped}' must appear in UnmappedImportantHeaders.");
+        }
 
-        var result = service.Import(workbook, workbook.FilePath, 1,
-            registration, "Fixture Co", "2025-26",
-            new Dictionary<string, string>(), "LOCAL", "SINGLE", "fixturehash");
+        // Apply manual mapping as the user would in Header Mapping UI and import only 'GSTR1 Report'.
+        var manualMapping = new Dictionary<string, string>(inspection.SuggestedMapping, StringComparer.OrdinalIgnoreCase)
+        {
+            ["Integrated Tax Amount"] = "Igst",
+            ["Central Tax Amount"] = "Cgst",
+            ["State/UT Tax Amount"] = "Sgst",
+            ["Place of Supply(Name of state)"] = "PlaceOfSupply",
+            ["Transaction Type"] = "DocumentType",
+            ["Cess Amount"] = string.Empty
+        };
 
-        Check(result.Records.Count == 3, "Repeated invoice/secondary tabs created duplicate vouchers.");
+        var result = service.Import(
+            workbook,
+            workbook.FilePath,
+            1,
+            registration,
+            "Fixture Co",
+            "2025-26",
+            manualMapping,
+            "AUTO",
+            "SINGLE",
+            "fixturehash",
+            selectedSheetName: "GSTR1 Report",
+            selectedHeaderRow: 9,
+            selectedDataStartRow: 10);
+
+        Check(result.Records.Count == 4,
+            $"Expected 4 raw invoice lines from 'GSTR1 Report' only (excluding 'b2cs'), got {result.Records.Count}.");
         var first = result.Records.Single(record => record.DocumentNumber == "MTIPL-1");
         Check(first.Cess == 0m && first.TaxableValue == 847.46m &&
               first.Cgst == 76.27m && first.Sgst == 76.27m &&
-              first.DocumentValue == 1000m, "Effective GST% was incorrectly used as monetary Cess.");
-        Check(first.CustomerGstin.Length == 0, "Portal's '24' placeholder became a customer GSTIN.");
+              first.DocumentValue == 1000m,
+            "Manual Cess exclusion and MTIPL-1 GST values must import accurately.");
+        Check(first.CustomerGstin.Length == 0, "Portal's '24' placeholder must stay blank for CustomerGstin.");
 
-        var second = result.Records.Single(record => record.DocumentNumber == "MTIPL-2");
-        Check(second.TaxableValue == 847.46m && second.Cgst == 76.27m &&
-              second.Sgst == 76.27m && second.DocumentValue == 1000m,
-            "Repeated tax rows were not folded into one original invoice value.");
+        var secondLines = result.Records.Where(record => record.DocumentNumber == "MTIPL-2").ToArray();
+        Check(secondLines.Length == 2 &&
+              secondLines.Sum(record => record.TaxableValue) == 847.46m &&
+              secondLines.Sum(record => record.Cgst) == 76.27m &&
+              secondLines.Sum(record => record.Sgst) == 76.27m &&
+              secondLines.Sum(record => record.DocumentValue) == 1000m &&
+              Math.Abs(secondLines.Sum(record => record.RoundOff)) <= 0.01m,
+            "Repeated-gross multi-line voucher MTIPL-2 must reconcile without doubling DocumentValue.");
 
         var interstate = result.Records.Single(record => record.DocumentNumber == "MTIPL-3");
         Check(interstate.Igst == 180m && interstate.Cgst == 0m && interstate.Sgst == 0m &&
               interstate.PlaceOfSupply == "23",
-              "Portal's inter-state IGST or numeric POS was overwritten by the generic local tax setting.");
+              "Inter-state IGST and Place of Supply must be preserved accurately.");
 
+        // Verify direct Gstr1ReportWorksheetNormalizer GSTIN and FY guards still enforce branch/period locks.
         var refused = false;
         try
         {
-            service.Import(workbook, workbook.FilePath, 1, "27AAQCM7513B1ZC",
-                "Wrong Branch", "2025-26", new Dictionary<string, string>(),
-                string.Empty, string.Empty, "fixturehash");
+            Gstr1ReportWorksheetNormalizer.TryNormalize(workbook, out _, "27AAQCM7513B1ZC", "2025-26");
         }
         catch (InvalidDataException) { refused = true; }
-        Check(refused, "A GSTR1 Report from another GSTIN was imported into the selected branch.");
+        Check(refused, "A GSTR1 Report from another GSTIN must still be rejected by Gstr1ReportWorksheetNormalizer.");
 
         refused = false;
         try
         {
-            service.Import(workbook, workbook.FilePath, 1, registration,
-                "Fixture Co", "2026-27", new Dictionary<string, string>(),
-                string.Empty, string.Empty, "fixturehash");
+            Gstr1ReportWorksheetNormalizer.TryNormalize(workbook, out _, registration, "2026-27");
         }
         catch (InvalidDataException) { refused = true; }
-        Check(refused, "A GSTR1 Report from another FY was imported.");
+        Check(refused, "A GSTR1 Report from another FY must still be rejected by Gstr1ReportWorksheetNormalizer.");
 
-        Console.WriteLine("PASS GSTR1 Report-only Sales mapping, false Cess protection, line aggregation, GSTIN/FY guards.");
+        Console.WriteLine("PASS GSTR1 manual-mapping detection, single-sheet import, repeated-gross reconciliation, and normalizer GSTIN/FY guards.");
     }
 
     private static IReadOnlyDictionary<int, string> Indexed(params string[] values) =>
