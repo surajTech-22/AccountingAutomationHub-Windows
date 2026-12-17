@@ -148,7 +148,7 @@
 
         <controls:MultiSearchFilterBar x:Name="JournalSearchFilterBar" Grid.Row="1" Margin="0,0,0,8" />
 
-        <TabControl x:Name="JournalTabs" Grid.Row="2">
+        <TabControl x:Name="JournalTabs" Grid.Row="2" SelectedIndex="{Binding SelectedTabIndex, Mode=TwoWay}">
             <TabItem Header="Summary">
                 <Grid Margin="8">
                     <Grid.RowDefinitions>

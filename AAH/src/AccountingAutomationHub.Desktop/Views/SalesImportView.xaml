@@ -401,7 +401,7 @@
                     </Grid>
                 </Border>
 
-                <TabControl x:Name="RecordsTabs" Grid.Row="1">
+                <TabControl x:Name="RecordsTabs" Grid.Row="1" SelectedIndex="{Binding SelectedTabIndex, Mode=TwoWay}">
                     <TabItem Header="Sales">
                         <views:SalesRecordsGrid ItemsSource="{Binding SalesRows, Mode=OneWay}" />
                     </TabItem>

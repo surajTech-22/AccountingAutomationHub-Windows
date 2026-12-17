@@ -11,6 +11,7 @@ using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Domain.Gst;
 using AccountingAutomationHub.Domain.Governance;
 using AccountingAutomationHub.Domain.Journals;
+using AccountingAutomationHub.Infrastructure.Automation;
 using AccountingAutomationHub.Infrastructure.Gst;
 using AccountingAutomationHub.Infrastructure.Governance;
 using AccountingAutomationHub.Infrastructure.Journals;
@@ -45,6 +46,8 @@ public sealed class GstReconciliationViewModel : PageViewModel
     private string _selectedBreakupWarning = string.Empty;
     private string _selectedBreakupPeriodKey = string.Empty;
     private string _selectedBreakupColumnKey = string.Empty;
+    private GstReconciliationRow? _selectedReconciliationRow;
+    private string _pendingPeriodSelectionKey = string.Empty;
     private bool _taxBreakupsHydrated;
     private bool _isPageActive;
     private long _preparedClientId;
@@ -170,7 +173,13 @@ public sealed class GstReconciliationViewModel : PageViewModel
             ? SourceReturns.FirstOrDefault(row => row.PersistentId == priorSourceReturnId.Value) ?? SourceReturns.FirstOrDefault()
             : SourceReturns.FirstOrDefault();
 
-        if (priorBreakupPeriodKey.Length > 0)
+        if (!string.IsNullOrWhiteSpace(_pendingPeriodSelectionKey))
+        {
+            var pending = _pendingPeriodSelectionKey;
+            _pendingPeriodSelectionKey = string.Empty;
+            ApplyReconciliationPeriodSelection(pending);
+        }
+        else if (priorBreakupPeriodKey.Length > 0)
         {
             var matchedRow = Rows.FirstOrDefault(row =>
                 row.PeriodKey.Equals(priorBreakupPeriodKey, StringComparison.OrdinalIgnoreCase));
@@ -238,6 +247,50 @@ public sealed class GstReconciliationViewModel : PageViewModel
     }
 
     public bool HasSelectedBreakupWarning => !string.IsNullOrWhiteSpace(_selectedBreakupWarning);
+
+    public GstReconciliationRow? SelectedReconciliationRow
+    {
+        get => _selectedReconciliationRow;
+        set
+        {
+            if (SetProperty(ref _selectedReconciliationRow, value))
+                NotifySelectedPeriodLinksChanged();
+        }
+    }
+
+    public string ActivePeriodKey =>
+        !string.IsNullOrWhiteSpace(_selectedBreakupPeriodKey)
+            ? _selectedBreakupPeriodKey
+            : SelectedReconciliationRow?.PeriodKey ?? string.Empty;
+
+    public string ActivePeriodTag =>
+        GstPeriodNavigationHelper.BuildCompactButtonTag(ActivePeriodKey, ReportingFrequency);
+
+    public string OpenSalesButtonLabel =>
+        ActivePeriodTag.Length > 0 ? $"Open Sales ({ActivePeriodTag})" : "Open Sales";
+
+    public string OpenPurchaseButtonLabel =>
+        ActivePeriodTag.Length > 0 ? $"Open Purchase ({ActivePeriodTag})" : "Open Purchase";
+
+    public string OpenJournalButtonLabel =>
+        ActivePeriodTag.Length > 0 ? $"Open Journal ({ActivePeriodTag})" : "Open Journal";
+
+    public bool HasActiveReturnPdf =>
+        ActivePeriodKey.Length > 0 &&
+        (SelectedReconciliationRow?.HasReturn == true ||
+         Rows.FirstOrDefault(r => r.PeriodKey.Equals(ActivePeriodKey, StringComparison.OrdinalIgnoreCase))?.HasReturn == true ||
+         SourceReturns.Count > 0);
+
+    public bool HasActiveCreditLedger =>
+        ActivePeriodKey.Length > 0 &&
+        (SelectedReconciliationRow?.HasCreditLedger == true ||
+         Rows.FirstOrDefault(r => r.PeriodKey.Equals(ActivePeriodKey, StringComparison.OrdinalIgnoreCase))?.HasCreditLedger == true);
+
+    public bool HasActiveCashLedger =>
+        ActivePeriodKey.Length > 0 &&
+        (SelectedReconciliationRow?.HasCashLedger == true ||
+         Rows.FirstOrDefault(r => r.PeriodKey.Equals(ActivePeriodKey, StringComparison.OrdinalIgnoreCase))?.HasCashLedger == true);
+
     public int SelectedTabIndex
     {
         get => _selectedTabIndex;
@@ -430,7 +483,13 @@ public sealed class GstReconciliationViewModel : PageViewModel
         SelectedSourceReturn = priorSourceReturnId is > 0
             ? SourceReturns.FirstOrDefault(row => row.PersistentId == priorSourceReturnId.Value) ?? SourceReturns.FirstOrDefault()
             : SourceReturns.FirstOrDefault();
-        if (priorBreakupPeriodKey.Length > 0)
+        if (!string.IsNullOrWhiteSpace(_pendingPeriodSelectionKey))
+        {
+            var pending = _pendingPeriodSelectionKey;
+            _pendingPeriodSelectionKey = string.Empty;
+            ApplyReconciliationPeriodSelection(pending);
+        }
+        else if (priorBreakupPeriodKey.Length > 0)
         {
             var matchedRow = Rows.FirstOrDefault(row =>
                 row.PeriodKey.Equals(priorBreakupPeriodKey, StringComparison.OrdinalIgnoreCase));
@@ -488,6 +547,290 @@ public sealed class GstReconciliationViewModel : PageViewModel
 
         var aggregate = Returns.FirstOrDefault(row => row.PeriodKey.Equals(aggregateKey, StringComparison.OrdinalIgnoreCase));
         if (aggregate is not null) SelectedReturn = aggregate;
+    }
+
+    public void SelectReconciliationPeriod(string? monthPeriodKey)
+    {
+        if (string.IsNullOrWhiteSpace(monthPeriodKey)) return;
+        var target = monthPeriodKey.Trim();
+        SelectedTabIndex = 0;
+        if (Rows.Count == 0)
+        {
+            _pendingPeriodSelectionKey = target;
+            return;
+        }
+
+        _pendingPeriodSelectionKey = string.Empty;
+        ApplyReconciliationPeriodSelection(target);
+    }
+
+    private void ApplyReconciliationPeriodSelection(string periodKey)
+    {
+        var aggregateKey = periodKey.Trim();
+        if (aggregateKey.Length == 6 &&
+            DateTime.TryParseExact(
+                aggregateKey + "01",
+                "yyyyMMdd",
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None,
+                out var month))
+        {
+            aggregateKey = GstJournalGenerationService.PeriodKey(month, ReportingFrequency);
+        }
+
+        SelectPeriod(periodKey);
+        var matchedRow = Rows.FirstOrDefault(row =>
+                row.PeriodKey.Equals(aggregateKey, StringComparison.OrdinalIgnoreCase))
+            ?? Rows.FirstOrDefault(row =>
+                row.PeriodKey.Equals(periodKey, StringComparison.OrdinalIgnoreCase));
+        if (matchedRow is not null)
+        {
+            SelectedReconciliationRow = matchedRow;
+            ShowBreakupForSelection(matchedRow, null);
+        }
+    }
+
+    public sealed record GstPdfOption(string PeriodKey, string PeriodLabel, string FilePath, string FileName);
+
+    public sealed record GstLedgerJumpOption(
+        string LedgerType,
+        string DisplayLabel,
+        GstLedgerImportService.GstLedgerCellLocation Location);
+
+    public IReadOnlyList<GstPdfOption> ResolveReturnPdfOptions(string? periodKey)
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null || string.IsNullOrWhiteSpace(periodKey))
+            return [];
+
+        var coveredKeys = GstPeriodNavigationHelper.GetCoveredMonthKeys(periodKey, ReportingFrequency);
+        if (coveredKeys.Count == 0) coveredKeys = [periodKey.Trim()];
+
+        var searchFolders = GetEvidenceSearchFolders(client);
+        var options = new List<GstPdfOption>();
+        var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var monthKey in coveredKeys)
+        {
+            var matchingSources = SourceReturns
+                .Where(row => row.PeriodKey.Equals(monthKey, StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+
+            var portalStatePaths = SafeGetPortalSourcePaths(client.Id, client.FinancialYear, "GSTR-3B", monthKey, client.Gstin);
+            var mmYyyy = monthKey.Length == 6 ? $"{monthKey[4..6]}{monthKey[..4]}" : string.Empty;
+
+            if (matchingSources.Length > 0)
+            {
+                foreach (var src in matchingSources)
+                {
+                    var resolved = GstEvidenceLauncherService.ResolveExistingFilePaths(
+                        src.SourcePath,
+                        portalStatePaths,
+                        searchFolders,
+                        string.IsNullOrWhiteSpace(src.Gstin) ? client.Gstin : src.Gstin,
+                        mmYyyy);
+                    foreach (var filePath in resolved)
+                    {
+                        if (!seenPaths.Add(filePath)) continue;
+                        var label = !string.IsNullOrWhiteSpace(src.PeriodLabel)
+                            ? src.PeriodLabel
+                            : GstPeriodNavigationHelper.BuildPeriodShortLabel(monthKey, "Monthly");
+                        options.Add(new GstPdfOption(monthKey, label, filePath, System.IO.Path.GetFileName(filePath)));
+                    }
+                }
+            }
+            else
+            {
+                var resolved = GstEvidenceLauncherService.ResolveExistingFilePaths(
+                    null,
+                    portalStatePaths,
+                    searchFolders,
+                    client.Gstin,
+                    mmYyyy);
+                foreach (var filePath in resolved)
+                {
+                    if (!seenPaths.Add(filePath)) continue;
+                    var label = GstPeriodNavigationHelper.BuildPeriodShortLabel(monthKey, "Monthly");
+                    options.Add(new GstPdfOption(monthKey, label, filePath, System.IO.Path.GetFileName(filePath)));
+                }
+            }
+        }
+
+        if (options.Count == 0)
+        {
+            var agg = Returns.FirstOrDefault(r => r.PeriodKey.Equals(periodKey.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (agg is not null)
+            {
+                var portalStatePaths = SafeGetPortalSourcePaths(client.Id, client.FinancialYear, "GSTR-3B", agg.PeriodKey, client.Gstin);
+                var resolved = GstEvidenceLauncherService.ResolveExistingFilePaths(
+                    agg.SourcePath,
+                    portalStatePaths,
+                    searchFolders,
+                    string.IsNullOrWhiteSpace(agg.Gstin) ? client.Gstin : agg.Gstin,
+                    agg.PeriodKey.Length == 6 ? $"{agg.PeriodKey[4..6]}{agg.PeriodKey[..4]}" : string.Empty);
+                foreach (var filePath in resolved)
+                {
+                    if (!seenPaths.Add(filePath)) continue;
+                    options.Add(new GstPdfOption(agg.PeriodKey, agg.PeriodLabel, filePath, System.IO.Path.GetFileName(filePath)));
+                }
+            }
+        }
+
+        return options;
+    }
+
+    public GstEvidenceLauncherService.LaunchResult OpenGstr3bPdf(GstPdfOption option)
+    {
+        var result = GstEvidenceLauncherService.OpenFileWithDefaultApp(option.FilePath, $"GSTR-3B ({option.PeriodLabel})");
+        StatusText = result.Message;
+        return result;
+    }
+
+    public IReadOnlyList<GstLedgerJumpOption> ResolveLedgerJumpOptions(
+        string? periodKey,
+        string? ledgerTypeFilter = null,
+        string? taxHead = null,
+        bool useOpeningRow = false)
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null || string.IsNullOrWhiteSpace(periodKey))
+            return [];
+
+        var coveredKeys = GstPeriodNavigationHelper.GetCoveredMonthKeys(periodKey, ReportingFrequency);
+        var effectiveTargetMonth = useOpeningRow
+            ? (coveredKeys.FirstOrDefault() ?? periodKey.Trim())
+            : (coveredKeys.LastOrDefault() ?? periodKey.Trim());
+
+        var searchFolders = GetEvidenceSearchFolders(client);
+        var rawLedgers = _repository.GetLedgerPeriods(client.Id, client.FinancialYear);
+        var requestedTypes = string.IsNullOrWhiteSpace(ledgerTypeFilter)
+            ? new[] { "Electronic Credit Ledger", "Electronic Cash Ledger" }
+            : new[] { ledgerTypeFilter };
+
+        var options = new List<GstLedgerJumpOption>();
+        foreach (var ledgerType in requestedTypes)
+        {
+            var matchedRecord = rawLedgers
+                .Where(row => row.LedgerType.Equals(ledgerType, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(row => row.PeriodKey.Equals(effectiveTargetMonth, StringComparison.OrdinalIgnoreCase) ? 2 :
+                    coveredKeys.Contains(row.PeriodKey, StringComparer.OrdinalIgnoreCase) ? 1 : 0)
+                .ThenByDescending(row => row.PeriodKey, StringComparer.Ordinal)
+                .FirstOrDefault()
+                ?? LedgerPeriods.FirstOrDefault(row =>
+                    row.LedgerType.Equals(ledgerType, StringComparison.OrdinalIgnoreCase) &&
+                    row.PeriodKey.Equals(periodKey.Trim(), StringComparison.OrdinalIgnoreCase));
+
+            var portalStatePaths = SafeGetPortalSourcePaths(client.Id, client.FinancialYear, ledgerType, null, client.Gstin);
+            var resolvedFiles = GstEvidenceLauncherService.ResolveExistingFilePaths(
+                matchedRecord?.SourcePath,
+                portalStatePaths,
+                searchFolders);
+
+            foreach (var filePath in resolvedFiles)
+            {
+                var location = GstLedgerImportService.LocatePeriodBalanceCell(
+                    filePath,
+                    ledgerType,
+                    client.FinancialYear,
+                    effectiveTargetMonth,
+                    taxHead,
+                    useOpeningRow);
+                if (location is null) continue;
+
+                var shortLedger = ledgerType.Contains("Credit", StringComparison.OrdinalIgnoreCase)
+                    ? "Credit Ledger"
+                    : "Cash Ledger";
+                var cellLabel = string.IsNullOrWhiteSpace(location.SheetName)
+                    ? location.PrimaryCellAddress
+                    : $"{location.SheetName}!{location.PrimaryCellAddress}";
+                var carryTag = location.IsCarriedForward
+                    ? $" · carried from {GstPeriodNavigationHelper.BuildPeriodShortLabel(location.MatchedPeriodKey, "Monthly")}"
+                    : string.Empty;
+                options.Add(new GstLedgerJumpOption(
+                    ledgerType,
+                    $"Open {shortLedger} in Excel ({cellLabel}{carryTag})",
+                    location));
+                break;
+            }
+        }
+
+        return options;
+    }
+
+    public async Task<GstEvidenceLauncherService.LaunchResult> OpenLedgerJumpOptionAsync(GstLedgerJumpOption option)
+    {
+        var loc = option.Location;
+        var note = loc.IsCarriedForward
+            ? $"zero movement this month; carried from {GstPeriodNavigationHelper.BuildPeriodShortLabel(loc.MatchedPeriodKey, "Monthly")}"
+            : null;
+        StatusText = $"Opening {System.IO.Path.GetFileName(loc.SourcePath)} at {loc.PrimaryCellAddress}…";
+        var result = await GstEvidenceLauncherService.OpenExcelAtCellAsync(
+            loc.SourcePath,
+            loc.SheetName,
+            loc.PrimaryCellAddress,
+            loc.RowRangeAddress,
+            note);
+        StatusText = result.Message;
+        return result;
+    }
+
+    public void ReportEvidenceStatus(string message) => StatusText = message;
+
+    private IReadOnlyList<string> SafeGetPortalSourcePaths(
+        long clientId,
+        string financialYear,
+        string sourceType,
+        string? periodKey,
+        string? gstin)
+    {
+        try
+        {
+            return _repository.GetPortalSourcePaths(clientId, financialYear, sourceType, periodKey, gstin);
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    private IReadOnlyList<string> GetEvidenceSearchFolders(AccountingAutomationHub.Domain.Clients.ClientProfile client)
+    {
+        var folders = new List<string>();
+        try
+        {
+            var autoRepo = new SqliteAutomationRepository();
+            autoRepo.Initialize();
+            foreach (var folder in autoRepo.GetFolders())
+            {
+                if (folder.ClientId == client.Id &&
+                    folder.FinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(folder.FolderPath))
+                {
+                    folders.Add(folder.FolderPath);
+                }
+            }
+        }
+        catch
+        {
+            // Ignore when running isolated tests without automation DB.
+        }
+
+        if (!string.IsNullOrWhiteSpace(_eReturnsRootContext.RootPath))
+            folders.Add(_eReturnsRootContext.RootPath);
+
+        return folders;
+    }
+
+    private void NotifySelectedPeriodLinksChanged()
+    {
+        OnPropertyChanged(nameof(ActivePeriodKey));
+        OnPropertyChanged(nameof(ActivePeriodTag));
+        OnPropertyChanged(nameof(OpenSalesButtonLabel));
+        OnPropertyChanged(nameof(OpenPurchaseButtonLabel));
+        OnPropertyChanged(nameof(OpenJournalButtonLabel));
+        OnPropertyChanged(nameof(HasActiveReturnPdf));
+        OnPropertyChanged(nameof(HasActiveCreditLedger));
+        OnPropertyChanged(nameof(HasActiveCashLedger));
     }
 
     private static bool NeedsRegrouping(
@@ -1256,7 +1599,9 @@ public sealed class GstReconciliationViewModel : PageViewModel
         SelectedBreakupWarning = warning;
         _selectedBreakupPeriodKey = items.Count > 0 ? (row.PeriodKey ?? string.Empty) : string.Empty;
         _selectedBreakupColumnKey = items.Count > 0 ? key : string.Empty;
+        SelectedReconciliationRow = row;
         HasSelectedBreakup = items.Count > 0;
+        NotifySelectedPeriodLinksChanged();
     }
 
     public void ClearSelectedBreakup()
@@ -1268,6 +1613,7 @@ public sealed class GstReconciliationViewModel : PageViewModel
         _selectedBreakupPeriodKey = string.Empty;
         _selectedBreakupColumnKey = string.Empty;
         HasSelectedBreakup = false;
+        NotifySelectedPeriodLinksChanged();
     }
 
     private static string ComputeGstSnapshotFingerprint(

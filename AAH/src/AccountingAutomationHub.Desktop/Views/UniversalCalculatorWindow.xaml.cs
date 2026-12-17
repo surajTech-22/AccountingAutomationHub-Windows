@@ -33,14 +33,15 @@ public partial class UniversalCalculatorWindow : Window
 
     public UniversalCalculatorWindow(
         string? seed = null,
-        IReadOnlyList<decimal>? selectedValues = null)
+        IReadOnlyList<decimal>? selectedValues = null,
+        char initialOperator = '+')
     {
         InitializeComponent();
         TapeListBox.ItemsSource = _tape;
         foreach (var entry in SessionTape)
             _tape.Add(entry);
         UpdateTapeSummary();
-        SetSeed(seed ?? string.Empty, selectedValues);
+        SetSeed(seed ?? string.Empty, selectedValues, initialOperator);
         Loaded += (_, _) =>
         {
             ExpressionBox.Focus();
@@ -58,12 +59,16 @@ public partial class UniversalCalculatorWindow : Window
 
     public void SetSeed(
         string seed,
-        IReadOnlyList<decimal>? selectedValues = null)
+        IReadOnlyList<decimal>? selectedValues = null,
+        char initialOperator = '+')
     {
         _selectedValues = selectedValues?.ToArray() ?? [];
         if (_selectedValues.Count >= 2)
         {
-            ApplySelectionOperator('+');
+            var effectiveOp = _selectedValues.Count > 2 && initialOperator is not ('+' or '-')
+                ? '+'
+                : initialOperator;
+            ApplySelectionOperator(effectiveOp);
         }
         else
         {
@@ -80,17 +85,20 @@ public partial class UniversalCalculatorWindow : Window
     /// <summary>
     /// Fix12 live-grid mode. While Calculator remains open, changing the selection in
     /// any AAH DataGrid immediately replaces the selection expression with the current
-    /// selected numeric values and defaults back to addition. This intentionally does
+    /// selected numeric values and applies the active operator. This intentionally does
     /// not focus the calculator window, so Ctrl/Shift multi-selection can continue in
     /// the source grid without the calculator stealing focus after every selected cell.
     /// </summary>
-    public void SetLiveSelection(IReadOnlyList<decimal>? selectedValues)
+    public void SetLiveSelection(IReadOnlyList<decimal>? selectedValues, char initialOperator = '+')
     {
         var values = selectedValues?.ToArray() ?? [];
         if (values.Length >= 2)
         {
             _selectedValues = values;
-            ApplySelectionOperator('+', focusExpression: false);
+            var effectiveOp = _selectedValues.Count > 2 && initialOperator is not ('+' or '-')
+                ? '+'
+                : initialOperator;
+            ApplySelectionOperator(effectiveOp, focusExpression: false);
             UpdateGridStatsBanner();
             return;
         }

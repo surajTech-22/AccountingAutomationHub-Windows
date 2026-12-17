@@ -83,6 +83,8 @@ public sealed class SalesImportViewModel :
     private string _b2bPanelStatusText = string.Empty;
     private string _b2cSearchText = string.Empty;
     private string _b2cPanelStatusText = string.Empty;
+    private string _searchText = string.Empty;
+    private int _selectedTabIndex;
     private Dictionary<string, SalesCustomerMasterNameDetail> _b2bSourceNameDetails = new(StringComparer.OrdinalIgnoreCase);
     private bool _b2bDuplicateCleanupRunning;
     private bool _b2bRenameSessionActive;
@@ -353,6 +355,38 @@ public sealed class SalesImportViewModel :
     {
         get => _b2cSearchText;
         set { if (SetProperty(ref _b2cSearchText, value ?? string.Empty)) RefreshB2CFilteredLists(); }
+    }
+
+    public string SearchText
+    {
+        get => _searchText;
+        set => SetProperty(ref _searchText, value ?? string.Empty);
+    }
+
+    public int SelectedTabIndex
+    {
+        get => _selectedTabIndex;
+        set => SetProperty(ref _selectedTabIndex, Math.Max(0, value));
+    }
+
+    public void ApplyPeriodNavigation(string? periodFilterText, int? tabIndex = null, string? periodLabel = null)
+    {
+        if (tabIndex.HasValue)
+            SelectedTabIndex = Math.Max(0, tabIndex.Value);
+
+        var filter = (periodFilterText ?? string.Empty).Trim();
+        SearchText = filter;
+        if (filter.Length > 0)
+        {
+            var tabName = SelectedTabIndex switch
+            {
+                0 => "Sales",
+                1 => "Credit Notes",
+                2 => "All",
+                _ => "Sales"
+            };
+            StatusText = $"Opened {tabName} filtered to {(string.IsNullOrWhiteSpace(periodLabel) ? filter : periodLabel)} from GSTR-3B.";
+        }
     }
     public string B2CPanelStatusText { get => _b2cPanelStatusText; private set => SetProperty(ref _b2cPanelStatusText, value); }
     public int B2CMatchedCount => B2CCustomers.Count(row => row.IsMatched);

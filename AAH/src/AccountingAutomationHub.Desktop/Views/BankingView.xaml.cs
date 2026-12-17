@@ -21,6 +21,7 @@ public partial class BankingView : UserControl
     private bool _rowSavePending;
     private BankTransactionRecord[] _pendingBankMultiSelectRows = [];
     private BankTransactionRecord? _pendingBankMultiSelectAnchor;
+    private BankTransactionRecord? _lastBankStatementActiveRow;
     private BankingViewModel? _observedViewModel;
     private LedgerMappingPreviewWindow? _ledgerMappingPreviewWindow;
     private BulkLedgerMappingWindow? _bulkLedgerMappingWindow;
@@ -242,21 +243,71 @@ public partial class BankingView : UserControl
         }
 
         var combo = FindVisualParent<SearchableComboBox>(source);
-        BankTransactionRecord? clickedRow = combo?.DataContext as BankTransactionRecord;
-        if (clickedRow is null &&
-            FindVisualParent<DataGridCell>(source) is { DataContext: BankTransactionRecord cellRow } cell &&
-            (cell.Column?.Header?.ToString()?.Equals("Ledger", StringComparison.OrdinalIgnoreCase) ?? false))
-        {
-            clickedRow = cellRow;
-        }
+        var clickedCell = FindVisualParent<DataGridCell>(source);
+        BankTransactionRecord? clickedRow = combo?.DataContext as BankTransactionRecord
+            ?? clickedCell?.DataContext as BankTransactionRecord
+            ?? FindVisualParent<DataGridRow>(source)?.Item as BankTransactionRecord;
+        var previousActiveRow = _lastBankStatementActiveRow;
         if (clickedRow is not null)
+            _lastBankStatementActiveRow = clickedRow;
+
+        var isSelectorHit = combo is not null ||
+            (clickedCell is not null && (clickedCell.Column?.Header?.ToString()?.Equals("Ledger", StringComparison.OrdinalIgnoreCase) ?? false));
+        if (clickedRow is not null && isSelectorHit)
         {
             var selected = GetSelectedBankStatementRows();
-            if (selected.Length > 1 && selected.Any(r => ReferenceEquals(r, clickedRow) || (r.Id > 0 && r.Id == clickedRow.Id)))
+            if (selected.Length > 1 &&
+                !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) &&
+                !Keyboard.Modifiers.HasFlag(ModifierKeys.Control) &&
+                selected.Any(r => ReferenceEquals(r, clickedRow) || (r.Id > 0 && r.Id == clickedRow.Id)))
             {
                 _pendingBankMultiSelectRows = selected;
                 _pendingBankMultiSelectAnchor = clickedRow;
                 return;
+            }
+
+            if (combo is not null && clickedCell?.Column is not null)
+            {
+                var shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+                var ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+                var targetInfo = new DataGridCellInfo(clickedRow, clickedCell.Column);
+                if (shift && previousActiveRow is not null)
+                {
+                    var startIdx = BankStatementGrid.Items.IndexOf(previousActiveRow);
+                    var endIdx = BankStatementGrid.Items.IndexOf(clickedRow);
+                    if (startIdx >= 0 && endIdx >= 0)
+                    {
+                        var from = Math.Min(startIdx, endIdx);
+                        var to = Math.Max(startIdx, endIdx);
+                        BankStatementGrid.SelectedItems.Clear();
+                        BankStatementGrid.SelectedCells.Clear();
+                        for (var i = from; i <= to; i++)
+                        {
+                            if (BankStatementGrid.Items[i] is BankTransactionRecord item)
+                                BankStatementGrid.SelectedCells.Add(new DataGridCellInfo(item, clickedCell.Column));
+                        }
+                        BankStatementGrid.CurrentCell = targetInfo;
+                        e.Handled = true;
+                        return;
+                    }
+                }
+                else if (ctrl)
+                {
+                    if (BankStatementGrid.SelectedCells.Contains(targetInfo))
+                        BankStatementGrid.SelectedCells.Remove(targetInfo);
+                    else
+                        BankStatementGrid.SelectedCells.Add(targetInfo);
+                    BankStatementGrid.CurrentCell = targetInfo;
+                    e.Handled = true;
+                    return;
+                }
+                else
+                {
+                    BankStatementGrid.SelectedItems.Clear();
+                    BankStatementGrid.SelectedCells.Clear();
+                    BankStatementGrid.SelectedCells.Add(targetInfo);
+                    BankStatementGrid.CurrentCell = targetInfo;
+                }
             }
         }
 

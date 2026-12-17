@@ -2,7 +2,9 @@ using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Desktop.ViewModels;
+using AccountingAutomationHub.Domain.Purchases;
 
 namespace AccountingAutomationHub.Desktop.Views;
 
@@ -20,7 +22,7 @@ public partial class PurchaseImportView : UserControl
         if (DataContext is PurchaseImportViewModel vm)
             vm.ApplyReconciliationFilter(target is "Matched" or "2A Only" or "2B Only" or "Differences" ? target : null);
 
-        RecordsTabs.SelectedIndex = target switch
+        var nextIndex = target switch
         {
             "Purchase" => 0,
             "RCM" => 1,
@@ -31,6 +33,9 @@ public partial class PurchaseImportView : UserControl
             "Issues" => 5,
             _ => RecordsTabs.SelectedIndex
         };
+        if (DataContext is PurchaseImportViewModel viewModel)
+            viewModel.SelectedTabIndex = nextIndex;
+        RecordsTabs.SelectedIndex = nextIndex;
         RecordsTabs.Focus();
         e.Handled = true;
     }
@@ -70,9 +75,40 @@ public partial class PurchaseImportView : UserControl
 
     private void NavigateLinkedModule(string module)
     {
-        if (Window.GetWindow(this)?.DataContext is MainWindowViewModel main)
+        if (Window.GetWindow(this)?.DataContext is not MainWindowViewModel main)
+            return;
+
+        var periodKey = ResolveActivePeriodKey();
+        if (module.Equals("GST", StringComparison.OrdinalIgnoreCase))
         {
-            main.NavigateFromAccountingActivity(module);
+            main.NavigateToGstPeriod(periodKey);
+            return;
         }
+
+        if (module.Equals("Journal", StringComparison.OrdinalIgnoreCase))
+        {
+            main.NavigateToJournalPeriod(periodKey);
+            return;
+        }
+
+        main.NavigateFromAccountingActivity(module);
+    }
+
+    private string ResolveActivePeriodKey()
+    {
+        if (DataContext is PurchaseImportViewModel vm &&
+            GstPeriodNavigationHelper.TryResolvePeriodKeyFromSearchText(vm.SearchText, vm.FinancialYear, out var fromSearch))
+        {
+            return fromSearch;
+        }
+
+        if (RecordsTabs?.SelectedContent is PurchaseRecordsGrid activeGrid &&
+            activeGrid.GetActiveRowForNavigation() is PurchaseImportRecord activeRow)
+        {
+            var fromRow = GstPeriodNavigationHelper.ResolvePeriodKeyFromDate(activeRow.GstDate ?? activeRow.DocumentDate);
+            if (fromRow.Length > 0) return fromRow;
+        }
+
+        return string.Empty;
     }
 }

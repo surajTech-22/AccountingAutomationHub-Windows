@@ -2,7 +2,9 @@ using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Desktop.ViewModels;
+using AccountingAutomationHub.Domain.Sales;
 
 namespace AccountingAutomationHub.Desktop.Views;
 
@@ -45,7 +47,7 @@ public partial class SalesImportView : UserControl
             return;
         }
 
-        RecordsTabs.SelectedIndex = target switch
+        var nextIndex = target switch
         {
             "Sales" => 0,
             "Credit Notes" => 1,
@@ -53,6 +55,9 @@ public partial class SalesImportView : UserControl
             "Issues" => 3,
             _ => RecordsTabs.SelectedIndex
         };
+        if (DataContext is SalesImportViewModel viewModel)
+            viewModel.SelectedTabIndex = nextIndex;
+        RecordsTabs.SelectedIndex = nextIndex;
         RecordsTabs.Focus();
         e.Handled = true;
     }
@@ -91,9 +96,40 @@ public partial class SalesImportView : UserControl
 
     private void NavigateLinkedModule(string module)
     {
-        if (Window.GetWindow(this)?.DataContext is MainWindowViewModel main)
+        if (Window.GetWindow(this)?.DataContext is not MainWindowViewModel main)
+            return;
+
+        var periodKey = ResolveActivePeriodKey();
+        if (module.Equals("GST", StringComparison.OrdinalIgnoreCase))
         {
-            main.NavigateFromAccountingActivity(module);
+            main.NavigateToGstPeriod(periodKey);
+            return;
         }
+
+        if (module.Equals("Journal", StringComparison.OrdinalIgnoreCase))
+        {
+            main.NavigateToJournalPeriod(periodKey);
+            return;
+        }
+
+        main.NavigateFromAccountingActivity(module);
+    }
+
+    private string ResolveActivePeriodKey()
+    {
+        if (DataContext is SalesImportViewModel vm &&
+            GstPeriodNavigationHelper.TryResolvePeriodKeyFromSearchText(vm.SearchText, vm.FinancialYear, out var fromSearch))
+        {
+            return fromSearch;
+        }
+
+        if (RecordsTabs?.SelectedContent is SalesRecordsGrid activeGrid &&
+            activeGrid.GetActiveRowForNavigation() is SalesImportRecord activeRow)
+        {
+            var fromRow = GstPeriodNavigationHelper.ResolvePeriodKeyFromDate(activeRow.GstDate ?? activeRow.DocumentDate);
+            if (fromRow.Length > 0) return fromRow;
+        }
+
+        return string.Empty;
     }
 }

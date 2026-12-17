@@ -42,6 +42,9 @@ public partial class MainWindow : Window
     private UniversalCalculatorWindow? _calculatorWindow;
     private Window? _chatWindow;
     private int _calculatorSelectionUpdateVersion;
+    private decimal[] _liveCalculatorValues = [];
+    private LiveCalculatorFunction _liveCalculatorFunction = LiveCalculatorFunction.Sum;
+    private WeakReference<DataGrid>? _liveCalculatorSourceGrid;
     private readonly ConditionalWeakTable<DataGrid, CalculatorSelectionOrderState> _calculatorSelectionOrders = new();
     private System.Windows.Threading.DispatcherTimer? _networkLiveTimer;
     private System.Windows.Threading.DispatcherTimer? _networkSessionTimer;
@@ -75,6 +78,15 @@ public partial class MainWindow : Window
         AddHandler(DataGridCell.UnselectedEvent, new RoutedEventHandler(OnCalculatorGridSelectionChanged), true);
         AddHandler(DataGridRow.SelectedEvent, new RoutedEventHandler(OnCalculatorGridSelectionChanged), true);
         AddHandler(DataGridRow.UnselectedEvent, new RoutedEventHandler(OnCalculatorGridSelectionChanged), true);
+        viewModel.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName is nameof(MainWindowViewModel.CurrentPage)
+                or nameof(MainWindowViewModel.SelectedTopClientChoice)
+                or nameof(MainWindowViewModel.SelectedTopFinancialYearChoice))
+            {
+                ResetTopBarCalculatorSelection();
+            }
+        };
         if (NetworkClientRuntime.IsNetworkClient)
         {
             MinWidth = 900;
@@ -712,21 +724,109 @@ public partial class MainWindow : Window
     private void OpenCalculator()
     {
         var seed = TryGetCalculatorSeed();
+        var activeOperator = TopBarCalculatorEvaluator.GetArithmeticOperator(_liveCalculatorFunction) ?? '+';
+        if (seed.SelectedValues.Count < 2 && _liveCalculatorValues.Length >= 2)
+        {
+            seed = new CalculatorSeed(
+                BuildCalculatorExpression(_liveCalculatorValues, activeOperator),
+                _liveCalculatorValues);
+        }
+
         if (_calculatorWindow is { IsLoaded: true })
         {
-            if (!string.IsNullOrWhiteSpace(seed.Expression))
-                _calculatorWindow.SetSeed(seed.Expression, seed.SelectedValues);
+            if (seed.SelectedValues.Count >= 2 || !string.IsNullOrWhiteSpace(seed.Expression))
+                _calculatorWindow.SetSeed(seed.Expression ?? string.Empty, seed.SelectedValues, activeOperator);
             if (_calculatorWindow.WindowState == WindowState.Minimized) _calculatorWindow.WindowState = WindowState.Normal;
             _calculatorWindow.Activate();
             return;
         }
-        _calculatorWindow = new UniversalCalculatorWindow(seed.Expression, seed.SelectedValues) { Owner = this };
+        _calculatorWindow = new UniversalCalculatorWindow(seed.Expression, seed.SelectedValues, activeOperator) { Owner = this };
         _calculatorWindow.Closed += (_, _) =>
         {
-            Interlocked.Increment(ref _calculatorSelectionUpdateVersion);
             _calculatorWindow = null;
         };
         _calculatorWindow.Show();
+    }
+
+    private void CalculatorMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (CalculatorModeMenu is null || CalculatorModeButton is null) return;
+        foreach (var item in CalculatorModeMenu.Items.OfType<MenuItem>())
+        {
+            item.IsChecked = item.Tag is string tag &&
+                Enum.TryParse<LiveCalculatorFunction>(tag, ignoreCase: true, out var fn) &&
+                fn == _liveCalculatorFunction;
+        }
+        CalculatorModeMenu.PlacementTarget = CalculatorModeButton;
+        CalculatorModeMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        CalculatorModeMenu.IsOpen = true;
+        e.Handled = true;
+    }
+
+    private void CalculatorModeItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { Tag: string tag } ||
+            !Enum.TryParse<LiveCalculatorFunction>(tag, ignoreCase: true, out var selectedFunction))
+            return;
+
+        _liveCalculatorFunction = selectedFunction;
+        RefreshTopBarCalculatorPill();
+        if (_calculatorWindow is { IsLoaded: true } && _liveCalculatorValues.Length >= 2)
+        {
+            var op = TopBarCalculatorEvaluator.GetArithmeticOperator(_liveCalculatorFunction) ?? '+';
+            _calculatorWindow.SetLiveSelection(_liveCalculatorValues, op);
+        }
+        e.Handled = true;
+    }
+
+    private void ResetTopBarCalculatorSelection()
+    {
+        Interlocked.Increment(ref _calculatorSelectionUpdateVersion);
+        _liveCalculatorValues = [];
+        _liveCalculatorSourceGrid = null;
+        RefreshTopBarCalculatorPill();
+    }
+
+    private void UpdateTopBarCalculatorSelection(DataGrid? grid, IReadOnlyList<decimal> values)
+    {
+        if (values.Count >= 2)
+        {
+            _liveCalculatorValues = values.ToArray();
+            _liveCalculatorSourceGrid = grid is null ? null : new WeakReference<DataGrid>(grid);
+        }
+        else
+        {
+            _liveCalculatorValues = [];
+            _liveCalculatorSourceGrid = null;
+        }
+        RefreshTopBarCalculatorPill();
+    }
+
+    private void RefreshTopBarCalculatorPill()
+    {
+        if (CalculatorPillText is null || CalculatorModeButton is null || CalculatorModeDivider is null ||
+            CalculatorModeSymbolText is null || CalculatorMainButton is null || CalculatorPillBorder is null)
+            return;
+
+        var eval = TopBarCalculatorEvaluator.Evaluate(_liveCalculatorValues, _liveCalculatorFunction);
+        CalculatorPillText.Text = eval.DisplayText;
+        CalculatorMainButton.ToolTip = eval.TooltipText;
+        CalculatorModeSymbolText.Text = eval.Symbol;
+
+        var showMode = eval.IsActive ? Visibility.Visible : Visibility.Collapsed;
+        CalculatorModeDivider.Visibility = showMode;
+        CalculatorModeButton.Visibility = showMode;
+
+        if (eval.IsActive)
+        {
+            CalculatorPillBorder.SetResourceReference(Border.BackgroundProperty, "AccentSoftBrush");
+            CalculatorPillBorder.SetResourceReference(Border.BorderBrushProperty, "AccentBrush");
+        }
+        else
+        {
+            CalculatorPillBorder.SetResourceReference(Border.BackgroundProperty, "SurfaceBrush");
+            CalculatorPillBorder.SetResourceReference(Border.BorderBrushProperty, "BorderBrush");
+        }
     }
 
     private void OnCalculatorGridSelectionChanged(object sender, RoutedEventArgs e)
@@ -742,17 +842,21 @@ public partial class MainWindow : Window
         var order = _calculatorSelectionOrders.GetValue(grid, static _ => new CalculatorSelectionOrderState());
         order.RecordSelectionEvent(grid, source);
 
-        if (_calculatorWindow is not { IsLoaded: true }) return;
-
         var version = Interlocked.Increment(ref _calculatorSelectionUpdateVersion);
         _ = Dispatcher.BeginInvoke(new Action(() =>
         {
-            if (version != Volatile.Read(ref _calculatorSelectionUpdateVersion) ||
-                _calculatorWindow is not { IsLoaded: true }) return;
+            if (version != Volatile.Read(ref _calculatorSelectionUpdateVersion)) return;
 
             // Read after the selection routed-event burst has completed so Ctrl/Shift
             // selection produces one stable expression in actual selection order.
-            _calculatorWindow.SetLiveSelection(GetLiveCalculatorSelectionValues(grid));
+            var liveValues = GetLiveCalculatorSelectionValues(grid);
+            UpdateTopBarCalculatorSelection(grid, liveValues);
+
+            if (_calculatorWindow is { IsLoaded: true })
+            {
+                var activeOp = TopBarCalculatorEvaluator.GetArithmeticOperator(_liveCalculatorFunction) ?? '+';
+                _calculatorWindow.SetLiveSelection(liveValues, activeOp);
+            }
         }), System.Windows.Threading.DispatcherPriority.Background);
     }
 

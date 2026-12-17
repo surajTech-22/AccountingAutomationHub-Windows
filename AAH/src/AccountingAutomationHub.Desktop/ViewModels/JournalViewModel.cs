@@ -48,6 +48,7 @@ public sealed class JournalViewModel : PageViewModel
     private readonly BackgroundAutomationService? _automationService;
 
     private JournalVoucher? _selectedVoucher;
+    private int _selectedTabIndex;
     private JournalLine? _selectedLine;
     private LedgerTotalSnapshot? _selectedJournalLedgerTotal;
     private string _selectedJournalLedgerTotalStatus = "Select a Journal line to view its Ledger total.";
@@ -222,6 +223,12 @@ public sealed class JournalViewModel : PageViewModel
     public RelayCommand ApplyLedgerMappingCommand { get; }
     public RelayCommand ApplyAllLedgerMappingsCommand { get; }
     public RelayCommand ApplyReconciliationCommand { get; }
+
+    public int SelectedTabIndex
+    {
+        get => _selectedTabIndex;
+        set => SetProperty(ref _selectedTabIndex, Math.Max(0, value));
+    }
 
     public JournalVoucher? SelectedVoucher
     {
@@ -795,8 +802,22 @@ public sealed class JournalViewModel : PageViewModel
             return false;
         }
 
+        var candidateKeys = new List<string> { normalizedPeriod };
+        if (normalizedPeriod.Length == 6 &&
+            DateTime.TryParseExact(
+                normalizedPeriod + "01",
+                "yyyyMMdd",
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None,
+                out var periodDate))
+        {
+            var freqKey = GstJournalGenerationService.PeriodKey(periodDate, FilingFrequency);
+            if (!candidateKeys.Contains(freqKey, StringComparer.OrdinalIgnoreCase))
+                candidateKeys.Add(freqKey);
+        }
+
         var target = Vouchers
-            .Where(voucher => voucher.PeriodKey.Equals(normalizedPeriod, StringComparison.OrdinalIgnoreCase))
+            .Where(voucher => candidateKeys.Any(key => voucher.PeriodKey.Equals(key, StringComparison.OrdinalIgnoreCase)))
             .OrderBy(voucher => voucher.GenerationMode.Equals("Automatic", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
             .ThenBy(voucher => voucher.PersistentId > 0 ? 0 : 1)
             .ThenBy(voucher => voucher.VoucherDate)
@@ -812,6 +833,19 @@ public sealed class JournalViewModel : PageViewModel
         SelectedVoucher = target;
         StatusText = $"Opened {target.PeriodLabel} • {target.VoucherNumber}.";
         return true;
+    }
+
+    public bool NavigateToPeriod(string? periodKey)
+    {
+        if (string.IsNullOrWhiteSpace(periodKey)) return false;
+        if (OpenSummaryPeriod(periodKey))
+        {
+            SelectedTabIndex = 1;
+            return true;
+        }
+
+        SelectedTabIndex = 0;
+        return false;
     }
 
     public void SaveSettings()

@@ -305,6 +305,75 @@ public sealed class SqliteGstRepository : IGstRepository
         return reader.Read() ? ReadPortalSourceState(reader) : null;
     }
 
+    public IReadOnlyList<string> GetPortalSourcePaths(
+        long clientId,
+        string financialYear,
+        string sourceType,
+        string? periodKey = null,
+        string? gstin = null)
+    {
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT SourcePath
+            FROM GstPortalSourceState
+            WHERE ClientId=$ClientId
+              AND FinancialYear=$FinancialYear
+              AND SourceType=$SourceType
+              AND ($PeriodKey='' OR PeriodKey=$PeriodKey)
+              AND ($Gstin='' OR Gstin=$Gstin)
+              AND SourcePath<>''
+            ORDER BY CASE WHEN Status='Imported' THEN 0 WHEN Status='Duplicate' THEN 1 ELSE 2 END,
+                     SourceLastWriteUtc DESC,
+                     LastImportedUtc DESC,
+                     Id DESC;
+            """;
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
+        command.Parameters.AddWithValue("$SourceType", sourceType.Trim());
+        command.Parameters.AddWithValue("$PeriodKey", (periodKey ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Gstin", (gstin ?? string.Empty).Trim().ToUpperInvariant());
+        using var reader = command.ExecuteReader();
+        var results = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (reader.Read())
+        {
+            var path = reader.GetString(0).Trim();
+            if (path.Length > 0 && seen.Add(path))
+                results.Add(path);
+        }
+        return results;
+    }
+
+    public void UpdateReturnSourcePath(
+        long clientId,
+        string financialYear,
+        string periodKey,
+        string gstin,
+        string newSourcePath)
+    {
+        if (string.IsNullOrWhiteSpace(newSourcePath)) return;
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                UPDATE Gstr3bReturns
+                SET SourcePath=$SourcePath
+                WHERE ClientId=$ClientId
+                  AND FinancialYear=$FinancialYear
+                  AND PeriodKey=$PeriodKey
+                  AND ($Gstin='' OR UPPER(Gstin)=$Gstin);
+                """;
+            command.Parameters.AddWithValue("$SourcePath", Path.GetFullPath(newSourcePath));
+            command.Parameters.AddWithValue("$ClientId", clientId);
+            command.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
+            command.Parameters.AddWithValue("$PeriodKey", periodKey.Trim());
+            command.Parameters.AddWithValue("$Gstin", (gstin ?? string.Empty).Trim().ToUpperInvariant());
+            command.ExecuteNonQuery();
+        });
+    }
+
     public void UpsertPortalSourceState(GstPortalSourceState state)
     {
         SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>

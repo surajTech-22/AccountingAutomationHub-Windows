@@ -721,12 +721,67 @@
                                     <TextBlock Text="Undo" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
-                            <Button Style="{StaticResource HeaderUtilityButtonStyle}" Click="Calculator_Click" Focusable="False" Margin="0,0,6,0" ToolTip="Open the universal calculator (Ctrl+Alt+C)">
+                            <Border x:Name="CalculatorPillBorder"
+                                    Margin="0,0,6,0"
+                                    CornerRadius="6"
+                                    Background="{DynamicResource SurfaceBrush}"
+                                    BorderBrush="{DynamicResource BorderBrush}"
+                                    BorderThickness="1">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <iconPacks:PackIconMaterial Kind="CalculatorVariantOutline" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" />
-                                    <TextBlock Text="Calculator" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <Button x:Name="CalculatorMainButton"
+                                            Style="{StaticResource HeaderUtilityButtonStyle}"
+                                            BorderThickness="0"
+                                            Background="Transparent"
+                                            Padding="10,6"
+                                            Click="Calculator_Click"
+                                            Focusable="False"
+                                            ToolTip="Open the universal calculator (Ctrl+Alt+C)">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <iconPacks:PackIconMaterial Kind="CalculatorVariantOutline" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                            <TextBlock x:Name="CalculatorPillText"
+                                                       Text="Calculator"
+                                                       Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                       FontWeight="SemiBold"
+                                                       VerticalAlignment="Center" />
+                                        </StackPanel>
+                                    </Button>
+                                    <Border x:Name="CalculatorModeDivider"
+                                            Width="1"
+                                            Margin="0,4"
+                                            Background="{DynamicResource BorderBrush}"
+                                            Visibility="Collapsed" />
+                                    <Button x:Name="CalculatorModeButton"
+                                            Style="{StaticResource HeaderUtilityButtonStyle}"
+                                            BorderThickness="0"
+                                            Background="Transparent"
+                                            Padding="7,6"
+                                            MinWidth="26"
+                                            Click="CalculatorMode_Click"
+                                            Focusable="False"
+                                            Visibility="Collapsed"
+                                            ToolTip="Change live calculation function (+, −, ×, ÷, Avg, Min, Max, #)">
+                                        <TextBlock x:Name="CalculatorModeSymbolText"
+                                                   Text="+"
+                                                   Foreground="{DynamicResource AccentBrush}"
+                                                   FontWeight="Bold"
+                                                   FontSize="12"
+                                                   VerticalAlignment="Center" />
+                                        <Button.ContextMenu>
+                                            <ContextMenu x:Name="CalculatorModeMenu" Focusable="False">
+                                                <MenuItem Header="+   Sum (Add)" Tag="Sum" Click="CalculatorModeItem_Click" IsCheckable="True" IsChecked="True" />
+                                                <MenuItem Header="−   Subtract (click order)" Tag="Subtract" Click="CalculatorModeItem_Click" IsCheckable="True" />
+                                                <MenuItem Header="×   Multiply" Tag="Multiply" Click="CalculatorModeItem_Click" IsCheckable="True" />
+                                                <MenuItem Header="÷   Divide (click order)" Tag="Divide" Click="CalculatorModeItem_Click" IsCheckable="True" />
+                                                <Separator />
+                                                <MenuItem Header="Avg   Average" Tag="Average" Click="CalculatorModeItem_Click" IsCheckable="True" />
+                                                <MenuItem Header="Min   Minimum" Tag="Min" Click="CalculatorModeItem_Click" IsCheckable="True" />
+                                                <MenuItem Header="Max   Maximum" Tag="Max" Click="CalculatorModeItem_Click" IsCheckable="True" />
+                                                <MenuItem Header="#   Count" Tag="Count" Click="CalculatorModeItem_Click" IsCheckable="True" />
+                                            </ContextMenu>
+                                        </Button.ContextMenu>
+                                    </Button>
                                 </StackPanel>
-                            </Button>
+                            </Border>
                             <Button Style="{StaticResource HeaderUtilityButtonStyle}" Click="Chat_Click" Focusable="False" Margin="0,0,6,0" ToolTip="Open Team &amp; Chat">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <iconPacks:PackIconMaterial Kind="ChatOutline" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" />

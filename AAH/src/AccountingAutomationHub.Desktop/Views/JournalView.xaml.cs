@@ -53,6 +53,7 @@ public partial class JournalView : UserControl
             return;
         }
 
+        viewModel.SelectedTabIndex = 1;
         JournalTabs.SelectedIndex = 1;
         Dispatcher.BeginInvoke(() =>
         {
@@ -69,10 +70,28 @@ public partial class JournalView : UserControl
 
     private void OpenGstr3b_Click(object sender, RoutedEventArgs e)
     {
-        if (Window.GetWindow(this)?.DataContext is MainWindowViewModel main)
+        if (Window.GetWindow(this)?.DataContext is not MainWindowViewModel main)
+            return;
+
+        var periodKey = string.Empty;
+        if (DataContext is JournalViewModel viewModel)
         {
-            main.NavigateFromAccountingActivity("GST");
+            if (JournalTabs.SelectedIndex == 0 &&
+                AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetActiveItem<JournalSummaryRow>(SummaryGrid) is { PeriodKey.Length: > 0 } summaryRow)
+            {
+                periodKey = summaryRow.PeriodKey;
+            }
+            else if (!string.IsNullOrWhiteSpace(viewModel.SelectedVoucher?.PeriodKey))
+            {
+                periodKey = viewModel.SelectedVoucher.PeriodKey;
+            }
+            else if (AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.GetActiveItem<JournalSummaryRow>(SummaryGrid) is { PeriodKey.Length: > 0 } fallbackRow)
+            {
+                periodKey = fallbackRow.PeriodKey;
+            }
         }
+
+        main.NavigateToGstPeriod(periodKey);
     }
 
     private void VoucherGrid_PreviewKeyDown(object sender, KeyEventArgs e)

@@ -162,6 +162,345 @@ public sealed class GstLedgerImportService(SqliteGstRepository repository)
         return FillZeroMovementGapMonths(parsedPeriods, rows, normalizedType, clientId, financialYear, path);
     }
 
+    public sealed record GstLedgerCellLocation(
+        string SourcePath,
+        string SheetName,
+        int RowNumber,
+        int IgstColumn,
+        int CgstColumn,
+        int SgstColumn,
+        int CessColumn,
+        int TotalColumn,
+        string PrimaryCellAddress,
+        string RowRangeAddress,
+        string MatchedPeriodKey,
+        bool IsCarriedForward,
+        string Description);
+
+    /// <summary>
+    /// Locates the exact physical Excel/CSV worksheet, row number, and balance cell address
+    /// from which a GST Electronic Credit or Electronic Cash Ledger period's opening/closing
+    /// balance was extracted. Preserves blank CSV rows so row numbers match Microsoft Excel 1:1.
+    /// </summary>
+    public static GstLedgerCellLocation? LocatePeriodBalanceCell(
+        string path,
+        string ledgerType,
+        string financialYear,
+        string targetPeriodKey,
+        string? taxHead = null,
+        bool useOpeningRow = false)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return null;
+
+        var normalizedType = NormalizeLedgerType(ledgerType);
+        var (sheetName, indexedRows) = ReadIndexedRows(path);
+        if (indexedRows.Count == 0) return null;
+
+        var nonEmptyRows = indexedRows
+            .Where(item => item.Cells.Any(cell => !string.IsNullOrWhiteSpace(cell)))
+            .ToArray();
+
+        List<LocatedTransaction> located;
+        if (normalizedType.Equals("Electronic Credit Ledger", StringComparison.OrdinalIgnoreCase))
+        {
+            located = LocateOfficialCreditLedger(nonEmptyRows, financialYear);
+        }
+        else
+        {
+            located = LocateOfficialCashLedger(nonEmptyRows, financialYear);
+        }
+
+        if (located.Count == 0)
+        {
+            located = LocateMappedTransactions(nonEmptyRows, financialYear);
+        }
+
+        if (located.Count == 0) return null;
+
+        var normalizedTarget = (targetPeriodKey ?? string.Empty).Trim();
+        var byPeriod = located
+            .OrderBy(item => item.Date)
+            .ThenBy(item => item.ExcelRowNumber)
+            .GroupBy(item => $"{item.Date.Year:0000}{item.Date.Month:00}", StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+
+        LocatedTransaction? chosen = null;
+        var matchedPeriodKey = normalizedTarget;
+        var isCarriedForward = false;
+
+        if (normalizedTarget.Length == 6 && byPeriod.TryGetValue(normalizedTarget, out var exactRows) && exactRows.Length > 0)
+        {
+            chosen = useOpeningRow ? exactRows[0] : exactRows[^1];
+        }
+        else if (normalizedTarget.Length == 6)
+        {
+            var priorKey = byPeriod.Keys
+                .Where(key => string.Compare(key, normalizedTarget, StringComparison.Ordinal) <= 0)
+                .OrderByDescending(key => key, StringComparer.Ordinal)
+                .FirstOrDefault();
+            if (priorKey is not null && byPeriod.TryGetValue(priorKey, out var priorRows) && priorRows.Length > 0)
+            {
+                chosen = priorRows[^1];
+                matchedPeriodKey = priorKey;
+                isCarriedForward = true;
+            }
+        }
+
+        chosen ??= located[^1];
+        if (string.IsNullOrWhiteSpace(matchedPeriodKey))
+            matchedPeriodKey = $"{chosen.Date.Year:0000}{chosen.Date.Month:00}";
+
+        var normalizedHead = (taxHead ?? string.Empty).Trim().ToUpperInvariant();
+        var targetColumn = normalizedHead switch
+        {
+            "IGST" => chosen.IgstColumn > 0 ? chosen.IgstColumn : chosen.TotalColumn,
+            "CGST" => chosen.CgstColumn > 0 ? chosen.CgstColumn : chosen.TotalColumn,
+            "SGST" or "UTGST" => chosen.SgstColumn > 0 ? chosen.SgstColumn : chosen.TotalColumn,
+            "CESS" => chosen.CessColumn > 0 ? chosen.CessColumn : chosen.TotalColumn,
+            "TOTAL" => chosen.TotalColumn > 0 ? chosen.TotalColumn : FirstNonZeroColumn(chosen),
+            _ => chosen.TotalColumn > 0 ? chosen.TotalColumn : FirstNonZeroColumn(chosen)
+        };
+        if (targetColumn <= 0) targetColumn = 1;
+
+        var primaryCell = $"{ToExcelColumnLetter(targetColumn)}{chosen.ExcelRowNumber}";
+        var balanceColumns = new[] { chosen.IgstColumn, chosen.CgstColumn, chosen.SgstColumn, chosen.CessColumn, chosen.TotalColumn }
+            .Where(col => col > 0)
+            .ToArray();
+        var rowRange = normalizedHead.Length > 0 && normalizedHead != "TOTAL"
+            ? primaryCell
+            : balanceColumns.Length >= 2 && balanceColumns.Max() - balanceColumns.Min() <= 6
+                ? $"{ToExcelColumnLetter(balanceColumns.Min())}{chosen.ExcelRowNumber}:{ToExcelColumnLetter(balanceColumns.Max())}{chosen.ExcelRowNumber}"
+                : primaryCell;
+
+        return new GstLedgerCellLocation(
+            Path.GetFullPath(path),
+            sheetName,
+            chosen.ExcelRowNumber,
+            chosen.IgstColumn,
+            chosen.CgstColumn,
+            chosen.SgstColumn,
+            chosen.CessColumn,
+            chosen.TotalColumn,
+            primaryCell,
+            rowRange,
+            matchedPeriodKey,
+            isCarriedForward,
+            chosen.Description);
+    }
+
+    public static string ToExcelColumnLetter(int oneBasedColumn)
+    {
+        if (oneBasedColumn <= 0) return "A";
+        var n = oneBasedColumn;
+        var chars = new Stack<char>();
+        while (n > 0)
+        {
+            n--;
+            chars.Push((char)('A' + (n % 26)));
+            n /= 26;
+        }
+        return new string(chars.ToArray());
+    }
+
+    private static int FirstNonZeroColumn(LocatedTransaction row)
+    {
+        if (row.IgstBalance != 0m && row.IgstColumn > 0) return row.IgstColumn;
+        if (row.CgstBalance != 0m && row.CgstColumn > 0) return row.CgstColumn;
+        if (row.SgstBalance != 0m && row.SgstColumn > 0) return row.SgstColumn;
+        if (row.CessBalance != 0m && row.CessColumn > 0) return row.CessColumn;
+        return row.IgstColumn > 0 ? row.IgstColumn : 1;
+    }
+
+    private static (string SheetName, IReadOnlyList<IndexedSpreadsheetRow> Rows) ReadIndexedRows(string path)
+    {
+        var extension = Path.GetExtension(path);
+        if (extension.Equals(".csv", StringComparison.OrdinalIgnoreCase))
+        {
+            var csvRows = new List<IndexedSpreadsheetRow>();
+            var lineNumber = 0;
+            foreach (var line in File.ReadLines(path))
+            {
+                lineNumber++;
+                csvRows.Add(new IndexedSpreadsheetRow(lineNumber, line.Length == 0 ? [] : ParseCsvLine(line)));
+            }
+            return (string.Empty, csvRows);
+        }
+
+        var workbook = new OpenXmlWorkbookReader().Read(path, CancellationToken.None);
+        var worksheet = workbook.Worksheets.Values
+            .OrderByDescending(sheet => sheet.Rows.Count)
+            .FirstOrDefault();
+        if (worksheet is null) return (string.Empty, []);
+
+        var maxColumn = worksheet.Rows.Values
+            .SelectMany(row => row.Keys)
+            .DefaultIfEmpty(1)
+            .Max();
+
+        var excelRows = Enumerable.Range(1, worksheet.MaxRow)
+            .Select(rowNumber => new IndexedSpreadsheetRow(
+                rowNumber,
+                Enumerable.Range(1, maxColumn)
+                    .Select(column => worksheet.GetCell(rowNumber, column))
+                    .ToArray()))
+            .ToArray();
+        return (worksheet.Name, excelRows);
+    }
+
+    private static List<LocatedTransaction> LocateOfficialCreditLedger(
+        IReadOnlyList<IndexedSpreadsheetRow> nonEmptyRows,
+        string financialYear)
+    {
+        var result = new List<LocatedTransaction>();
+        foreach (var item in nonEmptyRows.Skip(8))
+        {
+            var row = item.Cells;
+            var description = Cell(row, 5);
+            var date = ParseDate(Cell(row, 4)) ?? ParseDate(Cell(row, 2));
+            if (description.Length == 0 ||
+                !date.HasValue ||
+                !IsDateInFinancialYear(date.Value, financialYear))
+            {
+                continue;
+            }
+
+            result.Add(new LocatedTransaction
+            {
+                ExcelRowNumber = item.ExcelRowNumber,
+                Date = date.Value,
+                Description = description,
+                IgstBalance = ParseAmount(Cell(row, 12)),
+                CgstBalance = ParseAmount(Cell(row, 13)),
+                SgstBalance = ParseAmount(Cell(row, 14)),
+                CessBalance = ParseAmount(Cell(row, 15)),
+                IgstColumn = 12,
+                CgstColumn = 13,
+                SgstColumn = 14,
+                CessColumn = 15,
+                TotalColumn = 16
+            });
+        }
+        return result;
+    }
+
+    private static List<LocatedTransaction> LocateOfficialCashLedger(
+        IReadOnlyList<IndexedSpreadsheetRow> nonEmptyRows,
+        string financialYear)
+    {
+        var result = new List<LocatedTransaction>();
+        foreach (var item in nonEmptyRows.Skip(8))
+        {
+            var row = item.Cells;
+            var description = Cell(row, 7);
+            var date = ParseDate(Cell(row, 6)) ??
+                       ParseDate(Cell(row, 2)) ??
+                       ParseDate(Cell(row, 4));
+            if (description.Length == 0 ||
+                !date.HasValue ||
+                !IsDateInFinancialYear(date.Value, financialYear))
+            {
+                continue;
+            }
+
+            result.Add(new LocatedTransaction
+            {
+                ExcelRowNumber = item.ExcelRowNumber,
+                Date = date.Value,
+                Description = description,
+                IgstBalance = ParseAmount(Cell(row, 38)),
+                CgstBalance = ParseAmount(Cell(row, 44)),
+                SgstBalance = ParseAmount(Cell(row, 50)),
+                CessBalance = ParseAmount(Cell(row, 56)),
+                IgstColumn = 38,
+                CgstColumn = 44,
+                SgstColumn = 50,
+                CessColumn = 56,
+                TotalColumn = 0
+            });
+        }
+        return result;
+    }
+
+    private static List<LocatedTransaction> LocateMappedTransactions(
+        IReadOnlyList<IndexedSpreadsheetRow> nonEmptyRows,
+        string financialYear)
+    {
+        var rawRows = nonEmptyRows.Select(item => item.Cells).ToArray();
+        var headerIndex = FindHeaderRow(rawRows);
+        if (headerIndex < 0) return [];
+
+        var header = rawRows[headerIndex];
+        var map = header
+            .Select((value, index) => (Key: NormalizeHeader(value), Index: index))
+            .Where(item => item.Key.Length > 0)
+            .GroupBy(item => item.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(
+                group => group.Key,
+                group => group.First().Index,
+                StringComparer.OrdinalIgnoreCase);
+
+        static int FindOneBasedColumn(IReadOnlyDictionary<string, int> lookup, params string[] keys)
+        {
+            foreach (var key in keys)
+            {
+                if (lookup.TryGetValue(key, out var idx) && idx >= 0)
+                    return idx + 1;
+            }
+            return 0;
+        }
+
+        var igstCol = FindOneBasedColumn(map, "BALIGST", "BALIGSTTOTAL", "CLOSINGIGST", "IGSTBALANCE");
+        var cgstCol = FindOneBasedColumn(map, "BALCGST", "BALCGSTTOTAL", "CLOSINGCGST", "CGSTBALANCE");
+        var sgstCol = FindOneBasedColumn(map, "BALSGST", "BALSGSTTOTAL", "CLOSINGSGST", "SGSTBALANCE", "BALUTGST");
+        var cessCol = FindOneBasedColumn(map, "BALCESS", "BALCESSTOTAL", "CLOSINGCESS", "CESSBALANCE");
+        var totalCol = FindOneBasedColumn(map, "BALTOTAL", "CLOSINGBALANCE", "BALANCE", "TOTALBALANCE");
+
+        var result = new List<LocatedTransaction>();
+        foreach (var item in nonEmptyRows.Skip(headerIndex + 1))
+        {
+            var row = item.Cells;
+            var date = ParseDate(Value(row, map, "DATE", "TRANSACTIONDATE", "POSTINGDATE", "TAXPERIOD"));
+            if (!date.HasValue || !IsDateInFinancialYear(date.Value, financialYear))
+                continue;
+
+            result.Add(new LocatedTransaction
+            {
+                ExcelRowNumber = item.ExcelRowNumber,
+                Date = date.Value,
+                Description = Value(row, map, "DESCRIPTION", "TRANSACTIONTYPE", "TYPE"),
+                IgstBalance = Amount(row, map, "BALIGST", "BALIGSTTOTAL", "CLOSINGIGST", "IGSTBALANCE"),
+                CgstBalance = Amount(row, map, "BALCGST", "BALCGSTTOTAL", "CLOSINGCGST", "CGSTBALANCE"),
+                SgstBalance = Amount(row, map, "BALSGST", "BALSGSTTOTAL", "CLOSINGSGST", "SGSTBALANCE", "BALUTGST"),
+                CessBalance = Amount(row, map, "BALCESS", "BALCESSTOTAL", "CLOSINGCESS", "CESSBALANCE"),
+                IgstColumn = igstCol,
+                CgstColumn = cgstCol,
+                SgstColumn = sgstCol,
+                CessColumn = cessCol,
+                TotalColumn = totalCol
+            });
+        }
+        return result;
+    }
+
+    private sealed record IndexedSpreadsheetRow(int ExcelRowNumber, string[] Cells);
+
+    private sealed class LocatedTransaction
+    {
+        public int ExcelRowNumber { get; set; }
+        public DateTime Date { get; set; }
+        public string Description { get; set; } = string.Empty;
+        public decimal IgstBalance { get; set; }
+        public decimal CgstBalance { get; set; }
+        public decimal SgstBalance { get; set; }
+        public decimal CessBalance { get; set; }
+        public int IgstColumn { get; set; }
+        public int CgstColumn { get; set; }
+        public int SgstColumn { get; set; }
+        public int CessColumn { get; set; }
+        public int TotalColumn { get; set; }
+    }
+
     private static GstLedgerPeriodBalance[] FillZeroMovementGapMonths(
         GstLedgerPeriodBalance[] parsedPeriods,
         IReadOnlyList<string[]> rows,

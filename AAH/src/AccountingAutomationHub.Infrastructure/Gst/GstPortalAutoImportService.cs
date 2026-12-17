@@ -303,10 +303,28 @@ public sealed class GstPortalAutoImportService(
                         latestForPeriod.ContentHash.Length > 0 &&
                         latestForPeriod.ContentHash.Equals(contentHash, StringComparison.OrdinalIgnoreCase))
                     {
-                        repository.UpsertPortalSourceState(ToState(
-                            client, "GSTR-3B", candidate, record.PeriodKey,
-                            contentHash, "Duplicate", latestForPeriod.LastImportedUtc,
-                            existingState?.LastEditedUtc ?? latestForPeriod.LastEditedUtc));
+                        var previousMissing = string.IsNullOrWhiteSpace(latestForPeriod.SourcePath) ||
+                            !File.Exists(latestForPeriod.SourcePath);
+                        if (previousMissing && File.Exists(candidate.Path))
+                        {
+                            repository.UpdateReturnSourcePath(
+                                client.Id,
+                                client.FinancialYear,
+                                record.PeriodKey,
+                                client.Gstin,
+                                candidate.Path);
+                            repository.UpsertPortalSourceState(ToState(
+                                client, "GSTR-3B", candidate, record.PeriodKey,
+                                contentHash, "Imported", latestForPeriod.LastImportedUtc,
+                                existingState?.LastEditedUtc ?? latestForPeriod.LastEditedUtc));
+                        }
+                        else
+                        {
+                            repository.UpsertPortalSourceState(ToState(
+                                client, "GSTR-3B", candidate, record.PeriodKey,
+                                contentHash, "Duplicate", latestForPeriod.LastImportedUtc,
+                                existingState?.LastEditedUtc ?? latestForPeriod.LastEditedUtc));
+                        }
                         continue;
                     }
 

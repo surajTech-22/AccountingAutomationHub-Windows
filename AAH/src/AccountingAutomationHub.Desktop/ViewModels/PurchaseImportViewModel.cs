@@ -81,6 +81,7 @@ public sealed class PurchaseImportViewModel :
     private string _eReturnsRootPath = string.Empty;
     private string _sourceVerificationText = string.Empty;
     private string _searchText = string.Empty;
+    private int _selectedTabIndex;
     private string _activeReconciliationFilter = string.Empty;
     private long _reconciliationFilterClientId;
     private string _reconciliationFilterFinancialYear = string.Empty;
@@ -294,6 +295,34 @@ public sealed class PurchaseImportViewModel :
     {
         get => _searchText;
         set => SetProperty(ref _searchText, value ?? string.Empty);
+    }
+
+    public int SelectedTabIndex
+    {
+        get => _selectedTabIndex;
+        set => SetProperty(ref _selectedTabIndex, Math.Max(0, value));
+    }
+
+    public void ApplyPeriodNavigation(string? periodFilterText, int? tabIndex = null, string? periodLabel = null)
+    {
+        if (tabIndex.HasValue)
+            SelectedTabIndex = Math.Max(0, tabIndex.Value);
+
+        var filter = (periodFilterText ?? string.Empty).Trim();
+        SearchText = filter;
+        if (filter.Length > 0)
+        {
+            var tabName = SelectedTabIndex switch
+            {
+                0 => "Purchase",
+                1 => "RCM",
+                2 => "Debit Notes",
+                3 => "Debit Note Reverse",
+                4 => "All / Recon",
+                _ => "Purchase"
+            };
+            StatusText = $"Opened {tabName} filtered to {(string.IsNullOrWhiteSpace(periodLabel) ? filter : periodLabel)} from GSTR-3B.";
+        }
     }
 
     public bool SaveSourceFiles

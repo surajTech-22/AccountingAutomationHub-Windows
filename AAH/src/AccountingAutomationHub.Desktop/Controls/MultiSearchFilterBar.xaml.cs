@@ -45,6 +45,20 @@ public partial class MultiSearchFilterBar : UserControl
             _searchDebounceTimer.Stop();
             ApplySearch();
         };
+        Loaded += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(SearchText) && _targets.Count > 0)
+            {
+                Dispatcher.BeginInvoke(ApplySearch, DispatcherPriority.Loaded);
+            }
+        };
+    }
+
+    public void ReapplySearch()
+    {
+        if (_targets.Count == 0) return;
+        _searchDebounceTimer.Stop();
+        ApplySearch();
     }
 
     // Fix137 R46 R9: Ctrl+F/global-search navigation delegates to the active module's

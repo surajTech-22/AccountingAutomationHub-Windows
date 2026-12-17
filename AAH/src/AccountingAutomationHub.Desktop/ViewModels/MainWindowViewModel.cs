@@ -2204,6 +2204,69 @@ public sealed class MainWindowViewModel :
         return true;
     }
 
+    public bool NavigateFromGstPeriod(
+        string targetModule,
+        string? periodKey,
+        string? reportingFrequency,
+        int? targetTabIndex = null)
+    {
+        var filterText = GstPeriodNavigationHelper.BuildModuleSearchFilterText(periodKey, reportingFrequency);
+        var periodLabel = GstPeriodNavigationHelper.BuildPeriodShortLabel(periodKey, reportingFrequency);
+
+        if (targetModule.Equals("Purchase", StringComparison.OrdinalIgnoreCase))
+        {
+            _purchaseViewModel.ApplyPeriodNavigation(filterText, targetTabIndex ?? 0, periodLabel);
+            if (!NavigateFromAccountingActivity("Purchase")) return false;
+            ApplicationState = filterText.Length > 0
+                ? $"Opened Purchase ({(targetTabIndex == 1 ? "RCM" : "Purchase")}) for {periodLabel}."
+                : "Opened Purchase from GSTR-3B.";
+            return true;
+        }
+
+        if (targetModule.Equals("Sales", StringComparison.OrdinalIgnoreCase))
+        {
+            _salesViewModel.ApplyPeriodNavigation(filterText, targetTabIndex ?? 0, periodLabel);
+            if (!NavigateFromAccountingActivity("Sales")) return false;
+            ApplicationState = filterText.Length > 0
+                ? $"Opened Sales for {periodLabel}."
+                : "Opened Sales from GSTR-3B.";
+            return true;
+        }
+
+        if (targetModule.Equals("Journal", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!NavigateFromAccountingActivity("Journal")) return false;
+            if (!string.IsNullOrWhiteSpace(periodKey))
+                _journalViewModel.NavigateToPeriod(periodKey);
+            ApplicationState = !string.IsNullOrWhiteSpace(periodLabel)
+                ? $"Opened Journal for {periodLabel}."
+                : "Opened Journal from GSTR-3B.";
+            return true;
+        }
+
+        return NavigateFromAccountingActivity(targetModule);
+    }
+
+    public bool NavigateToGstPeriod(string? periodKey)
+    {
+        if (!NavigateFromAccountingActivity("GST")) return false;
+        if (!string.IsNullOrWhiteSpace(periodKey))
+        {
+            _gstViewModel.SelectReconciliationPeriod(periodKey);
+            var label = GstPeriodNavigationHelper.BuildPeriodShortLabel(periodKey, _gstViewModel.ReportingFrequency);
+            ApplicationState = $"Opened GSTR-3B focused on {label}.";
+        }
+        return true;
+    }
+
+    public bool NavigateToJournalPeriod(string? periodKey)
+    {
+        if (!NavigateFromAccountingActivity("Journal")) return false;
+        if (!string.IsNullOrWhiteSpace(periodKey))
+            _journalViewModel.NavigateToPeriod(periodKey);
+        return true;
+    }
+
     public bool IsFinancialStatementEnabled(string title) =>
         title.Equals("Balance Sheet", StringComparison.OrdinalIgnoreCase)
             ? _showBalanceSheet

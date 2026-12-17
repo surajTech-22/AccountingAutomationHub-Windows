@@ -80,7 +80,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400738HeaderTotalsRecyclingIndianFormatAndGstBreakupUi();
         TestV400739WarmFromPreparedSnapshotPreservesOpenBreakupAndSkipsUnchanged();
         TestV400740BulkRcmTreatmentMultiRowSelectorsAndNoSelfSaveGridReset();
-        Console.WriteLine("PASS all v4.0.0.740 Accounting desktop regression tests.");
+        TestV400741Row1SelectionGstLinkingPdfExcelAndTopBarCalculator();
+        Console.WriteLine("PASS all v4.0.0.741 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -3237,6 +3238,312 @@ internal static class AccountingDesktopRegressionTests
             var cashCs = File.ReadAllText(Path.Combine(desktopDir, "Views", "CashEntryView.xaml.cs"));
             Check(cashCs.Contains("_pendingRowSaves", StringComparison.Ordinal),
                 "CashEntryView must queue rapid row saves instead of dropping rows behind a single boolean flag.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void TestV400741Row1SelectionGstLinkingPdfExcelAndTopBarCalculator()
+    {
+        // 1. Period navigation helper (Monthly + Quarterly + reverse search parsing).
+        Check(GstPeriodNavigationHelper.BuildModuleSearchFilterText("202505", "Monthly") == "May",
+            "Monthly 202505 must map to 'May' filter text.");
+        Check(GstPeriodNavigationHelper.BuildModuleSearchFilterText("202506", "Quarterly") == "April to June",
+            "Quarterly 202506 must map to 'April to June' filter text.");
+        Check(GstPeriodNavigationHelper.BuildModuleSearchFilterText("2025Q3", "Quarterly") == "October to December",
+            "Quarterly 2025Q3 must map to 'October to December' filter text.");
+        Check(GstPeriodNavigationHelper.BuildCompactButtonTag("202505", "Monthly") == "May" &&
+              GstPeriodNavigationHelper.BuildCompactButtonTag("202506", "Quarterly") == "Q1",
+            "Compact button tags must reflect Monthly ('May') and Quarterly ('Q1').");
+        var q1Months = GstPeriodNavigationHelper.GetCoveredMonthKeys("202506", "Quarterly");
+        Check(q1Months.SequenceEqual(["202504", "202505", "202506"]),
+            "Quarterly Q1 covered months must be 202504, 202505, 202506.");
+        Check(GstPeriodNavigationHelper.TryResolvePeriodKeyFromSearchText("May", "2025-26", out var mayKey) && mayKey == "202505",
+            "Reverse search 'May' in FY 2025-26 must resolve to 202505.");
+        Check(GstPeriodNavigationHelper.TryResolvePeriodKeyFromSearchText("January", "2025-26", out var janKey) && janKey == "202601",
+            "Reverse search 'January' in FY 2025-26 must resolve to 202601.");
+        Check(GstPeriodNavigationHelper.TryResolvePeriodKeyFromSearchText("April to June", "2025-26", out var q1Key) && q1Key == "202506",
+            "Reverse search 'April to June' in FY 2025-26 must resolve to 202506.");
+
+        // 2. Top-bar live multi-selection Calculator pill evaluator across all 8 functions.
+        var inactiveEmpty = TopBarCalculatorEvaluator.Evaluate([], LiveCalculatorFunction.Sum);
+        Check(!inactiveEmpty.IsActive && inactiveEmpty.DisplayText == "Calculator",
+            "Empty selection must display plain 'Calculator' with inactive mode.");
+        var inactiveSingle = TopBarCalculatorEvaluator.Evaluate([1234.50m], LiveCalculatorFunction.Sum);
+        Check(!inactiveSingle.IsActive && inactiveSingle.DisplayText == "Calculator",
+            "Single-cell selection must display plain 'Calculator' with inactive mode.");
+
+        decimal[] sample = [1000m, 250.50m, 49.50m];
+        var sumEval = TopBarCalculatorEvaluator.Evaluate(sample, LiveCalculatorFunction.Sum);
+        Check(sumEval.IsActive && sumEval.DisplayText == "1,300.00" && sumEval.Symbol == "+",
+            $"Expected Sum '1,300.00' (+), got '{sumEval.DisplayText}' ({sumEval.Symbol}).");
+        var subEval = TopBarCalculatorEvaluator.Evaluate(sample, LiveCalculatorFunction.Subtract);
+        Check(subEval.IsActive && subEval.DisplayText == "700.00" && subEval.Symbol == "−",
+            $"Expected click-order Subtract '700.00' (−), got '{subEval.DisplayText}'.");
+        var mulEval = TopBarCalculatorEvaluator.Evaluate([12m, 10m, 2m], LiveCalculatorFunction.Multiply);
+        Check(mulEval.IsActive && mulEval.DisplayText == "240" && mulEval.Symbol == "×",
+            $"Expected Multiply '240' (×), got '{mulEval.DisplayText}'.");
+        var divEval = TopBarCalculatorEvaluator.Evaluate([1000m, 4m], LiveCalculatorFunction.Divide);
+        Check(divEval.IsActive && divEval.DisplayText == "250" && divEval.Symbol == "÷",
+            $"Expected Divide '250' (÷), got '{divEval.DisplayText}'.");
+        var divZeroEval = TopBarCalculatorEvaluator.Evaluate([100m, 0m], LiveCalculatorFunction.Divide);
+        Check(divZeroEval.IsActive && divZeroEval.DisplayText == "÷0",
+            $"Expected divide-by-zero '÷0', got '{divZeroEval.DisplayText}'.");
+        var avgEval = TopBarCalculatorEvaluator.Evaluate(sample, LiveCalculatorFunction.Average);
+        Check(avgEval.IsActive && avgEval.DisplayText == "433.33" && avgEval.Symbol == "Avg",
+            $"Expected Average '433.33' (Avg), got '{avgEval.DisplayText}'.");
+        var minEval = TopBarCalculatorEvaluator.Evaluate(sample, LiveCalculatorFunction.Min);
+        Check(minEval.IsActive && minEval.DisplayText == "49.50" && minEval.Symbol == "Min",
+            $"Expected Min '49.50' (Min), got '{minEval.DisplayText}'.");
+        var maxEval = TopBarCalculatorEvaluator.Evaluate(sample, LiveCalculatorFunction.Max);
+        Check(maxEval.IsActive && maxEval.DisplayText == "1,000.00" && maxEval.Symbol == "Max",
+            $"Expected Max '1,000.00' (Max), got '{maxEval.DisplayText}'.");
+        var cntEval = TopBarCalculatorEvaluator.Evaluate(sample, LiveCalculatorFunction.Count);
+        Check(cntEval.IsActive && cntEval.DisplayText == "3" && cntEval.Symbol == "#",
+            $"Expected Count '3' (#), got '{cntEval.DisplayText}'.");
+
+        // 3. Exact physical Excel row & cell locator for Credit & Cash Ledger CSVs (with blank Row 2!) + stale Downloads PDF recovery.
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-v400741-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+        try
+        {
+            var creditCsv = Path.Combine(tempRoot, "ElectronicCreditLedger.csv");
+            File.WriteAllLines(creditCsv,
+            [
+                "Electronic Credit Ledger",
+                "",
+                ",,,GSTIN,29ABCDE1234F1Z5",
+                ",,,Legal Name,TEST CO",
+                ",,,From,01/04/2025",
+                ",,,To,31/03/2026",
+                "Sr.No,Date,Reference No.,Tax Period if any,Description,Transaction Type,,,,Credit / Debit,,,,Balance Available",
+                ",,,,,,Integrated Tax,Central Tax,State Tax,CESS,Total,Integrated Tax,Central Tax,State Tax,CESS,Total",
+                "\"-\",\"-\",\"-\",\"-\",\"Opening Balance\",\"-\",\"-\",\"-\",\"-\",\"-\",\"-\",\"0\",\"0\",\"0\",\"0\",\"0\"",
+                "\"1\",\"20/11/2025\",\"REF1\",\"Oct-25\",\"ITC accrued\",\"Credit\",\"701\",\"73001\",\"73001\",\"0\",\"146703\",\"701\",\"73001\",\"73001\",\"0\",\"146703\"",
+                "\"2\",\"20/11/2025\",\"REF2\",\"Oct-25\",\"Other than reverse charge\",\"Debit\",\"701\",\"43131\",\"43832\",\"0\",\"87664\",\"0\",\"29870\",\"29169\",\"0\",\"59039\""
+            ]);
+
+            // Blank line on Row 2 -> Oct-25 Credit is Row 10, Oct-25 Debit (closing) is Row 11!
+            var octClosingTotal = GstLedgerImportService.LocatePeriodBalanceCell(creditCsv, "Electronic Credit Ledger", "2025-26", "202510");
+            Check(octClosingTotal is not null &&
+                  octClosingTotal.RowNumber == 11 &&
+                  octClosingTotal.PrimaryCellAddress == "P11" &&
+                  octClosingTotal.RowRangeAddress == "L11:P11" &&
+                  !octClosingTotal.IsCarriedForward,
+                $"Expected Credit Ledger Oct-25 closing at P11 (L11:P11), got {octClosingTotal?.PrimaryCellAddress} ({octClosingTotal?.RowRangeAddress}).");
+
+            var octClosingCgst = GstLedgerImportService.LocatePeriodBalanceCell(creditCsv, "Electronic Credit Ledger", "2025-26", "202510", taxHead: "CGST");
+            Check(octClosingCgst is not null && octClosingCgst.PrimaryCellAddress == "M11",
+                $"Expected Credit Ledger Oct-25 CGST at M11, got {octClosingCgst?.PrimaryCellAddress}.");
+
+            var octOpeningTotal = GstLedgerImportService.LocatePeriodBalanceCell(creditCsv, "Electronic Credit Ledger", "2025-26", "202510", useOpeningRow: true);
+            Check(octOpeningTotal is not null && octOpeningTotal.RowNumber == 10 && octOpeningTotal.PrimaryCellAddress == "P10",
+                $"Expected Credit Ledger Oct-25 opening row at P10, got {octOpeningTotal?.PrimaryCellAddress}.");
+
+            var novCarried = GstLedgerImportService.LocatePeriodBalanceCell(creditCsv, "Electronic Credit Ledger", "2025-26", "202511");
+            Check(novCarried is not null && novCarried.IsCarriedForward && novCarried.PrimaryCellAddress == "P11" && novCarried.MatchedPeriodKey == "202510",
+                "Zero-movement Nov-25 Credit Ledger must resolve to carried-forward Oct-25 row P11.");
+
+            // Official Cash Ledger CSV (56 columns, blank Row 2 -> Jun-25 rows at Excel Row 10 & Row 11).
+            var cashRow10 = new string[56];
+            cashRow10[0] = "2"; cashRow10[1] = "22/07/2025"; cashRow10[5] = "Jun-25"; cashRow10[6] = "Other than reverse charge"; cashRow10[7] = "Debit";
+            cashRow10[37] = "0"; cashRow10[43] = "662"; cashRow10[49] = "662"; cashRow10[55] = "0";
+            var cashRow11 = new string[56];
+            cashRow11[0] = "3"; cashRow11[1] = "22/07/2025"; cashRow11[5] = "Jun-25"; cashRow11[6] = "Reverse charge"; cashRow11[7] = "Debit";
+            cashRow11[37] = "100"; cashRow11[43] = "250"; cashRow11[49] = "350"; cashRow11[55] = "0";
+            var cashCsv = Path.Combine(tempRoot, "Electronic_Cash_Ledger.csv");
+            File.WriteAllLines(cashCsv,
+            [
+                "Electronic Cash Ledger",
+                "",
+                ",,,,,,GSTIN,29ABCDE1234F1Z5",
+                ",,,,,,Name,TEST CO",
+                ",,,,,,From,01/04/2025",
+                ",,,,,,To,31/03/2026",
+                "Sr.No,Date,Time,Reporting,Ref,Tax Period,Description,Type",
+                "Subheader",
+                "1,-,-,-,-,-,Opening Balance,-",
+                string.Join(",", cashRow10),
+                string.Join(",", cashRow11)
+            ]);
+            var cashCgst = GstLedgerImportService.LocatePeriodBalanceCell(cashCsv, "Electronic Cash Ledger", "2025-26", "202506", taxHead: "CGST");
+            var cashIgst = GstLedgerImportService.LocatePeriodBalanceCell(cashCsv, "Electronic Cash Ledger", "2025-26", "202506", taxHead: "IGST");
+            var cashSgst = GstLedgerImportService.LocatePeriodBalanceCell(cashCsv, "Electronic Cash Ledger", "2025-26", "202506", taxHead: "SGST");
+            var cashCess = GstLedgerImportService.LocatePeriodBalanceCell(cashCsv, "Electronic Cash Ledger", "2025-26", "202506", taxHead: "CESS");
+            Check(cashIgst?.PrimaryCellAddress == "AL11" &&
+                  cashCgst?.PrimaryCellAddress == "AR11" &&
+                  cashSgst?.PrimaryCellAddress == "AX11" &&
+                  cashCess?.PrimaryCellAddress == "BD11",
+                $"Expected Cash Ledger Jun-25 closing at AL11/AR11/AX11/BD11, got {cashIgst?.PrimaryCellAddress}/{cashCgst?.PrimaryCellAddress}/{cashSgst?.PrimaryCellAddress}/{cashCess?.PrimaryCellAddress}.");
+
+            // Stale Downloads PDF path recovery via GstPortalSourceState + Automation Folder fallback.
+            var movedFolder = Path.Combine(tempRoot, "AutomationVault", "GST", "GSTR-3B");
+            Directory.CreateDirectory(movedFolder);
+            var movedPdf = Path.Combine(movedFolder, "GSTR3B_29ABCDE1234F1Z5_052025.pdf");
+            File.WriteAllText(movedPdf, "%PDF-1.4 stub");
+            var staleDownloadsPath = Path.Combine(tempRoot, "MissingDownloads", "GSTR3B_29ABCDE1234F1Z5_052025.pdf");
+
+            var resolvedFromState = GstEvidenceLauncherService.ResolveExistingFilePaths(
+                staleDownloadsPath,
+                portalStatePaths: [movedPdf]);
+            Check(resolvedFromState.Count == 1 && resolvedFromState[0].Equals(Path.GetFullPath(movedPdf), StringComparison.OrdinalIgnoreCase),
+                "Stale Downloads PDF path must resolve to existing moved copy from GstPortalSourceState.");
+
+            var resolvedFromFolder = GstEvidenceLauncherService.ResolveExistingFilePaths(
+                staleDownloadsPath,
+                portalStatePaths: [],
+                searchFolders: [Path.Combine(tempRoot, "AutomationVault")],
+                expectedGstin: "29ABCDE1234F1Z5",
+                expectedPeriodMmYyyy: "052025");
+            Check(resolvedFromFolder.Count == 1 && resolvedFromFolder[0].Equals(Path.GetFullPath(movedPdf), StringComparison.OrdinalIgnoreCase),
+                "Stale Downloads PDF path must also recover from client Automation Folder scan.");
+
+            // 4. Live ViewModel wiring: GstReconciliationViewModel period selection & PDF/Ledger resolution.
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+            var clientRepo = new SqliteClientRepository(dbPath); clientRepo.Initialize();
+            var gstRepo = new SqliteGstRepository(dbPath); gstRepo.Initialize();
+            var journalRepo = new SqliteJournalRepository(); journalRepo.Initialize();
+            var purchaseRepo = new SqlitePurchaseRecordRepository(dbPath); purchaseRepo.Initialize();
+            var salesRepo = new SqliteSalesRecordRepository(dbPath); salesRepo.Initialize();
+            var masterRepo = new SqliteMasterRepository(); masterRepo.Initialize();
+            var prefRepo = new SqliteApplicationPreferenceRepository(); prefRepo.Initialize();
+            var govRepo = new SqliteGovernanceRepository(); govRepo.Initialize();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "V741",
+                ClientName = "V741 Test Co",
+                FinancialYear = "2025-26",
+                Gstin = "29ABCDE1234F1Z5"
+            });
+            gstRepo.ReplaceReturn(new Gstr3bReturnRecord
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                Gstin = client.Gstin,
+                PeriodKey = "202505",
+                PeriodLabel = "May-2025",
+                FilingFrequency = "Monthly",
+                SourcePath = staleDownloadsPath,
+                ImportedUtc = DateTime.UtcNow
+            });
+            gstRepo.UpsertPortalSourceState(new GstPortalSourceState(
+                client.Id, client.FinancialYear, client.Gstin, "GSTR-3B", movedPdf, "202505",
+                12, DateTime.UtcNow, "meta", "HASH1", DateTime.UtcNow, DateTime.UtcNow, null, "Duplicate"));
+            gstRepo.ReplaceLedgerPeriods(client.Id, client.FinancialYear, "Electronic Credit Ledger",
+            [
+                new GstLedgerPeriodBalance
+                {
+                    ClientId = client.Id,
+                    FinancialYear = client.FinancialYear,
+                    Gstin = client.Gstin,
+                    LedgerType = "Electronic Credit Ledger",
+                    PeriodKey = "202510",
+                    PeriodLabel = "Oct 2025",
+                    ClosingCgst = 29870m,
+                    ClosingSgst = 29169m,
+                    SourcePath = creditCsv,
+                    ImportedUtc = DateTime.UtcNow
+                }
+            ], client.Gstin);
+
+            var clientContext = new ActiveClientContext();
+            clientContext.SetCurrent(client);
+            var liveHub = new AccountingLiveChangeHub();
+            var reconService = new GstReconciliationService(gstRepo, journalRepo, purchaseRepo);
+            var journalGen = new GstJournalGenerationService(journalRepo, purchaseRepo, salesRepo);
+            var masterSync = new MasterSynchronizationService(masterRepo, purchaseRepo, salesRepo, journalRepo);
+            var refreshCoord = new AccountingRefreshCoordinator(masterSync, journalGen, reconService, gstRepo, journalRepo);
+            var gstVm = new GstReconciliationViewModel(
+                gstRepo, journalRepo,
+                new Gstr3bPdfImportService(gstRepo),
+                new GstLedgerImportService(gstRepo),
+                new GstPortalAutoImportService(gstRepo, new Gstr3bPdfImportService(gstRepo), new GstLedgerImportService(gstRepo)),
+                refreshCoord,
+                reconService,
+                new EReturnsRootContext(prefRepo),
+                clientContext,
+                liveHub);
+            gstVm.WarmFromPreparedSnapshot(new ClientWorkspaceSnapshot
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                GstReturns = gstRepo.GetReturns(client.Id, client.FinancialYear),
+                GstLedgerPeriods = gstRepo.GetLedgerPeriods(client.Id, client.FinancialYear),
+                GstReconciliation =
+                [
+                    new GstReconciliationRow
+                    {
+                        ClientId = client.Id,
+                        FinancialYear = client.FinancialYear,
+                        PeriodKey = "202505",
+                        PeriodLabel = "May 2025",
+                        HasReturn = true,
+                        TaxBreakup = new GstReconciliationTaxBreakup { IsPopulated = true }
+                    },
+                    new GstReconciliationRow
+                    {
+                        ClientId = client.Id,
+                        FinancialYear = client.FinancialYear,
+                        PeriodKey = "202510",
+                        PeriodLabel = "Oct 2025",
+                        HasCreditLedger = true,
+                        TaxBreakup = new GstReconciliationTaxBreakup { IsPopulated = true }
+                    }
+                ]
+            });
+
+            gstVm.SelectReconciliationPeriod("202505");
+            Check(gstVm.SelectedReconciliationRow?.PeriodKey == "202505" &&
+                  gstVm.OpenSalesButtonLabel == "Open Sales (May)" &&
+                  gstVm.OpenPurchaseButtonLabel == "Open Purchase (May)" &&
+                  gstVm.OpenJournalButtonLabel == "Open Journal (May)",
+                $"Expected GST buttons bound to May, got {gstVm.OpenSalesButtonLabel} / {gstVm.OpenPurchaseButtonLabel} / {gstVm.OpenJournalButtonLabel}.");
+
+            var pdfOptions = gstVm.ResolveReturnPdfOptions("202505");
+            Check(pdfOptions.Count == 1 && pdfOptions[0].FilePath.Equals(Path.GetFullPath(movedPdf), StringComparison.OrdinalIgnoreCase),
+                "GstReconciliationViewModel must resolve moved GSTR-3B PDF even when Gstr3bReturns.SourcePath pointed to missing Downloads file.");
+
+            var ledgerOptions = gstVm.ResolveLedgerJumpOptions("202510", "Electronic Credit Ledger", "CGST");
+            Check(ledgerOptions.Count == 1 && ledgerOptions[0].Location.PrimaryCellAddress == "M11",
+                $"Expected Credit Ledger Oct-25 CGST jump option M11, got {ledgerOptions.FirstOrDefault()?.Location.PrimaryCellAddress}.");
+
+            // UpdateReturnSourcePath self-heal verification.
+            gstRepo.UpdateReturnSourcePath(client.Id, client.FinancialYear, "202505", client.Gstin, movedPdf);
+            var healedReturn = gstRepo.GetReturns(client.Id, client.FinancialYear).Single(r => r.PeriodKey == "202505");
+            Check(healedReturn.SourcePath.Equals(Path.GetFullPath(movedPdf), StringComparison.OrdinalIgnoreCase),
+                "UpdateReturnSourcePath must persist the recovered file path on Gstr3bReturns.");
+
+            // 5. Source-level UI contracts across Row-1 fix, GST links/PDF/Excel jump, and Top-bar live Calculator pill.
+            var desktopDir = FindDesktopSourceDir();
+            var purchaseGridXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "PurchaseRecordsGrid.xaml"));
+            Check(purchaseGridXaml.Contains("Header=\"GST Treatment\" SortMemberPath=\"GstApplicability\"", StringComparison.Ordinal) &&
+                  purchaseGridXaml.Contains("IsReadOnly=\"True\"", StringComparison.Ordinal),
+                "PurchaseRecordsGrid GST Treatment template column must be IsReadOnly='True' to prevent phantom CellEditEnding re-saves.");
+            var purchaseGridCs = File.ReadAllText(Path.Combine(desktopDir, "Views", "PurchaseRecordsGrid.xaml.cs"));
+            Check(purchaseGridCs.Contains("SyncComboCellSelection(", StringComparison.Ordinal) &&
+                  purchaseGridCs.Contains("GetSelectedOrActiveRows(", StringComparison.Ordinal),
+                "PurchaseRecordsGrid.xaml.cs must sync SearchableComboBox cell selection and retain _lastActiveRow across toolbar focus transfer.");
+
+            var gstViewXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "GstReconciliationView.xaml"));
+            Check(gstViewXaml.Contains("Click=\"OpenSales_Click\"", StringComparison.Ordinal) &&
+                  gstViewXaml.Contains("MouseDoubleClick=\"ReconciliationGrid_MouseDoubleClick\"", StringComparison.Ordinal) &&
+                  gstViewXaml.Contains("MouseDoubleClick=\"BreakupGrid_MouseDoubleClick\"", StringComparison.Ordinal) &&
+                  gstViewXaml.Contains("MouseDoubleClick=\"ReturnSummaryGrid_MouseDoubleClick\"", StringComparison.Ordinal) &&
+                  gstViewXaml.Contains("MouseDoubleClick=\"PortalLedgersGrid_MouseDoubleClick\"", StringComparison.Ordinal),
+                "GstReconciliationView.xaml must wire Open Sales and double-click PDF/Excel/Module drill-downs.");
+
+            var mainWindowXaml = File.ReadAllText(Path.Combine(desktopDir, "MainWindow.xaml"));
+            Check(mainWindowXaml.Contains("x:Name=\"CalculatorMainButton\"", StringComparison.Ordinal) &&
+                  mainWindowXaml.Contains("x:Name=\"CalculatorModeButton\"", StringComparison.Ordinal) &&
+                  mainWindowXaml.Contains("x:Name=\"CalculatorModeMenu\"", StringComparison.Ordinal) &&
+                  mainWindowXaml.Contains("Click=\"CalculatorMode_Click\"", StringComparison.Ordinal),
+                "MainWindow.xaml must render the live top-bar Calculator split pill with right-end function selector.");
         }
         finally
         {

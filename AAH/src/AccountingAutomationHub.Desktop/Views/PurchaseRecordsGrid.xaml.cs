@@ -17,6 +17,7 @@ public partial class PurchaseRecordsGrid :
     private readonly ConditionalWeakTable<SearchableComboBox, SelectorEditState> _selectorEditStates = new();
     private PurchaseImportRecord[] _pendingMultiSelectRows = [];
     private PurchaseImportRecord? _pendingMultiSelectAnchor;
+    private PurchaseImportRecord? _lastActiveRow;
     public static readonly DependencyProperty ItemsSourceProperty =
         DependencyProperty.Register(
             nameof(ItemsSource),
@@ -117,14 +118,23 @@ public partial class PurchaseRecordsGrid :
             .Select(group => group.First())
             .ToArray();
 
+    private PurchaseImportRecord[] GetSelectedOrActiveRows()
+    {
+        var selected = GetSelectedRows();
+        if (selected.Length > 0) return selected;
+        if (RecordsGrid.CurrentItem is PurchaseImportRecord current && RecordsGrid.Items.Contains(current))
+            return [current];
+        if (_lastActiveRow is not null && RecordsGrid.Items.Contains(_lastActiveRow))
+            return [_lastActiveRow];
+        return [];
+    }
+
     private void ApplyBulkTreatment_Click(object sender, RoutedEventArgs e)
     {
         if (DataContext is not PurchaseImportViewModel { CanEditPurchase: true } viewModel) return;
         var treatment = (BulkTreatmentSelector?.SelectedItem as string ?? string.Empty).Trim();
         if (treatment.Length == 0) return;
-        var selected = GetSelectedRows();
-        if (selected.Length == 0 && RecordsGrid.CurrentItem is PurchaseImportRecord current)
-            selected = [current];
+        var selected = GetSelectedOrActiveRows();
         viewModel.ApplyBulkGstTreatment(selected, treatment);
     }
 
@@ -137,25 +147,89 @@ public partial class PurchaseRecordsGrid :
         }
 
         var combo = FindVisualParent<SearchableComboBox>(source);
-        PurchaseImportRecord? clickedRow = combo?.DataContext as PurchaseImportRecord;
-        if (clickedRow is null &&
-            FindVisualParent<DataGridCell>(source) is { DataContext: PurchaseImportRecord cellRow } cell &&
-            IsSelectorColumn(cell.Column))
-        {
-            clickedRow = cellRow;
-        }
+        var clickedCell = FindVisualParent<DataGridCell>(source);
+        PurchaseImportRecord? clickedRow = combo?.DataContext as PurchaseImportRecord
+            ?? clickedCell?.DataContext as PurchaseImportRecord
+            ?? FindVisualParent<DataGridRow>(source)?.Item as PurchaseImportRecord;
+        var previousActiveRow = _lastActiveRow;
         if (clickedRow is not null)
+            _lastActiveRow = clickedRow;
+
+        var isSelectorHit = combo is not null ||
+            (clickedCell is not null && IsSelectorColumn(clickedCell.Column));
+        if (clickedRow is not null && isSelectorHit)
         {
             var selected = GetSelectedRows();
-            if (selected.Length > 1 && selected.Any(r => ReferenceEquals(r, clickedRow) || (r.PersistentId > 0 && r.PersistentId == clickedRow.PersistentId)))
+            if (selected.Length > 1 &&
+                !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) &&
+                !Keyboard.Modifiers.HasFlag(ModifierKeys.Control) &&
+                selected.Any(r => ReferenceEquals(r, clickedRow) || (r.PersistentId > 0 && r.PersistentId == clickedRow.PersistentId)))
             {
                 _pendingMultiSelectRows = selected;
                 _pendingMultiSelectAnchor = clickedRow;
                 return;
             }
+
+            // SearchableComboBox's inner TextBox handles MouseLeftButtonDown before DataGridCell
+            // sees it, which previously left the clicked row out of SelectedCells (causing Row 1
+            // to be missed by Shift-selection and Apply to Selected). Sync cell selection explicitly.
+            if (combo is not null && clickedCell?.Column is not null)
+            {
+                SyncComboCellSelection(clickedRow, clickedCell.Column, previousActiveRow);
+                if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) || Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+                {
+                    e.Handled = true;
+                    return;
+                }
+            }
         }
 
         ClearPendingMultiSelect();
+    }
+
+    public PurchaseImportRecord? GetActiveRowForNavigation() =>
+        GetSelectedOrActiveRows().FirstOrDefault();
+
+    private void SyncComboCellSelection(PurchaseImportRecord clickedRow, DataGridColumn column, PurchaseImportRecord? anchorRow)
+    {
+        var shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+        var ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+        var targetInfo = new DataGridCellInfo(clickedRow, column);
+
+        if (shift && anchorRow is not null)
+        {
+            var startIdx = RecordsGrid.Items.IndexOf(anchorRow);
+            var endIdx = RecordsGrid.Items.IndexOf(clickedRow);
+            if (startIdx >= 0 && endIdx >= 0)
+            {
+                var from = Math.Min(startIdx, endIdx);
+                var to = Math.Max(startIdx, endIdx);
+                RecordsGrid.SelectedItems.Clear();
+                RecordsGrid.SelectedCells.Clear();
+                for (var i = from; i <= to; i++)
+                {
+                    if (RecordsGrid.Items[i] is PurchaseImportRecord item)
+                        RecordsGrid.SelectedCells.Add(new DataGridCellInfo(item, column));
+                }
+                RecordsGrid.CurrentCell = targetInfo;
+                return;
+            }
+        }
+
+        if (ctrl)
+        {
+            if (RecordsGrid.SelectedCells.Contains(targetInfo))
+                RecordsGrid.SelectedCells.Remove(targetInfo);
+            else
+                RecordsGrid.SelectedCells.Add(targetInfo);
+            RecordsGrid.CurrentCell = targetInfo;
+            return;
+        }
+
+        RecordsGrid.SelectedItems.Clear();
+        RecordsGrid.SelectedCells.Clear();
+        RecordsGrid.SelectedCells.Add(targetInfo);
+        RecordsGrid.CurrentCell = targetInfo;
     }
 
     private void ClearPendingMultiSelect()
@@ -189,7 +263,7 @@ public partial class PurchaseRecordsGrid :
     private void DeleteSelectedRows_Click(object sender, RoutedEventArgs e)
     {
         if (DataContext is not PurchaseImportViewModel { CanDeletePurchase: true }) return;
-        var selected = GetSelectedRows();
+        var selected = GetSelectedOrActiveRows();
 
         if (DataContext is PurchaseImportViewModel viewModel)
             viewModel.DeleteRows(selected);
@@ -480,6 +554,7 @@ public partial class PurchaseRecordsGrid :
 
     private void ArmSelectorEdit(SearchableComboBox combo, PurchaseImportRecord row, string value)
     {
+        _lastActiveRow = row;
         var state = _selectorEditStates.GetValue(combo, _ => new SelectorEditState());
         if (state.IsArmed && ReferenceEquals(state.Row, row)) return;
         state.Row = row;

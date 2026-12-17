@@ -466,7 +466,7 @@
                     </Grid>
                 </Border>
 
-                <TabControl x:Name="RecordsTabs" Grid.Row="1">
+                <TabControl x:Name="RecordsTabs" Grid.Row="1" SelectedIndex="{Binding SelectedTabIndex, Mode=TwoWay}">
                     <TabItem Header="Purchase">
                         <views:PurchaseRecordsGrid ItemsSource="{Binding PurchaseRows, Mode=OneWay}" FinancialYearStart="{Binding FinancialYearStart}" FinancialYearEnd="{Binding FinancialYearEnd}" BulkTreatmentMode="Purchase" />
                     </TabItem>

@@ -126,7 +126,10 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
-        <controls:MultiSearchFilterBar x:Name="SearchFilterBar" Grid.Row="0" Margin="0,0,0,6"/>
+        <controls:MultiSearchFilterBar x:Name="SearchFilterBar"
+                                       Grid.Row="0"
+                                       Margin="0,0,0,6"
+                                       SearchText="{Binding SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
         <DataGrid x:Name="RecordsGrid" Grid.Row="1"
               ItemsSource="{Binding ItemsSource, RelativeSource={RelativeSource AncestorType=UserControl}}"
               CellEditEnding="RecordsGrid_CellEditEnding"

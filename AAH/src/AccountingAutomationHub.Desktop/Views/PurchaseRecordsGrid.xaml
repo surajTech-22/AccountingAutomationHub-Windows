@@ -155,6 +155,7 @@
                                 IsReadOnly="True"
                                 Width="125" />
             <DataGridTemplateColumn Header="GST Treatment" SortMemberPath="GstApplicability"
+                                    IsReadOnly="True"
                                     Width="175">
                 <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>

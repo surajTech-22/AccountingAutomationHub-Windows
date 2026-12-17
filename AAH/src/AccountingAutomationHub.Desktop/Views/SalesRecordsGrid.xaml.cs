@@ -28,6 +28,7 @@ public partial class SalesRecordsGrid : UserControl
     private readonly ConditionalWeakTable<SearchableComboBox, SelectorEditState> _selectorEditStates = new();
     private SalesImportRecord[] _pendingMultiSelectRows = [];
     private SalesImportRecord? _pendingMultiSelectAnchor;
+    private SalesImportRecord? _lastActiveRow;
     private decimal[] _lastRateOptions = [];
     private DispatcherOperation? _pendingRebuild;
 
@@ -116,8 +117,20 @@ public partial class SalesRecordsGrid : UserControl
             }
         }
         SearchFilterBar.RefreshFields();
+        if (!string.IsNullOrWhiteSpace(SearchFilterBar.SearchText))
+            SearchFilterBar.ReapplySearch();
         if (visibilityChanged)
             DataGridColumnFilterBehavior.RefreshTotals(RecordsGrid);
+    }
+
+    public SalesImportRecord? GetActiveRowForNavigation()
+    {
+        var selected = GetSelectedRows();
+        if (selected.Length > 0) return selected[0];
+        if (RecordsGrid?.CurrentItem is SalesImportRecord current) return current;
+        if (_lastActiveRow is not null && RecordsGrid?.Items.Contains(_lastActiveRow) == true)
+            return _lastActiveRow;
+        return null;
     }
 
     private DataGridColumn CreateColumn(ColumnDescriptor descriptor, IReadOnlyList<decimal> rateOptions)
@@ -240,25 +253,83 @@ public partial class SalesRecordsGrid : UserControl
         }
 
         var combo = FindVisualParent<SearchableComboBox>(source);
-        SalesImportRecord? clickedRow = combo?.DataContext as SalesImportRecord;
-        if (clickedRow is null &&
-            FindVisualParent<DataGridCell>(source) is { DataContext: SalesImportRecord cellRow } cell &&
-            (cell.Column?.Header?.ToString()?.EndsWith("Ledger", StringComparison.OrdinalIgnoreCase) ?? false))
-        {
-            clickedRow = cellRow;
-        }
+        var clickedCell = FindVisualParent<DataGridCell>(source);
+        SalesImportRecord? clickedRow = combo?.DataContext as SalesImportRecord
+            ?? clickedCell?.DataContext as SalesImportRecord
+            ?? FindVisualParent<DataGridRow>(source)?.Item as SalesImportRecord;
+        var previousActiveRow = _lastActiveRow;
         if (clickedRow is not null)
+            _lastActiveRow = clickedRow;
+
+        var isSelectorHit = combo is not null ||
+            (clickedCell is not null && (clickedCell.Column?.Header?.ToString()?.EndsWith("Ledger", StringComparison.OrdinalIgnoreCase) ?? false));
+        if (clickedRow is not null && isSelectorHit)
         {
             var selected = GetSelectedRows();
-            if (selected.Length > 1 && selected.Any(r => ReferenceEquals(r, clickedRow) || (r.PersistentId > 0 && r.PersistentId == clickedRow.PersistentId)))
+            if (selected.Length > 1 &&
+                !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) &&
+                !Keyboard.Modifiers.HasFlag(ModifierKeys.Control) &&
+                selected.Any(r => ReferenceEquals(r, clickedRow) || (r.PersistentId > 0 && r.PersistentId == clickedRow.PersistentId)))
             {
                 _pendingMultiSelectRows = selected;
                 _pendingMultiSelectAnchor = clickedRow;
                 return;
             }
+
+            if (combo is not null && clickedCell?.Column is not null)
+            {
+                SyncComboCellSelection(clickedRow, clickedCell.Column, previousActiveRow);
+                if (Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) || Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+                {
+                    e.Handled = true;
+                    return;
+                }
+            }
         }
 
         ClearPendingMultiSelect();
+    }
+
+    private void SyncComboCellSelection(SalesImportRecord clickedRow, DataGridColumn column, SalesImportRecord? anchorRow)
+    {
+        var shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
+        var ctrl = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
+        var targetInfo = new DataGridCellInfo(clickedRow, column);
+
+        if (shift && anchorRow is not null)
+        {
+            var startIdx = RecordsGrid.Items.IndexOf(anchorRow);
+            var endIdx = RecordsGrid.Items.IndexOf(clickedRow);
+            if (startIdx >= 0 && endIdx >= 0)
+            {
+                var from = Math.Min(startIdx, endIdx);
+                var to = Math.Max(startIdx, endIdx);
+                RecordsGrid.SelectedItems.Clear();
+                RecordsGrid.SelectedCells.Clear();
+                for (var i = from; i <= to; i++)
+                {
+                    if (RecordsGrid.Items[i] is SalesImportRecord item)
+                        RecordsGrid.SelectedCells.Add(new DataGridCellInfo(item, column));
+                }
+                RecordsGrid.CurrentCell = targetInfo;
+                return;
+            }
+        }
+
+        if (ctrl)
+        {
+            if (RecordsGrid.SelectedCells.Contains(targetInfo))
+                RecordsGrid.SelectedCells.Remove(targetInfo);
+            else
+                RecordsGrid.SelectedCells.Add(targetInfo);
+            RecordsGrid.CurrentCell = targetInfo;
+            return;
+        }
+
+        RecordsGrid.SelectedItems.Clear();
+        RecordsGrid.SelectedCells.Clear();
+        RecordsGrid.SelectedCells.Add(targetInfo);
+        RecordsGrid.CurrentCell = targetInfo;
     }
 
     private void ClearPendingMultiSelect()

@@ -35,16 +35,21 @@
                                    TextWrapping="Wrap" />
                     </StackPanel>
                     <WrapPanel Grid.Column="1" HorizontalAlignment="Right">
-                        <Button Content="Open Journal"
-                                Click="OpenJournal_Click"
+                        <Button Content="{Binding OpenSalesButtonLabel}"
+                                Click="OpenSales_Click"
                                 Padding="13,8"
                                 Margin="0,0,8,6"
-                                ToolTip="Open the linked Journal Center (Ctrl+6)" />
-                        <Button Content="Open Purchase"
+                                ToolTip="Open Sales filtered to the selected GST period" />
+                        <Button Content="{Binding OpenPurchaseButtonLabel}"
                                 Click="OpenPurchase_Click"
                                 Padding="13,8"
                                 Margin="0,0,8,6"
-                                ToolTip="Open Purchase directly from GSTR-3B" />
+                                ToolTip="Open Purchase filtered to the selected GST period" />
+                        <Button Content="{Binding OpenJournalButtonLabel}"
+                                Click="OpenJournal_Click"
+                                Padding="13,8"
+                                Margin="0,0,8,6"
+                                ToolTip="Open the linked Journal Center for the selected GST period (Ctrl+6)" />
                         <Button Content="Reimport Portal Files"
                                 Command="{Binding AutoImportCommand}"
                                 Style="{StaticResource PrimaryButtonStyle}"
@@ -120,6 +125,7 @@
                     <DataGrid x:Name="ReconciliationGrid"
                               Grid.Row="0"
                               ItemsSource="{Binding Rows}"
+                              SelectedItem="{Binding SelectedReconciliationRow, Mode=TwoWay}"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               CanUserAddRows="False"
@@ -130,7 +136,8 @@
                               SelectedCellsChanged="ReconciliationGrid_SelectedCellsChanged"
                               CurrentCellChanged="ReconciliationGrid_CurrentCellChanged"
                               SelectionChanged="ReconciliationGrid_SelectionChanged"
-                              PreviewMouseLeftButtonUp="ReconciliationGrid_PreviewMouseLeftButtonUp">
+                              PreviewMouseLeftButtonUp="ReconciliationGrid_PreviewMouseLeftButtonUp"
+                              MouseDoubleClick="ReconciliationGrid_MouseDoubleClick">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Period" Binding="{Binding PeriodLabel}" Width="130" />
                             <DataGridTextColumn Header="Books Output" Binding="{Binding BooksOutput, StringFormat=N2}" Width="105" />
@@ -177,14 +184,61 @@
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <DockPanel Grid.Row="0" Margin="0,0,0,6">
-                                <Button DockPanel.Dock="Right"
-                                        Content="✕"
-                                        Command="{Binding CloseBreakupCommand}"
-                                        Width="26"
-                                        Height="26"
-                                        Padding="0"
-                                        VerticalAlignment="Top"
-                                        ToolTip="Close tax-head breakup panel" />
+                                <StackPanel DockPanel.Dock="Right"
+                                            Orientation="Horizontal"
+                                            VerticalAlignment="Top">
+                                    <Button Content="Sales"
+                                            Click="BreakupOpenSales_Click"
+                                            Padding="9,4"
+                                            FontSize="11"
+                                            Margin="0,0,4,0"
+                                            ToolTip="Open Sales filtered to this period" />
+                                    <Button Content="Purchase"
+                                            Click="BreakupOpenPurchase_Click"
+                                            Padding="9,4"
+                                            FontSize="11"
+                                            Margin="0,0,4,0"
+                                            ToolTip="Open Purchase filtered to this period" />
+                                    <Button Content="RCM"
+                                            Click="BreakupOpenRcm_Click"
+                                            Padding="9,4"
+                                            FontSize="11"
+                                            Margin="0,0,4,0"
+                                            ToolTip="Open Purchase RCM tab filtered to this period" />
+                                    <Button Content="Journal"
+                                            Click="BreakupOpenJournal_Click"
+                                            Padding="9,4"
+                                            FontSize="11"
+                                            Margin="0,0,4,0"
+                                            ToolTip="Open this period's Journal voucher" />
+                                    <Button Content="3B PDF"
+                                            Click="BreakupOpen3bPdf_Click"
+                                            IsEnabled="{Binding HasActiveReturnPdf}"
+                                            Padding="9,4"
+                                            FontSize="11"
+                                            Margin="0,0,4,0"
+                                            ToolTip="Open this period's GSTR-3B PDF directly" />
+                                    <Button Content="Credit Excel"
+                                            Click="BreakupOpenCreditExcel_Click"
+                                            IsEnabled="{Binding HasActiveCreditLedger}"
+                                            Padding="9,4"
+                                            FontSize="11"
+                                            Margin="0,0,4,0"
+                                            ToolTip="Jump directly to this period's closing balance cell in Electronic Credit Ledger" />
+                                    <Button Content="Cash Excel"
+                                            Click="BreakupOpenCashExcel_Click"
+                                            IsEnabled="{Binding HasActiveCashLedger}"
+                                            Padding="9,4"
+                                            FontSize="11"
+                                            Margin="0,0,6,0"
+                                            ToolTip="Jump directly to this period's closing balance cell in Electronic Cash Ledger" />
+                                    <Button Content="✕"
+                                            Command="{Binding CloseBreakupCommand}"
+                                            Width="26"
+                                            Height="26"
+                                            Padding="0"
+                                            ToolTip="Close tax-head breakup panel" />
+                                </StackPanel>
                                 <StackPanel>
                                     <TextBlock Text="{Binding SelectedBreakupTitle}"
                                                FontSize="13"
@@ -212,8 +266,10 @@
                                            TextWrapping="Wrap" />
                             </Border>
 
-                            <DataGrid Grid.Row="2"
+                            <DataGrid x:Name="BreakupGrid"
+                                      Grid.Row="2"
                                       ItemsSource="{Binding SelectedBreakupRows}"
+                                      MouseDoubleClick="BreakupGrid_MouseDoubleClick"
                                       behaviors:DataGridColumnFilterBehavior.IsEnabled="False"
                                       behaviors:DataGridColumnFilterBehavior.ShowTotals="False"
                                       AutoGenerateColumns="False"
@@ -367,8 +423,10 @@
             </TabItem>
 
             <TabItem Header="GSTR-3B Return Summary">
-                <DataGrid ItemsSource="{Binding Returns}"
+                <DataGrid x:Name="ReturnSummaryGrid"
+                          ItemsSource="{Binding Returns}"
                           SelectedItem="{Binding SelectedReturn, Mode=TwoWay}"
+                          MouseDoubleClick="ReturnSummaryGrid_MouseDoubleClick"
                           AutoGenerateColumns="False"
                           IsReadOnly="True"
                           CanUserAddRows="False"
@@ -523,7 +581,9 @@
             </TabItem>
 
             <TabItem Header="Portal Ledgers">
-                <DataGrid ItemsSource="{Binding LedgerPeriods}"
+                <DataGrid x:Name="PortalLedgersGrid"
+                          ItemsSource="{Binding LedgerPeriods}"
+                          MouseDoubleClick="PortalLedgersGrid_MouseDoubleClick"
                           AutoGenerateColumns="False"
                           IsReadOnly="True"
                           CanUserAddRows="False"
