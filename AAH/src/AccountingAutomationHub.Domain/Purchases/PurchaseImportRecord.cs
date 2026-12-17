@@ -75,7 +75,7 @@ public sealed class PurchaseImportRecord : INotifyPropertyChanged
 
     [JsonIgnore]
     public bool HideAccountingGstTreatmentSelector =>
-        PurchaseTreatmentPolicy.IsManualBooksImport(this);
+        !IsRcmRow && PurchaseTreatmentPolicy.IsManualBooksImport(this);
 
     [JsonIgnore]
     public IReadOnlyList<string> GstTreatmentOptions

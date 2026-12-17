@@ -6,6 +6,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using AccountingAutomationHub.Desktop.Behaviors;
 using AccountingAutomationHub.Desktop.Controls;
@@ -25,6 +26,8 @@ public partial class SalesRecordsGrid : UserControl
     private INotifyCollectionChanged? _observableSource;
     private readonly List<(ColumnDescriptor Descriptor, DataGridColumn Column)> _builtColumns = [];
     private readonly ConditionalWeakTable<SearchableComboBox, SelectorEditState> _selectorEditStates = new();
+    private SalesImportRecord[] _pendingMultiSelectRows = [];
+    private SalesImportRecord? _pendingMultiSelectAnchor;
     private decimal[] _lastRateOptions = [];
     private DispatcherOperation? _pendingRebuild;
 
@@ -220,22 +223,114 @@ public partial class SalesRecordsGrid : UserControl
             DispatcherPriority.Background);
     }
 
+    private SalesImportRecord[] GetSelectedRows() =>
+        RecordsGrid.SelectedItems
+            .OfType<SalesImportRecord>()
+            .Concat(RecordsGrid.SelectedCells.Select(cell => cell.Item).OfType<SalesImportRecord>())
+            .GroupBy(row => row.PersistentId > 0 ? $"ID:{row.PersistentId}" : $"REF:{RuntimeHelpers.GetHashCode(row)}")
+            .Select(group => group.First())
+            .ToArray();
+
+    private void RecordsGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is not DependencyObject source)
+        {
+            ClearPendingMultiSelect();
+            return;
+        }
+
+        var combo = FindVisualParent<SearchableComboBox>(source);
+        SalesImportRecord? clickedRow = combo?.DataContext as SalesImportRecord;
+        if (clickedRow is null &&
+            FindVisualParent<DataGridCell>(source) is { DataContext: SalesImportRecord cellRow } cell &&
+            (cell.Column?.Header?.ToString()?.EndsWith("Ledger", StringComparison.OrdinalIgnoreCase) ?? false))
+        {
+            clickedRow = cellRow;
+        }
+        if (clickedRow is not null)
+        {
+            var selected = GetSelectedRows();
+            if (selected.Length > 1 && selected.Any(r => ReferenceEquals(r, clickedRow) || (r.PersistentId > 0 && r.PersistentId == clickedRow.PersistentId)))
+            {
+                _pendingMultiSelectRows = selected;
+                _pendingMultiSelectAnchor = clickedRow;
+                return;
+            }
+        }
+
+        ClearPendingMultiSelect();
+    }
+
+    private void ClearPendingMultiSelect()
+    {
+        _pendingMultiSelectRows = [];
+        _pendingMultiSelectAnchor = null;
+    }
+
+    private SalesImportRecord[] CaptureSelectorTargetRows(SalesImportRecord anchor)
+    {
+        if (_pendingMultiSelectRows.Length > 1 &&
+            _pendingMultiSelectAnchor is not null &&
+            (ReferenceEquals(_pendingMultiSelectAnchor, anchor) ||
+             (_pendingMultiSelectAnchor.PersistentId > 0 && _pendingMultiSelectAnchor.PersistentId == anchor.PersistentId)))
+        {
+            var captured = _pendingMultiSelectRows;
+            ClearPendingMultiSelect();
+            return captured;
+        }
+
+        var selected = GetSelectedRows();
+        if (selected.Length > 1 &&
+            selected.Any(r => ReferenceEquals(r, anchor) || (r.PersistentId > 0 && r.PersistentId == anchor.PersistentId)))
+        {
+            return selected;
+        }
+
+        return [anchor];
+    }
+
+    private static T? FindVisualParent<T>(DependencyObject? source) where T : DependencyObject
+    {
+        while (source is not null)
+        {
+            if (source is T match) return match;
+            source = source is Visual ? VisualTreeHelper.GetParent(source) : LogicalTreeHelper.GetParent(source);
+        }
+        return null;
+    }
+
     private void LedgerSelector_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
     {
         if (sender is SearchableComboBox { DataContext: SalesImportRecord row } combo)
-            ArmSelectorEdit(combo, ReadLedgerSelectorValue(row, combo.Tag?.ToString()));
+            ArmSelectorEdit(combo, row, ReadLedgerSelectorValue(row, combo.Tag?.ToString()));
     }
 
     private void LedgerSelector_DropDownClosed(object sender, EventArgs e)
     {
         if (sender is SearchableComboBox { DataContext: SalesImportRecord row } combo)
-            ScheduleAutomaticSaveIfValueChanged(combo, row, () => ReadLedgerSelectorValue(row, combo.Tag?.ToString()), finalizeIfUnchanged: false);
+        {
+            var tag = combo.Tag?.ToString();
+            ScheduleAutomaticSaveIfValueChanged(
+                combo,
+                row,
+                () => ReadLedgerSelectorValue(row, tag),
+                (target, value) => WriteLedgerSelectorValue(target, tag, value),
+                finalizeIfUnchanged: false);
+        }
     }
 
     private void LedgerSelector_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
     {
         if (sender is SearchableComboBox { DataContext: SalesImportRecord row } combo)
-            ScheduleAutomaticSaveIfValueChanged(combo, row, () => ReadLedgerSelectorValue(row, combo.Tag?.ToString()), finalizeIfUnchanged: true);
+        {
+            var tag = combo.Tag?.ToString();
+            ScheduleAutomaticSaveIfValueChanged(
+                combo,
+                row,
+                () => ReadLedgerSelectorValue(row, tag),
+                (target, value) => WriteLedgerSelectorValue(target, tag, value),
+                finalizeIfUnchanged: true);
+        }
     }
 
     private static string ReadLedgerSelectorValue(SalesImportRecord row, string? tag) =>
@@ -247,11 +342,36 @@ public partial class SalesRecordsGrid : UserControl
             _ => row.SalesLedger
         };
 
-    private void ArmSelectorEdit(SearchableComboBox combo, string value)
+    private static bool WriteLedgerSelectorValue(SalesImportRecord row, string? tag, string value)
+    {
+        switch (tag?.ToUpperInvariant())
+        {
+            case "IGST":
+                if (string.Equals(row.IgstLedger, value, StringComparison.Ordinal)) return false;
+                row.IgstLedger = value;
+                return true;
+            case "CGST":
+                if (string.Equals(row.CgstLedger, value, StringComparison.Ordinal)) return false;
+                row.CgstLedger = value;
+                return true;
+            case "SGST":
+                if (string.Equals(row.SgstLedger, value, StringComparison.Ordinal)) return false;
+                row.SgstLedger = value;
+                return true;
+            default:
+                if (string.Equals(row.SalesLedger, value, StringComparison.Ordinal)) return false;
+                row.SalesLedger = value;
+                return true;
+        }
+    }
+
+    private void ArmSelectorEdit(SearchableComboBox combo, SalesImportRecord row, string value)
     {
         var state = _selectorEditStates.GetValue(combo, _ => new SelectorEditState());
-        if (state.IsArmed) return;
+        if (state.IsArmed && ReferenceEquals(state.Row, row)) return;
+        state.Row = row;
         state.OriginalValue = (value ?? string.Empty).Trim();
+        state.TargetRows = CaptureSelectorTargetRows(row);
         state.IsArmed = true;
     }
 
@@ -259,15 +379,20 @@ public partial class SalesRecordsGrid : UserControl
         SearchableComboBox combo,
         SalesImportRecord row,
         Func<string> readCurrentValue,
+        Func<SalesImportRecord, string, bool> applyToTargetRow,
         bool finalizeIfUnchanged)
     {
-        if (!_selectorEditStates.TryGetValue(combo, out var state) || !state.IsArmed)
+        if (!_selectorEditStates.TryGetValue(combo, out var state) ||
+            !state.IsArmed ||
+            !ReferenceEquals(state.Row, row))
             return;
 
         Dispatcher.BeginInvoke(
             () =>
             {
-                if (!_selectorEditStates.TryGetValue(combo, out var deferredState) || !deferredState.IsArmed)
+                if (!_selectorEditStates.TryGetValue(combo, out var deferredState) ||
+                    !deferredState.IsArmed ||
+                    !ReferenceEquals(deferredState.Row, row))
                     return;
 
                 var current = (readCurrentValue() ?? string.Empty).Trim();
@@ -278,29 +403,32 @@ public partial class SalesRecordsGrid : UserControl
                 }
 
                 deferredState.OriginalValue = current;
-                ScheduleAutomaticSave(row);
-            },
-            DispatcherPriority.Background);
-    }
+                var targets = deferredState.TargetRows.Length > 0 ? deferredState.TargetRows : [row];
+                if (finalizeIfUnchanged) deferredState.IsArmed = false;
 
-    private void ScheduleAutomaticSave(SalesImportRecord row)
-    {
-        if (DataContext is not SalesImportViewModel { CanEditSales: true }) return;
-        Dispatcher.BeginInvoke(
-            () =>
-            {
-                RecordsGrid.CommitEdit(DataGridEditingUnit.Cell, true);
-                RecordsGrid.CommitEdit(DataGridEditingUnit.Row, true);
+                var modified = new List<SalesImportRecord> { row };
+                foreach (var extra in targets)
+                {
+                    if (ReferenceEquals(extra, row)) continue;
+                    if (applyToTargetRow(extra, current))
+                        modified.Add(extra);
+                }
 
-                if (DataContext is SalesImportViewModel viewModel)
-                    viewModel.QueueAutomaticSave(row);
+                if (DataContext is SalesImportViewModel { CanEditSales: true } viewModel)
+                {
+                    RecordsGrid.CommitEdit(DataGridEditingUnit.Cell, true);
+                    RecordsGrid.CommitEdit(DataGridEditingUnit.Row, true);
+                    viewModel.QueueAutomaticSaveBatch(modified);
+                }
             },
-            DispatcherPriority.Background);
+            DispatcherPriority.DataBind);
     }
 
     private sealed class SelectorEditState
     {
+        public SalesImportRecord? Row { get; set; }
         public string OriginalValue { get; set; } = string.Empty;
+        public SalesImportRecord[] TargetRows { get; set; } = [];
         public bool IsArmed { get; set; }
     }
 

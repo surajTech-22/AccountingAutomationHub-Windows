@@ -11,7 +11,8 @@ namespace AccountingAutomationHub.Desktop.Views;
 
 public partial class CashEntryView : UserControl
 {
-    private bool _rowSavePending;
+    private readonly HashSet<CashEntryRecord> _pendingRowSaves = [];
+    private bool _rowSaveFlushScheduled;
 
     public CashEntryView()
     {
@@ -25,7 +26,6 @@ public partial class CashEntryView : UserControl
     {
         if (ViewModel is not { CanEditAccounting: true }) return;
         if (e.EditAction != DataGridEditAction.Commit ||
-            _rowSavePending ||
             e.Row.Item is not CashEntryRecord entry)
         {
             return;
@@ -37,21 +37,27 @@ public partial class CashEntryView : UserControl
         // disturb the popup before its Ledger choice has committed.
         if (FindVisualChild<SearchableComboBox>(e.Row) is { IsDropDownOpen: true }) return;
 
-        _rowSavePending = true;
+        _pendingRowSaves.Add(entry);
+        if (_rowSaveFlushScheduled) return;
+        _rowSaveFlushScheduled = true;
 
         Dispatcher.BeginInvoke(
             () =>
             {
                 try
                 {
-                    ViewModel?.SaveCashEntryRecord(entry);
+                    var batch = _pendingRowSaves.ToArray();
+                    _pendingRowSaves.Clear();
+                    _rowSaveFlushScheduled = false;
+                    foreach (var pending in batch)
+                        ViewModel?.SaveCashEntryRecord(pending);
                 }
                 finally
                 {
-                    _rowSavePending = false;
+                    _rowSaveFlushScheduled = false;
                 }
             },
-            DispatcherPriority.Background);
+            DispatcherPriority.DataBind);
     }
 
     private void CashLedgerPicker_SelectionChanged(object sender, SelectionChangedEventArgs e)

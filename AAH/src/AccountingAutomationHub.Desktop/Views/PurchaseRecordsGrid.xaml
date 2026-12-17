@@ -62,6 +62,29 @@
                     IsEnabled="{Binding CanDeletePurchase}"
                     Padding="11,6"
                     ToolTip="Delete the selected saved Purchase rows from AAH. Tally and original source files are not deleted."/>
+            <StackPanel x:Name="BulkTreatmentBar"
+                        Orientation="Horizontal"
+                        VerticalAlignment="Center"
+                        Visibility="Collapsed"
+                        Margin="10,0,0,0">
+                <TextBlock Text="Set GST Treatment:"
+                           VerticalAlignment="Center"
+                           Foreground="{DynamicResource TextSecondaryBrush}"
+                           FontWeight="SemiBold"
+                           Margin="0,0,6,0"/>
+                <ComboBox x:Name="BulkTreatmentSelector"
+                          IsEnabled="{Binding CanEditPurchase}"
+                          MinWidth="165"
+                          Padding="8,4"
+                          VerticalContentAlignment="Center"
+                          Margin="0,0,6,0"
+                          ToolTip="Choose the GST / RCM treatment to apply to all selected rows (also works by selecting multiple rows and picking a value directly in any row's GST Treatment dropdown)."/>
+                <Button Content="Apply to Selected"
+                        Click="ApplyBulkTreatment_Click"
+                        IsEnabled="{Binding CanEditPurchase}"
+                        Padding="11,6"
+                        ToolTip="Apply the chosen GST / RCM treatment to all currently selected rows in one batch and refresh Journal/GST."/>
+            </StackPanel>
             <Button Content="Include Selected 2B Only"
                     Click="IncludeTwoBOnlyRows_Click"
                     IsEnabled="{Binding CanEditPurchase}"
@@ -82,6 +105,7 @@
               Grid.Row="2"
               ItemsSource="{Binding ItemsSource, RelativeSource={RelativeSource AncestorType=UserControl}}"
               CellEditEnding="RecordsGrid_CellEditEnding"
+              PreviewMouseLeftButtonDown="RecordsGrid_PreviewMouseLeftButtonDown"
               PreviewKeyDown="RecordsGrid_PreviewKeyDown"
               PreviewTextInput="RecordsGrid_PreviewTextInput"
               AutoGenerateColumns="False"

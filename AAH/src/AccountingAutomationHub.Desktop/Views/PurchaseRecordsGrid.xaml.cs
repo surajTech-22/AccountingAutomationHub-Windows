@@ -15,6 +15,8 @@ public partial class PurchaseRecordsGrid :
     UserControl
 {
     private readonly ConditionalWeakTable<SearchableComboBox, SelectorEditState> _selectorEditStates = new();
+    private PurchaseImportRecord[] _pendingMultiSelectRows = [];
+    private PurchaseImportRecord? _pendingMultiSelectAnchor;
     public static readonly DependencyProperty ItemsSourceProperty =
         DependencyProperty.Register(
             nameof(ItemsSource),
@@ -28,12 +30,16 @@ public partial class PurchaseRecordsGrid :
         DependencyProperty.Register(nameof(FinancialYearEnd), typeof(DateTime?), typeof(PurchaseRecordsGrid), new PropertyMetadata(null));
 
     public static readonly DependencyProperty ShowTwoBOnlyActionProperty =
-        DependencyProperty.Register(nameof(ShowTwoBOnlyAction), typeof(bool), typeof(PurchaseRecordsGrid), new PropertyMetadata(false));
+        DependencyProperty.Register(nameof(ShowTwoBOnlyAction), typeof(bool), typeof(PurchaseRecordsGrid), new PropertyMetadata(false, OnBulkTreatmentConfigChanged));
+
+    public static readonly DependencyProperty BulkTreatmentModeProperty =
+        DependencyProperty.Register(nameof(BulkTreatmentMode), typeof(string), typeof(PurchaseRecordsGrid), new PropertyMetadata(string.Empty, OnBulkTreatmentConfigChanged));
 
     public PurchaseRecordsGrid()
     {
         InitializeComponent();
         SearchFilterBar.Attach("GstDate", RecordsGrid);
+        Loaded += (_, _) => UpdateBulkTreatmentBar();
     }
 
     public IEnumerable? ItemsSource
@@ -59,16 +65,131 @@ public partial class PurchaseRecordsGrid :
         get => (bool)GetValue(ShowTwoBOnlyActionProperty);
         set => SetValue(ShowTwoBOnlyActionProperty, value);
     }
+    public string BulkTreatmentMode
+    {
+        get => (string)GetValue(BulkTreatmentModeProperty);
+        set => SetValue(BulkTreatmentModeProperty, value);
+    }
+
+    private static void OnBulkTreatmentConfigChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is PurchaseRecordsGrid grid)
+            grid.UpdateBulkTreatmentBar();
+    }
+
+    private void UpdateBulkTreatmentBar()
+    {
+        if (BulkTreatmentBar is null || BulkTreatmentSelector is null) return;
+        var mode = (BulkTreatmentMode ?? string.Empty).Trim();
+        if (ShowTwoBOnlyAction || mode.Length == 0)
+        {
+            BulkTreatmentBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        string[] options = mode.Equals("RCM", StringComparison.OrdinalIgnoreCase)
+            ?
+            [
+                PurchaseTreatmentPolicy.RcmReversed,
+                PurchaseTreatmentPolicy.RcmSameMonth,
+                PurchaseTreatmentPolicy.RcmNextMonth
+            ]
+            :
+            [
+                PurchaseTreatmentPolicy.GstIncludedInCost,
+                PurchaseTreatmentPolicy.ShownInTwoB,
+                PurchaseTreatmentPolicy.NotShownInTwoB
+            ];
+
+        var current = BulkTreatmentSelector.SelectedItem as string;
+        BulkTreatmentSelector.ItemsSource = options;
+        BulkTreatmentSelector.SelectedItem = current is not null && options.Contains(current, StringComparer.OrdinalIgnoreCase)
+            ? options.First(opt => opt.Equals(current, StringComparison.OrdinalIgnoreCase))
+            : options[0];
+        BulkTreatmentBar.Visibility = Visibility.Visible;
+    }
+
+    private PurchaseImportRecord[] GetSelectedRows() =>
+        RecordsGrid.SelectedItems
+            .OfType<PurchaseImportRecord>()
+            .Concat(RecordsGrid.SelectedCells.Select(cell => cell.Item).OfType<PurchaseImportRecord>())
+            .GroupBy(row => row.PersistentId > 0 ? $"ID:{row.PersistentId}" : $"REF:{RuntimeHelpers.GetHashCode(row)}")
+            .Select(group => group.First())
+            .ToArray();
+
+    private void ApplyBulkTreatment_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not PurchaseImportViewModel { CanEditPurchase: true } viewModel) return;
+        var treatment = (BulkTreatmentSelector?.SelectedItem as string ?? string.Empty).Trim();
+        if (treatment.Length == 0) return;
+        var selected = GetSelectedRows();
+        if (selected.Length == 0 && RecordsGrid.CurrentItem is PurchaseImportRecord current)
+            selected = [current];
+        viewModel.ApplyBulkGstTreatment(selected, treatment);
+    }
+
+    private void RecordsGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is not DependencyObject source)
+        {
+            ClearPendingMultiSelect();
+            return;
+        }
+
+        var combo = FindVisualParent<SearchableComboBox>(source);
+        PurchaseImportRecord? clickedRow = combo?.DataContext as PurchaseImportRecord;
+        if (clickedRow is null &&
+            FindVisualParent<DataGridCell>(source) is { DataContext: PurchaseImportRecord cellRow } cell &&
+            IsSelectorColumn(cell.Column))
+        {
+            clickedRow = cellRow;
+        }
+        if (clickedRow is not null)
+        {
+            var selected = GetSelectedRows();
+            if (selected.Length > 1 && selected.Any(r => ReferenceEquals(r, clickedRow) || (r.PersistentId > 0 && r.PersistentId == clickedRow.PersistentId)))
+            {
+                _pendingMultiSelectRows = selected;
+                _pendingMultiSelectAnchor = clickedRow;
+                return;
+            }
+        }
+
+        ClearPendingMultiSelect();
+    }
+
+    private void ClearPendingMultiSelect()
+    {
+        _pendingMultiSelectRows = [];
+        _pendingMultiSelectAnchor = null;
+    }
+
+    private PurchaseImportRecord[] CaptureSelectorTargetRows(PurchaseImportRecord anchor)
+    {
+        if (_pendingMultiSelectRows.Length > 1 &&
+            _pendingMultiSelectAnchor is not null &&
+            (ReferenceEquals(_pendingMultiSelectAnchor, anchor) ||
+             (_pendingMultiSelectAnchor.PersistentId > 0 && _pendingMultiSelectAnchor.PersistentId == anchor.PersistentId)))
+        {
+            var captured = _pendingMultiSelectRows;
+            ClearPendingMultiSelect();
+            return captured;
+        }
+
+        var selected = GetSelectedRows();
+        if (selected.Length > 1 &&
+            selected.Any(r => ReferenceEquals(r, anchor) || (r.PersistentId > 0 && r.PersistentId == anchor.PersistentId)))
+        {
+            return selected;
+        }
+
+        return [anchor];
+    }
 
     private void DeleteSelectedRows_Click(object sender, RoutedEventArgs e)
     {
         if (DataContext is not PurchaseImportViewModel { CanDeletePurchase: true }) return;
-        var selected = RecordsGrid.SelectedItems
-            .OfType<PurchaseImportRecord>()
-            .Concat(RecordsGrid.SelectedCells.Select(cell => cell.Item).OfType<PurchaseImportRecord>())
-            .GroupBy(row => row.PersistentId > 0 ? $"ID:{row.PersistentId}" : $"REF:{System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(row)}")
-            .Select(group => group.First())
-            .ToArray();
+        var selected = GetSelectedRows();
 
         if (DataContext is PurchaseImportViewModel viewModel)
             viewModel.DeleteRows(selected);
@@ -117,7 +238,7 @@ public partial class PurchaseRecordsGrid :
         System.Windows.Input.KeyboardFocusChangedEventArgs e)
     {
         if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
-            ArmSelectorEdit(combo, row.GstApplicability);
+            ArmSelectorEdit(combo, row, row.GstApplicability);
     }
 
     private void GstTreatment_DropDownClosed(
@@ -125,7 +246,12 @@ public partial class PurchaseRecordsGrid :
         EventArgs e)
     {
         if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
-            ScheduleAutomaticSaveIfValueChanged(combo, row, () => row.GstApplicability, finalizeIfUnchanged: false);
+            ScheduleAutomaticSaveIfValueChanged(
+                combo,
+                row,
+                () => row.GstApplicability,
+                ApplyGstTreatmentToTargetRow,
+                finalizeIfUnchanged: false);
     }
 
     private void GstTreatment_LostKeyboardFocus(
@@ -133,7 +259,23 @@ public partial class PurchaseRecordsGrid :
         System.Windows.Input.KeyboardFocusChangedEventArgs e)
     {
         if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
-            ScheduleAutomaticSaveIfValueChanged(combo, row, () => row.GstApplicability, finalizeIfUnchanged: true);
+            ScheduleAutomaticSaveIfValueChanged(
+                combo,
+                row,
+                () => row.GstApplicability,
+                ApplyGstTreatmentToTargetRow,
+                finalizeIfUnchanged: true);
+    }
+
+    private static bool ApplyGstTreatmentToTargetRow(PurchaseImportRecord target, string value)
+    {
+        if (target.HideAccountingGstTreatmentSelector) return false;
+        var matched = target.AccountingGstTreatmentOptions.FirstOrDefault(opt =>
+            opt.Equals(value, StringComparison.OrdinalIgnoreCase));
+        if (matched is null) return false;
+        if (string.Equals(target.GstApplicability, matched, StringComparison.Ordinal)) return false;
+        target.AccountingGstApplicability = matched;
+        return true;
     }
 
     private void TwoBReconciliationTreatment_GotKeyboardFocus(
@@ -141,7 +283,7 @@ public partial class PurchaseRecordsGrid :
         System.Windows.Input.KeyboardFocusChangedEventArgs e)
     {
         if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
-            ArmSelectorEdit(combo, row.ReconciliationGstApplicability);
+            ArmSelectorEdit(combo, row, row.ReconciliationGstApplicability);
     }
 
     private void TwoBReconciliationTreatment_DropDownClosed(
@@ -165,13 +307,15 @@ public partial class PurchaseRecordsGrid :
         PurchaseImportRecord row,
         bool finalizeIfUnchanged)
     {
-        if (!_selectorEditStates.TryGetValue(combo, out var state) || !state.IsArmed)
+        if (!_selectorEditStates.TryGetValue(combo, out var state) || !state.IsArmed || !ReferenceEquals(state.Row, row))
             return;
 
         Dispatcher.BeginInvoke(
             () =>
             {
-                if (!_selectorEditStates.TryGetValue(combo, out var deferredState) || !deferredState.IsArmed)
+                if (!_selectorEditStates.TryGetValue(combo, out var deferredState) ||
+                    !deferredState.IsArmed ||
+                    !ReferenceEquals(deferredState.Row, row))
                     return;
 
                 combo.GetBindingExpression(ComboBox.TextProperty)?.UpdateSource();
@@ -186,21 +330,38 @@ public partial class PurchaseRecordsGrid :
                     return;
                 }
 
+                var targets = deferredState.TargetRows.Length > 0 ? deferredState.TargetRows : [row];
                 deferredState.IsArmed = false;
                 if (DataContext is PurchaseImportViewModel { CanEditPurchase: true } viewModel)
                 {
                     if (row.IsTwoBOnlyEvidence)
                     {
+                        if (targets.Length > 1 && PurchaseTreatmentPolicy.IsTwoBIncluded(current))
+                        {
+                            var twoBTargets = targets.Where(r => r.IsTwoBOnlyEvidence).ToArray();
+                            if (twoBTargets.Length > 1)
+                            {
+                                viewModel.IncludeTwoBOnlyRows(twoBTargets);
+                                return;
+                            }
+                        }
                         viewModel.SetTwoBInclusionState(row, current);
                     }
                     else
                     {
+                        var modified = new List<PurchaseImportRecord> { row };
                         row.GstApplicability = current;
-                        viewModel.QueueAutomaticSave(row);
+                        foreach (var extra in targets)
+                        {
+                            if (ReferenceEquals(extra, row) || extra.IsTwoBOnlyEvidence) continue;
+                            if (ApplyGstTreatmentToTargetRow(extra, current))
+                                modified.Add(extra);
+                        }
+                        viewModel.QueueAutomaticSaveBatch(modified);
                     }
                 }
             },
-            DispatcherPriority.Background);
+            DispatcherPriority.DataBind);
     }
 
     private void CostLedger_GotKeyboardFocus(
@@ -208,7 +369,7 @@ public partial class PurchaseRecordsGrid :
         System.Windows.Input.KeyboardFocusChangedEventArgs e)
     {
         if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
-            ArmSelectorEdit(combo, row.PurchaseLedger);
+            ArmSelectorEdit(combo, row, row.PurchaseLedger);
     }
 
     private void CostLedger_DropDownClosed(
@@ -216,7 +377,17 @@ public partial class PurchaseRecordsGrid :
         EventArgs e)
     {
         if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
-            ScheduleAutomaticSaveIfValueChanged(combo, row, () => row.PurchaseLedger, finalizeIfUnchanged: false);
+            ScheduleAutomaticSaveIfValueChanged(
+                combo,
+                row,
+                () => row.PurchaseLedger,
+                (target, value) =>
+                {
+                    if (string.Equals(target.PurchaseLedger, value, StringComparison.Ordinal)) return false;
+                    target.PurchaseLedger = value;
+                    return true;
+                },
+                finalizeIfUnchanged: false);
     }
 
     private void CostLedger_LostKeyboardFocus(
@@ -224,7 +395,17 @@ public partial class PurchaseRecordsGrid :
         System.Windows.Input.KeyboardFocusChangedEventArgs e)
     {
         if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
-            ScheduleAutomaticSaveIfValueChanged(combo, row, () => row.PurchaseLedger, finalizeIfUnchanged: true);
+            ScheduleAutomaticSaveIfValueChanged(
+                combo,
+                row,
+                () => row.PurchaseLedger,
+                (target, value) =>
+                {
+                    if (string.Equals(target.PurchaseLedger, value, StringComparison.Ordinal)) return false;
+                    target.PurchaseLedger = value;
+                    return true;
+                },
+                finalizeIfUnchanged: true);
     }
 
     private void TaxLedger_GotKeyboardFocus(
@@ -232,7 +413,7 @@ public partial class PurchaseRecordsGrid :
         System.Windows.Input.KeyboardFocusChangedEventArgs e)
     {
         if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
-            ArmSelectorEdit(combo, ReadTaxLedgerValue(row, combo.Tag?.ToString()));
+            ArmSelectorEdit(combo, row, ReadTaxLedgerValue(row, combo.Tag?.ToString()));
     }
 
     private void TaxLedger_DropDownClosed(
@@ -240,7 +421,15 @@ public partial class PurchaseRecordsGrid :
         EventArgs e)
     {
         if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
-            ScheduleAutomaticSaveIfValueChanged(combo, row, () => ReadTaxLedgerValue(row, combo.Tag?.ToString()), finalizeIfUnchanged: false);
+        {
+            var tag = combo.Tag?.ToString();
+            ScheduleAutomaticSaveIfValueChanged(
+                combo,
+                row,
+                () => ReadTaxLedgerValue(row, tag),
+                (target, value) => WriteTaxLedgerValue(target, tag, value),
+                finalizeIfUnchanged: false);
+        }
     }
 
     private void TaxLedger_LostKeyboardFocus(
@@ -248,7 +437,15 @@ public partial class PurchaseRecordsGrid :
         System.Windows.Input.KeyboardFocusChangedEventArgs e)
     {
         if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
-            ScheduleAutomaticSaveIfValueChanged(combo, row, () => ReadTaxLedgerValue(row, combo.Tag?.ToString()), finalizeIfUnchanged: true);
+        {
+            var tag = combo.Tag?.ToString();
+            ScheduleAutomaticSaveIfValueChanged(
+                combo,
+                row,
+                () => ReadTaxLedgerValue(row, tag),
+                (target, value) => WriteTaxLedgerValue(target, tag, value),
+                finalizeIfUnchanged: true);
+        }
     }
 
     private static string ReadTaxLedgerValue(PurchaseImportRecord row, string? taxTag) =>
@@ -260,11 +457,34 @@ public partial class PurchaseRecordsGrid :
             _ => string.Empty
         };
 
-    private void ArmSelectorEdit(SearchableComboBox combo, string value)
+    private static bool WriteTaxLedgerValue(PurchaseImportRecord row, string? taxTag, string value)
+    {
+        switch (taxTag?.ToUpperInvariant())
+        {
+            case "IGST":
+                if (string.Equals(row.IgstLedger, value, StringComparison.Ordinal)) return false;
+                row.IgstLedger = value;
+                return true;
+            case "CGST":
+                if (string.Equals(row.CgstLedger, value, StringComparison.Ordinal)) return false;
+                row.CgstLedger = value;
+                return true;
+            case "SGST":
+                if (string.Equals(row.SgstLedger, value, StringComparison.Ordinal)) return false;
+                row.SgstLedger = value;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void ArmSelectorEdit(SearchableComboBox combo, PurchaseImportRecord row, string value)
     {
         var state = _selectorEditStates.GetValue(combo, _ => new SelectorEditState());
-        if (state.IsArmed) return;
+        if (state.IsArmed && ReferenceEquals(state.Row, row)) return;
+        state.Row = row;
         state.OriginalValue = (value ?? string.Empty).Trim();
+        state.TargetRows = CaptureSelectorTargetRows(row);
         state.IsArmed = true;
     }
 
@@ -272,15 +492,20 @@ public partial class PurchaseRecordsGrid :
         SearchableComboBox combo,
         PurchaseImportRecord row,
         Func<string> readCurrentValue,
+        Func<PurchaseImportRecord, string, bool> applyToTargetRow,
         bool finalizeIfUnchanged)
     {
-        if (!_selectorEditStates.TryGetValue(combo, out var state) || !state.IsArmed)
+        if (!_selectorEditStates.TryGetValue(combo, out var state) ||
+            !state.IsArmed ||
+            !ReferenceEquals(state.Row, row))
             return;
 
         Dispatcher.BeginInvoke(
             () =>
             {
-                if (!_selectorEditStates.TryGetValue(combo, out var deferredState) || !deferredState.IsArmed)
+                if (!_selectorEditStates.TryGetValue(combo, out var deferredState) ||
+                    !deferredState.IsArmed ||
+                    !ReferenceEquals(deferredState.Row, row))
                     return;
 
                 var current = (readCurrentValue() ?? string.Empty).Trim();
@@ -291,14 +516,32 @@ public partial class PurchaseRecordsGrid :
                 }
 
                 deferredState.OriginalValue = current;
-                ScheduleAutomaticSave(row);
+                var targets = deferredState.TargetRows.Length > 0 ? deferredState.TargetRows : [row];
+                if (finalizeIfUnchanged) deferredState.IsArmed = false;
+
+                var modified = new List<PurchaseImportRecord> { row };
+                foreach (var extra in targets)
+                {
+                    if (ReferenceEquals(extra, row)) continue;
+                    if (applyToTargetRow(extra, current))
+                        modified.Add(extra);
+                }
+
+                if (DataContext is PurchaseImportViewModel { CanEditPurchase: true } viewModel)
+                {
+                    RecordsGrid.CommitEdit(DataGridEditingUnit.Cell, true);
+                    RecordsGrid.CommitEdit(DataGridEditingUnit.Row, true);
+                    viewModel.QueueAutomaticSaveBatch(modified);
+                }
             },
-            DispatcherPriority.Background);
+            DispatcherPriority.DataBind);
     }
 
     private sealed class SelectorEditState
     {
+        public PurchaseImportRecord? Row { get; set; }
         public string OriginalValue { get; set; } = string.Empty;
+        public PurchaseImportRecord[] TargetRows { get; set; } = [];
         public bool IsArmed { get; set; }
     }
 
@@ -405,7 +648,7 @@ public partial class PurchaseRecordsGrid :
         while (source is not null)
         {
             if (source is T match) return match;
-            source = VisualTreeHelper.GetParent(source);
+            source = source is Visual ? VisualTreeHelper.GetParent(source) : LogicalTreeHelper.GetParent(source);
         }
         return null;
     }

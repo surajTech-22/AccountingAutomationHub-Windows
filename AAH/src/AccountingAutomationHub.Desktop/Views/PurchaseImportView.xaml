@@ -468,16 +468,16 @@
 
                 <TabControl x:Name="RecordsTabs" Grid.Row="1">
                     <TabItem Header="Purchase">
-                        <views:PurchaseRecordsGrid ItemsSource="{Binding PurchaseRows, Mode=OneWay}" FinancialYearStart="{Binding FinancialYearStart}" FinancialYearEnd="{Binding FinancialYearEnd}" />
+                        <views:PurchaseRecordsGrid ItemsSource="{Binding PurchaseRows, Mode=OneWay}" FinancialYearStart="{Binding FinancialYearStart}" FinancialYearEnd="{Binding FinancialYearEnd}" BulkTreatmentMode="Purchase" />
                     </TabItem>
                     <TabItem Header="RCM">
-                        <views:PurchaseRecordsGrid ItemsSource="{Binding RcmRows, Mode=OneWay}" FinancialYearStart="{Binding FinancialYearStart}" FinancialYearEnd="{Binding FinancialYearEnd}" />
+                        <views:PurchaseRecordsGrid ItemsSource="{Binding RcmRows, Mode=OneWay}" FinancialYearStart="{Binding FinancialYearStart}" FinancialYearEnd="{Binding FinancialYearEnd}" BulkTreatmentMode="RCM" />
                     </TabItem>
                     <TabItem Header="Debit Notes">
-                        <views:PurchaseRecordsGrid ItemsSource="{Binding DebitNoteRows, Mode=OneWay}" FinancialYearStart="{Binding FinancialYearStart}" FinancialYearEnd="{Binding FinancialYearEnd}" />
+                        <views:PurchaseRecordsGrid ItemsSource="{Binding DebitNoteRows, Mode=OneWay}" FinancialYearStart="{Binding FinancialYearStart}" FinancialYearEnd="{Binding FinancialYearEnd}" BulkTreatmentMode="Purchase" />
                     </TabItem>
                     <TabItem Header="Debit Note Reverse" ToolTip="Supplier-issued debit notes: add to Purchase/Input GST; Tally export uses Credit Note with Purchase/Input GST debit and Supplier credit.">
-                        <views:PurchaseRecordsGrid ItemsSource="{Binding DebitNoteReverseRows, Mode=OneWay}" FinancialYearStart="{Binding FinancialYearStart}" FinancialYearEnd="{Binding FinancialYearEnd}" />
+                        <views:PurchaseRecordsGrid ItemsSource="{Binding DebitNoteReverseRows, Mode=OneWay}" FinancialYearStart="{Binding FinancialYearStart}" FinancialYearEnd="{Binding FinancialYearEnd}" BulkTreatmentMode="Purchase" />
                     </TabItem>
                     <TabItem Header="All / Recon">
                         <views:PurchaseRecordsGrid ItemsSource="{Binding ReconciliationRows, Mode=OneWay}" FinancialYearStart="{Binding FinancialYearStart}" FinancialYearEnd="{Binding FinancialYearEnd}" ShowTwoBOnlyAction="True" />

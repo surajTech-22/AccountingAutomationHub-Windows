@@ -1819,6 +1819,25 @@ public sealed class SalesImportViewModel :
         RestartAutomaticSaveTimer();
     }
 
+    public void QueueAutomaticSaveBatch(IEnumerable<SalesImportRecord>? rows, bool immediate = false)
+    {
+        if (!CanEditSales || rows is null) return;
+        var queued = 0;
+        foreach (var row in rows)
+        {
+            if (row is null || row.PersistentId <= 0) continue;
+            _pendingLiveEditIds.Add(row.PersistentId);
+            queued++;
+        }
+        if (queued == 0) return;
+
+        Summary = BuildSummaryFromRecords(AllRows.ToArray());
+        EditStatusText = queued == 1
+            ? "Saving changes automatically…"
+            : $"Saving {queued:N0} selected Sales row(s) automatically…";
+        RestartAutomaticSaveTimer(immediate: immediate);
+    }
+
     private void SaveChanges()
     {
         if (!CanEditSales)
@@ -1904,6 +1923,17 @@ public sealed class SalesImportViewModel :
                 RebuildB2CCustomerPanel(currentRows);
 
                 await _refreshCoordinator.RefreshAsync(client);
+                if (_pendingLiveEditIds.Count == 0 &&
+                    _clientContext.CurrentClient is { } current &&
+                    current.Id == client.Id &&
+                    current.FinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase))
+                {
+                    var persisted = _salesRecordRepository.GetRecords(client.Id, client.FinancialYear);
+                    _presentedSalesFingerprint = BuildSalesPresentationFingerprint(persisted);
+                    _preparedClientId = client.Id;
+                    _preparedFinancialYear = client.FinancialYear;
+                }
+                _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Sales, "Sales rows saved");
                 RefreshSalesLedgerOptions(preloadedRows: currentRows);
                 EditStatusText =
                     $"Auto-saved {updated:N0} Sales/Credit Note row(s); Journal and GST refreshed.";
@@ -2213,6 +2243,7 @@ public sealed class SalesImportViewModel :
         // Actions work even when the saved Sales rows are byte-for-byte the same. Repainting
         // the Sales grid for an identical presentation caused the visible refresh loop and
         // could replace a B2B editor row while the user was typing.
+        if (_pendingLiveEditIds.Count > 0 || _liveEditSaveRunning) return;
         var fingerprint = BuildSalesPresentationFingerprint(snapshot.Sales);
         if (_b2bRenameSessionActive)
         {
@@ -2255,14 +2286,20 @@ public sealed class SalesImportViewModel :
             hash.Add(row.CustomerName, StringComparer.Ordinal);
             hash.Add(row.CustomerNameSource, StringComparer.Ordinal);
             hash.Add(row.DocumentNumber, StringComparer.OrdinalIgnoreCase);
+            hash.Add(row.DocumentType, StringComparer.OrdinalIgnoreCase);
             hash.Add(row.DocumentDate);
+            hash.Add(row.GstDate);
             hash.Add(row.DocumentValue);
+            hash.Add(row.Rate);
             hash.Add(row.TaxableValue);
             hash.Add(row.Igst);
             hash.Add(row.Cgst);
             hash.Add(row.Sgst);
             hash.Add(row.Cess);
             hash.Add(row.RoundOff);
+            hash.Add(row.ItemName, StringComparer.OrdinalIgnoreCase);
+            hash.Add(row.HsnCode, StringComparer.OrdinalIgnoreCase);
+            hash.Add(row.Unit, StringComparer.OrdinalIgnoreCase);
             hash.Add(row.SalesLedger, StringComparer.OrdinalIgnoreCase);
             hash.Add(row.ItemSalesLedger, StringComparer.OrdinalIgnoreCase);
             hash.Add(row.IgstLedger, StringComparer.OrdinalIgnoreCase);

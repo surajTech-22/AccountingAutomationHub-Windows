@@ -2252,8 +2252,7 @@ public sealed class PurchaseImportViewModel :
         // Other module-ready notifications must not reset a filtered Purchase grid.
         // Compare the complete saved source, not just row counts or timestamps.
         if (_pendingLiveEditIds.Count > 0 || _liveEditSaveRunning) return;
-        var fingerprint = Convert.ToHexString(SHA256.HashData(
-            JsonSerializer.SerializeToUtf8Bytes(snapshot.Purchases)));
+        var fingerprint = ComputePurchaseFingerprint(snapshot.Purchases);
         if (_preparedClientId == client.Id &&
             _preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
             _lastWarmPurchaseFingerprint == fingerprint)
@@ -3011,6 +3010,9 @@ public sealed class PurchaseImportViewModel :
             (row.Source2BPath ?? row.Source2BFile ?? string.Empty).Trim().ToUpperInvariant(),
             (row.OriginalDocumentNumber ?? string.Empty).Trim().ToUpperInvariant());
 
+    private static string ComputePurchaseFingerprint(IEnumerable<PurchaseImportRecord> records) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(records)));
+
     public void QueueAutomaticSave(PurchaseImportRecord? row)
     {
         if (!CanEditPurchase) return;
@@ -3020,6 +3022,93 @@ public sealed class PurchaseImportViewModel :
         _pendingLiveEditIds.Add(row.PersistentId);
         EditStatusText = "Saving changes automatically…";
         RestartAutomaticSaveTimer();
+    }
+
+    public void QueueAutomaticSaveBatch(IEnumerable<PurchaseImportRecord>? rows, bool immediate = false)
+    {
+        if (!CanEditPurchase || rows is null) return;
+        var queued = 0;
+        foreach (var row in rows)
+        {
+            if (row is null || row.PersistentId <= 0) continue;
+            _pendingLiveEditIds.Add(row.PersistentId);
+            queued++;
+        }
+        if (queued == 0) return;
+
+        EditStatusText = queued == 1
+            ? "Saving changes automatically…"
+            : $"Saving {queued:N0} selected row(s) automatically…";
+        RestartAutomaticSaveTimer(immediate: immediate);
+    }
+
+    public int ApplyBulkGstTreatment(
+        IReadOnlyCollection<PurchaseImportRecord>? selectedRows,
+        string? treatment)
+    {
+        if (!CanEditPurchase)
+        {
+            EditStatusText = DesktopPermissionService.DeniedMessage(_governanceRepository, "edit Purchase", accountingMutation: true);
+            return 0;
+        }
+
+        var requested = (treatment ?? string.Empty).Trim();
+        if (requested.Length == 0)
+        {
+            EditStatusText = "Choose a GST / RCM treatment before applying.";
+            return 0;
+        }
+
+        if (selectedRows is null || selectedRows.Count == 0)
+        {
+            EditStatusText = "Select one or more rows first, then click Apply to Selected.";
+            return 0;
+        }
+
+        var updatedRows = new List<PurchaseImportRecord>();
+        var skippedIneligible = 0;
+        var alreadyMatching = 0;
+
+        foreach (var row in selectedRows)
+        {
+            if (row is null || row.PersistentId <= 0 || row.HideAccountingGstTreatmentSelector)
+            {
+                skippedIneligible++;
+                continue;
+            }
+
+            var matched = row.AccountingGstTreatmentOptions.FirstOrDefault(opt =>
+                opt.Equals(requested, StringComparison.OrdinalIgnoreCase));
+            if (matched is null)
+            {
+                skippedIneligible++;
+                continue;
+            }
+
+            if (string.Equals(row.GstApplicability, matched, StringComparison.Ordinal))
+            {
+                alreadyMatching++;
+                continue;
+            }
+
+            row.AccountingGstApplicability = matched;
+            updatedRows.Add(row);
+        }
+
+        if (updatedRows.Count == 0)
+        {
+            EditStatusText = alreadyMatching > 0
+                ? $"Selected row(s) already use '{requested}'."
+                : $"'{requested}' is not applicable to the {skippedIneligible:N0} selected row(s).";
+            return 0;
+        }
+
+        QueueAutomaticSaveBatch(updatedRows, immediate: true);
+        if (skippedIneligible > 0)
+        {
+            EditStatusText = $"Applying '{requested}' to {updatedRows.Count:N0} row(s) ({skippedIneligible:N0} ineligible skipped)…";
+        }
+        return updatedRows.Count;
     }
 
     private void SaveChanges()
@@ -3109,6 +3198,17 @@ public sealed class PurchaseImportViewModel :
                 _ledgerTotalService?.Invalidate(client.Id, client.FinancialYear);
                 if (_refreshCoordinator is not null)
                     await _refreshCoordinator.RefreshAsync(client);
+
+                if (_pendingLiveEditIds.Count == 0 &&
+                    _clientContext.CurrentClient is { } current &&
+                    current.Id == client.Id &&
+                    current.FinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase))
+                {
+                    var persisted = _purchaseRecordRepository.GetRecords(client.Id, client.FinancialYear);
+                    _lastWarmPurchaseFingerprint = ComputePurchaseFingerprint(persisted);
+                    _preparedClientId = client.Id;
+                    _preparedFinancialYear = client.FinancialYear;
+                }
 
                 _liveChangeHub?.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Purchase, "Purchase rows saved");
                 RefreshIndirectExpenseLedgerOptions();

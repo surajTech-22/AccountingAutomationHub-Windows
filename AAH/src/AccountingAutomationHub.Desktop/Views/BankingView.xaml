@@ -355,6 +355,7 @@
                               Loaded="BankStatementGrid_Loaded"
                               BeginningEdit="BankStatementGrid_BeginningEdit"
                               RowEditEnding="BankStatementGrid_RowEditEnding"
+                              PreviewMouseLeftButtonDown="BankStatementGrid_PreviewMouseLeftButtonDown"
                               PreviewKeyDown="BankStatementGrid_PreviewKeyDown"
                               PreviewTextInput="BankStatementGrid_PreviewTextInput">
                         <DataGrid.Columns>

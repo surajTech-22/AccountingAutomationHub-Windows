@@ -690,6 +690,16 @@ public class SearchableComboBox : ComboBox
             return;
         }
 
+        if (typed.Length > 0)
+        {
+            var visible = _view.Cast<object>().Take(2).ToList();
+            if (visible.Count == 1)
+            {
+                SelectedItem = visible[0];
+                return;
+            }
+        }
+
         if (SelectFirstVisibleOnNoMatch)
         {
             var first = _view.Cast<object>().FirstOrDefault();

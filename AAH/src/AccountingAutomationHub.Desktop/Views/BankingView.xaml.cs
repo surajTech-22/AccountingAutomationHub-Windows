@@ -17,7 +17,10 @@ namespace AccountingAutomationHub.Desktop.Views;
 
 public partial class BankingView : UserControl
 {
+    private readonly HashSet<BankTransactionRecord> _pendingBankRowSaves = [];
     private bool _rowSavePending;
+    private BankTransactionRecord[] _pendingBankMultiSelectRows = [];
+    private BankTransactionRecord? _pendingBankMultiSelectAnchor;
     private BankingViewModel? _observedViewModel;
     private LedgerMappingPreviewWindow? _ledgerMappingPreviewWindow;
     private BulkLedgerMappingWindow? _bulkLedgerMappingWindow;
@@ -201,7 +204,6 @@ public partial class BankingView : UserControl
         DataGridRowEditEndingEventArgs e)
     {
         if (e.EditAction != DataGridEditAction.Commit ||
-            _rowSavePending ||
             e.Row.Item is not BankTransactionRecord transaction)
         {
             return;
@@ -209,10 +211,80 @@ public partial class BankingView : UserControl
 
         if (FindVisualChild<SearchableComboBox>(e.Row) is { IsDropDownOpen: true }) return;
 
+        _pendingBankRowSaves.Add(transaction);
+        if (_rowSavePending) return;
         QueueAfterCommit(() =>
         {
-            ViewModel?.SaveTransactionRecord(transaction);
+            var batch = _pendingBankRowSaves.ToArray();
+            _pendingBankRowSaves.Clear();
+            if (batch.Length == 1)
+                ViewModel?.SaveTransactionRecord(batch[0]);
+            else if (batch.Length > 1)
+                ViewModel?.SaveTransactionRecordsBatch(batch);
         });
+    }
+
+    private BankTransactionRecord[] GetSelectedBankStatementRows() =>
+        BankStatementGrid.SelectedItems
+            .OfType<BankTransactionRecord>()
+            .Concat(BankStatementGrid.SelectedCells.Select(cell => cell.Item).OfType<BankTransactionRecord>())
+            .GroupBy(row => row.Id > 0 ? $"ID:{row.Id}" : $"REF:{RuntimeHelpers.GetHashCode(row)}")
+            .Select(group => group.First())
+            .ToArray();
+
+    private void BankStatementGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is not DependencyObject source)
+        {
+            _pendingBankMultiSelectRows = [];
+            _pendingBankMultiSelectAnchor = null;
+            return;
+        }
+
+        var combo = FindVisualParent<SearchableComboBox>(source);
+        BankTransactionRecord? clickedRow = combo?.DataContext as BankTransactionRecord;
+        if (clickedRow is null &&
+            FindVisualParent<DataGridCell>(source) is { DataContext: BankTransactionRecord cellRow } cell &&
+            (cell.Column?.Header?.ToString()?.Equals("Ledger", StringComparison.OrdinalIgnoreCase) ?? false))
+        {
+            clickedRow = cellRow;
+        }
+        if (clickedRow is not null)
+        {
+            var selected = GetSelectedBankStatementRows();
+            if (selected.Length > 1 && selected.Any(r => ReferenceEquals(r, clickedRow) || (r.Id > 0 && r.Id == clickedRow.Id)))
+            {
+                _pendingBankMultiSelectRows = selected;
+                _pendingBankMultiSelectAnchor = clickedRow;
+                return;
+            }
+        }
+
+        _pendingBankMultiSelectRows = [];
+        _pendingBankMultiSelectAnchor = null;
+    }
+
+    private BankTransactionRecord[] CaptureBankStatementTargetRows(BankTransactionRecord anchor)
+    {
+        if (_pendingBankMultiSelectRows.Length > 1 &&
+            _pendingBankMultiSelectAnchor is not null &&
+            (ReferenceEquals(_pendingBankMultiSelectAnchor, anchor) ||
+             (_pendingBankMultiSelectAnchor.Id > 0 && _pendingBankMultiSelectAnchor.Id == anchor.Id)))
+        {
+            var captured = _pendingBankMultiSelectRows;
+            _pendingBankMultiSelectRows = [];
+            _pendingBankMultiSelectAnchor = null;
+            return captured;
+        }
+
+        var selected = GetSelectedBankStatementRows();
+        if (selected.Length > 1 &&
+            selected.Any(r => ReferenceEquals(r, anchor) || (r.Id > 0 && r.Id == anchor.Id)))
+        {
+            return selected;
+        }
+
+        return [anchor];
     }
 
     private void BankStatementLedger_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
@@ -225,6 +297,7 @@ public partial class BankingView : UserControl
         {
             state.Row = row;
             state.OriginalValue = (row.LedgerName ?? string.Empty).Trim();
+            state.TargetRows = CaptureBankStatementTargetRows(row);
             state.IsArmed = true;
         }
 
@@ -304,11 +377,25 @@ public partial class BankingView : UserControl
             }
 
             deferred.OriginalValue = current;
+            var targets = deferred.TargetRows.Length > 0 ? deferred.TargetRows : [row];
             if (finalizeIfUnchanged) deferred.IsArmed = false;
             row.LedgerName = current;
             combo.GetBindingExpression(ComboBox.TextProperty)?.UpdateSource();
+            var modified = new List<BankTransactionRecord> { row };
+            foreach (var extra in targets)
+            {
+                if (ReferenceEquals(extra, row)) continue;
+                if (!string.Equals((extra.LedgerName ?? string.Empty).Trim(), current, StringComparison.OrdinalIgnoreCase))
+                {
+                    extra.LedgerName = current;
+                    modified.Add(extra);
+                }
+            }
             viewModel.EndBankStatementLedgerEdit(row, applyDeferredSnapshot: false);
-            viewModel.SaveTransactionRecord(row);
+            if (modified.Count > 1)
+                viewModel.SaveTransactionRecordsBatch(modified);
+            else
+                viewModel.SaveTransactionRecord(row);
         }, DispatcherPriority.DataBind);
     }
 
@@ -376,6 +463,7 @@ public partial class BankingView : UserControl
     {
         public BankTransactionRecord? Row { get; set; }
         public string OriginalValue { get; set; } = string.Empty;
+        public BankTransactionRecord[] TargetRows { get; set; } = [];
         public bool IsArmed { get; set; }
     }
 

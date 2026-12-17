@@ -130,6 +130,7 @@
         <DataGrid x:Name="RecordsGrid" Grid.Row="1"
               ItemsSource="{Binding ItemsSource, RelativeSource={RelativeSource AncestorType=UserControl}}"
               CellEditEnding="RecordsGrid_CellEditEnding"
+              PreviewMouseLeftButtonDown="RecordsGrid_PreviewMouseLeftButtonDown"
               AutoGenerateColumns="False"
               IsReadOnly="{Binding IsSalesReadOnly}"
               CanUserAddRows="False"

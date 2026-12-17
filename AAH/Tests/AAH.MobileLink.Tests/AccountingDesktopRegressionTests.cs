@@ -79,7 +79,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400737PartialTwoBOnlyInclusionSkipsInvalidAndAlreadyIncluded();
         TestV400738HeaderTotalsRecyclingIndianFormatAndGstBreakupUi();
         TestV400739WarmFromPreparedSnapshotPreservesOpenBreakupAndSkipsUnchanged();
-        Console.WriteLine("PASS all v4.0.0.739 Accounting desktop regression tests.");
+        TestV400740BulkRcmTreatmentMultiRowSelectorsAndNoSelfSaveGridReset();
+        Console.WriteLine("PASS all v4.0.0.740 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -2978,6 +2979,264 @@ internal static class AccountingDesktopRegressionTests
                 Check(content.Contains(token, StringComparison.Ordinal),
                     $"{file} must retain unchanged-snapshot guard '{token}'.");
             }
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void TestV400740BulkRcmTreatmentMultiRowSelectorsAndNoSelfSaveGridReset()
+    {
+        // 1. STA test: SearchableComboBox unambiguous filtered prefix ('rev' -> 'Reversed') commits cleanly
+        //    even with AllowCustomText=False & SelectFirstVisibleOnNoMatch=False, while ambiguous ('Claimed') restores safely.
+        Exception? staError = null;
+        var staThread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            System.Windows.Window? win = null;
+            try
+            {
+                var combo = new AccountingAutomationHub.Desktop.Controls.SearchableComboBox
+                {
+                    SourceItems = new[] { "Claimed in Same Month", "Claimed in Next Month", "Reversed" },
+                    Text = "Claimed in Same Month",
+                    AllowCustomText = false,
+                    SelectFirstVisibleOnNoMatch = false,
+                    UpdateSourceWhileTyping = false
+                };
+                win = new System.Windows.Window
+                {
+                    Width = 300,
+                    Height = 140,
+                    Left = -32000,
+                    Top = -32000,
+                    ShowActivated = false,
+                    ShowInTaskbar = false,
+                    WindowStyle = System.Windows.WindowStyle.None,
+                    Content = combo
+                };
+                win.Show();
+                combo.ApplyTemplate();
+                combo.UpdateLayout();
+
+                combo.BeginTyping("rev");
+                var commitMethod = typeof(AccountingAutomationHub.Desktop.Controls.SearchableComboBox)
+                    .GetMethod("CommitCurrentText", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+                commitMethod.Invoke(combo, null);
+                Check(string.Equals(combo.Text, "Reversed", StringComparison.Ordinal),
+                    $"Expected unambiguous prefix 'rev' to commit 'Reversed', got '{combo.Text}'.");
+
+                combo.BeginTyping("Claimed");
+                commitMethod.Invoke(combo, null);
+                Check(string.Equals(combo.Text, "Reversed", StringComparison.Ordinal),
+                    $"Expected ambiguous prefix 'Claimed' (2 matches) to restore last committed 'Reversed', got '{combo.Text}'.");
+            }
+            catch (Exception ex)
+            {
+                staError = ex;
+            }
+            finally
+            {
+                try { win?.Close(); } catch { }
+                dispatcher.InvokeShutdown();
+            }
+        });
+        staThread.SetApartmentState(ApartmentState.STA);
+        staThread.Start();
+        staThread.Join();
+        if (staError is not null)
+            throw new InvalidOperationException("v4.0.0.740 SearchableComboBox STA test failed.", staError);
+
+        // 2. Real PurchaseImportViewModel + SQLite test:
+        //    Bulk-reversing 5 of 6 June RCM rows updates & persists ALL 5 in SQLite,
+        //    and the subsequent WarmFromPreparedSnapshot does NOT ReplaceRange RcmRows.
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-dt-rcm740-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+
+            var clientRepo = new SqliteClientRepository(dbPath);
+            clientRepo.Initialize();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "RCM740",
+                ClientName = "Bulk RCM Co",
+                Gstin = "29AAQCM7513B1ZC",
+                FinancialYear = "2025-26"
+            });
+
+            var purchaseRepo = new SqlitePurchaseRecordRepository(dbPath);
+            purchaseRepo.Initialize();
+            var salesRepo = new SqliteSalesRecordRepository(dbPath);
+            salesRepo.Initialize();
+            var gstRepo = new SqliteGstRepository(dbPath);
+            gstRepo.Initialize();
+            var journalRepo = new SqliteJournalRepository();
+            journalRepo.Initialize();
+            var masterRepo = new SqliteMasterRepository();
+            masterRepo.Initialize();
+            var stockRepo = new SqliteStockMasterRepository();
+            stockRepo.Initialize();
+            var ledgerMapRepo = new SqliteGstAccountLedgerMappingRepository();
+            ledgerMapRepo.Initialize();
+            var activityRepo = new SqliteImportActivityRepository();
+            activityRepo.Initialize();
+            var actionRepo = new SqliteActionRequiredRepository();
+            actionRepo.Initialize();
+            var prefRepo = new SqliteApplicationPreferenceRepository();
+            prefRepo.Initialize();
+
+            var seedRecords = Enumerable.Range(1, 6).Select(i => new PurchaseImportRecord
+            {
+                Destination = "RCM",
+                ReconciliationStatus = "Matched",
+                GstApplicability = PurchaseTreatmentPolicy.RcmSameMonth,
+                ReverseCharge = "Y",
+                SupplierGstin = "29AABCV1234F1Z5",
+                SupplierName = "VRL LOGISTICS LIMITED.",
+                DocumentType = "Invoice",
+                DocumentNumber = $"VRL-0{i}",
+                DocumentDate = new DateTime(2025, 6, i * 4),
+                GstDate = new DateTime(2025, 6, i * 4),
+                TaxableValue = 1000m * i,
+                Igst = 50m * i,
+                DocumentValue = 1050m * i,
+                Rate = 5m,
+                RateKnown = true,
+                SourceSection = "B2B"
+            }).ToArray();
+
+            purchaseRepo.SaveManualImport(client.Id, client.FinancialYear, new PurchaseManualImportResult
+            {
+                SourcePath = @"C:\temp\rcm-jun.xlsx",
+                RcmRows = seedRecords.Length,
+                Records = seedRecords
+            }, replaceExisting: true);
+
+            var clientContext = new ActiveClientContext();
+            clientContext.SetCurrent(client);
+            var liveChangeHub = new AccountingLiveChangeHub();
+            var reconService = new GstReconciliationService(gstRepo, journalRepo, purchaseRepo);
+            var journalGen = new GstJournalGenerationService(journalRepo, purchaseRepo, salesRepo);
+            var masterSync = new MasterSynchronizationService(masterRepo, purchaseRepo, salesRepo, journalRepo);
+            var refreshCoordinator = new AccountingRefreshCoordinator(masterSync, journalGen, reconService, gstRepo, journalRepo);
+            var purchaseMapRepo = new SqlitePurchaseMappingRepository();
+            purchaseMapRepo.Initialize();
+            var clientPrefRepo = new SqliteClientPreferenceRepository();
+            clientPrefRepo.Initialize();
+            var purchaseVm = new PurchaseImportViewModel(
+                null!,
+                new PurchaseManualImportService(),
+                null!,
+                purchaseRepo,
+                purchaseMapRepo,
+                clientPrefRepo,
+                prefRepo,
+                new EReturnsRootContext(prefRepo),
+                clientContext,
+                activityRepo,
+                new ImportActivityContext(),
+                ledgerMapRepo);
+            purchaseVm.AttachParityServices(
+                masterRepo,
+                refreshCoordinator,
+                liveChangeHub: liveChangeHub,
+                stockRepository: stockRepo);
+
+            var persistedInitial = purchaseRepo.GetRecords(client.Id, client.FinancialYear);
+            Check(persistedInitial.Count == 6, $"Expected 6 seeded RCM rows, got {persistedInitial.Count}.");
+
+            purchaseVm.WarmFromPreparedSnapshot(new ClientWorkspaceSnapshot
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                Purchases = persistedInitial
+            });
+            Check(purchaseVm.RcmRows.Count == 6, $"Expected 6 RcmRows after warm, got {purchaseVm.RcmRows.Count}.");
+            var rowRefBeforeBulk = purchaseVm.RcmRows[0];
+
+            // Select 5 entries (rows 2..6) and bulk-apply Reversed.
+            var fiveRows = purchaseVm.RcmRows.Skip(1).Take(5).ToArray();
+            var applied = purchaseVm.ApplyBulkGstTreatment(fiveRows, PurchaseTreatmentPolicy.RcmReversed);
+            Check(applied == 5, $"Expected ApplyBulkGstTreatment to update all 5 selected RCM rows, got {applied}.");
+            Check(fiveRows.All(r => r.GstApplicability == PurchaseTreatmentPolicy.RcmReversed),
+                "All 5 selected RCM rows must immediately reflect 'Reversed' in memory.");
+            Check(purchaseVm.RcmRows[0].GstApplicability == PurchaseTreatmentPolicy.RcmSameMonth,
+                "Unselected row 1 must remain 'Claimed in Same Month'.");
+
+            // While pending edits are queued, a stale WarmFromPreparedSnapshot MUST be ignored!
+            purchaseVm.WarmFromPreparedSnapshot(new ClientWorkspaceSnapshot
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                Purchases = persistedInitial
+            });
+            Check(fiveRows.All(r => r.GstApplicability == PurchaseTreatmentPolicy.RcmReversed),
+                "Stale WarmFromPreparedSnapshot while _pendingLiveEditIds > 0 must NOT wipe pending edits.");
+
+            // Execute OnLiveEditSaveTimerTick directly (same path as DispatcherTimer tick) and verify all 5 persist!
+            var tickMethod = typeof(PurchaseImportViewModel)
+                .GetMethod("OnLiveEditSaveTimerTick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            tickMethod.Invoke(purchaseVm, [null, EventArgs.Empty]);
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            var runningField = typeof(PurchaseImportViewModel)
+                .GetField("_liveEditSaveRunning", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+            while ((bool)runningField.GetValue(purchaseVm)! && DateTime.UtcNow < deadline)
+                Thread.Sleep(25);
+
+            var persistedAfter = purchaseRepo.GetRecords(client.Id, client.FinancialYear);
+            var reversedInDb = persistedAfter.Count(r => r.GstApplicability == PurchaseTreatmentPolicy.RcmReversed);
+            Check(reversedInDb == 5, $"Expected ALL 5 selected RCM rows persisted as 'Reversed' in SQLite, got {reversedInDb}.");
+
+            // Now simulate the self-triggered cache rebuild arriving via WarmFromPreparedSnapshot:
+            // fingerprint was already synced post-save, so RcmRows must NOT ReplaceRange!
+            purchaseVm.WarmFromPreparedSnapshot(new ClientWorkspaceSnapshot
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                Purchases = persistedAfter
+            });
+            Check(ReferenceEquals(purchaseVm.RcmRows[0], rowRefBeforeBulk),
+                "Self-save cache WarmFromPreparedSnapshot must NOT ReplaceRange RcmRows and disturb subsequent edits.");
+
+            // 3. Source contracts across Purchase, Sales, Banking, and Cash Entry.
+            var desktopDir = FindDesktopSourceDir();
+            var purchaseGridXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "PurchaseRecordsGrid.xaml"));
+            Check(purchaseGridXaml.Contains("x:Name=\"BulkTreatmentBar\"", StringComparison.Ordinal) &&
+                  purchaseGridXaml.Contains("Click=\"ApplyBulkTreatment_Click\"", StringComparison.Ordinal) &&
+                  purchaseGridXaml.Contains("PreviewMouseLeftButtonDown=\"RecordsGrid_PreviewMouseLeftButtonDown\"", StringComparison.Ordinal),
+                "PurchaseRecordsGrid.xaml must expose BulkTreatmentBar, ApplyBulkTreatment_Click, and PreviewMouseLeftButtonDown multi-select capture.");
+
+            var purchaseGridCs = File.ReadAllText(Path.Combine(desktopDir, "Views", "PurchaseRecordsGrid.xaml.cs"));
+            Check(purchaseGridCs.Contains("ReferenceEquals(state.Row, row)", StringComparison.Ordinal) &&
+                  purchaseGridCs.Contains("QueueAutomaticSaveBatch(", StringComparison.Ordinal) &&
+                  purchaseGridCs.Contains("ApplyBulkGstTreatment(", StringComparison.Ordinal),
+                "PurchaseRecordsGrid.xaml.cs must bind selector edit state to exact row identity and support batch saves.");
+
+            var salesGridCs = File.ReadAllText(Path.Combine(desktopDir, "Views", "SalesRecordsGrid.xaml.cs"));
+            Check(salesGridCs.Contains("ReferenceEquals(state.Row, row)", StringComparison.Ordinal) &&
+                  salesGridCs.Contains("QueueAutomaticSaveBatch(", StringComparison.Ordinal),
+                "SalesRecordsGrid.xaml.cs must bind selector edit state to exact row identity and support batch saves.");
+
+            var salesVmCs = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "SalesImportViewModel.cs"));
+            Check(salesVmCs.Contains("if (_pendingLiveEditIds.Count > 0 || _liveEditSaveRunning) return;", StringComparison.Ordinal) &&
+                  salesVmCs.Contains("public void QueueAutomaticSaveBatch(", StringComparison.Ordinal),
+                "SalesImportViewModel must guard WarmFromPreparedSnapshot during live edits and support batch saves.");
+
+            var bankingCs = File.ReadAllText(Path.Combine(desktopDir, "Views", "BankingView.xaml.cs"));
+            Check(bankingCs.Contains("BankStatementGrid_PreviewMouseLeftButtonDown", StringComparison.Ordinal) &&
+                  bankingCs.Contains("SaveTransactionRecordsBatch(", StringComparison.Ordinal),
+                "BankingView must capture multi-selected rows and save bulk Ledger edits in one batch.");
+
+            var cashCs = File.ReadAllText(Path.Combine(desktopDir, "Views", "CashEntryView.xaml.cs"));
+            Check(cashCs.Contains("_pendingRowSaves", StringComparison.Ordinal),
+                "CashEntryView must queue rapid row saves instead of dropping rows behind a single boolean flag.");
         }
         finally
         {

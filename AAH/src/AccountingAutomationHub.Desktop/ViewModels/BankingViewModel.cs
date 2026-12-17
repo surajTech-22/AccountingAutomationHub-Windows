@@ -2847,6 +2847,67 @@ public sealed class BankingViewModel : PageViewModel
         }
     }
 
+    public int SaveTransactionRecordsBatch(IReadOnlyCollection<BankTransactionRecord>? transactions)
+    {
+        if (transactions is null || transactions.Count == 0) return 0;
+        if (!DemandGovernancePermission(GovernancePermissions.EditAccounting, "edit Bank Statement transactions")) return 0;
+        var distinct = transactions
+            .Where(t => t is not null)
+            .GroupBy(t => t.Id > 0 ? $"ID:{t.Id}" : $"REF:{System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(t)}")
+            .Select(g => g.First())
+            .ToArray();
+        if (distinct.Length == 0) return 0;
+        if (distinct.Length == 1)
+        {
+            SaveTransactionRecord(distinct[0]);
+            return 1;
+        }
+
+        try
+        {
+            foreach (var transaction in distinct)
+            {
+                if (transaction.TransactionDate == default) throw new InvalidOperationException("A valid transaction date is required.");
+                if (transaction.Debit < 0 || transaction.Credit < 0) throw new InvalidOperationException("Debit and Credit cannot be negative.");
+                if (transaction.Debit > 0 && transaction.Credit > 0) throw new InvalidOperationException("Enter either Debit or Credit, not both.");
+                if (transaction.Debit <= 0 && transaction.Credit <= 0) throw new InvalidOperationException("Debit or Credit amount is required.");
+                transaction.NormalizedNarration = BankNarrationParser.Normalize(transaction.Narration);
+                if (string.IsNullOrWhiteSpace(transaction.Mode)) transaction.Mode = transaction.Debit > 0 ? "Payment" : "Receipt";
+                if (!BankModes.Contains(transaction.Mode, StringComparer.OrdinalIgnoreCase)) throw new InvalidOperationException("Mode must be Payment, Receipt or Contra.");
+                if (!string.IsNullOrWhiteSpace(transaction.LedgerName) && !MasterLedgerNames.Contains(transaction.LedgerName, StringComparer.OrdinalIgnoreCase))
+                    throw new InvalidOperationException($"The selected Ledger '{transaction.LedgerName}' does not exist in Master.");
+                transaction.Mode = ResolveModeForSelectedLedger(
+                    transaction.ClientId,
+                    transaction.FinancialYear,
+                    transaction.Mode,
+                    transaction.LedgerName,
+                    transaction.Debit,
+                    transaction.Credit);
+                transaction.MappingStatus = string.IsNullOrWhiteSpace(transaction.LedgerName) ? "Mapping Required" : "Mapped";
+                _repository.SaveTransaction(transaction);
+            }
+
+            var first = distinct[0];
+            _reconciliationService.Reconcile(first.ClientId, first.FinancialYear);
+            _mappingService.Rebuild(first.ClientId, first.FinancialYear);
+            _ledgerTotalService.Invalidate(first.ClientId, first.FinancialYear);
+            RefreshBankBalanceSnapshot();
+            _activeBankStatementLedgerEditTransactionId = 0;
+            _deferredBankingSnapshot = null;
+            _loadedBankingAuthorityFingerprint = string.Empty;
+            QueueWorkspaceCacheRefresh();
+            _liveChangeHub.Publish(first.ClientId, first.FinancialYear, AccountingLiveArea.Banking, $"{distinct.Length:N0} Bank Statement rows saved");
+            StatusText = $"Saved {distinct.Length:N0} Bank Statement row(s); Ledger Mapping and balances refreshed.";
+            return distinct.Length;
+        }
+        catch (Exception exception)
+        {
+            StatusText = exception.Message;
+            MessageBox.Show(exception.Message, "Bank Statement", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return 0;
+        }
+    }
+
     public void SaveCashEntryRecord(CashEntryRecord? entry)
     {
         if (entry is null) return;
@@ -2854,6 +2915,15 @@ public sealed class BankingViewModel : PageViewModel
         try
         {
             _cashEntryService.ValidateAndSave(entry, CashSettings);
+            if (_clientContext.CurrentClient is { } current &&
+                current.Id == entry.ClientId &&
+                current.FinancialYear.Equals(entry.FinancialYear, StringComparison.OrdinalIgnoreCase))
+            {
+                var persistedCash = _repository.GetCashEntries(entry.ClientId, entry.FinancialYear);
+                _loadedCashClientId = entry.ClientId;
+                _loadedCashFinancialYear = entry.FinancialYear;
+                _loadedCashAuthorityFingerprint = ComputeCollectionFingerprint(persistedCash);
+            }
             QueueWorkspaceCacheRefresh();
             CashStatusText = "Cash Entry row validated and saved.";
             _liveChangeHub.Publish(entry.ClientId, entry.FinancialYear, AccountingLiveArea.Cash, "Cash Entry saved");
