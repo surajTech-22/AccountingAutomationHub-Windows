@@ -20,10 +20,12 @@ using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Finance;
 using AccountingAutomationHub.Domain.Governance;
 using AccountingAutomationHub.Domain.Gst;
+using AccountingAutomationHub.Domain.Imports;
 using AccountingAutomationHub.Domain.Journals;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Domain.Sales;
+using AccountingAutomationHub.Domain.Tax;
 using AccountingAutomationHub.Infrastructure.Automation;
 using AccountingAutomationHub.Infrastructure.Banking;
 using AccountingAutomationHub.Infrastructure.Clients;
@@ -76,7 +78,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400736UnifiedSalesPurchasePathAndManualMapping();
         TestV400737PartialTwoBOnlyInclusionSkipsInvalidAndAlreadyIncluded();
         TestV400738HeaderTotalsRecyclingIndianFormatAndGstBreakupUi();
-        Console.WriteLine("PASS all v4.0.0.738 Accounting desktop regression tests.");
+        TestV400739WarmFromPreparedSnapshotPreservesOpenBreakupAndSkipsUnchanged();
+        Console.WriteLine("PASS all v4.0.0.739 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -2796,6 +2799,185 @@ internal static class AccountingDesktopRegressionTests
             vm.CloseBreakupCommand.Execute(null);
             Check(!vm.HasSelectedBreakup && vm.SelectedBreakupRows.Count == 0,
                 "CloseBreakupCommand must close and clear breakup rows.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void TestV400739WarmFromPreparedSnapshotPreservesOpenBreakupAndSkipsUnchanged()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-dt-warm739-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+
+            var clientRepo = new SqliteClientRepository(dbPath);
+            clientRepo.Initialize();
+            var clientA = clientRepo.Save(new ClientProfile { ClientCode = "W739A", ClientName = "Branch KA", Gstin = "29AAQCM7513B1ZC", FinancialYear = "2025-26" });
+            var clientB = clientRepo.Save(new ClientProfile { ClientCode = "W739B", ClientName = "Branch GJ", Gstin = "24AAQCM7513B1ZM", FinancialYear = "2025-26" });
+
+            var gstRepo = new SqliteGstRepository(dbPath);
+            gstRepo.Initialize();
+            var journalRepo = new SqliteJournalRepository();
+            journalRepo.Initialize();
+            var purchaseRepo = new SqlitePurchaseRecordRepository(dbPath);
+            purchaseRepo.Initialize();
+            var salesRepo = new SqliteSalesRecordRepository(dbPath);
+            salesRepo.Initialize();
+            var masterRepo = new SqliteMasterRepository();
+            masterRepo.Initialize();
+            var stockRepo = new SqliteStockMasterRepository();
+            stockRepo.Initialize();
+            var prefRepo = new SqliteApplicationPreferenceRepository();
+            prefRepo.Initialize();
+
+            var clientContext = new ActiveClientContext();
+            clientContext.SetCurrent(clientA);
+            var liveChangeHub = new AccountingLiveChangeHub();
+            var reconService = new GstReconciliationService(gstRepo, journalRepo, purchaseRepo);
+            var journalGen = new GstJournalGenerationService(journalRepo, purchaseRepo, salesRepo);
+            var masterSync = new MasterSynchronizationService(masterRepo, purchaseRepo, salesRepo, journalRepo);
+            var refreshCoordinator = new AccountingRefreshCoordinator(masterSync, journalGen, reconService, gstRepo, journalRepo);
+
+            // 1. GstReconciliationViewModel: unchanged snapshot skips ReplaceRange & keeps breakup open;
+            //    changed same-client snapshot keeps breakup open and refreshes figures; client switch closes breakup.
+            var gstVm = new GstReconciliationViewModel(
+                gstRepo,
+                journalRepo,
+                new Gstr3bPdfImportService(gstRepo),
+                new GstLedgerImportService(gstRepo),
+                new GstPortalAutoImportService(gstRepo, new Gstr3bPdfImportService(gstRepo), new GstLedgerImportService(gstRepo)),
+                refreshCoordinator,
+                reconService,
+                new EReturnsRootContext(prefRepo),
+                clientContext,
+                liveChangeHub);
+
+            static GstReconciliationRow BuildGstRow(decimal booksItcIgst, decimal portalItcIgst) => new()
+            {
+                PeriodKey = "202507",
+                PeriodLabel = "Jul 2025",
+                BooksItc = booksItcIgst + 20099.68m,
+                PortalItc = portalItcIgst + 20099.68m,
+                Status = "Mismatch",
+                TaxBreakup = new GstReconciliationTaxBreakup
+                {
+                    IsPopulated = true,
+                    BooksNormalItc = GstTaxHeadAmounts.Create(booksItcIgst, 10049.84m, 10049.84m),
+                    BooksItc = GstTaxHeadAmounts.Create(booksItcIgst, 10049.84m, 10049.84m),
+                    PortalItc = GstTaxHeadAmounts.Create(portalItcIgst, 10049.84m, 10049.84m)
+                }
+            };
+
+            var snap1 = new ClientWorkspaceSnapshot
+            {
+                ClientId = clientA.Id,
+                FinancialYear = clientA.FinancialYear,
+                GstReconciliation = [BuildGstRow(123734.22m, 126764.02m)]
+            };
+            gstVm.WarmFromPreparedSnapshot(snap1);
+            Check(gstVm.Rows.Count == 1, "Expected 1 GST reconciliation row after initial warm.");
+            var initialGstRowRef = gstVm.Rows[0];
+
+            gstVm.ShowBreakupForSelection(initialGstRowRef, nameof(GstReconciliationRow.BooksItc));
+            Check(gstVm.HasSelectedBreakup && gstVm.SelectedBreakupRows.Any(r => r.IsDifference && r.Igst == -3029.80m),
+                "Expected open ITC breakup with IGST diff -3029.80.");
+
+            // Re-warm with identical data (different object instances, same values): must be a complete no-op!
+            var snapUnchanged = new ClientWorkspaceSnapshot
+            {
+                ClientId = clientA.Id,
+                FinancialYear = clientA.FinancialYear,
+                GstReconciliation = [BuildGstRow(123734.22m, 126764.02m)]
+            };
+            gstVm.WarmFromPreparedSnapshot(snapUnchanged);
+            Check(gstVm.HasSelectedBreakup, "Unchanged WarmFromPreparedSnapshot must NOT close open GST breakup panel.");
+            Check(ReferenceEquals(gstVm.Rows[0], initialGstRowRef),
+                "Unchanged WarmFromPreparedSnapshot must NOT replace Rows collection instances.");
+
+            // Re-warm with updated figures for SAME Client/FY: breakup stays open and updates to new diff!
+            var snapUpdated = new ClientWorkspaceSnapshot
+            {
+                ClientId = clientA.Id,
+                FinancialYear = clientA.FinancialYear,
+                GstReconciliation = [BuildGstRow(130000.00m, 126764.02m)]
+            };
+            gstVm.WarmFromPreparedSnapshot(snapUpdated);
+            Check(gstVm.HasSelectedBreakup, "Same-client updated WarmFromPreparedSnapshot must keep open GST breakup panel open.");
+            Check(!ReferenceEquals(gstVm.Rows[0], initialGstRowRef), "Changed snapshot must update Rows.");
+            Check(gstVm.SelectedBreakupRows.Any(r => r.IsDifference && r.Igst == 3235.98m),
+                "Open GST breakup must refresh live to updated IGST diff +3235.98.");
+
+            // Switching Client/FY must clear the breakup panel cleanly.
+            clientContext.SetCurrent(clientB);
+            Check(!gstVm.HasSelectedBreakup && gstVm.SelectedBreakupRows.Count == 0,
+                "Client switch must clear open GST breakup panel.");
+            clientContext.SetCurrent(clientA);
+
+            // 2. StockMasterViewModel: unchanged snapshot skips collection rebuild and preserves row instances.
+            var stockVm = new StockMasterViewModel(
+                stockRepo,
+                new TallyMasterImportService(),
+                clientContext,
+                liveChangeHub,
+                null!);
+            var stockSnap1 = new ClientWorkspaceSnapshot
+            {
+                ClientId = clientA.Id,
+                FinancialYear = clientA.FinancialYear,
+                StockItems = [new StockItemRecord { PersistentId = 11, ClientId = clientA.Id, FinancialYear = clientA.FinancialYear, Name = "Widget A", BaseUnit = "NOS" }]
+            };
+            stockVm.WarmFromPreparedSnapshot(stockSnap1);
+            Check(stockVm.StockItems.Count == 1, "Expected 1 stock item after initial warm.");
+            var stockRef = stockVm.StockItems[0];
+
+            var stockSnapUnchanged = new ClientWorkspaceSnapshot
+            {
+                ClientId = clientA.Id,
+                FinancialYear = clientA.FinancialYear,
+                StockItems = [new StockItemRecord { PersistentId = 11, ClientId = clientA.Id, FinancialYear = clientA.FinancialYear, Name = "Widget A", BaseUnit = "NOS" }]
+            };
+            stockVm.WarmFromPreparedSnapshot(stockSnapUnchanged);
+            Check(ReferenceEquals(stockVm.StockItems[0], stockRef),
+                "StockMasterViewModel unchanged WarmFromPreparedSnapshot must NOT rebuild StockItems.");
+
+            var stockSnapChanged = new ClientWorkspaceSnapshot
+            {
+                ClientId = clientA.Id,
+                FinancialYear = clientA.FinancialYear,
+                StockItems = [new StockItemRecord { PersistentId = 11, ClientId = clientA.Id, FinancialYear = clientA.FinancialYear, Name = "Widget B", BaseUnit = "NOS" }]
+            };
+            stockVm.WarmFromPreparedSnapshot(stockSnapChanged);
+            Check(stockVm.StockItems[0].Name == "Widget B",
+                "StockMasterViewModel changed WarmFromPreparedSnapshot must reflect updated item name.");
+
+            // 3. Source-level fingerprint guard contracts across all 7 affected ViewModels + Purchase master deps.
+            var desktopDir = FindDesktopSourceDir();
+            var expectedGuards = new (string File, string Token)[]
+            {
+                ("GstReconciliationViewModel.cs", "_lastWarmGstFingerprint"),
+                ("JournalViewModel.cs", "_lastWarmJournalFingerprint"),
+                ("BankingViewModel.cs", "_loadedCashAuthorityFingerprint"),
+                ("BankingViewModel.cs", "_loadedMastersAuthorityFingerprint"),
+                ("StockMasterViewModel.cs", "_lastWarmStockFingerprint"),
+                ("TaxCreditReconciliationViewModel.cs", "_lastWarmTaxCreditFingerprint"),
+                ("AccountingStatementViewModel.cs", "_lastWarmStatementFingerprint"),
+                ("ActionCenterViewModel.cs", "_lastWarmActionsFingerprint"),
+                ("PurchaseImportViewModel.cs", "_lastWarmPurchaseMastersFingerprint")
+            };
+            foreach (var (file, token) in expectedGuards)
+            {
+                var content = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", file));
+                Check(content.Contains(token, StringComparison.Ordinal),
+                    $"{file} must retain unchanged-snapshot guard '{token}'.");
+            }
         }
         finally
         {

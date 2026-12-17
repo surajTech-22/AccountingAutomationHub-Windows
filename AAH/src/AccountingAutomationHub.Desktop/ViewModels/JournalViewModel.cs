@@ -3,6 +3,8 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Windows;
 using AccountingAutomationHub.Desktop.Commands;
 using AccountingAutomationHub.Desktop.Collections;
@@ -77,6 +79,9 @@ public sealed class JournalViewModel : PageViewModel
     private bool _isPageActive;
     private long _preparedClientId;
     private string _preparedFinancialYear = string.Empty;
+    private string _lastWarmJournalFingerprint = string.Empty;
+    private string _lastWarmJournalMastersFingerprint = string.Empty;
+    private string _lastWarmJournalGstFingerprint = string.Empty;
 
     public JournalViewModel(
         SqliteJournalRepository repository,
@@ -563,6 +568,19 @@ public sealed class JournalViewModel : PageViewModel
         if (client is null || client.Id != snapshot.ClientId ||
             !client.FinancialYear.Equals(snapshot.FinancialYear, StringComparison.OrdinalIgnoreCase)) return;
 
+        var fingerprint = ComputeSnapshotFingerprint(new
+        {
+            snapshot.Journals,
+            snapshot.JournalSettings,
+            snapshot.GstReconciliation,
+            snapshot.JournalLedgerMappings,
+            snapshot.Masters
+        });
+        if (_preparedClientId == client.Id &&
+            _preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(_lastWarmJournalFingerprint, fingerprint, StringComparison.Ordinal))
+            return;
+
         var selectedId = SelectedVoucher?.PersistentId ?? 0;
         Vouchers.ReplaceRange(snapshot.Journals);
         Lines.Clear();
@@ -585,6 +603,9 @@ public sealed class JournalViewModel : PageViewModel
         BuildReconciliationIssues();
         _preparedClientId = client.Id;
         _preparedFinancialYear = client.FinancialYear;
+        _lastWarmJournalFingerprint = fingerprint;
+        _lastWarmJournalMastersFingerprint = ComputeSnapshotFingerprint(new { snapshot.Masters, snapshot.JournalLedgerMappings });
+        _lastWarmJournalGstFingerprint = ComputeSnapshotFingerprint(snapshot.GstReconciliation);
         StatusText = $"Journal ready • {Vouchers.Count:N0} voucher(s) prepared in its own cache stream.";
         NotifySummary();
     }
@@ -594,8 +615,14 @@ public sealed class JournalViewModel : PageViewModel
         var client = _clientContext.CurrentClient;
         if (client is null || client.Id != snapshot.ClientId ||
             !client.FinancialYear.Equals(snapshot.FinancialYear, StringComparison.OrdinalIgnoreCase)) return;
+        var mastersFingerprint = ComputeSnapshotFingerprint(new { snapshot.Masters, snapshot.JournalLedgerMappings });
+        if (_preparedClientId == client.Id &&
+            _preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(_lastWarmJournalMastersFingerprint, mastersFingerprint, StringComparison.Ordinal))
+            return;
         RefreshLedgerMappingsFromPreparedSnapshot(snapshot);
         BuildReconciliationIssues();
+        _lastWarmJournalMastersFingerprint = mastersFingerprint;
     }
 
 
@@ -604,9 +631,18 @@ public sealed class JournalViewModel : PageViewModel
         var client = _clientContext.CurrentClient;
         if (client is null || client.Id != snapshot.ClientId ||
             !client.FinancialYear.Equals(snapshot.FinancialYear, StringComparison.OrdinalIgnoreCase)) return;
+        var gstFingerprint = ComputeSnapshotFingerprint(snapshot.GstReconciliation);
+        if (_preparedClientId == client.Id &&
+            _preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(_lastWarmJournalGstFingerprint, gstFingerprint, StringComparison.Ordinal))
+            return;
         BuildSummaryRows(snapshot.GstReconciliation);
         NotifySummary();
+        _lastWarmJournalGstFingerprint = gstFingerprint;
     }
+
+    private static string ComputeSnapshotFingerprint(object payload) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(payload)));
 
     private void RefreshLedgerMappingsFromPreparedSnapshot(ClientWorkspaceSnapshot snapshot)
     {
@@ -700,6 +736,9 @@ public sealed class JournalViewModel : PageViewModel
         {
             _preparedClientId = 0;
             _preparedFinancialYear = string.Empty;
+            _lastWarmJournalFingerprint = string.Empty;
+            _lastWarmJournalMastersFingerprint = string.Empty;
+            _lastWarmJournalGstFingerprint = string.Empty;
             SelectedVoucher = null;
             StatusText = "Open a client to use the GST Journal.";
             ApplyFrequencyDetection(string.Empty);
@@ -742,6 +781,9 @@ public sealed class JournalViewModel : PageViewModel
             "Manual adjustments coexist with refreshed automatic vouchers. " + FilingFrequencySource + ".";
         _preparedClientId = client.Id;
         _preparedFinancialYear = client.FinancialYear;
+        _lastWarmJournalFingerprint = string.Empty;
+        _lastWarmJournalMastersFingerprint = string.Empty;
+        _lastWarmJournalGstFingerprint = string.Empty;
         NotifySummary();
     }
 
@@ -2553,6 +2595,9 @@ public sealed class JournalViewModel : PageViewModel
 
         _preparedClientId = 0;
         _preparedFinancialYear = string.Empty;
+        _lastWarmJournalFingerprint = string.Empty;
+        _lastWarmJournalMastersFingerprint = string.Empty;
+        _lastWarmJournalGstFingerprint = string.Empty;
         StatusText = _clientContext.CurrentClient is null
             ? "Open a client to use Journal."
             : "Journal is preparing in the background.";

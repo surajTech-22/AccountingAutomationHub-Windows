@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
@@ -41,10 +43,13 @@ public sealed class GstReconciliationViewModel : PageViewModel
     private string _selectedBreakupTitle = string.Empty;
     private string _selectedBreakupSubtitle = string.Empty;
     private string _selectedBreakupWarning = string.Empty;
+    private string _selectedBreakupPeriodKey = string.Empty;
+    private string _selectedBreakupColumnKey = string.Empty;
     private bool _taxBreakupsHydrated;
     private bool _isPageActive;
     private long _preparedClientId;
     private string _preparedFinancialYear = string.Empty;
+    private string _lastWarmGstFingerprint = string.Empty;
 
     public GstReconciliationViewModel(
         SqliteGstRepository repository,
@@ -119,8 +124,6 @@ public sealed class GstReconciliationViewModel : PageViewModel
         if (client is null || client.Id != snapshot.ClientId ||
             !client.FinancialYear.Equals(snapshot.FinancialYear, StringComparison.OrdinalIgnoreCase)) return;
 
-        PaymentRows.Clear(); LiabilityBreakupRows.Clear(); RawFields.Clear();
-
         var detectedFrequency = snapshot.GstReturns.Any(record =>
                 record.FilingFrequency.Contains("Quarter", StringComparison.OrdinalIgnoreCase) ||
                 AccountingRefreshCoordinator.IsQuarterlyPeriodLabel(record.PeriodLabel) ||
@@ -131,19 +134,59 @@ public sealed class GstReconciliationViewModel : PageViewModel
                 ? "Monthly"
                 : string.Empty;
         var settingsFrequency = snapshot.GstJournalSettings?.FilingFrequency ?? string.Empty;
-        ReportingFrequency = detectedFrequency.Length > 0
+        var resolvedFrequency = detectedFrequency.Length > 0
             ? detectedFrequency
             : string.IsNullOrWhiteSpace(settingsFrequency) ? "Monthly" : settingsFrequency;
 
+        var fingerprint = ComputeGstSnapshotFingerprint(
+            resolvedFrequency,
+            snapshot.GstReconciliation,
+            snapshot.GstReturns,
+            snapshot.GstLedgerPeriods,
+            snapshot.GstNilSalesOptions);
+        var sameScope = _preparedClientId == client.Id &&
+            _preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase);
+        if (sameScope && string.Equals(_lastWarmGstFingerprint, fingerprint, StringComparison.Ordinal))
+            return;
+
+        var priorBreakupPeriodKey = sameScope && HasSelectedBreakup ? _selectedBreakupPeriodKey : string.Empty;
+        var priorBreakupColumnKey = sameScope && HasSelectedBreakup ? _selectedBreakupColumnKey : string.Empty;
+        var priorReturnPeriodKey = sameScope ? SelectedReturn?.PeriodKey : null;
+        var priorSourceReturnId = sameScope ? SelectedSourceReturn?.PersistentId : null;
+
+        PaymentRows.Clear(); LiabilityBreakupRows.Clear(); RawFields.Clear();
+        ReportingFrequency = resolvedFrequency;
+
         _taxBreakupsHydrated = false;
-        ClearSelectedBreakup();
         Rows.ReplaceRange(snapshot.GstReconciliation);
         SourceReturns.ReplaceRange(snapshot.GstReturns);
         Returns.ReplaceRange(GstReconciliationService.AggregateReturns(snapshot.GstReturns, ReportingFrequency));
         NilSalesOptions.ReplaceRange(snapshot.GstNilSalesOptions);
         LedgerPeriods.ReplaceRange(GstReconciliationService.AggregateLedgerPeriods(snapshot.GstLedgerPeriods, ReportingFrequency));
-        SelectedReturn = Returns.FirstOrDefault(); SelectedSourceReturn = SourceReturns.FirstOrDefault();
-        _preparedClientId = client.Id; _preparedFinancialYear = client.FinancialYear;
+        SelectedReturn = !string.IsNullOrWhiteSpace(priorReturnPeriodKey)
+            ? Returns.FirstOrDefault(row => row.PeriodKey.Equals(priorReturnPeriodKey, StringComparison.OrdinalIgnoreCase)) ?? Returns.FirstOrDefault()
+            : Returns.FirstOrDefault();
+        SelectedSourceReturn = priorSourceReturnId is > 0
+            ? SourceReturns.FirstOrDefault(row => row.PersistentId == priorSourceReturnId.Value) ?? SourceReturns.FirstOrDefault()
+            : SourceReturns.FirstOrDefault();
+
+        if (priorBreakupPeriodKey.Length > 0)
+        {
+            var matchedRow = Rows.FirstOrDefault(row =>
+                row.PeriodKey.Equals(priorBreakupPeriodKey, StringComparison.OrdinalIgnoreCase));
+            if (matchedRow is not null)
+                ShowBreakupForSelection(matchedRow, priorBreakupColumnKey.Length > 0 ? priorBreakupColumnKey : null);
+            else
+                ClearSelectedBreakup();
+        }
+        else if (!sameScope)
+        {
+            ClearSelectedBreakup();
+        }
+
+        _preparedClientId = client.Id;
+        _preparedFinancialYear = client.FinancialYear;
+        _lastWarmGstFingerprint = fingerprint;
         StatusText = $"GSTR-3B ready • {Rows.Count:N0} reconciliation period(s) prepared in its own cache stream.";
         NotifySummary();
     }
@@ -297,6 +340,15 @@ public sealed class GstReconciliationViewModel : PageViewModel
 
     public void Refresh()
     {
+        var client = _clientContext.CurrentClient;
+        var sameScope = client is not null &&
+            _preparedClientId == client.Id &&
+            _preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase);
+        var priorBreakupPeriodKey = sameScope && HasSelectedBreakup ? _selectedBreakupPeriodKey : string.Empty;
+        var priorBreakupColumnKey = sameScope && HasSelectedBreakup ? _selectedBreakupColumnKey : string.Empty;
+        var priorReturnPeriodKey = sameScope ? SelectedReturn?.PeriodKey : null;
+        var priorSourceReturnId = sameScope ? SelectedSourceReturn?.PersistentId : null;
+
         Rows.Clear();
         Returns.Clear();
         SourceReturns.Clear();
@@ -308,13 +360,14 @@ public sealed class GstReconciliationViewModel : PageViewModel
         SelectedReturn = null;
         SelectedSourceReturn = null;
         _taxBreakupsHydrated = false;
-        ClearSelectedBreakup();
+        if (!sameScope)
+            ClearSelectedBreakup();
 
-        var client = _clientContext.CurrentClient;
         if (client is null)
         {
             _preparedClientId = 0;
             _preparedFinancialYear = string.Empty;
+            _lastWarmGstFingerprint = string.Empty;
             StatusText = "Open a client to use GSTR-3B reconciliation.";
             NotifySummary();
             return;
@@ -336,7 +389,8 @@ public sealed class GstReconciliationViewModel : PageViewModel
             _journalRepository.SaveSettings(settings);
         }
 
-        foreach (var option in _refreshCoordinator.GetNilSalesOptions(client))
+        var nilSalesOptions = _refreshCoordinator.GetNilSalesOptions(client).ToArray();
+        foreach (var option in nilSalesOptions)
         {
             NilSalesOptions.Add(option);
         }
@@ -370,8 +424,21 @@ public sealed class GstReconciliationViewModel : PageViewModel
             LedgerPeriods.Add(row);
         }
 
-        SelectedReturn = Returns.FirstOrDefault();
-        SelectedSourceReturn = SourceReturns.FirstOrDefault();
+        SelectedReturn = !string.IsNullOrWhiteSpace(priorReturnPeriodKey)
+            ? Returns.FirstOrDefault(row => row.PeriodKey.Equals(priorReturnPeriodKey, StringComparison.OrdinalIgnoreCase)) ?? Returns.FirstOrDefault()
+            : Returns.FirstOrDefault();
+        SelectedSourceReturn = priorSourceReturnId is > 0
+            ? SourceReturns.FirstOrDefault(row => row.PersistentId == priorSourceReturnId.Value) ?? SourceReturns.FirstOrDefault()
+            : SourceReturns.FirstOrDefault();
+        if (priorBreakupPeriodKey.Length > 0)
+        {
+            var matchedRow = Rows.FirstOrDefault(row =>
+                row.PeriodKey.Equals(priorBreakupPeriodKey, StringComparison.OrdinalIgnoreCase));
+            if (matchedRow is not null)
+                ShowBreakupForSelection(matchedRow, priorBreakupColumnKey.Length > 0 ? priorBreakupColumnKey : null);
+            else
+                ClearSelectedBreakup();
+        }
         StatusText =
             $"{ReportingFrequency} workbook-parity reconciliation: {Rows.Count:N0} periods, " +
             $"{MatchedCount:N0} matched, {DifferenceCount:N0} mismatches and " +
@@ -379,6 +446,12 @@ public sealed class GstReconciliationViewModel : PageViewModel
             "Tables 3.1, 3.1.1, 3.2, all Table 4 rows, Tables 5/5.1, the full Table 6.1 matrix and liability breakup are retained from each imported PDF.";
         _preparedClientId = client.Id;
         _preparedFinancialYear = client.FinancialYear;
+        _lastWarmGstFingerprint = ComputeGstSnapshotFingerprint(
+            ReportingFrequency,
+            storedRows,
+            sourceReturns,
+            rawLedgers,
+            nilSalesOptions);
         NotifySummary();
     }
 
@@ -1012,6 +1085,7 @@ public sealed class GstReconciliationViewModel : PageViewModel
         {
             _preparedClientId = 0;
             _preparedFinancialYear = string.Empty;
+            _lastWarmGstFingerprint = string.Empty;
             _taxBreakupsHydrated = false;
             ClearSelectedBreakup();
             if (_isPageActive) StatusText = "GSTR-3B is preparing in the background.";
@@ -1180,6 +1254,8 @@ public sealed class GstReconciliationViewModel : PageViewModel
         SelectedBreakupTitle = title;
         SelectedBreakupSubtitle = subtitle;
         SelectedBreakupWarning = warning;
+        _selectedBreakupPeriodKey = items.Count > 0 ? (row.PeriodKey ?? string.Empty) : string.Empty;
+        _selectedBreakupColumnKey = items.Count > 0 ? key : string.Empty;
         HasSelectedBreakup = items.Count > 0;
     }
 
@@ -1189,8 +1265,25 @@ public sealed class GstReconciliationViewModel : PageViewModel
         SelectedBreakupTitle = string.Empty;
         SelectedBreakupSubtitle = string.Empty;
         SelectedBreakupWarning = string.Empty;
+        _selectedBreakupPeriodKey = string.Empty;
+        _selectedBreakupColumnKey = string.Empty;
         HasSelectedBreakup = false;
     }
+
+    private static string ComputeGstSnapshotFingerprint(
+        string reportingFrequency,
+        IReadOnlyList<GstReconciliationRow> rows,
+        IReadOnlyList<Gstr3bReturnRecord> returns,
+        IReadOnlyList<GstLedgerPeriodBalance> ledgerPeriods,
+        IReadOnlyList<GstNilSalesPeriodOption> nilSalesOptions) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            reportingFrequency,
+            rows,
+            returns,
+            ledgerPeriods,
+            nilSalesOptions
+        })));
 
     private void EnsureTaxBreakupsHydrated()
     {

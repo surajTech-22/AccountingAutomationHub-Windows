@@ -20,15 +20,19 @@ public sealed class SqliteTallyRepository
 {
     private const string GzipPayloadPrefix = "AAH_GZIP_V1:";
     private const int MinCompressLength = 512;
+    private static readonly TimeSpan CompanySeenThrottleWindow = TimeSpan.FromSeconds(30);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Signature, DateTime WrittenUtc)> _recentCompanySeen = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _connectionString;
+    private readonly string _databasePath;
     private readonly string _auditConnectionString;
 
     public SqliteTallyRepository()
     {
         ApplicationDataPaths.EnsureFolders();
+        _databasePath = ApplicationDataPaths.DatabasePath;
         _connectionString = new SqliteConnectionStringBuilder
         {
-            DataSource = ApplicationDataPaths.DatabasePath,
+            DataSource = _databasePath,
             Mode = SqliteOpenMode.ReadWriteCreate,
             Cache = SqliteCacheMode.Private
         }.ToString();
@@ -48,6 +52,8 @@ public sealed class SqliteTallyRepository
             throw new ArgumentException("A database connection string is required.", nameof(databaseConnectionString));
         _connectionString = databaseConnectionString;
         _auditConnectionString = databaseConnectionString;
+        try { _databasePath = new SqliteConnectionStringBuilder(databaseConnectionString).DataSource; }
+        catch { _databasePath = ApplicationDataPaths.DatabasePath; }
     }
 
     public void Initialize() =>
@@ -315,28 +321,31 @@ public sealed class SqliteTallyRepository
         TallyReportSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText =
-            """
-            INSERT INTO TallyReportAuthority
-            (CompanyKey,FinancialYear,ReportName,FromDate,ToDate,AuthorityAlterId,SnapshotJson,RefreshedUtc)
-            VALUES
-            ($CompanyKey,$FinancialYear,$ReportName,$FromDate,$ToDate,$AlterId,$Json,$Utc)
-            ON CONFLICT(CompanyKey,FinancialYear,ReportName,FromDate,ToDate) DO UPDATE SET
-                AuthorityAlterId=excluded.AuthorityAlterId,
-                SnapshotJson=excluded.SnapshotJson,
-                RefreshedUtc=excluded.RefreshedUtc;
-            """;
-        command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
-        command.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
-        command.Parameters.AddWithValue("$ReportName", snapshot.DisplayName.Trim());
-        command.Parameters.AddWithValue("$FromDate", snapshot.FromDate.Date.ToString("yyyy-MM-dd"));
-        command.Parameters.AddWithValue("$ToDate", snapshot.ToDate.Date.ToString("yyyy-MM-dd"));
-        command.Parameters.AddWithValue("$AlterId", authorityAlterId);
-        command.Parameters.AddWithValue("$Json", CompressPayload(System.Text.Json.JsonSerializer.Serialize(snapshot)));
-        command.Parameters.AddWithValue("$Utc", DateTime.UtcNow.ToString("O"));
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                INSERT INTO TallyReportAuthority
+                (CompanyKey,FinancialYear,ReportName,FromDate,ToDate,AuthorityAlterId,SnapshotJson,RefreshedUtc)
+                VALUES
+                ($CompanyKey,$FinancialYear,$ReportName,$FromDate,$ToDate,$AlterId,$Json,$Utc)
+                ON CONFLICT(CompanyKey,FinancialYear,ReportName,FromDate,ToDate) DO UPDATE SET
+                    AuthorityAlterId=excluded.AuthorityAlterId,
+                    SnapshotJson=excluded.SnapshotJson,
+                    RefreshedUtc=excluded.RefreshedUtc;
+                """;
+            command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
+            command.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
+            command.Parameters.AddWithValue("$ReportName", snapshot.DisplayName.Trim());
+            command.Parameters.AddWithValue("$FromDate", snapshot.FromDate.Date.ToString("yyyy-MM-dd"));
+            command.Parameters.AddWithValue("$ToDate", snapshot.ToDate.Date.ToString("yyyy-MM-dd"));
+            command.Parameters.AddWithValue("$AlterId", authorityAlterId);
+            command.Parameters.AddWithValue("$Json", CompressPayload(System.Text.Json.JsonSerializer.Serialize(snapshot)));
+            command.Parameters.AddWithValue("$Utc", DateTime.UtcNow.ToString("O"));
+            command.ExecuteNonQuery();
+        });
     }
 
     public TallyReportSnapshot? GetReportAuthority(
@@ -431,41 +440,44 @@ public sealed class SqliteTallyRepository
     public void UpsertBankSyncState(TallyBankSyncState state)
     {
         ArgumentNullException.ThrowIfNull(state);
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText =
-            """
-            INSERT INTO TallyBankSyncState
-            (ClientId,FinancialYear,CompanyKey,LastTallyChangeToken,LastVoucherCount,LastFyVoucherCount,LastAlterId,
-             LastBankInputToken,LastStockItemCount,LastStockAuthorityUtc,LastFullSyncUtc,LastIncrementalSyncUtc,LastStatus)
-            VALUES
-            ($ClientId,$FinancialYear,$CompanyKey,$Token,$VoucherCount,$FyVoucherCount,$AlterId,$BankToken,$StockItemCount,$StockAuthorityUtc,$FullUtc,$IncrementalUtc,$Status)
-            ON CONFLICT(ClientId,FinancialYear,CompanyKey) DO UPDATE SET
-                LastTallyChangeToken=excluded.LastTallyChangeToken,
-                LastVoucherCount=excluded.LastVoucherCount,
-                LastFyVoucherCount=CASE WHEN excluded.LastFyVoucherCount < 0 THEN TallyBankSyncState.LastFyVoucherCount ELSE excluded.LastFyVoucherCount END,
-                LastAlterId=excluded.LastAlterId,
-                LastBankInputToken=excluded.LastBankInputToken,
-                LastStockItemCount=CASE WHEN excluded.LastStockAuthorityUtc='' THEN TallyBankSyncState.LastStockItemCount ELSE excluded.LastStockItemCount END,
-                LastStockAuthorityUtc=CASE WHEN excluded.LastStockAuthorityUtc='' THEN TallyBankSyncState.LastStockAuthorityUtc ELSE excluded.LastStockAuthorityUtc END,
-                LastFullSyncUtc=excluded.LastFullSyncUtc,
-                LastIncrementalSyncUtc=excluded.LastIncrementalSyncUtc,
-                LastStatus=excluded.LastStatus;
-            """;
-        command.Parameters.AddWithValue("$ClientId", state.ClientId);
-        command.Parameters.AddWithValue("$FinancialYear", state.FinancialYear.Trim());
-        command.Parameters.AddWithValue("$CompanyKey", state.CompanyKey.Trim());
-        command.Parameters.AddWithValue("$Token", state.LastTallyChangeToken.Trim());
-        command.Parameters.AddWithValue("$VoucherCount", state.LastVoucherCount);
-        command.Parameters.AddWithValue("$FyVoucherCount", state.LastFyVoucherCount);
-        command.Parameters.AddWithValue("$AlterId", state.LastAlterId);
-        command.Parameters.AddWithValue("$BankToken", state.LastBankInputToken.Trim());
-        command.Parameters.AddWithValue("$StockItemCount", Math.Max(0, state.LastStockItemCount));
-        command.Parameters.AddWithValue("$StockAuthorityUtc", state.LastStockAuthorityUtc == default ? string.Empty : state.LastStockAuthorityUtc.ToString("O"));
-        command.Parameters.AddWithValue("$FullUtc", state.LastFullSyncUtc == default ? string.Empty : state.LastFullSyncUtc.ToString("O"));
-        command.Parameters.AddWithValue("$IncrementalUtc", state.LastIncrementalSyncUtc == default ? string.Empty : state.LastIncrementalSyncUtc.ToString("O"));
-        command.Parameters.AddWithValue("$Status", state.LastStatus.Trim());
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                INSERT INTO TallyBankSyncState
+                (ClientId,FinancialYear,CompanyKey,LastTallyChangeToken,LastVoucherCount,LastFyVoucherCount,LastAlterId,
+                 LastBankInputToken,LastStockItemCount,LastStockAuthorityUtc,LastFullSyncUtc,LastIncrementalSyncUtc,LastStatus)
+                VALUES
+                ($ClientId,$FinancialYear,$CompanyKey,$Token,$VoucherCount,$FyVoucherCount,$AlterId,$BankToken,$StockItemCount,$StockAuthorityUtc,$FullUtc,$IncrementalUtc,$Status)
+                ON CONFLICT(ClientId,FinancialYear,CompanyKey) DO UPDATE SET
+                    LastTallyChangeToken=excluded.LastTallyChangeToken,
+                    LastVoucherCount=excluded.LastVoucherCount,
+                    LastFyVoucherCount=CASE WHEN excluded.LastFyVoucherCount < 0 THEN TallyBankSyncState.LastFyVoucherCount ELSE excluded.LastFyVoucherCount END,
+                    LastAlterId=excluded.LastAlterId,
+                    LastBankInputToken=excluded.LastBankInputToken,
+                    LastStockItemCount=CASE WHEN excluded.LastStockAuthorityUtc='' THEN TallyBankSyncState.LastStockItemCount ELSE excluded.LastStockItemCount END,
+                    LastStockAuthorityUtc=CASE WHEN excluded.LastStockAuthorityUtc='' THEN TallyBankSyncState.LastStockAuthorityUtc ELSE excluded.LastStockAuthorityUtc END,
+                    LastFullSyncUtc=excluded.LastFullSyncUtc,
+                    LastIncrementalSyncUtc=excluded.LastIncrementalSyncUtc,
+                    LastStatus=excluded.LastStatus;
+                """;
+            command.Parameters.AddWithValue("$ClientId", state.ClientId);
+            command.Parameters.AddWithValue("$FinancialYear", state.FinancialYear.Trim());
+            command.Parameters.AddWithValue("$CompanyKey", state.CompanyKey.Trim());
+            command.Parameters.AddWithValue("$Token", state.LastTallyChangeToken.Trim());
+            command.Parameters.AddWithValue("$VoucherCount", state.LastVoucherCount);
+            command.Parameters.AddWithValue("$FyVoucherCount", state.LastFyVoucherCount);
+            command.Parameters.AddWithValue("$AlterId", state.LastAlterId);
+            command.Parameters.AddWithValue("$BankToken", state.LastBankInputToken.Trim());
+            command.Parameters.AddWithValue("$StockItemCount", Math.Max(0, state.LastStockItemCount));
+            command.Parameters.AddWithValue("$StockAuthorityUtc", state.LastStockAuthorityUtc == default ? string.Empty : state.LastStockAuthorityUtc.ToString("O"));
+            command.Parameters.AddWithValue("$FullUtc", state.LastFullSyncUtc == default ? string.Empty : state.LastFullSyncUtc.ToString("O"));
+            command.Parameters.AddWithValue("$IncrementalUtc", state.LastIncrementalSyncUtc == default ? string.Empty : state.LastIncrementalSyncUtc.ToString("O"));
+            command.Parameters.AddWithValue("$Status", state.LastStatus.Trim());
+            command.ExecuteNonQuery();
+        });
     }
 
     // FIXED41: Bank/Inter-Bank workflows share this row for their input fingerprint,
@@ -479,23 +491,26 @@ public sealed class SqliteTallyRepository
         string bankInputToken,
         string status)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText =
-            """
-            INSERT INTO TallyBankSyncState
-            (ClientId,FinancialYear,CompanyKey,LastBankInputToken,LastStatus)
-            VALUES ($ClientId,$FinancialYear,$CompanyKey,$BankToken,$Status)
-            ON CONFLICT(ClientId,FinancialYear,CompanyKey) DO UPDATE SET
-                LastBankInputToken=excluded.LastBankInputToken,
-                LastStatus=excluded.LastStatus;
-            """;
-        command.Parameters.AddWithValue("$ClientId", clientId);
-        command.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
-        command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
-        command.Parameters.AddWithValue("$BankToken", bankInputToken.Trim());
-        command.Parameters.AddWithValue("$Status", status.Trim());
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                INSERT INTO TallyBankSyncState
+                (ClientId,FinancialYear,CompanyKey,LastBankInputToken,LastStatus)
+                VALUES ($ClientId,$FinancialYear,$CompanyKey,$BankToken,$Status)
+                ON CONFLICT(ClientId,FinancialYear,CompanyKey) DO UPDATE SET
+                    LastBankInputToken=excluded.LastBankInputToken,
+                    LastStatus=excluded.LastStatus;
+                """;
+            command.Parameters.AddWithValue("$ClientId", clientId);
+            command.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
+            command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
+            command.Parameters.AddWithValue("$BankToken", bankInputToken.Trim());
+            command.Parameters.AddWithValue("$Status", status.Trim());
+            command.ExecuteNonQuery();
+        });
     }
 
     public void DeleteConvertedBankStatementLinksForMasterIds(
@@ -1036,65 +1051,86 @@ public sealed class SqliteTallyRepository
         if (clientId <= 0 || string.IsNullOrWhiteSpace(companyKey) ||
             string.IsNullOrWhiteSpace(companyName) || string.IsNullOrWhiteSpace(numericCompanyNumber) ||
             !numericCompanyNumber.All(char.IsDigit)) return false;
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            UPDATE TallyClientLinks
-            SET CompanyNumber=$number, UpdatedUtc=$updated
-            WHERE ClientId=$clientId AND CompanyKey=$key COLLATE NOCASE
-              AND CompanyName=$name COLLATE NOCASE;
-            """;
-        command.Parameters.AddWithValue("$number", numericCompanyNumber);
-        command.Parameters.AddWithValue("$updated", DateTime.UtcNow.ToString("O"));
-        command.Parameters.AddWithValue("$clientId", clientId);
-        command.Parameters.AddWithValue("$key", companyKey);
-        command.Parameters.AddWithValue("$name", companyName);
-        return command.ExecuteNonQuery() == 1;
+        return SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                UPDATE TallyClientLinks
+                SET CompanyNumber=$number, UpdatedUtc=$updated
+                WHERE ClientId=$clientId AND CompanyKey=$key COLLATE NOCASE
+                  AND CompanyName=$name COLLATE NOCASE;
+                """;
+            command.Parameters.AddWithValue("$number", numericCompanyNumber);
+            command.Parameters.AddWithValue("$updated", DateTime.UtcNow.ToString("O"));
+            command.Parameters.AddWithValue("$clientId", clientId);
+            command.Parameters.AddWithValue("$key", companyKey);
+            command.Parameters.AddWithValue("$name", companyName);
+            return command.ExecuteNonQuery() == 1;
+        });
     }
 
     public void UpdateCompanySeen(TallyCompanyInfo company)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText =
-            """
-            UPDATE TallyClientLinks
-            SET CompanyName = $CompanyName,
-                CompanyNumber = CASE WHEN length(trim($CompanyNumber)) > 0 THEN $CompanyNumber ELSE CompanyNumber END,
-                Gstin = $Gstin,
-                StateName = $StateName,
-                BooksFrom = $BooksFrom,
-                StartingFrom = $StartingFrom,
-                FinancialYear = $FinancialYear,
-                LastSeenUtc = $LastSeenUtc,
-                GroupCount = CASE WHEN $GroupCount > 0 THEN $GroupCount ELSE GroupCount END,
-                LedgerCount = CASE WHEN $LedgerCount > 0 THEN $LedgerCount ELSE LedgerCount END,
-                VoucherTypeCount = CASE WHEN $VoucherTypeCount > 0 THEN $VoucherTypeCount ELSE VoucherTypeCount END,
-                StockItemCount = CASE WHEN $StockItemCount > 0 THEN $StockItemCount ELSE StockItemCount END,
-                UnitCount = CASE WHEN $UnitCount > 0 THEN $UnitCount ELSE UnitCount END,
-                GodownCount = CASE WHEN $GodownCount > 0 THEN $GodownCount ELSE GodownCount END,
-                VoucherCount = CASE WHEN $VoucherCount > 0 THEN $VoucherCount ELSE VoucherCount END,
-                UpdatedUtc = $UpdatedUtc
-            WHERE CompanyKey = $CompanyKey;
-            """;
-        command.Parameters.AddWithValue("$CompanyKey", company.CompanyKey.Trim());
-        command.Parameters.AddWithValue("$CompanyName", company.Name.Trim());
-        command.Parameters.AddWithValue("$CompanyNumber", company.CompanyNumber.Trim());
-        command.Parameters.AddWithValue("$Gstin", company.Gstin.Trim());
-        command.Parameters.AddWithValue("$StateName", company.StateName.Trim());
-        command.Parameters.AddWithValue("$BooksFrom", company.BooksFrom.Trim());
-        command.Parameters.AddWithValue("$StartingFrom", company.StartingFrom.Trim());
-        command.Parameters.AddWithValue("$FinancialYear", company.FinancialYear.Trim());
-        command.Parameters.AddWithValue("$LastSeenUtc", DateTime.UtcNow.ToString("O"));
-        command.Parameters.AddWithValue("$GroupCount", company.GroupCount);
-        command.Parameters.AddWithValue("$LedgerCount", company.LedgerCount);
-        command.Parameters.AddWithValue("$VoucherTypeCount", company.VoucherTypeCount);
-        command.Parameters.AddWithValue("$StockItemCount", company.StockItemCount);
-        command.Parameters.AddWithValue("$UnitCount", company.UnitCount);
-        command.Parameters.AddWithValue("$GodownCount", company.GodownCount);
-        command.Parameters.AddWithValue("$VoucherCount", company.VoucherCount);
-        command.Parameters.AddWithValue("$UpdatedUtc", DateTime.UtcNow.ToString("O"));
-        command.ExecuteNonQuery();
+        var key = company.CompanyKey.Trim();
+        var signature = string.Join("|",
+            company.Name.Trim(), company.CompanyNumber.Trim(), company.Gstin.Trim(),
+            company.StateName.Trim(), company.BooksFrom.Trim(), company.StartingFrom.Trim(),
+            company.FinancialYear.Trim(), company.GroupCount, company.LedgerCount,
+            company.VoucherTypeCount, company.StockItemCount, company.UnitCount,
+            company.GodownCount, company.VoucherCount);
+        var utcNow = DateTime.UtcNow;
+        if (_recentCompanySeen.TryGetValue(key, out var prior) &&
+            string.Equals(prior.Signature, signature, StringComparison.Ordinal) &&
+            (utcNow - prior.WrittenUtc) < CompanySeenThrottleWindow)
+            return;
+
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                UPDATE TallyClientLinks
+                SET CompanyName = $CompanyName,
+                    CompanyNumber = CASE WHEN length(trim($CompanyNumber)) > 0 THEN $CompanyNumber ELSE CompanyNumber END,
+                    Gstin = $Gstin,
+                    StateName = $StateName,
+                    BooksFrom = $BooksFrom,
+                    StartingFrom = $StartingFrom,
+                    FinancialYear = $FinancialYear,
+                    LastSeenUtc = $LastSeenUtc,
+                    GroupCount = CASE WHEN $GroupCount > 0 THEN $GroupCount ELSE GroupCount END,
+                    LedgerCount = CASE WHEN $LedgerCount > 0 THEN $LedgerCount ELSE LedgerCount END,
+                    VoucherTypeCount = CASE WHEN $VoucherTypeCount > 0 THEN $VoucherTypeCount ELSE VoucherTypeCount END,
+                    StockItemCount = CASE WHEN $StockItemCount > 0 THEN $StockItemCount ELSE StockItemCount END,
+                    UnitCount = CASE WHEN $UnitCount > 0 THEN $UnitCount ELSE UnitCount END,
+                    GodownCount = CASE WHEN $GodownCount > 0 THEN $GodownCount ELSE GodownCount END,
+                    VoucherCount = CASE WHEN $VoucherCount > 0 THEN $VoucherCount ELSE VoucherCount END,
+                    UpdatedUtc = $UpdatedUtc
+                WHERE CompanyKey = $CompanyKey;
+                """;
+            var nowText = utcNow.ToString("O");
+            command.Parameters.AddWithValue("$CompanyKey", key);
+            command.Parameters.AddWithValue("$CompanyName", company.Name.Trim());
+            command.Parameters.AddWithValue("$CompanyNumber", company.CompanyNumber.Trim());
+            command.Parameters.AddWithValue("$Gstin", company.Gstin.Trim());
+            command.Parameters.AddWithValue("$StateName", company.StateName.Trim());
+            command.Parameters.AddWithValue("$BooksFrom", company.BooksFrom.Trim());
+            command.Parameters.AddWithValue("$StartingFrom", company.StartingFrom.Trim());
+            command.Parameters.AddWithValue("$FinancialYear", company.FinancialYear.Trim());
+            command.Parameters.AddWithValue("$LastSeenUtc", nowText);
+            command.Parameters.AddWithValue("$GroupCount", company.GroupCount);
+            command.Parameters.AddWithValue("$LedgerCount", company.LedgerCount);
+            command.Parameters.AddWithValue("$VoucherTypeCount", company.VoucherTypeCount);
+            command.Parameters.AddWithValue("$StockItemCount", company.StockItemCount);
+            command.Parameters.AddWithValue("$UnitCount", company.UnitCount);
+            command.Parameters.AddWithValue("$GodownCount", company.GodownCount);
+            command.Parameters.AddWithValue("$VoucherCount", company.VoucherCount);
+            command.Parameters.AddWithValue("$UpdatedUtc", nowText);
+            command.ExecuteNonQuery();
+        });
+        _recentCompanySeen[key] = (signature, utcNow);
     }
 
     public void UpdateSynchronization(
@@ -1108,54 +1144,57 @@ public sealed class SqliteTallyRepository
         string status,
         string error = "")
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText =
-            """
-            UPDATE TallyClientLinks
-            SET LastMasterSyncUtc = $LastMasterSyncUtc,
-                LastReportRefreshUtc = $LastReportRefreshUtc,
-                LastChangeToken = $LastChangeToken,
-                GroupCount = $GroupCount,
-                LedgerCount = $LedgerCount,
-                VoucherTypeCount = $VoucherTypeCount,
-                StockItemCount = $StockItemCount,
-                UnitCount = $UnitCount,
-                GodownCount = $GodownCount,
-                VoucherCount = $VoucherCount,
-                MasterCount = $MasterCount,
-                DuplicateMasterCount = $DuplicateMasterCount,
-                ConflictingMasterCount = $ConflictingMasterCount,
-                DuplicateVoucherCount = $DuplicateVoucherCount,
-                ConflictingVoucherCount = $ConflictingVoucherCount,
-                LastSyncStatus = $LastSyncStatus,
-                LastError = $LastError,
-                UpdatedUtc = $UpdatedUtc
-            WHERE ClientId = $ClientId
-              AND CompanyKey = $CompanyKey;
-            """;
-        var now = DateTime.UtcNow.ToString("O");
-        command.Parameters.AddWithValue("$ClientId", clientId);
-        command.Parameters.AddWithValue("$CompanyKey", company.CompanyKey.Trim());
-        command.Parameters.AddWithValue("$LastMasterSyncUtc", now);
-        command.Parameters.AddWithValue("$LastReportRefreshUtc", now);
-        command.Parameters.AddWithValue("$LastChangeToken", changeToken.Trim());
-        command.Parameters.AddWithValue("$GroupCount", masterResult.GroupCount);
-        command.Parameters.AddWithValue("$LedgerCount", masterResult.LedgerCount);
-        command.Parameters.AddWithValue("$VoucherTypeCount", masterResult.VoucherTypeCount);
-        command.Parameters.AddWithValue("$StockItemCount", masterResult.StockItemCount);
-        command.Parameters.AddWithValue("$UnitCount", masterResult.UnitCount);
-        command.Parameters.AddWithValue("$GodownCount", masterResult.GodownCount);
-        command.Parameters.AddWithValue("$VoucherCount", voucherCount);
-        command.Parameters.AddWithValue("$MasterCount", masterResult.UniqueObjects);
-        command.Parameters.AddWithValue("$DuplicateMasterCount", masterResult.DuplicateObjects);
-        command.Parameters.AddWithValue("$ConflictingMasterCount", masterResult.ConflictingObjects);
-        command.Parameters.AddWithValue("$DuplicateVoucherCount", duplicateVoucherCount);
-        command.Parameters.AddWithValue("$ConflictingVoucherCount", conflictingVoucherCount);
-        command.Parameters.AddWithValue("$LastSyncStatus", status.Trim());
-        command.Parameters.AddWithValue("$LastError", error.Trim());
-        command.Parameters.AddWithValue("$UpdatedUtc", now);
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                UPDATE TallyClientLinks
+                SET LastMasterSyncUtc = $LastMasterSyncUtc,
+                    LastReportRefreshUtc = $LastReportRefreshUtc,
+                    LastChangeToken = $LastChangeToken,
+                    GroupCount = $GroupCount,
+                    LedgerCount = $LedgerCount,
+                    VoucherTypeCount = $VoucherTypeCount,
+                    StockItemCount = $StockItemCount,
+                    UnitCount = $UnitCount,
+                    GodownCount = $GodownCount,
+                    VoucherCount = $VoucherCount,
+                    MasterCount = $MasterCount,
+                    DuplicateMasterCount = $DuplicateMasterCount,
+                    ConflictingMasterCount = $ConflictingMasterCount,
+                    DuplicateVoucherCount = $DuplicateVoucherCount,
+                    ConflictingVoucherCount = $ConflictingVoucherCount,
+                    LastSyncStatus = $LastSyncStatus,
+                    LastError = $LastError,
+                    UpdatedUtc = $UpdatedUtc
+                WHERE ClientId = $ClientId
+                  AND CompanyKey = $CompanyKey;
+                """;
+            var now = DateTime.UtcNow.ToString("O");
+            command.Parameters.AddWithValue("$ClientId", clientId);
+            command.Parameters.AddWithValue("$CompanyKey", company.CompanyKey.Trim());
+            command.Parameters.AddWithValue("$LastMasterSyncUtc", now);
+            command.Parameters.AddWithValue("$LastReportRefreshUtc", now);
+            command.Parameters.AddWithValue("$LastChangeToken", changeToken.Trim());
+            command.Parameters.AddWithValue("$GroupCount", masterResult.GroupCount);
+            command.Parameters.AddWithValue("$LedgerCount", masterResult.LedgerCount);
+            command.Parameters.AddWithValue("$VoucherTypeCount", masterResult.VoucherTypeCount);
+            command.Parameters.AddWithValue("$StockItemCount", masterResult.StockItemCount);
+            command.Parameters.AddWithValue("$UnitCount", masterResult.UnitCount);
+            command.Parameters.AddWithValue("$GodownCount", masterResult.GodownCount);
+            command.Parameters.AddWithValue("$VoucherCount", voucherCount);
+            command.Parameters.AddWithValue("$MasterCount", masterResult.UniqueObjects);
+            command.Parameters.AddWithValue("$DuplicateMasterCount", masterResult.DuplicateObjects);
+            command.Parameters.AddWithValue("$ConflictingMasterCount", masterResult.ConflictingObjects);
+            command.Parameters.AddWithValue("$DuplicateVoucherCount", duplicateVoucherCount);
+            command.Parameters.AddWithValue("$ConflictingVoucherCount", conflictingVoucherCount);
+            command.Parameters.AddWithValue("$LastSyncStatus", status.Trim());
+            command.Parameters.AddWithValue("$LastError", error.Trim());
+            command.Parameters.AddWithValue("$UpdatedUtc", now);
+            command.ExecuteNonQuery();
+        });
     }
 
     public void UpdateAuthorityCheckpoint(
@@ -1165,36 +1204,39 @@ public sealed class SqliteTallyRepository
         string status,
         string error = "")
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText =
-            """
-            UPDATE TallyClientLinks
-            SET LastSeenUtc=$Now, LastMasterSyncUtc=$Now, LastChangeToken=$Token,
-                GroupCount=CASE WHEN $GroupCount>0 THEN $GroupCount ELSE GroupCount END,
-                LedgerCount=CASE WHEN $LedgerCount>0 THEN $LedgerCount ELSE LedgerCount END,
-                VoucherTypeCount=CASE WHEN $VoucherTypeCount>0 THEN $VoucherTypeCount ELSE VoucherTypeCount END,
-                StockItemCount=CASE WHEN $StockItemCount>0 THEN $StockItemCount ELSE StockItemCount END,
-                UnitCount=CASE WHEN $UnitCount>0 THEN $UnitCount ELSE UnitCount END,
-                GodownCount=CASE WHEN $GodownCount>0 THEN $GodownCount ELSE GodownCount END,
-                VoucherCount=$VoucherCount, LastSyncStatus=$Status, LastError=$Error, UpdatedUtc=$Now
-            WHERE ClientId=$ClientId AND CompanyKey=$CompanyKey;
-            """;
-        var now = DateTime.UtcNow.ToString("O");
-        command.Parameters.AddWithValue("$Now", now);
-        command.Parameters.AddWithValue("$Token", marker.Token.Trim());
-        command.Parameters.AddWithValue("$GroupCount", marker.GroupCount);
-        command.Parameters.AddWithValue("$LedgerCount", marker.LedgerCount);
-        command.Parameters.AddWithValue("$VoucherTypeCount", marker.VoucherTypeCount);
-        command.Parameters.AddWithValue("$StockItemCount", marker.StockItemCount);
-        command.Parameters.AddWithValue("$UnitCount", marker.UnitCount);
-        command.Parameters.AddWithValue("$GodownCount", marker.GodownCount);
-        command.Parameters.AddWithValue("$VoucherCount", marker.VoucherCount);
-        command.Parameters.AddWithValue("$Status", status.Trim());
-        command.Parameters.AddWithValue("$Error", error.Trim());
-        command.Parameters.AddWithValue("$ClientId", clientId);
-        command.Parameters.AddWithValue("$CompanyKey", company.CompanyKey.Trim());
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                UPDATE TallyClientLinks
+                SET LastSeenUtc=$Now, LastMasterSyncUtc=$Now, LastChangeToken=$Token,
+                    GroupCount=CASE WHEN $GroupCount>0 THEN $GroupCount ELSE GroupCount END,
+                    LedgerCount=CASE WHEN $LedgerCount>0 THEN $LedgerCount ELSE LedgerCount END,
+                    VoucherTypeCount=CASE WHEN $VoucherTypeCount>0 THEN $VoucherTypeCount ELSE VoucherTypeCount END,
+                    StockItemCount=CASE WHEN $StockItemCount>0 THEN $StockItemCount ELSE StockItemCount END,
+                    UnitCount=CASE WHEN $UnitCount>0 THEN $UnitCount ELSE UnitCount END,
+                    GodownCount=CASE WHEN $GodownCount>0 THEN $GodownCount ELSE GodownCount END,
+                    VoucherCount=$VoucherCount, LastSyncStatus=$Status, LastError=$Error, UpdatedUtc=$Now
+                WHERE ClientId=$ClientId AND CompanyKey=$CompanyKey;
+                """;
+            var now = DateTime.UtcNow.ToString("O");
+            command.Parameters.AddWithValue("$Now", now);
+            command.Parameters.AddWithValue("$Token", marker.Token.Trim());
+            command.Parameters.AddWithValue("$GroupCount", marker.GroupCount);
+            command.Parameters.AddWithValue("$LedgerCount", marker.LedgerCount);
+            command.Parameters.AddWithValue("$VoucherTypeCount", marker.VoucherTypeCount);
+            command.Parameters.AddWithValue("$StockItemCount", marker.StockItemCount);
+            command.Parameters.AddWithValue("$UnitCount", marker.UnitCount);
+            command.Parameters.AddWithValue("$GodownCount", marker.GodownCount);
+            command.Parameters.AddWithValue("$VoucherCount", marker.VoucherCount);
+            command.Parameters.AddWithValue("$Status", status.Trim());
+            command.Parameters.AddWithValue("$Error", error.Trim());
+            command.Parameters.AddWithValue("$ClientId", clientId);
+            command.Parameters.AddWithValue("$CompanyKey", company.CompanyKey.Trim());
+            command.ExecuteNonQuery();
+        });
     }
 
     public void UpdateErp9CoreLiveStatus(
@@ -1202,24 +1244,27 @@ public sealed class SqliteTallyRepository
         string companyKey,
         string status)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText =
-            """
-            UPDATE TallyClientLinks
-            SET LastSyncStatus = $LastSyncStatus,
-                LastError = '',
-                LastSeenUtc = $LastSeenUtc,
-                UpdatedUtc = $UpdatedUtc
-            WHERE ClientId = $ClientId AND CompanyKey = $CompanyKey;
-            """;
-        var now = DateTime.UtcNow.ToString("O");
-        command.Parameters.AddWithValue("$ClientId", clientId);
-        command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
-        command.Parameters.AddWithValue("$LastSyncStatus", status.Trim());
-        command.Parameters.AddWithValue("$LastSeenUtc", now);
-        command.Parameters.AddWithValue("$UpdatedUtc", now);
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                UPDATE TallyClientLinks
+                SET LastSyncStatus = $LastSyncStatus,
+                    LastError = '',
+                    LastSeenUtc = $LastSeenUtc,
+                    UpdatedUtc = $UpdatedUtc
+                WHERE ClientId = $ClientId AND CompanyKey = $CompanyKey;
+                """;
+            var now = DateTime.UtcNow.ToString("O");
+            command.Parameters.AddWithValue("$ClientId", clientId);
+            command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
+            command.Parameters.AddWithValue("$LastSyncStatus", status.Trim());
+            command.Parameters.AddWithValue("$LastSeenUtc", now);
+            command.Parameters.AddWithValue("$UpdatedUtc", now);
+            command.ExecuteNonQuery();
+        });
     }
 
     public void UpdateSyncError(
@@ -1227,21 +1272,24 @@ public sealed class SqliteTallyRepository
         string companyKey,
         string error)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText =
-            """
-            UPDATE TallyClientLinks
-            SET LastSyncStatus = 'Synchronization failed.',
-                LastError = $LastError,
-                UpdatedUtc = $UpdatedUtc
-            WHERE ClientId = $ClientId AND CompanyKey = $CompanyKey;
-            """;
-        command.Parameters.AddWithValue("$ClientId", clientId);
-        command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
-        command.Parameters.AddWithValue("$LastError", error.Trim());
-        command.Parameters.AddWithValue("$UpdatedUtc", DateTime.UtcNow.ToString("O"));
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                UPDATE TallyClientLinks
+                SET LastSyncStatus = 'Synchronization failed.',
+                    LastError = $LastError,
+                    UpdatedUtc = $UpdatedUtc
+                WHERE ClientId = $ClientId AND CompanyKey = $CompanyKey;
+                """;
+            command.Parameters.AddWithValue("$ClientId", clientId);
+            command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
+            command.Parameters.AddWithValue("$LastError", error.Trim());
+            command.Parameters.AddWithValue("$UpdatedUtc", DateTime.UtcNow.ToString("O"));
+            command.ExecuteNonQuery();
+        });
     }
 
     public int ClearStaleSyncErrorWhenCurrent(
@@ -1253,40 +1301,43 @@ public sealed class SqliteTallyRepository
         ArgumentNullException.ThrowIfNull(marker);
         if (clientId <= 0 || string.IsNullOrWhiteSpace(companyKey)) return 0;
 
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText =
-            """
-            UPDATE TallyClientLinks
-            SET LastSyncStatus = $Status,
-                LastError = '',
-                LastChangeToken = CASE WHEN TRIM($Token)<>'' THEN $Token ELSE LastChangeToken END,
-                GroupCount = CASE WHEN $GroupCount>0 THEN $GroupCount ELSE GroupCount END,
-                LedgerCount = CASE WHEN $LedgerCount>0 THEN $LedgerCount ELSE LedgerCount END,
-                VoucherTypeCount = CASE WHEN $VoucherTypeCount>0 THEN $VoucherTypeCount ELSE VoucherTypeCount END,
-                StockItemCount = CASE WHEN $StockItemCount>0 THEN $StockItemCount ELSE StockItemCount END,
-                UnitCount = CASE WHEN $UnitCount>0 THEN $UnitCount ELSE UnitCount END,
-                GodownCount = CASE WHEN $GodownCount>0 THEN $GodownCount ELSE GodownCount END,
-                VoucherCount = CASE WHEN $VoucherCount>=0 THEN $VoucherCount ELSE VoucherCount END,
-                LastMasterSyncUtc = CASE WHEN TRIM(COALESCE(LastMasterSyncUtc,''))='' THEN $Now ELSE LastMasterSyncUtc END,
-                UpdatedUtc = $Now
-            WHERE ClientId = $ClientId AND CompanyKey = $CompanyKey
-              AND (TRIM(COALESCE(LastError,''))<>'' OR LastSyncStatus='Synchronization failed.');
-            """;
-        var now = DateTime.UtcNow.ToString("O");
-        command.Parameters.AddWithValue("$Status", $"Tally authority current at ALTERID {alterId:N0} (verified).");
-        command.Parameters.AddWithValue("$Token", marker.Token.Trim());
-        command.Parameters.AddWithValue("$GroupCount", marker.GroupCount);
-        command.Parameters.AddWithValue("$LedgerCount", marker.LedgerCount);
-        command.Parameters.AddWithValue("$VoucherTypeCount", marker.VoucherTypeCount);
-        command.Parameters.AddWithValue("$StockItemCount", marker.StockItemCount);
-        command.Parameters.AddWithValue("$UnitCount", marker.UnitCount);
-        command.Parameters.AddWithValue("$GodownCount", marker.GodownCount);
-        command.Parameters.AddWithValue("$VoucherCount", marker.VoucherCount);
-        command.Parameters.AddWithValue("$Now", now);
-        command.Parameters.AddWithValue("$ClientId", clientId);
-        command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
-        return command.ExecuteNonQuery();
+        return SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                UPDATE TallyClientLinks
+                SET LastSyncStatus = $Status,
+                    LastError = '',
+                    LastChangeToken = CASE WHEN TRIM($Token)<>'' THEN $Token ELSE LastChangeToken END,
+                    GroupCount = CASE WHEN $GroupCount>0 THEN $GroupCount ELSE GroupCount END,
+                    LedgerCount = CASE WHEN $LedgerCount>0 THEN $LedgerCount ELSE LedgerCount END,
+                    VoucherTypeCount = CASE WHEN $VoucherTypeCount>0 THEN $VoucherTypeCount ELSE VoucherTypeCount END,
+                    StockItemCount = CASE WHEN $StockItemCount>0 THEN $StockItemCount ELSE StockItemCount END,
+                    UnitCount = CASE WHEN $UnitCount>0 THEN $UnitCount ELSE UnitCount END,
+                    GodownCount = CASE WHEN $GodownCount>0 THEN $GodownCount ELSE GodownCount END,
+                    VoucherCount = CASE WHEN $VoucherCount>=0 THEN $VoucherCount ELSE VoucherCount END,
+                    LastMasterSyncUtc = CASE WHEN TRIM(COALESCE(LastMasterSyncUtc,''))='' THEN $Now ELSE LastMasterSyncUtc END,
+                    UpdatedUtc = $Now
+                WHERE ClientId = $ClientId AND CompanyKey = $CompanyKey
+                  AND (TRIM(COALESCE(LastError,''))<>'' OR LastSyncStatus='Synchronization failed.');
+                """;
+            var now = DateTime.UtcNow.ToString("O");
+            command.Parameters.AddWithValue("$Status", $"Tally authority current at ALTERID {alterId:N0} (verified).");
+            command.Parameters.AddWithValue("$Token", marker.Token.Trim());
+            command.Parameters.AddWithValue("$GroupCount", marker.GroupCount);
+            command.Parameters.AddWithValue("$LedgerCount", marker.LedgerCount);
+            command.Parameters.AddWithValue("$VoucherTypeCount", marker.VoucherTypeCount);
+            command.Parameters.AddWithValue("$StockItemCount", marker.StockItemCount);
+            command.Parameters.AddWithValue("$UnitCount", marker.UnitCount);
+            command.Parameters.AddWithValue("$GodownCount", marker.GodownCount);
+            command.Parameters.AddWithValue("$VoucherCount", marker.VoucherCount);
+            command.Parameters.AddWithValue("$Now", now);
+            command.Parameters.AddWithValue("$ClientId", clientId);
+            command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
+            return command.ExecuteNonQuery();
+        });
     }
 
     public void SaveBankImportPeriod(
@@ -1294,21 +1345,24 @@ public sealed class SqliteTallyRepository
         DateTime fromDate,
         DateTime toDate)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText =
-            """
-            UPDATE TallyClientLinks
-            SET BankImportFrom = $FromDate,
-                BankImportTo = $ToDate,
-                UpdatedUtc = $UpdatedUtc
-            WHERE ClientId = $ClientId;
-            """;
-        command.Parameters.AddWithValue("$ClientId", clientId);
-        command.Parameters.AddWithValue("$FromDate", fromDate.ToString("yyyy-MM-dd"));
-        command.Parameters.AddWithValue("$ToDate", toDate.ToString("yyyy-MM-dd"));
-        command.Parameters.AddWithValue("$UpdatedUtc", DateTime.UtcNow.ToString("O"));
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                UPDATE TallyClientLinks
+                SET BankImportFrom = $FromDate,
+                    BankImportTo = $ToDate,
+                    UpdatedUtc = $UpdatedUtc
+                WHERE ClientId = $ClientId;
+                """;
+            command.Parameters.AddWithValue("$ClientId", clientId);
+            command.Parameters.AddWithValue("$FromDate", fromDate.ToString("yyyy-MM-dd"));
+            command.Parameters.AddWithValue("$ToDate", toDate.ToString("yyyy-MM-dd"));
+            command.Parameters.AddWithValue("$UpdatedUtc", DateTime.UtcNow.ToString("O"));
+            command.ExecuteNonQuery();
+        });
     }
 
     public void ReplaceVoucherIndex(

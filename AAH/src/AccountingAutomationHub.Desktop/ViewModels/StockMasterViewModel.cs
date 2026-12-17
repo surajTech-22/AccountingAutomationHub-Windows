@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
 using AccountingAutomationHub.Application.Masters;
 using AccountingAutomationHub.Desktop.Commands;
 using AccountingAutomationHub.Desktop.Collections;
@@ -45,6 +47,7 @@ public sealed class StockMasterViewModel : PageViewModel
     private string _statusText = "Stock Master ready.";
     private long _preparedClientId;
     private string _preparedFinancialYear = string.Empty;
+    private string _lastWarmStockFingerprint = string.Empty;
     private string _fix123ImportedUnitAuthorityScope = string.Empty;
     private IReadOnlyList<StockItemRecord> _cachedStockItems = [];
     private IReadOnlyList<StockUnitRecord> _cachedUnits = [];
@@ -333,6 +336,19 @@ public sealed class StockMasterViewModel : PageViewModel
         if(client is null || client.Id!=snapshot.ClientId ||
            !client.FinancialYear.Equals(snapshot.FinancialYear,StringComparison.OrdinalIgnoreCase)) return;
 
+        var fingerprint = ComputeStockSnapshotFingerprint(
+            snapshot.StockItems,
+            snapshot.StockUnits,
+            snapshot.StockSimpleMasters,
+            snapshot.StockItemAliases,
+            snapshot.StockUnitMappings,
+            snapshot.QuantityConversions,
+            snapshot.StockItemUnitProfiles);
+        if (_preparedClientId == client.Id &&
+            _preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(_lastWarmStockFingerprint, fingerprint, StringComparison.Ordinal))
+            return;
+
         _cachedStockItems = snapshot.StockItems;
         _cachedUnits = snapshot.StockUnits;
         _cachedSimpleMasters = snapshot.StockSimpleMasters;
@@ -343,6 +359,7 @@ public sealed class StockMasterViewModel : PageViewModel
         OnPropertyChanged(nameof(StockMasterUnitOptions));
         _preparedClientId=client.Id;
         _preparedFinancialYear=client.FinancialYear;
+        _lastWarmStockFingerprint=fingerprint;
 
         var selectedItemId = SelectedStockItem?.PersistentId ?? 0;
         var selectedUnitId = SelectedUnit?.PersistentId ?? 0;
@@ -365,7 +382,7 @@ public sealed class StockMasterViewModel : PageViewModel
         var client=_clientContext.CurrentClient;
         if(client is null)
         {
-            _preparedClientId=0; _preparedFinancialYear=string.Empty;
+            _preparedClientId=0; _preparedFinancialYear=string.Empty; _lastWarmStockFingerprint=string.Empty;
             _cachedStockItems=[]; _cachedUnits=[]; _cachedSimpleMasters=[];
             _cachedAliases=[]; _cachedUnitMappings=[]; _cachedConversions=[]; _cachedUnitProfiles=[];
             OnPropertyChanged(nameof(StockMasterUnitOptions));
@@ -383,6 +400,14 @@ public sealed class StockMasterViewModel : PageViewModel
         _cachedUnitProfiles=_repository.GetStockItemUnitProfiles(client.Id,client.FinancialYear).ToArray();
         OnPropertyChanged(nameof(StockMasterUnitOptions));
         _preparedClientId=client.Id; _preparedFinancialYear=client.FinancialYear;
+        _lastWarmStockFingerprint = ComputeStockSnapshotFingerprint(
+            _cachedStockItems,
+            _cachedUnits,
+            _cachedSimpleMasters,
+            _cachedAliases,
+            _cachedUnitMappings,
+            _cachedConversions,
+            _cachedUnitProfiles);
 
         ItemAliases.ReplaceRange(_cachedAliases);
         UnitMappings.ReplaceRange(_cachedUnitMappings);
@@ -796,7 +821,7 @@ public sealed class StockMasterViewModel : PageViewModel
     private void OnClientChanged(object? sender,PropertyChangedEventArgs e)
     {
         if(e.PropertyName!=nameof(ActiveClientContext.CurrentClient)) return;
-        _preparedClientId=0;_preparedFinancialYear=string.Empty;
+        _preparedClientId=0;_preparedFinancialYear=string.Empty;_lastWarmStockFingerprint=string.Empty;
         _cachedStockItems=[];_cachedUnits=[];_cachedSimpleMasters=[];
         _cachedAliases=[];_cachedUnitMappings=[];_cachedConversions=[];_cachedUnitProfiles=[];
         StockItems.Clear();Units.Clear();SimpleMasters.Clear();
@@ -825,4 +850,23 @@ public sealed class StockMasterViewModel : PageViewModel
         SaveUnitProfileCommand.RaiseCanExecuteChanged();
         DeleteUnitProfileCommand.RaiseCanExecuteChanged();
     }
+
+    private static string ComputeStockSnapshotFingerprint(
+        IReadOnlyList<StockItemRecord> stockItems,
+        IReadOnlyList<StockUnitRecord> units,
+        IReadOnlyList<StockSimpleMasterRecord> simpleMasters,
+        IReadOnlyList<StockItemAliasRecord> aliases,
+        IReadOnlyList<StockUnitMappingRecord> unitMappings,
+        IReadOnlyList<QuantityConversionRule> conversions,
+        IReadOnlyList<StockItemUnitProfileRecord> unitProfiles) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            stockItems,
+            units,
+            simpleMasters,
+            aliases,
+            unitMappings,
+            conversions,
+            unitProfiles
+        })));
 }

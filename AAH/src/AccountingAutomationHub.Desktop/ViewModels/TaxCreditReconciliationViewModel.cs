@@ -1,6 +1,8 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Windows;
 using Microsoft.Win32;
@@ -29,6 +31,9 @@ public sealed class TaxCreditReconciliationViewModel : PageViewModel
     private readonly List<MasterRecord> _currentLedgerMasters = [];
     private ClientWorkspaceStateCache? _workspaceCache;
     private bool _ledgerMastersPrepared;
+    private long _preparedClientId;
+    private string _preparedFinancialYear = string.Empty;
+    private string _lastWarmTaxCreditFingerprint = string.Empty;
 
     public void AttachWorkspaceCache(ClientWorkspaceStateCache cache) => _workspaceCache = cache;
 
@@ -390,6 +395,18 @@ public sealed class TaxCreditReconciliationViewModel : PageViewModel
         var client = _clientContext.CurrentClient;
         if (client is null || client.Id != snapshot.ClientId ||
             !client.FinancialYear.Equals(snapshot.FinancialYear, StringComparison.OrdinalIgnoreCase)) return;
+
+        var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            snapshot.TaxCreditImport,
+            snapshot.TaxCreditReconciliationRows,
+            snapshot.TaxCreditLedgerMasters
+        })));
+        if (_preparedClientId == client.Id &&
+            _preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(_lastWarmTaxCreditFingerprint, fingerprint, StringComparison.Ordinal))
+            return;
+
         var statement = snapshot.TaxCreditImport;
         RebuildFinancialYearDefaults();
         StatementPan = statement?.Pan ?? string.Empty;
@@ -413,6 +430,9 @@ public sealed class TaxCreditReconciliationViewModel : PageViewModel
         RebuildSourceValidation(statement);
         RebuildMasterLedgerOptions(client.Id, client.FinancialYear);
         RefreshSetupStatuses();
+        _preparedClientId = client.Id;
+        _preparedFinancialYear = client.FinancialYear;
+        _lastWarmTaxCreditFingerprint = fingerprint;
         StatusText = statement is null
             ? $"No Form 26AS has been imported for {client.ClientName} · FY {client.FinancialYear}."
             : "26AS source is loaded. Client Matching, Source, TDS Receivable and Entry Match remain separate panels; final accounting/reconciliation rules remain pending.";
@@ -492,6 +512,9 @@ public sealed class TaxCreditReconciliationViewModel : PageViewModel
         var client = _clientContext.CurrentClient;
         if (client is null)
         {
+            _preparedClientId = 0;
+            _preparedFinancialYear = string.Empty;
+            _lastWarmTaxCreditFingerprint = string.Empty;
             _allRows.Clear();
             _allParties.Clear();
             Rows.Clear();
@@ -1139,6 +1162,9 @@ public sealed class TaxCreditReconciliationViewModel : PageViewModel
         SavePasswordCommand.RaiseCanExecuteChanged();
         ForgetPasswordCommand.RaiseCanExecuteChanged();
         _ledgerMastersPrepared = false;
+        _preparedClientId = 0;
+        _preparedFinancialYear = string.Empty;
+        _lastWarmTaxCreditFingerprint = string.Empty;
         if (_workspaceCache is null) Refresh();
         else RefreshFromWorkspaceCache(force: false);
     }

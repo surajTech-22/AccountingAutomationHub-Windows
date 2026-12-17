@@ -85,6 +85,7 @@ public sealed class PurchaseImportViewModel :
     private long _reconciliationFilterClientId;
     private string _reconciliationFilterFinancialYear = string.Empty;
     private string _lastWarmPurchaseFingerprint = string.Empty;
+    private string _lastWarmPurchaseMastersFingerprint = string.Empty;
     private bool _saveSourceFiles;
     private string _companyName = string.Empty;
     private string _clientGstin = string.Empty;
@@ -2166,6 +2167,7 @@ public sealed class PurchaseImportViewModel :
             _reconciliationFilterClientId = client?.Id ?? 0;
             _reconciliationFilterFinancialYear = client?.FinancialYear ?? string.Empty;
             _lastWarmPurchaseFingerprint = string.Empty;
+            _lastWarmPurchaseMastersFingerprint = string.Empty;
         }
 
         if (client is null)
@@ -2276,6 +2278,15 @@ public sealed class PurchaseImportViewModel :
         var client = _clientContext.CurrentClient;
         if (client is null || client.Id != snapshot.ClientId ||
             !client.FinancialYear.Equals(snapshot.FinancialYear, StringComparison.OrdinalIgnoreCase)) return;
+        var mastersFingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            snapshot.Masters,
+            snapshot.Purchases
+        })));
+        if (_preparedClientId == client.Id &&
+            _preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(_lastWarmPurchaseMastersFingerprint, mastersFingerprint, StringComparison.Ordinal))
+            return;
         var allowedGroupKeys = BuildIndirectExpenseGroupKeys(snapshot.Masters);
         var ledgers = snapshot.Masters
             .Where(master => master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !master.IsArchived &&
@@ -2287,6 +2298,7 @@ public sealed class PurchaseImportViewModel :
             .ToArray();
         ReplaceRows(IndirectExpenseLedgerNames, ledgers);
         RefreshPurchaseLedgerOptions(snapshot.Masters, snapshot.Purchases);
+        _lastWarmPurchaseMastersFingerprint = mastersFingerprint;
     }
 
     public void ReleaseForNavigation()

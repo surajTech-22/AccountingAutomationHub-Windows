@@ -924,17 +924,23 @@ public sealed class ServerSecurityRepository
 
     public void SavePackage(ServerPackageRecord package)
     {
-        using var connection = OpenConnection(); using var command = connection.CreateCommand();
-        command.CommandText = "INSERT INTO ServerPackageRegistry(PackageKind,FilePath,Sha256,Version,UpdatedUtc) VALUES($Kind,$Path,$Hash,$Version,$Utc) ON CONFLICT(PackageKind) DO UPDATE SET FilePath=excluded.FilePath,Sha256=excluded.Sha256,Version=excluded.Version,UpdatedUtc=excluded.UpdatedUtc;";
-        command.Parameters.AddWithValue("$Kind", package.PackageKind.Trim()); command.Parameters.AddWithValue("$Path", package.FilePath.Trim());
-        command.Parameters.AddWithValue("$Hash", package.Sha256.Trim()); command.Parameters.AddWithValue("$Version", package.Version.Trim()); command.Parameters.AddWithValue("$Utc", DateTime.UtcNow.ToString("O")); command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection(); using var command = connection.CreateCommand();
+            command.CommandText = "INSERT INTO ServerPackageRegistry(PackageKind,FilePath,Sha256,Version,UpdatedUtc) VALUES($Kind,$Path,$Hash,$Version,$Utc) ON CONFLICT(PackageKind) DO UPDATE SET FilePath=excluded.FilePath,Sha256=excluded.Sha256,Version=excluded.Version,UpdatedUtc=excluded.UpdatedUtc;";
+            command.Parameters.AddWithValue("$Kind", package.PackageKind.Trim()); command.Parameters.AddWithValue("$Path", package.FilePath.Trim());
+            command.Parameters.AddWithValue("$Hash", package.Sha256.Trim()); command.Parameters.AddWithValue("$Version", package.Version.Trim()); command.Parameters.AddWithValue("$Utc", DateTime.UtcNow.ToString("O")); command.ExecuteNonQuery();
+        });
     }
 
     public void ClearPackage(string packageKind)
     {
-        using var connection = OpenConnection(); using var command = connection.CreateCommand();
-        command.CommandText = "DELETE FROM ServerPackageRegistry WHERE PackageKind=$Kind COLLATE NOCASE;";
-        command.Parameters.AddWithValue("$Kind", packageKind.Trim()); command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection(); using var command = connection.CreateCommand();
+            command.CommandText = "DELETE FROM ServerPackageRegistry WHERE PackageKind=$Kind COLLATE NOCASE;";
+            command.Parameters.AddWithValue("$Kind", packageKind.Trim()); command.ExecuteNonQuery();
+        });
     }
 
     public ServerPackageRecord? GetPackage(string packageKind)
@@ -947,11 +953,14 @@ public sealed class ServerSecurityRepository
 
     public void SaveArchivedFile(ServerArchivedFileRecord record)
     {
-        using var connection = OpenConnection(); using var command = connection.CreateCommand();
-        command.CommandText = "INSERT INTO ServerArchivedFiles(ClientId,FinancialYear,Kind,OriginalName,StoredPath,Sha256,FileSize,DeviceId,UserName,CreatedUtc) VALUES($Client,$Fy,$Kind,$Name,$Path,$Hash,$Size,$Device,$User,$Utc);";
-        command.Parameters.AddWithValue("$Client", record.ClientId); command.Parameters.AddWithValue("$Fy", record.FinancialYear.Trim()); command.Parameters.AddWithValue("$Kind", record.Kind.Trim());
-        command.Parameters.AddWithValue("$Name", record.OriginalName); command.Parameters.AddWithValue("$Path", record.StoredPath); command.Parameters.AddWithValue("$Hash", record.Sha256);
-        command.Parameters.AddWithValue("$Size", record.FileSize); command.Parameters.AddWithValue("$Device", record.DeviceId); command.Parameters.AddWithValue("$User", record.UserName); command.Parameters.AddWithValue("$Utc", record.CreatedUtc.ToString("O")); command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection(); using var command = connection.CreateCommand();
+            command.CommandText = "INSERT INTO ServerArchivedFiles(ClientId,FinancialYear,Kind,OriginalName,StoredPath,Sha256,FileSize,DeviceId,UserName,CreatedUtc) VALUES($Client,$Fy,$Kind,$Name,$Path,$Hash,$Size,$Device,$User,$Utc);";
+            command.Parameters.AddWithValue("$Client", record.ClientId); command.Parameters.AddWithValue("$Fy", record.FinancialYear.Trim()); command.Parameters.AddWithValue("$Kind", record.Kind.Trim());
+            command.Parameters.AddWithValue("$Name", record.OriginalName); command.Parameters.AddWithValue("$Path", record.StoredPath); command.Parameters.AddWithValue("$Hash", record.Sha256);
+            command.Parameters.AddWithValue("$Size", record.FileSize); command.Parameters.AddWithValue("$Device", record.DeviceId); command.Parameters.AddWithValue("$User", record.UserName); command.Parameters.AddWithValue("$Utc", record.CreatedUtc.ToString("O")); command.ExecuteNonQuery();
+        });
     }
 
     public bool ArchivedHashExists(long clientId, string financialYear, string kind, string sha256)

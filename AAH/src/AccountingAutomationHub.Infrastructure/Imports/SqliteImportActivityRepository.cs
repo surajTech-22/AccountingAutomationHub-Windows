@@ -82,107 +82,66 @@ public sealed class SqliteImportActivityRepository :
         ArgumentNullException.ThrowIfNull(
             activity);
 
-        using var connection =
-            OpenConnection();
-
-        using var command =
-            connection.CreateCommand();
-
         var importedUtc =
             activity.ImportedUtc == default
                 ? AppTime.UtcNow
                 : AppTime.NormalizeUtc(activity.ImportedUtc);
 
-        command.CommandText =
-            """
-            INSERT INTO ImportActivities
-            (
-                ClientId,
-                ImportType,
-                PeriodFrom,
-                PeriodTo,
-                PeriodLabel,
-                FilingStatus,
-                RecordCount,
-                BankCount,
-                SourceSummary,
-                Status,
-                Details,
-                ImportedUtc
-            )
-            VALUES
-            (
-                $ClientId,
-                $ImportType,
-                $PeriodFrom,
-                $PeriodTo,
-                $PeriodLabel,
-                $FilingStatus,
-                $RecordCount,
-                $BankCount,
-                $SourceSummary,
-                $Status,
-                $Details,
-                $ImportedUtc
-            );
+        activity.Id = SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                INSERT INTO ImportActivities
+                (
+                    ClientId,
+                    ImportType,
+                    PeriodFrom,
+                    PeriodTo,
+                    PeriodLabel,
+                    FilingStatus,
+                    RecordCount,
+                    BankCount,
+                    SourceSummary,
+                    Status,
+                    Details,
+                    ImportedUtc
+                )
+                VALUES
+                (
+                    $ClientId,
+                    $ImportType,
+                    $PeriodFrom,
+                    $PeriodTo,
+                    $PeriodLabel,
+                    $FilingStatus,
+                    $RecordCount,
+                    $BankCount,
+                    $SourceSummary,
+                    $Status,
+                    $Details,
+                    $ImportedUtc
+                );
 
-            SELECT last_insert_rowid();
-            """;
+                SELECT last_insert_rowid();
+                """;
 
-        command.Parameters.AddWithValue(
-            "$ClientId",
-            activity.ClientId);
+            command.Parameters.AddWithValue("$ClientId", activity.ClientId);
+            command.Parameters.AddWithValue("$ImportType", activity.ImportType.Trim());
+            command.Parameters.AddWithValue("$PeriodFrom", FormatDate(activity.PeriodFrom));
+            command.Parameters.AddWithValue("$PeriodTo", FormatDate(activity.PeriodTo));
+            command.Parameters.AddWithValue("$PeriodLabel", activity.PeriodLabel.Trim());
+            command.Parameters.AddWithValue("$FilingStatus", activity.FilingStatus.Trim());
+            command.Parameters.AddWithValue("$RecordCount", activity.RecordCount);
+            command.Parameters.AddWithValue("$BankCount", activity.BankCount);
+            command.Parameters.AddWithValue("$SourceSummary", activity.SourceSummary.Trim());
+            command.Parameters.AddWithValue("$Status", activity.Status.Trim());
+            command.Parameters.AddWithValue("$Details", activity.Details.Trim());
+            command.Parameters.AddWithValue("$ImportedUtc", importedUtc.ToString("O"));
 
-        command.Parameters.AddWithValue(
-            "$ImportType",
-            activity.ImportType.Trim());
-
-        command.Parameters.AddWithValue(
-            "$PeriodFrom",
-            FormatDate(
-                activity.PeriodFrom));
-
-        command.Parameters.AddWithValue(
-            "$PeriodTo",
-            FormatDate(
-                activity.PeriodTo));
-
-        command.Parameters.AddWithValue(
-            "$PeriodLabel",
-            activity.PeriodLabel.Trim());
-
-        command.Parameters.AddWithValue(
-            "$FilingStatus",
-            activity.FilingStatus.Trim());
-
-        command.Parameters.AddWithValue(
-            "$RecordCount",
-            activity.RecordCount);
-
-        command.Parameters.AddWithValue(
-            "$BankCount",
-            activity.BankCount);
-
-        command.Parameters.AddWithValue(
-            "$SourceSummary",
-            activity.SourceSummary.Trim());
-
-        command.Parameters.AddWithValue(
-            "$Status",
-            activity.Status.Trim());
-
-        command.Parameters.AddWithValue(
-            "$Details",
-            activity.Details.Trim());
-
-        command.Parameters.AddWithValue(
-            "$ImportedUtc",
-            importedUtc.ToString("O"));
-
-        activity.Id =
-            Convert.ToInt64(
-                command.ExecuteScalar(),
-                CultureInfo.InvariantCulture);
+            return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+        });
 
         activity.ImportedUtc =
             importedUtc;

@@ -2,6 +2,8 @@ using System.Collections.ObjectModel;
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Xml;
 using System.Text;
 using System.IO.Compression;
@@ -92,6 +94,12 @@ public sealed class BankingViewModel : PageViewModel
     private string _loadedFinancialYear = string.Empty;
     private bool _requiresDataRefresh = true;
     private string _loadedBankingAuthorityFingerprint = string.Empty;
+    private long _loadedCashClientId;
+    private string _loadedCashFinancialYear = string.Empty;
+    private string _loadedCashAuthorityFingerprint = string.Empty;
+    private long _loadedMastersClientId;
+    private string _loadedMastersFinancialYear = string.Empty;
+    private string _loadedMastersAuthorityFingerprint = string.Empty;
     private long _activeBankStatementLedgerEditTransactionId;
     private ClientWorkspaceSnapshot? _deferredBankingSnapshot;
     private bool _ledgerMappingsLoaded;
@@ -2397,15 +2405,41 @@ public sealed class BankingViewModel : PageViewModel
                 break;
             }
             case ClientWorkspaceModule.Cash:
+            {
+                var incomingCashFingerprint = ComputeCollectionFingerprint(snapshot.CashEntries);
+                if (_loadedCashClientId == client.Id &&
+                    _loadedCashFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(_loadedCashAuthorityFingerprint, incomingCashFingerprint, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                var selectedCashId = SelectedCashEntry?.Id ?? 0L;
                 CashEntries.ReplaceRange(snapshot.CashEntries);
+                if (selectedCashId > 0)
+                    SelectedCashEntry = CashEntries.FirstOrDefault(item => item.Id == selectedCashId);
                 BuildCashEntryMappingRows();
+                _loadedCashClientId = client.Id;
+                _loadedCashFinancialYear = client.FinancialYear;
+                _loadedCashAuthorityFingerprint = incomingCashFingerprint;
                 CashStatusText = $"Cash Entry ready • {CashEntries.Count:N0} row(s) from its own cache stream.";
                 QueueCashSettingsHydration(client);
                 QueueAdvancedClosureCashRepair(client, showNoChangeStatus: false, observedRows: snapshot.CashEntries);
                 NotifyCounts();
                 break;
+            }
             case ClientWorkspaceModule.Masters:
-                _activeMasterRecords = snapshot.Masters.Where(item => !item.IsArchived).ToArray();
+            {
+                var activeMasters = snapshot.Masters.Where(item => !item.IsArchived).ToArray();
+                var incomingMastersFingerprint = ComputeCollectionFingerprint(activeMasters);
+                if (_loadedMastersClientId == client.Id &&
+                    _loadedMastersFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(_loadedMastersAuthorityFingerprint, incomingMastersFingerprint, StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                _activeMasterRecords = activeMasters;
                 LoadMasterLists(client.Id, client.FinancialYear, _activeMasterRecords);
                 BuildBankRenameRows();
                 BuildCashEntryMappingRows();
@@ -2416,8 +2450,12 @@ public sealed class BankingViewModel : PageViewModel
                 if (_ledgerMappingWorkspaceLoaded || SelectedBankingTabIndex == 4)
                     QueueLedgerMappingExistingMatchRefresh();
                 QueueLedgerTotalsRefresh(invalidate: true);
+                _loadedMastersClientId = client.Id;
+                _loadedMastersFinancialYear = client.FinancialYear;
+                _loadedMastersAuthorityFingerprint = incomingMastersFingerprint;
                 NotifyCounts();
                 break;
+            }
         }
     }
 
@@ -2520,6 +2558,9 @@ public sealed class BankingViewModel : PageViewModel
         _deferredBankingSnapshot = null;
         WarmFromPreparedSnapshot(pending, ClientWorkspaceModule.Banking);
     }
+
+    private static string ComputeCollectionFingerprint(object payload) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(payload)));
 
     private static string BankingAuthorityFingerprint(ClientWorkspaceSnapshot snapshot)
     {
@@ -7248,7 +7289,11 @@ public sealed class BankingViewModel : PageViewModel
 
     private void ReloadCashEntries(long selectedId = 0)
     {
-        CashEntries.ReplaceRange(_repository.GetCashEntries(CurrentClientId, CurrentFinancialYear));
+        var reloaded = _repository.GetCashEntries(CurrentClientId, CurrentFinancialYear);
+        CashEntries.ReplaceRange(reloaded);
+        _loadedCashClientId = CurrentClientId;
+        _loadedCashFinancialYear = CurrentFinancialYear;
+        _loadedCashAuthorityFingerprint = ComputeCollectionFingerprint(reloaded);
         SelectedCashEntry = selectedId > 0 ? CashEntries.FirstOrDefault(x => x.Id == selectedId) : CashEntries.FirstOrDefault();
         BuildCashEntryMappingRows();
         QueueWorkspaceCacheRefresh();
@@ -7326,6 +7371,9 @@ public sealed class BankingViewModel : PageViewModel
                     if (result.Changed > 0)
                     {
                         CashEntries.ReplaceRange(repairedRows);
+                        _loadedCashClientId = clientId;
+                        _loadedCashFinancialYear = financialYear;
+                        _loadedCashAuthorityFingerprint = ComputeCollectionFingerprint(repairedRows);
                         SelectedCashEntry = CashEntries.FirstOrDefault();
                         BuildCashEntryMappingRows();
                         QueueWorkspaceCacheRefresh();
@@ -9423,6 +9471,12 @@ public sealed class BankingViewModel : PageViewModel
         _loadedFinancialYear = string.Empty;
         _requiresDataRefresh = true;
         _loadedBankingAuthorityFingerprint = string.Empty;
+        _loadedCashClientId = 0;
+        _loadedCashFinancialYear = string.Empty;
+        _loadedCashAuthorityFingerprint = string.Empty;
+        _loadedMastersClientId = 0;
+        _loadedMastersFinancialYear = string.Empty;
+        _loadedMastersAuthorityFingerprint = string.Empty;
         _activeBankStatementLedgerEditTransactionId = 0;
         _deferredBankingSnapshot = null;
         _ledgerMappingsLoaded = false;

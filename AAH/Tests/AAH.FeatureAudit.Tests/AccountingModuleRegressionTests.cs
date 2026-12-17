@@ -3,19 +3,25 @@ using System.IO.Compression;
 using System.Reflection;
 using AccountingAutomationHub.Application.Purchases;
 using AccountingAutomationHub.Application.Sales;
+using AccountingAutomationHub.Domain.Automation;
 using AccountingAutomationHub.Domain.Banking;
 using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Finance;
+using AccountingAutomationHub.Domain.Governance;
 using AccountingAutomationHub.Domain.Gst;
+using AccountingAutomationHub.Domain.Imports;
 using AccountingAutomationHub.Domain.Journals;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Domain.Sales;
+using AccountingAutomationHub.Domain.Tally;
+using AccountingAutomationHub.Infrastructure.Automation;
 using AccountingAutomationHub.Infrastructure.Banking;
 using AccountingAutomationHub.Infrastructure.Clients;
 using AccountingAutomationHub.Infrastructure.Finance;
 using AccountingAutomationHub.Infrastructure.Governance;
 using AccountingAutomationHub.Infrastructure.Gst;
+using AccountingAutomationHub.Infrastructure.Imports;
 using AccountingAutomationHub.Infrastructure.Journals;
 using AccountingAutomationHub.Infrastructure.Masters;
 using AccountingAutomationHub.Infrastructure.Persistence;
@@ -46,7 +52,8 @@ internal static class AccountingModuleRegressionTests
         TestFinanceControlInventoryAndCashFlow();
         TestPortalChromeProfilePruning();
         TestV400738GstTaxBreakupPersistenceAndHydration();
-        Console.WriteLine("PASS all v4.0.0.738 Accounting module infrastructure regression tests.");
+        TestV400739NonAccountingHeartbeatsDoNotInvalidateWorkspaceCache();
+        Console.WriteLine("PASS all v4.0.0.739 Accounting module infrastructure regression tests.");
     }
 
     private static void TestGstJournalManualSalesCessAndRule88ASetOff()
@@ -933,6 +940,213 @@ internal static class AccountingModuleRegressionTests
                 "BuildTaxBreakupsByPeriod must hydrate period 202507.");
             Check(liveBreakup!.PortalOutput.Igst == 26260.20m && liveBreakup.BooksOutput.Cgst == 40726.52m,
                 "Hydrated TaxBreakup values must match reconciled values.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void TestV400739NonAccountingHeartbeatsDoNotInvalidateWorkspaceCache()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-fa-hb739-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+
+            var clients = new SqliteClientRepository(dbPath);
+            clients.Initialize();
+            var client = clients.Save(new ClientProfile
+            {
+                ClientCode = "HB739",
+                ClientName = "Heartbeat Guard Co",
+                Gstin = "29AAQCM7513B1ZC",
+                FinancialYear = "2025-26"
+            });
+
+            var tallyRepo = new SqliteTallyRepository();
+            tallyRepo.Initialize();
+            var gstRepo = new SqliteGstRepository(dbPath);
+            gstRepo.Initialize();
+            var autoRepo = new SqliteAutomationRepository();
+            autoRepo.Initialize();
+            var importActivityRepo = new SqliteImportActivityRepository();
+            importActivityRepo.Initialize();
+            var govRepo = new SqliteGovernanceRepository();
+            govRepo.Initialize();
+            var securityRepo = new ServerSecurityRepository();
+            securityRepo.Initialize();
+
+            var company = new TallyCompanyInfo
+            {
+                CompanyKey = "KEY-HB739",
+                Name = "Heartbeat Guard Pvt Ltd",
+                CompanyNumber = "10001",
+                Gstin = client.Gstin,
+                StateName = "Karnataka",
+                FinancialYear = client.FinancialYear,
+                GroupCount = 42,
+                LedgerCount = 120,
+                VoucherCount = 500
+            };
+            tallyRepo.ConfirmLink(client.Id, company);
+            var watchDir = Path.Combine(tempRoot, "AutoWatch");
+            Directory.CreateDirectory(watchDir);
+            var folder = autoRepo.Register("F-HB739", client.Id, client.FinancialYear, watchDir, client.ClientName);
+
+            // Establish baseline logical accounting source stamp.
+            var baselineStamp = SqliteNonAccountingWriteTracker.GetLogicalSourceStamp(dbPath);
+
+            // 1. Tally heartbeat UpdateCompanySeen: first call persists, second identical call within 30s is throttled,
+            //    third call with changed LedgerCount writes immediately — NONE may advance logical accounting stamp.
+            tallyRepo.UpdateCompanySeen(company);
+            var seenAfterFirst = tallyRepo.GetLinkForClient(client.Id)?.LastSeenUtc;
+            Check(seenAfterFirst.HasValue, "First UpdateCompanySeen must persist LastSeenUtc.");
+            Check(SqliteNonAccountingWriteTracker.GetLogicalSourceStamp(dbPath) == baselineStamp,
+                "UpdateCompanySeen heartbeat must NOT invalidate workspace logical source stamp.");
+
+            Thread.Sleep(25);
+            tallyRepo.UpdateCompanySeen(company);
+            var seenAfterThrottled = tallyRepo.GetLinkForClient(client.Id)?.LastSeenUtc;
+            Check(seenAfterThrottled == seenAfterFirst,
+                "Identical UpdateCompanySeen heartbeat within 30s must be throttled without rewriting SQLite.");
+
+            var updatedCompany = new TallyCompanyInfo
+            {
+                CompanyKey = company.CompanyKey,
+                Name = company.Name,
+                CompanyNumber = company.CompanyNumber,
+                Gstin = company.Gstin,
+                StateName = company.StateName,
+                FinancialYear = company.FinancialYear,
+                GroupCount = company.GroupCount,
+                LedgerCount = company.LedgerCount + 1,
+                VoucherCount = company.VoucherCount
+            };
+            tallyRepo.UpdateCompanySeen(updatedCompany);
+            var linkAfterChange = tallyRepo.GetLinkForClient(client.Id);
+            Check(linkAfterChange is not null && linkAfterChange.LedgerCount == 121,
+                "Changed UpdateCompanySeen metadata must bypass throttle and update immediately.");
+            Check(SqliteNonAccountingWriteTracker.GetLogicalSourceStamp(dbPath) == baselineStamp,
+                "Changed UpdateCompanySeen heartbeat must NOT invalidate workspace logical source stamp.");
+
+            // 2. Other Tally status / checkpoint / sync-state writes.
+            tallyRepo.UpdateErp9CoreLiveStatus(client.Id, company.CompanyKey, "Live linked");
+            tallyRepo.UpdateAuthorityCheckpoint(client.Id, updatedCompany, new TallyVoucherChangeMarker
+            {
+                Token = "ALT-100",
+                GroupCount = 42,
+                LedgerCount = 121,
+                VoucherCount = 500
+            }, "Current");
+            tallyRepo.UpsertBankSyncState(new TallyBankSyncState
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                CompanyKey = company.CompanyKey,
+                LastTallyChangeToken = "ALT-100",
+                LastVoucherCount = 500,
+                LastFyVoucherCount = 500,
+                LastAlterId = 100
+            });
+            Check(SqliteNonAccountingWriteTracker.GetLogicalSourceStamp(dbPath) == baselineStamp,
+                "Tally checkpoint/status/bank-sync-state writes must NOT invalidate workspace logical source stamp.");
+
+            // 3. GST portal scan / bootstrap fingerprint writes.
+            var utcNow = DateTime.UtcNow;
+            gstRepo.UpsertPortalSourceState(new GstPortalSourceState(
+                client.Id,
+                client.FinancialYear,
+                client.Gstin,
+                "GSTR3B",
+                Path.Combine(tempRoot, "gstr3b.pdf"),
+                "202507",
+                2048L,
+                utcNow,
+                "FP-1",
+                "HASH-1",
+                utcNow,
+                utcNow,
+                null,
+                "Scanned"));
+            gstRepo.UpsertBootstrapState(new GstBootstrapState(
+                client.Id,
+                client.FinancialYear,
+                client.Gstin,
+                "DISC-1",
+                utcNow,
+                utcNow));
+            Check(SqliteNonAccountingWriteTracker.GetLogicalSourceStamp(dbPath) == baselineStamp,
+                "GST portal source/bootstrap scan state writes must NOT invalidate workspace logical source stamp.");
+
+            // 4. Automation history / pause, ImportActivity log, ServerPackage, Governance Backup record.
+            autoRepo.SetPaused(folder.FolderId, true);
+            autoRepo.SetPaused(folder.FolderId, false);
+            autoRepo.RecordFile(new AutomationFileHistoryRecord
+            {
+                FolderId = folder.FolderId,
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                FilePath = Path.Combine(watchDir, "sample.xlsx"),
+                FileHash = "HASH-HB739",
+                FileType = "Bank",
+                Status = "Duplicate",
+                Detail = "No change",
+                LastWriteUtc = DateTime.UtcNow,
+                ProcessedUtc = DateTime.UtcNow
+            });
+            importActivityRepo.Record(new ImportActivity
+            {
+                ClientId = client.Id,
+                ImportType = "GSTR-3B",
+                PeriodLabel = "Jul 2025",
+                RecordCount = 1,
+                Status = "Checked",
+                Details = "Heartbeat test"
+            });
+            securityRepo.SavePackage(new ServerPackageRecord
+            {
+                PackageKind = "desktop",
+                FilePath = Path.Combine(tempRoot, "AAH.exe"),
+                Sha256 = "ABC123",
+                Version = "4.0.0.739"
+            });
+            govRepo.SaveBackupRecord(new VerifiedBackupRecord
+            {
+                BackupPath = Path.Combine(tempRoot, "backup.db"),
+                Sha256 = "DEF456",
+                FileSize = 1024,
+                IntegrityResult = "ok",
+                ScheduleClass = "Daily",
+                CreatedUtc = DateTime.UtcNow,
+                VerifiedUtc = DateTime.UtcNow,
+                IsVerified = true
+            });
+            Check(SqliteNonAccountingWriteTracker.GetLogicalSourceStamp(dbPath) == baselineStamp,
+                "Automation/ImportActivity/ServerSecurity/Governance metadata writes must NOT invalidate workspace logical source stamp.");
+
+            // 5. Real accounting write MUST advance logical source stamp so workspace caches DO refresh on real edits!
+            Thread.Sleep(25);
+            gstRepo.ReplaceReturn(new Gstr3bReturnRecord
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                Gstin = client.Gstin,
+                PeriodKey = "202507",
+                PeriodLabel = "Jul-2025",
+                FilingFrequency = "Monthly",
+                OutwardCgst = 1000m,
+                OutwardSgst = 1000m,
+                ParseValid = true
+            });
+            var afterAccountingStamp = SqliteNonAccountingWriteTracker.GetLogicalSourceStamp(dbPath);
+            Check(afterAccountingStamp != baselineStamp,
+                "Real accounting write (ReplaceReturn) MUST advance workspace logical source stamp.");
         }
         finally
         {

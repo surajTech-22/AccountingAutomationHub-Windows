@@ -1,4 +1,6 @@
 ﻿using System.Collections.ObjectModel;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Windows;
 using AccountingAutomationHub.Desktop.Commands;
 using AccountingAutomationHub.Desktop.Models;
@@ -84,6 +86,7 @@ public sealed class AccountingStatementViewModel : PageViewModel
     private bool _hasLedgerDetail;
     private long _preparedClientId;
     private string _preparedFinancialYear = string.Empty;
+    private string _lastWarmStatementFingerprint = string.Empty;
     private IReadOnlyList<MasterRecord> _preparedMasters = [];
     private IReadOnlyList<LedgerTotalSnapshot> _preparedLedgerTotals = [];
 
@@ -210,10 +213,21 @@ public sealed class AccountingStatementViewModel : PageViewModel
         var client = _clientContext.CurrentClient;
         if (client is null || client.Id != snapshot.ClientId ||
             !client.FinancialYear.Equals(snapshot.FinancialYear, StringComparison.OrdinalIgnoreCase)) return;
-        _preparedMasters = snapshot.StatementMasters ?? [];
-        _preparedLedgerTotals = (snapshot.LedgerTotals ?? []).Where(HasFinancialValue).ToArray();
+
+        var masters = snapshot.StatementMasters ?? [];
+        var ledgerTotals = (snapshot.LedgerTotals ?? []).Where(HasFinancialValue).ToArray();
+        var fingerprint = ComputeStatementFingerprint(masters, ledgerTotals);
+        if (_preparedClientId == snapshot.ClientId &&
+            _preparedFinancialYear.Equals(snapshot.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+            _generatedAt is not null &&
+            string.Equals(_lastWarmStatementFingerprint, fingerprint, StringComparison.Ordinal))
+            return;
+
+        _preparedMasters = masters;
+        _preparedLedgerTotals = ledgerTotals;
         _preparedClientId = snapshot.ClientId;
         _preparedFinancialYear = snapshot.FinancialYear;
+        _lastWarmStatementFingerprint = fingerprint;
         Refresh();
     }
 
@@ -241,6 +255,7 @@ public sealed class AccountingStatementViewModel : PageViewModel
                 .ToArray();
             _preparedClientId = client.Id;
             _preparedFinancialYear = client.FinancialYear;
+            _lastWarmStatementFingerprint = ComputeStatementFingerprint(_preparedMasters, _preparedLedgerTotals);
             Refresh();
         }
         catch (Exception exception)
@@ -260,6 +275,7 @@ public sealed class AccountingStatementViewModel : PageViewModel
         }
         _ledgerTotalService.Invalidate(client.Id, client.FinancialYear);
         _preparedLedgerTotals = [];
+        _lastWarmStatementFingerprint = string.Empty;
         _workspaceStateCache.Invalidate(client.Id, client.FinancialYear, ClientWorkspaceModule.Statements);
         _workspaceStateCache.QueueModuleRefresh(client.Id, client.FinancialYear, ClientWorkspaceModule.Statements);
     }
@@ -531,6 +547,7 @@ public sealed class AccountingStatementViewModel : PageViewModel
         {
             _preparedClientId = 0;
             _preparedFinancialYear = string.Empty;
+            _lastWarmStatementFingerprint = string.Empty;
             CompanyCaption = string.Empty;
             PeriodCaption = string.Empty;
             StatusText = $"Open a client before generating {StatementName}.";
@@ -604,6 +621,15 @@ public sealed class AccountingStatementViewModel : PageViewModel
             StatusText = $"{StatementName} could not be generated: {exception.Message}";
         }
     }
+
+    private static string ComputeStatementFingerprint(
+        IReadOnlyList<MasterRecord> masters,
+        IReadOnlyList<LedgerTotalSnapshot> ledgerTotals) =>
+        Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            masters,
+            ledgerTotals
+        })));
 
     private LedgerPlacement[] ApplyGroupFilter(IReadOnlyList<LedgerPlacement> all, IReadOnlyDictionary<string, GroupInfo> groups)
     {

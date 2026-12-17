@@ -1,5 +1,7 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text.Json;
 using AccountingAutomationHub.Application.Clients;
 using AccountingAutomationHub.Application.Imports;
 using AccountingAutomationHub.Desktop.Commands;
@@ -28,6 +30,7 @@ public sealed class ActionCenterViewModel : PageViewModel
     private string _statusText = "No open actions.";
     private long _preparedClientId;
     private string _preparedFinancialYear = string.Empty;
+    private string _lastWarmActionsFingerprint = string.Empty;
     private readonly ImportHeaderInspectionService _headerInspectionService = new();
     private string _selectedHeaderMappingModule = ImportHeaderMappingCatalog.Banking;
     private string _headerMappingStatus = "Select a spreadsheet Action Required item to inspect its headers.";
@@ -67,12 +70,13 @@ public sealed class ActionCenterViewModel : PageViewModel
                 var client = _clientContext.CurrentClient;
                 if (client is null)
                 {
-                    _preparedClientId = 0; _preparedFinancialYear = string.Empty;
+                    _preparedClientId = 0; _preparedFinancialYear = string.Empty; _lastWarmActionsFingerprint = string.Empty;
                     _allOpen.Clear(); Actions.Clear(); ModuleOptions.Clear(); ModuleOptions.Add("All Modules");
                     StatusText = "Open a client workspace to view its failed/blocked imports.";
                 }
                 else if (_preparedClientId != client.Id || !_preparedFinancialYear.Equals(client.FinancialYear,StringComparison.OrdinalIgnoreCase))
                 {
+                    _lastWarmActionsFingerprint = string.Empty;
                     _allOpen.Clear(); Actions.Clear(); ModuleOptions.Clear(); ModuleOptions.Add("All Modules");
                     StatusText = "Action Center cache is preparing in the background…";
                 }
@@ -208,6 +212,12 @@ public sealed class ActionCenterViewModel : PageViewModel
         if (client is null || client.Id != snapshot.ClientId ||
             !client.FinancialYear.Equals(snapshot.FinancialYear,StringComparison.OrdinalIgnoreCase)) return;
 
+        var fingerprint = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(snapshot.OpenActions)));
+        if (_preparedClientId == client.Id &&
+            _preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(_lastWarmActionsFingerprint, fingerprint, StringComparison.Ordinal))
+            return;
+
         var selectedId = SelectedAction?.PersistentId;
         _allOpen.Clear();
         foreach (var item in snapshot.OpenActions
@@ -227,6 +237,7 @@ public sealed class ActionCenterViewModel : PageViewModel
         if (!ModuleOptions.Contains(SelectedModule)) _selectedModule = "All Modules";
         OnPropertyChanged(nameof(SelectedModule));
         _preparedClientId = client.Id; _preparedFinancialYear = client.FinancialYear;
+        _lastWarmActionsFingerprint = fingerprint;
         ApplyFilter(selectedId);
     }
 
@@ -336,6 +347,7 @@ public sealed class ActionCenterViewModel : PageViewModel
     {
         var selectedId = SelectedAction?.PersistentId;
         var client = _clientContext.CurrentClient;
+        _lastWarmActionsFingerprint = string.Empty;
         _allOpen.Clear();
 
         if (client is null)

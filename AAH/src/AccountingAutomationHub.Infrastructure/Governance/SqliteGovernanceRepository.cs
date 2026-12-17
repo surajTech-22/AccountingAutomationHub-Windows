@@ -794,13 +794,16 @@ public sealed class SqliteGovernanceRepository
 
     public void SetLanDeviceActive(long id, bool isActive)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE LanDevices SET IsActive=$Active,UpdatedUtc=$Utc WHERE Id=$Id;";
-        command.Parameters.AddWithValue("$Active", isActive ? 1 : 0);
-        command.Parameters.AddWithValue("$Utc", DateTime.UtcNow.ToString("O"));
-        command.Parameters.AddWithValue("$Id", id);
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE LanDevices SET IsActive=$Active,UpdatedUtc=$Utc WHERE Id=$Id;";
+            command.Parameters.AddWithValue("$Active", isActive ? 1 : 0);
+            command.Parameters.AddWithValue("$Utc", DateTime.UtcNow.ToString("O"));
+            command.Parameters.AddWithValue("$Id", id);
+            command.ExecuteNonQuery();
+        });
     }
 
     private ApplicationUserRecord? GetUserByWindowsName(string windowsUserName)
@@ -1140,23 +1143,26 @@ public sealed class SqliteGovernanceRepository
 
     public void SaveBackupRecord(VerifiedBackupRecord backup)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText =
-            """
-            INSERT INTO VerifiedBackups(BackupPath,Sha256,FileSize,IntegrityResult,ScheduleClass,CreatedUtc,VerifiedUtc,IsVerified)
-            VALUES($Path,$Hash,$Size,$Integrity,$Class,$Created,$Verified,$IsVerified)
-            ON CONFLICT(BackupPath) DO UPDATE SET Sha256=excluded.Sha256,FileSize=excluded.FileSize,IntegrityResult=excluded.IntegrityResult,ScheduleClass=excluded.ScheduleClass,VerifiedUtc=excluded.VerifiedUtc,IsVerified=excluded.IsVerified;
-            """;
-        command.Parameters.AddWithValue("$Path", backup.BackupPath);
-        command.Parameters.AddWithValue("$Hash", backup.Sha256);
-        command.Parameters.AddWithValue("$Size", backup.FileSize);
-        command.Parameters.AddWithValue("$Integrity", backup.IntegrityResult);
-        command.Parameters.AddWithValue("$Class", backup.ScheduleClass);
-        command.Parameters.AddWithValue("$Created", backup.CreatedUtc.ToString("O"));
-        command.Parameters.AddWithValue("$Verified", backup.VerifiedUtc?.ToString("O") ?? string.Empty);
-        command.Parameters.AddWithValue("$IsVerified", backup.IsVerified ? 1 : 0);
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                """
+                INSERT INTO VerifiedBackups(BackupPath,Sha256,FileSize,IntegrityResult,ScheduleClass,CreatedUtc,VerifiedUtc,IsVerified)
+                VALUES($Path,$Hash,$Size,$Integrity,$Class,$Created,$Verified,$IsVerified)
+                ON CONFLICT(BackupPath) DO UPDATE SET Sha256=excluded.Sha256,FileSize=excluded.FileSize,IntegrityResult=excluded.IntegrityResult,ScheduleClass=excluded.ScheduleClass,VerifiedUtc=excluded.VerifiedUtc,IsVerified=excluded.IsVerified;
+                """;
+            command.Parameters.AddWithValue("$Path", backup.BackupPath);
+            command.Parameters.AddWithValue("$Hash", backup.Sha256);
+            command.Parameters.AddWithValue("$Size", backup.FileSize);
+            command.Parameters.AddWithValue("$Integrity", backup.IntegrityResult);
+            command.Parameters.AddWithValue("$Class", backup.ScheduleClass);
+            command.Parameters.AddWithValue("$Created", backup.CreatedUtc.ToString("O"));
+            command.Parameters.AddWithValue("$Verified", backup.VerifiedUtc?.ToString("O") ?? string.Empty);
+            command.Parameters.AddWithValue("$IsVerified", backup.IsVerified ? 1 : 0);
+            command.ExecuteNonQuery();
+        });
     }
 
     public void DeleteBackupRecordsByPath(IEnumerable<string> backupPaths)
@@ -1168,17 +1174,20 @@ public sealed class SqliteGovernanceRepository
             .ToArray();
         if (paths.Length == 0) return;
 
-        using var connection = OpenConnection();
-        using var transaction = connection.BeginTransaction();
-        foreach (var path in paths)
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
         {
-            using var command = connection.CreateCommand();
-            command.Transaction = transaction;
-            command.CommandText = "DELETE FROM VerifiedBackups WHERE BackupPath = $Path COLLATE NOCASE;";
-            command.Parameters.AddWithValue("$Path", path);
-            command.ExecuteNonQuery();
-        }
-        transaction.Commit();
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            foreach (var path in paths)
+            {
+                using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText = "DELETE FROM VerifiedBackups WHERE BackupPath = $Path COLLATE NOCASE;";
+                command.Parameters.AddWithValue("$Path", path);
+                command.ExecuteNonQuery();
+            }
+            transaction.Commit();
+        });
     }
 
     public IReadOnlyList<VerifiedBackupRecord> GetBackups(int limit = 100)

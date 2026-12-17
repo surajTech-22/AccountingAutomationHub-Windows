@@ -9,6 +9,7 @@ namespace AccountingAutomationHub.Infrastructure.Gst;
 public sealed class SqliteGstRepository : IGstRepository
 {
     private readonly string _connectionString;
+    private readonly string _databasePath;
 
     public SqliteGstRepository() : this(ApplicationDataPaths.DatabasePath) { }
 
@@ -19,6 +20,7 @@ public sealed class SqliteGstRepository : IGstRepository
         if (string.IsNullOrWhiteSpace(databasePath))
             throw new ArgumentException("Database path is required.", nameof(databasePath));
         ApplicationDataPaths.EnsureFolders();
+        _databasePath = databasePath;
         _connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = databasePath,
@@ -305,43 +307,46 @@ public sealed class SqliteGstRepository : IGstRepository
 
     public void UpsertPortalSourceState(GstPortalSourceState state)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            INSERT INTO GstPortalSourceState
-            (ClientId, FinancialYear, Gstin, SourceType, SourcePath, PeriodKey,
-             SourceSize, SourceLastWriteUtc, MetadataFingerprint, ContentHash,
-             LastCheckedUtc, LastImportedUtc, LastEditedUtc, Status)
-            VALUES
-            ($ClientId, $FinancialYear, $Gstin, $SourceType, $SourcePath, $PeriodKey,
-             $SourceSize, $SourceLastWriteUtc, $MetadataFingerprint, $ContentHash,
-             $LastCheckedUtc, $LastImportedUtc, $LastEditedUtc, $Status)
-            ON CONFLICT(ClientId, FinancialYear, SourceType, SourcePath)
-            DO UPDATE SET
-              Gstin=excluded.Gstin, PeriodKey=excluded.PeriodKey,
-              SourceSize=excluded.SourceSize, SourceLastWriteUtc=excluded.SourceLastWriteUtc,
-              MetadataFingerprint=excluded.MetadataFingerprint,
-              ContentHash=CASE WHEN excluded.ContentHash<>'' THEN excluded.ContentHash ELSE GstPortalSourceState.ContentHash END,
-              LastCheckedUtc=excluded.LastCheckedUtc,
-              LastImportedUtc=CASE WHEN excluded.LastImportedUtc<>'' THEN excluded.LastImportedUtc ELSE GstPortalSourceState.LastImportedUtc END,
-              LastEditedUtc=CASE WHEN excluded.LastEditedUtc<>'' THEN excluded.LastEditedUtc ELSE GstPortalSourceState.LastEditedUtc END,
-              Status=excluded.Status;
-            """;
-        command.Parameters.AddWithValue("$ClientId", state.ClientId);
-        command.Parameters.AddWithValue("$FinancialYear", state.FinancialYear.Trim());
-        command.Parameters.AddWithValue("$Gstin", state.Gstin.Trim());
-        command.Parameters.AddWithValue("$SourceType", state.SourceType.Trim());
-        command.Parameters.AddWithValue("$SourcePath", Path.GetFullPath(state.SourcePath));
-        command.Parameters.AddWithValue("$PeriodKey", state.PeriodKey.Trim());
-        command.Parameters.AddWithValue("$SourceSize", state.SourceSize);
-        command.Parameters.AddWithValue("$SourceLastWriteUtc", FormatDate(state.SourceLastWriteUtc));
-        command.Parameters.AddWithValue("$MetadataFingerprint", state.MetadataFingerprint.Trim());
-        command.Parameters.AddWithValue("$ContentHash", state.ContentHash.Trim());
-        command.Parameters.AddWithValue("$LastCheckedUtc", FormatDate(state.LastCheckedUtc));
-        command.Parameters.AddWithValue("$LastImportedUtc", FormatDate(state.LastImportedUtc));
-        command.Parameters.AddWithValue("$LastEditedUtc", FormatDate(state.LastEditedUtc));
-        command.Parameters.AddWithValue("$Status", state.Status.Trim());
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO GstPortalSourceState
+                (ClientId, FinancialYear, Gstin, SourceType, SourcePath, PeriodKey,
+                 SourceSize, SourceLastWriteUtc, MetadataFingerprint, ContentHash,
+                 LastCheckedUtc, LastImportedUtc, LastEditedUtc, Status)
+                VALUES
+                ($ClientId, $FinancialYear, $Gstin, $SourceType, $SourcePath, $PeriodKey,
+                 $SourceSize, $SourceLastWriteUtc, $MetadataFingerprint, $ContentHash,
+                 $LastCheckedUtc, $LastImportedUtc, $LastEditedUtc, $Status)
+                ON CONFLICT(ClientId, FinancialYear, SourceType, SourcePath)
+                DO UPDATE SET
+                  Gstin=excluded.Gstin, PeriodKey=excluded.PeriodKey,
+                  SourceSize=excluded.SourceSize, SourceLastWriteUtc=excluded.SourceLastWriteUtc,
+                  MetadataFingerprint=excluded.MetadataFingerprint,
+                  ContentHash=CASE WHEN excluded.ContentHash<>'' THEN excluded.ContentHash ELSE GstPortalSourceState.ContentHash END,
+                  LastCheckedUtc=excluded.LastCheckedUtc,
+                  LastImportedUtc=CASE WHEN excluded.LastImportedUtc<>'' THEN excluded.LastImportedUtc ELSE GstPortalSourceState.LastImportedUtc END,
+                  LastEditedUtc=CASE WHEN excluded.LastEditedUtc<>'' THEN excluded.LastEditedUtc ELSE GstPortalSourceState.LastEditedUtc END,
+                  Status=excluded.Status;
+                """;
+            command.Parameters.AddWithValue("$ClientId", state.ClientId);
+            command.Parameters.AddWithValue("$FinancialYear", state.FinancialYear.Trim());
+            command.Parameters.AddWithValue("$Gstin", state.Gstin.Trim());
+            command.Parameters.AddWithValue("$SourceType", state.SourceType.Trim());
+            command.Parameters.AddWithValue("$SourcePath", Path.GetFullPath(state.SourcePath));
+            command.Parameters.AddWithValue("$PeriodKey", state.PeriodKey.Trim());
+            command.Parameters.AddWithValue("$SourceSize", state.SourceSize);
+            command.Parameters.AddWithValue("$SourceLastWriteUtc", FormatDate(state.SourceLastWriteUtc));
+            command.Parameters.AddWithValue("$MetadataFingerprint", state.MetadataFingerprint.Trim());
+            command.Parameters.AddWithValue("$ContentHash", state.ContentHash.Trim());
+            command.Parameters.AddWithValue("$LastCheckedUtc", FormatDate(state.LastCheckedUtc));
+            command.Parameters.AddWithValue("$LastImportedUtc", FormatDate(state.LastImportedUtc));
+            command.Parameters.AddWithValue("$LastEditedUtc", FormatDate(state.LastEditedUtc));
+            command.Parameters.AddWithValue("$Status", state.Status.Trim());
+            command.ExecuteNonQuery();
+        });
     }
 
     public GstBootstrapState? GetBootstrapState(long clientId, string financialYear, string gstin)
@@ -365,24 +370,27 @@ public sealed class SqliteGstRepository : IGstRepository
 
     public void UpsertBootstrapState(GstBootstrapState state)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText = """
-            INSERT INTO GstBootstrapState
-            (ClientId, FinancialYear, Gstin, DiscoveryFingerprint, LastCheckedUtc, LastImportedUtc)
-            VALUES ($ClientId, $FinancialYear, $Gstin, $DiscoveryFingerprint, $LastCheckedUtc, $LastImportedUtc)
-            ON CONFLICT(ClientId, FinancialYear, Gstin)
-            DO UPDATE SET DiscoveryFingerprint=excluded.DiscoveryFingerprint,
-                          LastCheckedUtc=excluded.LastCheckedUtc,
-                          LastImportedUtc=CASE WHEN excluded.LastImportedUtc<>'' THEN excluded.LastImportedUtc ELSE GstBootstrapState.LastImportedUtc END;
-            """;
-        command.Parameters.AddWithValue("$ClientId", state.ClientId);
-        command.Parameters.AddWithValue("$FinancialYear", state.FinancialYear.Trim());
-        command.Parameters.AddWithValue("$Gstin", state.Gstin.Trim().ToUpperInvariant());
-        command.Parameters.AddWithValue("$DiscoveryFingerprint", state.DiscoveryFingerprint.Trim());
-        command.Parameters.AddWithValue("$LastCheckedUtc", FormatDate(state.LastCheckedUtc));
-        command.Parameters.AddWithValue("$LastImportedUtc", FormatDate(state.LastImportedUtc));
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(_databasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                INSERT INTO GstBootstrapState
+                (ClientId, FinancialYear, Gstin, DiscoveryFingerprint, LastCheckedUtc, LastImportedUtc)
+                VALUES ($ClientId, $FinancialYear, $Gstin, $DiscoveryFingerprint, $LastCheckedUtc, $LastImportedUtc)
+                ON CONFLICT(ClientId, FinancialYear, Gstin)
+                DO UPDATE SET DiscoveryFingerprint=excluded.DiscoveryFingerprint,
+                              LastCheckedUtc=excluded.LastCheckedUtc,
+                              LastImportedUtc=CASE WHEN excluded.LastImportedUtc<>'' THEN excluded.LastImportedUtc ELSE GstBootstrapState.LastImportedUtc END;
+                """;
+            command.Parameters.AddWithValue("$ClientId", state.ClientId);
+            command.Parameters.AddWithValue("$FinancialYear", state.FinancialYear.Trim());
+            command.Parameters.AddWithValue("$Gstin", state.Gstin.Trim().ToUpperInvariant());
+            command.Parameters.AddWithValue("$DiscoveryFingerprint", state.DiscoveryFingerprint.Trim());
+            command.Parameters.AddWithValue("$LastCheckedUtc", FormatDate(state.LastCheckedUtc));
+            command.Parameters.AddWithValue("$LastImportedUtc", FormatDate(state.LastImportedUtc));
+            command.ExecuteNonQuery();
+        });
     }
 
     public DateTime? UpdateReturnPeriod(long recordId, string periodKey, string periodLabel, string filingFrequency)

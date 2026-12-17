@@ -163,15 +163,18 @@ public sealed class SqliteAutomationRepository
 
     public void UpdatePath(string folderId, string folderPath, string folderName)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText =
-            "UPDATE AutomationFolders SET FolderPath=$Path,FolderName=$Name,UpdatedUtc=$Now WHERE FolderId=$FolderId;";
-        command.Parameters.AddWithValue("$Path", NormalizePath(folderPath));
-        command.Parameters.AddWithValue("$Name", folderName.Trim());
-        command.Parameters.AddWithValue("$Now", DateTime.UtcNow.ToString("O"));
-        command.Parameters.AddWithValue("$FolderId", folderId.Trim());
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText =
+                "UPDATE AutomationFolders SET FolderPath=$Path,FolderName=$Name,UpdatedUtc=$Now WHERE FolderId=$FolderId;";
+            command.Parameters.AddWithValue("$Path", NormalizePath(folderPath));
+            command.Parameters.AddWithValue("$Name", folderName.Trim());
+            command.Parameters.AddWithValue("$Now", DateTime.UtcNow.ToString("O"));
+            command.Parameters.AddWithValue("$FolderId", folderId.Trim());
+            command.ExecuteNonQuery();
+        });
     }
 
     public void RebaseFolderPaths(
@@ -287,13 +290,16 @@ public sealed class SqliteAutomationRepository
 
     public void SetPaused(string folderId, bool paused)
     {
-        using var connection = OpenConnection();
-        using var command = connection.CreateCommand();
-        command.CommandText = "UPDATE AutomationFolders SET IsPaused=$Paused,UpdatedUtc=$Now WHERE FolderId=$FolderId;";
-        command.Parameters.AddWithValue("$Paused", paused ? 1 : 0);
-        command.Parameters.AddWithValue("$Now", DateTime.UtcNow.ToString("O"));
-        command.Parameters.AddWithValue("$FolderId", folderId.Trim());
-        command.ExecuteNonQuery();
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
+        {
+            using var connection = OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = "UPDATE AutomationFolders SET IsPaused=$Paused,UpdatedUtc=$Now WHERE FolderId=$FolderId;";
+            command.Parameters.AddWithValue("$Paused", paused ? 1 : 0);
+            command.Parameters.AddWithValue("$Now", DateTime.UtcNow.ToString("O"));
+            command.Parameters.AddWithValue("$FolderId", folderId.Trim());
+            command.ExecuteNonQuery();
+        });
     }
 
     public void Unlink(string folderId)
@@ -628,72 +634,75 @@ public sealed class SqliteAutomationRepository
     public void RecordFile(AutomationFileHistoryRecord record)
     {
         ArgumentNullException.ThrowIfNull(record);
-        using var connection = OpenConnection();
-        using var transaction = connection.BeginTransaction();
-        using (var command = connection.CreateCommand())
+        SqliteNonAccountingWriteTracker.RunNonAccountingWrite(ApplicationDataPaths.DatabasePath, () =>
         {
-            command.Transaction = transaction;
-            command.CommandText =
-                """
-                INSERT INTO AutomationFileHistory
-                (FolderId,ClientId,FinancialYear,FilePath,FileHash,FileType,Status,Detail,RecordCount,FileSize,LastWriteUtc,ProcessedUtc)
-                VALUES($FolderId,$ClientId,$FinancialYear,$FilePath,$FileHash,$FileType,$Status,$Detail,$RecordCount,$FileSize,$LastWriteUtc,$Now)
-                ON CONFLICT(FolderId,ClientId,FileHash)
-                DO UPDATE SET
-                    FilePath=CASE
-                        WHEN AutomationFileHistory.Status='Imported' COLLATE NOCASE
-                         AND excluded.Status='Duplicate' COLLATE NOCASE
-                        THEN AutomationFileHistory.FilePath ELSE excluded.FilePath END,
-                    FileType=CASE
-                        WHEN AutomationFileHistory.Status='Imported' COLLATE NOCASE
-                         AND excluded.Status='Duplicate' COLLATE NOCASE
-                        THEN AutomationFileHistory.FileType ELSE excluded.FileType END,
-                    Status=CASE
-                        WHEN AutomationFileHistory.Status='Imported' COLLATE NOCASE
-                         AND excluded.Status='Duplicate' COLLATE NOCASE
-                        THEN AutomationFileHistory.Status ELSE excluded.Status END,
-                    Detail=CASE
-                        WHEN AutomationFileHistory.Status='Imported' COLLATE NOCASE
-                         AND excluded.Status='Duplicate' COLLATE NOCASE
-                        THEN AutomationFileHistory.Detail ELSE excluded.Detail END,
-                    RecordCount=CASE
-                        WHEN AutomationFileHistory.Status='Imported' COLLATE NOCASE
-                         AND excluded.Status='Duplicate' COLLATE NOCASE
-                        THEN AutomationFileHistory.RecordCount ELSE excluded.RecordCount END,
-                    FileSize=CASE
-                        WHEN excluded.FileSize>0 THEN excluded.FileSize ELSE AutomationFileHistory.FileSize END,
-                    LastWriteUtc=CASE
-                        WHEN excluded.LastWriteUtc<>'' THEN excluded.LastWriteUtc ELSE AutomationFileHistory.LastWriteUtc END,
-                    ProcessedUtc=CASE
-                        WHEN AutomationFileHistory.Status='Imported' COLLATE NOCASE
-                         AND excluded.Status='Duplicate' COLLATE NOCASE
-                        THEN AutomationFileHistory.ProcessedUtc ELSE excluded.ProcessedUtc END;
-                """;
-            command.Parameters.AddWithValue("$FolderId", record.FolderId.Trim());
-            command.Parameters.AddWithValue("$ClientId", record.ClientId);
-            command.Parameters.AddWithValue("$FinancialYear", record.FinancialYear.Trim());
-            command.Parameters.AddWithValue("$FilePath", record.FilePath.Trim());
-            command.Parameters.AddWithValue("$FileHash", record.FileHash.Trim());
-            command.Parameters.AddWithValue("$FileType", record.FileType.Trim());
-            command.Parameters.AddWithValue("$Status", record.Status.Trim());
-            command.Parameters.AddWithValue("$Detail", record.Detail.Trim());
-            command.Parameters.AddWithValue("$RecordCount", Math.Max(0, record.RecordCount));
-            command.Parameters.AddWithValue("$FileSize", Math.Max(0L, record.FileSize));
-            command.Parameters.AddWithValue("$LastWriteUtc", record.LastWriteUtc == DateTime.MinValue ? string.Empty : record.LastWriteUtc.ToUniversalTime().ToString("O"));
-            command.Parameters.AddWithValue("$Now", DateTime.UtcNow.ToString("O"));
-            command.ExecuteNonQuery();
-        }
-        using (var update = connection.CreateCommand())
-        {
-            update.Transaction = transaction;
-            update.CommandText =
-                "UPDATE AutomationFolders SET LastImportUtc=$Now,LastStatus=$Status,UpdatedUtc=$Now WHERE FolderId=$FolderId;";
-            update.Parameters.AddWithValue("$Now", DateTime.UtcNow.ToString("O"));
-            update.Parameters.AddWithValue("$Status", record.Status.Trim());
-            update.Parameters.AddWithValue("$FolderId", record.FolderId.Trim());
-            update.ExecuteNonQuery();
-        }
-        transaction.Commit();
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            using (var command = connection.CreateCommand())
+            {
+                command.Transaction = transaction;
+                command.CommandText =
+                    """
+                    INSERT INTO AutomationFileHistory
+                    (FolderId,ClientId,FinancialYear,FilePath,FileHash,FileType,Status,Detail,RecordCount,FileSize,LastWriteUtc,ProcessedUtc)
+                    VALUES($FolderId,$ClientId,$FinancialYear,$FilePath,$FileHash,$FileType,$Status,$Detail,$RecordCount,$FileSize,$LastWriteUtc,$Now)
+                    ON CONFLICT(FolderId,ClientId,FileHash)
+                    DO UPDATE SET
+                        FilePath=CASE
+                            WHEN AutomationFileHistory.Status='Imported' COLLATE NOCASE
+                             AND excluded.Status='Duplicate' COLLATE NOCASE
+                            THEN AutomationFileHistory.FilePath ELSE excluded.FilePath END,
+                        FileType=CASE
+                            WHEN AutomationFileHistory.Status='Imported' COLLATE NOCASE
+                             AND excluded.Status='Duplicate' COLLATE NOCASE
+                            THEN AutomationFileHistory.FileType ELSE excluded.FileType END,
+                        Status=CASE
+                            WHEN AutomationFileHistory.Status='Imported' COLLATE NOCASE
+                             AND excluded.Status='Duplicate' COLLATE NOCASE
+                            THEN AutomationFileHistory.Status ELSE excluded.Status END,
+                        Detail=CASE
+                            WHEN AutomationFileHistory.Status='Imported' COLLATE NOCASE
+                             AND excluded.Status='Duplicate' COLLATE NOCASE
+                            THEN AutomationFileHistory.Detail ELSE excluded.Detail END,
+                        RecordCount=CASE
+                            WHEN AutomationFileHistory.Status='Imported' COLLATE NOCASE
+                             AND excluded.Status='Duplicate' COLLATE NOCASE
+                            THEN AutomationFileHistory.RecordCount ELSE excluded.RecordCount END,
+                        FileSize=CASE
+                            WHEN excluded.FileSize>0 THEN excluded.FileSize ELSE AutomationFileHistory.FileSize END,
+                        LastWriteUtc=CASE
+                            WHEN excluded.LastWriteUtc<>'' THEN excluded.LastWriteUtc ELSE AutomationFileHistory.LastWriteUtc END,
+                        ProcessedUtc=CASE
+                            WHEN AutomationFileHistory.Status='Imported' COLLATE NOCASE
+                             AND excluded.Status='Duplicate' COLLATE NOCASE
+                            THEN AutomationFileHistory.ProcessedUtc ELSE excluded.ProcessedUtc END;
+                    """;
+                command.Parameters.AddWithValue("$FolderId", record.FolderId.Trim());
+                command.Parameters.AddWithValue("$ClientId", record.ClientId);
+                command.Parameters.AddWithValue("$FinancialYear", record.FinancialYear.Trim());
+                command.Parameters.AddWithValue("$FilePath", record.FilePath.Trim());
+                command.Parameters.AddWithValue("$FileHash", record.FileHash.Trim());
+                command.Parameters.AddWithValue("$FileType", record.FileType.Trim());
+                command.Parameters.AddWithValue("$Status", record.Status.Trim());
+                command.Parameters.AddWithValue("$Detail", record.Detail.Trim());
+                command.Parameters.AddWithValue("$RecordCount", Math.Max(0, record.RecordCount));
+                command.Parameters.AddWithValue("$FileSize", Math.Max(0L, record.FileSize));
+                command.Parameters.AddWithValue("$LastWriteUtc", record.LastWriteUtc == DateTime.MinValue ? string.Empty : record.LastWriteUtc.ToUniversalTime().ToString("O"));
+                command.Parameters.AddWithValue("$Now", DateTime.UtcNow.ToString("O"));
+                command.ExecuteNonQuery();
+            }
+            using (var update = connection.CreateCommand())
+            {
+                update.Transaction = transaction;
+                update.CommandText =
+                    "UPDATE AutomationFolders SET LastImportUtc=$Now,LastStatus=$Status,UpdatedUtc=$Now WHERE FolderId=$FolderId;";
+                update.Parameters.AddWithValue("$Now", DateTime.UtcNow.ToString("O"));
+                update.Parameters.AddWithValue("$Status", record.Status.Trim());
+                update.Parameters.AddWithValue("$FolderId", record.FolderId.Trim());
+                update.ExecuteNonQuery();
+            }
+            transaction.Commit();
+        });
     }
 
     private AutomationFolderRegistration? GetOne(string whereClause, string value)
