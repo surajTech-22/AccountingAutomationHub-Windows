@@ -1878,7 +1878,8 @@ public sealed class TallyConsolidatedVoucherImportService(
                                 ? newAlterId : 0,
                             "Adaptive batch " + batchOrdinal +
                             ": post-write native MASTERID/GUID, requested type " +
-                            "and exact full signed DRCR verified; Tally owns numbering.");
+                            "and exact full signed DRCR verified; Tally owns numbering.",
+                            createdByAah: !record.Alter ? true : null);
                         tallyRepository.RecordImportFingerprints(
                             link.ClientId, financialYear, link.CompanyKey,
                             SourceEntityType,

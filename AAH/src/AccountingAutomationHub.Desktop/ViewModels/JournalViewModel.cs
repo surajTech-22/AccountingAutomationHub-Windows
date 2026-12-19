@@ -46,6 +46,7 @@ public sealed class JournalViewModel : PageViewModel
     private readonly TransactionAutomationService _transactionAutomationService;
     private readonly SqliteGovernanceRepository _governanceRepository;
     private readonly BackgroundAutomationService? _automationService;
+    private TallyLiveConnectionCoordinator? _tallyCoordinator;
 
     private JournalVoucher? _selectedVoucher;
     private int _selectedTabIndex;
@@ -1494,10 +1495,23 @@ public sealed class JournalViewModel : PageViewModel
         var client = _clientContext.CurrentClient;
         if (client is not null)
         {
+            var queuedTallyDeletes = voucher.PersistentId > 0 &&
+                !voucher.GenerationMode.Equals("Automatic", StringComparison.OrdinalIgnoreCase)
+                ? _tallyCoordinator?.QueueExclusiveAahVoucherDeletesForAnchors(
+                    client,
+                    "Manual Journal",
+                    new[] { $"AAH|JOURNAL|{client.Id}|{client.FinancialYear}|PID:{voucher.PersistentId}" },
+                    "Manual journal deleted in AAH") ?? 0
+                : 0;
+            if (queuedTallyDeletes > 0)
+                StatusText += $" Queued {queuedTallyDeletes:N0} AAH-created Tally voucher(s) for background deletion.";
             _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Journal, "Manual journal voucher deleted");
             _ = RefreshAccountingAfterManualJournalAsync(client);
         }
     }
+
+    public void AttachTallyCoordinator(TallyLiveConnectionCoordinator coordinator) =>
+        _tallyCoordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
 
     public void DeleteSelectedLine()
     {

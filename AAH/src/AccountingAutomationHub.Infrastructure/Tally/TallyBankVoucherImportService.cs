@@ -2749,7 +2749,8 @@ liveBefore = await RefreshVoucherAuthorityAsync(fromDate, toDate);
                         client.Id, client.FinancialYear, company.CompanyKey, "Bank Voucher",
                         item.SourceKey, item.SourceKey, masterId, liveRecord.Guid.Trim(),
                         item.ContentHash, BuildDesiredBankVersion(item), LiveAlterId(liveRecord),
-                        responseSummary + "; LiveVerified=Yes; PreviousVersionPromoted=Yes");
+                        responseSummary + "; LiveVerified=Yes; PreviousVersionPromoted=Yes",
+                        createdByAah: string.IsNullOrWhiteSpace(item.ExistingTallyMasterId) ? true : null);
                 }
             }
         }

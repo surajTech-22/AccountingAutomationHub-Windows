@@ -937,6 +937,29 @@ public sealed class SqliteBankingRepository : IBankingRepository
         transaction.Commit();
     }
 
+    public IReadOnlyList<string> GetTransactionIdsForStatement(long statementId)
+    {
+        var ids = new List<string>();
+        if (statementId <= 0) return ids;
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT TransactionId
+            FROM BankTransactions
+            WHERE StatementId = $StatementId
+              AND TRIM(COALESCE(TransactionId, '')) <> '';
+            """;
+        command.Parameters.AddWithValue("$StatementId", statementId);
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            var id = reader.GetString(0).Trim();
+            if (id.Length > 0) ids.Add(id);
+        }
+        return ids;
+    }
+
     public IReadOnlySet<string> GetTransactionFingerprints(long clientId, string financialYear)
     {
         using var connection = OpenConnection();

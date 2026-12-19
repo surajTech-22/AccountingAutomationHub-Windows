@@ -2,6 +2,7 @@
 using System.IO;
 using System.IO.Compression;
 using System.Text;
+using System.Text.RegularExpressions;
 using AccountingAutomationHub.Domain.Tally;
 using AccountingAutomationHub.Infrastructure.Persistence;
 using Microsoft.Data.Sqlite;
@@ -20,6 +21,9 @@ public sealed class SqliteTallyRepository
 {
     private const string GzipPayloadPrefix = "AAH_GZIP_V1:";
     private const int MinCompressLength = 512;
+    private static readonly Regex PositiveCreatedBatchResponseRegex = new(@"\bCreated=([1-9]\d*);", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex ZeroAlteredBatchResponseRegex = new(@"\bAltered=0;", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex PidAnchorRegex = new(@"PID:(\d+)", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly TimeSpan CompanySeenThrottleWindow = TimeSpan.FromSeconds(30);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string Signature, DateTime WrittenUtc)> _recentCompanySeen = new(StringComparer.OrdinalIgnoreCase);
     private readonly string _connectionString;
@@ -206,6 +210,7 @@ public sealed class SqliteTallyRepository
                 LastVerifiedUtc     TEXT NOT NULL DEFAULT '',
                 State               TEXT NOT NULL DEFAULT 'Verified',
                 LastResponse        TEXT NOT NULL DEFAULT '',
+                CreatedByAah        INTEGER NOT NULL DEFAULT 0,
                 UpdatedUtc          TEXT NOT NULL,
                 PRIMARY KEY (ClientId, FinancialYear, CompanyKey, EntityType, SourceAnchor),
                 FOREIGN KEY (ClientId) REFERENCES Clients(Id) ON DELETE CASCADE
@@ -292,6 +297,34 @@ public sealed class SqliteTallyRepository
                 PRIMARY KEY (ClientId, FinancialYear, CompanyKey),
                 FOREIGN KEY (ClientId) REFERENCES Clients(Id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS PendingTallyVoucherDeletes
+            (
+                Id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                ClientId        INTEGER NOT NULL,
+                FinancialYear   TEXT NOT NULL,
+                CompanyKey      TEXT NOT NULL COLLATE NOCASE,
+                EntityType      TEXT NOT NULL COLLATE NOCASE,
+                SourceAnchor    TEXT NOT NULL COLLATE NOCASE,
+                SourceKey       TEXT NOT NULL DEFAULT '',
+                TallyMasterId   TEXT NOT NULL COLLATE NOCASE,
+                VoucherDate     TEXT NOT NULL DEFAULT '',
+                VoucherType     TEXT NOT NULL DEFAULT '',
+                Reference       TEXT NOT NULL DEFAULT '',
+                PartyLedger     TEXT NOT NULL DEFAULT '',
+                Amount          NUMERIC NOT NULL DEFAULT 0,
+                Reason          TEXT NOT NULL DEFAULT '',
+                Status          TEXT NOT NULL DEFAULT 'Pending',
+                LastError       TEXT NOT NULL DEFAULT '',
+                CreatedUtc      TEXT NOT NULL,
+                UpdatedUtc      TEXT NOT NULL,
+                CompletedUtc    TEXT NOT NULL DEFAULT '',
+                FOREIGN KEY (ClientId) REFERENCES Clients(Id) ON DELETE CASCADE
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS UX_PendingTallyVoucherDeletes_Master
+            ON PendingTallyVoucherDeletes(ClientId, FinancialYear, CompanyKey, TallyMasterId);
+            CREATE INDEX IF NOT EXISTS IX_PendingTallyVoucherDeletes_Pending
+            ON PendingTallyVoucherDeletes(ClientId, FinancialYear, CompanyKey, Status);
             """;
         command.ExecuteNonQuery();
         EnsureColumn(connection, "TallyVoucherIndex", "DebitLedgers", "TEXT NOT NULL DEFAULT ''");
@@ -303,6 +336,7 @@ public sealed class SqliteTallyRepository
         EnsureColumn(connection, "TallySourceBindings", "PendingVersion", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(connection, "TallySourceBindings", "LastVerifiedAlterId", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(connection, "TallySourceBindings", "LastVerifiedUtc", "TEXT NOT NULL DEFAULT ''");
+        EnsureColumn(connection, "TallySourceBindings", "CreatedByAah", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(connection, "TallyBankStatementLinks", "PostingSequence", "INTEGER NOT NULL DEFAULT 0");
         EnsureColumn(connection, "TallyBankStatementLinks", "ConvertedBankLedgerMasterId", "TEXT NOT NULL DEFAULT ''");
         EnsureColumn(connection, "TallyBankStatementLinks", "ConvertedBankLedgerGuid", "TEXT NOT NULL DEFAULT ''");
@@ -924,7 +958,8 @@ public sealed class SqliteTallyRepository
         // Unlink invalidates all previous vouchers' active ownership and
         // imported fingerprints for THIS destination, not an unrelated book.
         foreach (var table in new[] { "TallySourceBindings", "TallyObjectVersionHistory",
-                 "TallyImportFingerprints", "TallyBankSyncState", "TallyBankStatementLinks" })
+                 "TallyImportFingerprints", "TallyBankSyncState", "TallyBankStatementLinks",
+                 "PendingTallyVoucherDeletes" })
             Run(table, $"DELETE FROM {table} WHERE ClientId=$ClientId AND FinancialYear=$Fy AND CompanyKey=$Key COLLATE NOCASE;");
         // Full live XML, voucher index and dashboard reports are company/FY
         // caches, never AAH accounting source. Re-fetch them after relink.
@@ -2175,7 +2210,7 @@ public sealed class SqliteTallyRepository
                 FROM TallySourceBindings
                 WHERE ClientId=$ClientId AND FinancialYear=$FinancialYear AND CompanyKey=$CompanyKey
                   AND TRIM(TallyMasterId)<>''
-                  AND State COLLATE NOCASE NOT IN ('DeletedInTally','ExternalDeleteConflict');
+                  AND State COLLATE NOCASE NOT IN ('DeletedInTally','ExternalDeleteConflict','DeletedFromAah');
                 """;
             read.Parameters.AddWithValue("$ClientId", clientId);
             read.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
@@ -2217,6 +2252,7 @@ public sealed class SqliteTallyRepository
         {
             if (row.State.Equals("DeletedInTally", StringComparison.OrdinalIgnoreCase) ||
                 row.State.Equals("ExternalDeleteConflict", StringComparison.OrdinalIgnoreCase) ||
+                row.State.Equals("DeletedFromAah", StringComparison.OrdinalIgnoreCase) ||
                 row.State.Equals("BankMigrationReconciliation", StringComparison.OrdinalIgnoreCase))
                 continue;
 
@@ -2994,7 +3030,8 @@ public sealed class SqliteTallyRepository
     public void ConfirmSourceBindingVersion(
         long clientId, string financialYear, string companyKey, string entityType,
         string sourceAnchor, string sourceKey, string masterId, string guid,
-        string verifiedContentHash, string verifiedVersion, long verifiedAlterId, string response)
+        string verifiedContentHash, string verifiedVersion, long verifiedAlterId, string response,
+        bool? createdByAah = null)
     {
         if (string.IsNullOrWhiteSpace(sourceAnchor)) return;
         using var connection = OpenConnection();
@@ -3006,14 +3043,16 @@ public sealed class SqliteTallyRepository
             command.CommandText =
                 """
                 INSERT INTO TallySourceBindings
-                (ClientId,FinancialYear,CompanyKey,EntityType,SourceAnchor,SourceKey,TallyMasterId,TallyGuid,LastContentHash,PendingContentHash,LastVerifiedVersion,PendingVersion,LastVerifiedAlterId,LastVerifiedUtc,State,LastResponse,UpdatedUtc)
+                (ClientId,FinancialYear,CompanyKey,EntityType,SourceAnchor,SourceKey,TallyMasterId,TallyGuid,LastContentHash,PendingContentHash,LastVerifiedVersion,PendingVersion,LastVerifiedAlterId,LastVerifiedUtc,State,LastResponse,CreatedByAah,UpdatedUtc)
                 VALUES
-                ($ClientId,$FinancialYear,$CompanyKey,$EntityType,$SourceAnchor,$SourceKey,$MasterId,$Guid,$Hash,'',$Version,'',$AlterId,$Now,'Verified',$Response,$Now)
+                ($ClientId,$FinancialYear,$CompanyKey,$EntityType,$SourceAnchor,$SourceKey,$MasterId,$Guid,$Hash,'',$Version,'',$AlterId,$Now,'Verified',$Response,CASE WHEN $CreatedByAah=1 THEN 1 ELSE 0 END,$Now)
                 ON CONFLICT(ClientId,FinancialYear,CompanyKey,EntityType,SourceAnchor) DO UPDATE SET
                   SourceKey=excluded.SourceKey,TallyMasterId=excluded.TallyMasterId,TallyGuid=excluded.TallyGuid,
                   LastContentHash=excluded.LastContentHash,PendingContentHash='',LastVerifiedVersion=excluded.LastVerifiedVersion,PendingVersion='',
                   LastVerifiedAlterId=excluded.LastVerifiedAlterId,LastVerifiedUtc=excluded.LastVerifiedUtc,
-                  State='Verified',LastResponse=excluded.LastResponse,UpdatedUtc=excluded.UpdatedUtc;
+                  State='Verified',LastResponse=excluded.LastResponse,
+                  CreatedByAah=CASE WHEN $CreatedByAah=1 THEN 1 ELSE TallySourceBindings.CreatedByAah END,
+                  UpdatedUtc=excluded.UpdatedUtc;
                 """;
             command.Parameters.AddWithValue("$ClientId", clientId);
             command.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
@@ -3028,6 +3067,7 @@ public sealed class SqliteTallyRepository
             command.Parameters.AddWithValue("$AlterId", verifiedAlterId);
             command.Parameters.AddWithValue("$Now", now);
             command.Parameters.AddWithValue("$Response", response?.Trim() ?? string.Empty);
+            command.Parameters.AddWithValue("$CreatedByAah", createdByAah == true ? 1 : 0);
             command.ExecuteNonQuery();
         }
         using (var history = connection.CreateCommand())
@@ -3160,7 +3200,8 @@ public sealed class SqliteTallyRepository
                 SELECT DISTINCT TRIM(TallyMasterId)
                 FROM TallySourceBindings
                 WHERE FinancialYear=$Fy AND CompanyKey=$CompanyKey COLLATE NOCASE
-                  AND TRIM(TallyMasterId)<>'';
+                  AND TRIM(TallyMasterId)<>''
+                  AND State COLLATE NOCASE NOT IN ('DeletedFromAah');
                 """;
             cmd.Parameters.AddWithValue("$Fy", fy);
             cmd.Parameters.AddWithValue("$CompanyKey", cKey);
@@ -3216,6 +3257,1059 @@ public sealed class SqliteTallyRepository
         command.Parameters.AddWithValue("$MasterId", masterId.Trim());
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadVoucher(reader) : null;
+    }
+
+    public bool IsMasterIdExclusivelyCreatedByAah(
+        long clientId,
+        string financialYear,
+        string companyKey,
+        string masterId)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) ||
+            string.IsNullOrWhiteSpace(companyKey) || string.IsNullOrWhiteSpace(masterId))
+            return false;
+
+        using var connection = OpenConnection();
+        return IsMasterIdExclusivelyCreatedByAah(
+            connection, null, clientId, financialYear.Trim(), companyKey.Trim(), masterId.Trim());
+    }
+
+    public bool IsMasterIdOwnedByAnyActiveAahRecord(
+        long clientId,
+        string financialYear,
+        string companyKey,
+        string masterId)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) ||
+            string.IsNullOrWhiteSpace(companyKey) || string.IsNullOrWhiteSpace(masterId))
+            return false;
+
+        using var connection = OpenConnection();
+        return IsMasterIdOwnedByAnyActiveAahRecord(
+            connection, null, clientId, financialYear.Trim(), companyKey.Trim(), masterId.Trim());
+    }
+
+    public int QueueExclusiveAahVoucherDeletesForAnchors(
+        long clientId,
+        string financialYear,
+        string entityType,
+        IReadOnlyCollection<string> sourceAnchors,
+        string reason)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) ||
+            string.IsNullOrWhiteSpace(entityType) || sourceAnchors is null || sourceAnchors.Count == 0)
+            return 0;
+
+        var anchors = sourceAnchors
+            .Select(value => (value ?? string.Empty).Trim())
+            .Where(value => value.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (anchors.Length == 0) return 0;
+
+        var fy = financialYear.Trim();
+        var eType = entityType.Trim();
+        var now = DateTime.UtcNow.ToString("O");
+        var normalizedReason = string.IsNullOrWhiteSpace(reason) ? "Deleted in AAH" : reason.Trim();
+
+        using var connection = OpenConnection();
+        using var transaction = connection.BeginTransaction();
+
+        var candidates = new Dictionary<string, (string CompanyKey, string MasterId, string SourceAnchor, string SourceKey)>(
+            StringComparer.OrdinalIgnoreCase);
+
+        foreach (var chunk in anchors.Chunk(200))
+        {
+            using var read = connection.CreateCommand();
+            read.Transaction = transaction;
+            var paramNames = new List<string>(chunk.Length);
+            for (var i = 0; i < chunk.Length; i++)
+            {
+                var pName = $"$A{i}";
+                paramNames.Add(pName);
+                read.Parameters.AddWithValue(pName, chunk[i]);
+            }
+            read.CommandText =
+                $"""
+                SELECT DISTINCT CompanyKey, TRIM(TallyMasterId), SourceAnchor, SourceKey
+                FROM TallySourceBindings
+                WHERE ClientId = $ClientId
+                  AND FinancialYear = $Fy
+                  AND EntityType = $EntityType COLLATE NOCASE
+                  AND TRIM(TallyMasterId) <> ''
+                  AND CompanyKey NOT LIKE 'AAH-OFFLINE-%' COLLATE NOCASE
+                  AND SourceAnchor IN ({string.Join(",", paramNames)});
+                """;
+            read.Parameters.AddWithValue("$ClientId", clientId);
+            read.Parameters.AddWithValue("$Fy", fy);
+            read.Parameters.AddWithValue("$EntityType", eType);
+            using var reader = read.ExecuteReader();
+            while (reader.Read())
+            {
+                var cKey = reader.GetString(0).Trim();
+                var mid = reader.GetString(1).Trim();
+                if (cKey.Length == 0 || mid.Length == 0) continue;
+                var mapKey = $"{cKey}|{mid}";
+                if (!candidates.ContainsKey(mapKey))
+                {
+                    candidates[mapKey] = (cKey, mid, reader.GetString(2).Trim(), reader.GetString(3).Trim());
+                }
+            }
+        }
+
+        if (candidates.Count == 0)
+        {
+            transaction.Commit();
+            return 0;
+        }
+
+        var hasIndexTable = AuthorityTableExists(connection, "TallyVoucherIndex", transaction);
+        var queued = 0;
+
+        foreach (var candidate in candidates.Values)
+        {
+            if (IsMasterIdOwnedByAnyActiveAahRecord(
+                    connection, transaction, clientId, fy, candidate.CompanyKey, candidate.MasterId))
+                continue;
+
+            if (!IsMasterIdExclusivelyCreatedByAah(
+                    connection, transaction, clientId, fy, candidate.CompanyKey, candidate.MasterId))
+                continue;
+
+            if (HasCompletedPendingDelete(connection, transaction, clientId, fy, candidate.CompanyKey, candidate.MasterId))
+                continue;
+
+            var meta = hasIndexTable
+                ? ReadVoucherMeta(connection, transaction, candidate.CompanyKey, fy, candidate.MasterId)
+                : (VoucherDate: string.Empty, VoucherType: string.Empty, Reference: string.Empty, PartyLedger: string.Empty, Amount: 0m);
+
+            UpsertPendingDeleteRow(
+                connection, transaction,
+                clientId, fy, candidate.CompanyKey, eType, candidate.SourceAnchor, candidate.SourceKey,
+                candidate.MasterId, meta.VoucherDate, meta.VoucherType, meta.Reference, meta.PartyLedger, meta.Amount,
+                normalizedReason, now);
+            queued++;
+        }
+
+        transaction.Commit();
+        return queued;
+    }
+
+    public int EnqueueOrphanedExclusiveAahVoucherDeletes(
+        long clientId,
+        string financialYear,
+        string companyKey)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || string.IsNullOrWhiteSpace(companyKey))
+            return 0;
+
+        var fy = financialYear.Trim();
+        var cKey = companyKey.Trim();
+        if (cKey.StartsWith("AAH-OFFLINE-", StringComparison.OrdinalIgnoreCase))
+            return 0;
+
+        using var connection = OpenConnection();
+        using var transaction = connection.BeginTransaction();
+
+        if (!AuthorityTableExists(connection, "TallyVoucherIndex", transaction) ||
+            !AuthorityTableExists(connection, "PendingTallyVoucherDeletes", transaction))
+        {
+            transaction.Commit();
+            return 0;
+        }
+
+        // Clear-Module circuit breaker: never treat an emptied module table as individual orphan deletions.
+        var entityTables = new (string EntityType, string TableName)[]
+        {
+            ("Purchase Voucher", "PurchaseRecords"),
+            ("Sales Voucher", "SalesRecords"),
+            ("Bank Voucher", "BankTransactions"),
+            ("Cash Voucher", "CashEntries"),
+            ("Manual Journal", "JournalVouchers")
+        };
+
+        var allowedEntityTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (eType, tableName) in entityTables)
+        {
+            if (GetModuleRowCount(connection, transaction, clientId, fy, tableName) > 0)
+                allowedEntityTypes.Add(eType);
+        }
+
+        if (allowedEntityTypes.Count == 0)
+        {
+            transaction.Commit();
+            return 0;
+        }
+
+        var rows = new List<(string EntityType, string SourceAnchor, string SourceKey, string MasterId,
+            string VoucherDate, string VoucherType, string Reference, string PartyLedger, decimal Amount)>();
+        var seenMasterIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.Transaction = transaction;
+            cmd.CommandText =
+                """
+                SELECT B.EntityType, B.SourceAnchor, B.SourceKey, TRIM(B.TallyMasterId),
+                       COALESCE(I.VoucherDate,''), COALESCE(I.VoucherType,''), COALESCE(I.Reference,''),
+                       COALESCE(I.PartyLedger,''), COALESCE(I.Amount,0)
+                FROM TallySourceBindings B
+                INNER JOIN TallyVoucherIndex I
+                  ON I.CompanyKey = B.CompanyKey COLLATE NOCASE
+                 AND I.FinancialYear = B.FinancialYear
+                 AND I.MasterId = TRIM(B.TallyMasterId) COLLATE NOCASE
+                WHERE B.ClientId = $ClientId
+                  AND B.FinancialYear = $Fy
+                  AND B.CompanyKey = $CompanyKey COLLATE NOCASE
+                  AND B.State = 'Verified' COLLATE NOCASE
+                  AND TRIM(B.TallyMasterId) <> ''
+                  AND NOT EXISTS (
+                      SELECT 1 FROM PendingTallyVoucherDeletes P
+                      WHERE P.ClientId = B.ClientId
+                        AND P.FinancialYear = B.FinancialYear
+                        AND P.CompanyKey = B.CompanyKey COLLATE NOCASE
+                        AND P.TallyMasterId = TRIM(B.TallyMasterId) COLLATE NOCASE
+                        AND P.Status COLLATE NOCASE IN ('Pending','Deleted','Skipped')
+                  )
+                ORDER BY B.EntityType, CAST(TRIM(B.TallyMasterId) AS INTEGER);
+                """;
+            cmd.Parameters.AddWithValue("$ClientId", clientId);
+            cmd.Parameters.AddWithValue("$Fy", fy);
+            cmd.Parameters.AddWithValue("$CompanyKey", cKey);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var eType = reader.GetString(0).Trim();
+                if (!allowedEntityTypes.Contains(eType)) continue;
+                var mid = reader.GetString(3).Trim();
+                if (mid.Length == 0 || !seenMasterIds.Add(mid)) continue;
+                var amount = reader.IsDBNull(8) ? 0m : Convert.ToDecimal(reader.GetValue(8), CultureInfo.InvariantCulture);
+                rows.Add((eType, reader.GetString(1).Trim(), reader.GetString(2).Trim(), mid,
+                    reader.GetString(4).Trim(), reader.GetString(5).Trim(), reader.GetString(6).Trim(),
+                    reader.GetString(7).Trim(), amount));
+            }
+        }
+
+        var now = DateTime.UtcNow.ToString("O");
+        var queued = 0;
+
+        foreach (var row in rows)
+        {
+            if (IsMasterIdOwnedByAnyActiveAahRecord(connection, transaction, clientId, fy, cKey, row.MasterId))
+                continue;
+            if (!IsMasterIdExclusivelyCreatedByAah(connection, transaction, clientId, fy, cKey, row.MasterId))
+                continue;
+
+            UpsertPendingDeleteRow(
+                connection, transaction,
+                clientId, fy, cKey, row.EntityType, row.SourceAnchor, row.SourceKey,
+                row.MasterId, row.VoucherDate, row.VoucherType, row.Reference, row.PartyLedger, row.Amount,
+                "Orphaned AAH-created voucher whose AAH source record was deleted", now);
+            queued++;
+        }
+
+        transaction.Commit();
+        return queued;
+    }
+
+    public bool HasPendingTallyVoucherDeletes(
+        long clientId,
+        string financialYear,
+        string companyKey)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || string.IsNullOrWhiteSpace(companyKey))
+            return false;
+
+        using var connection = OpenConnection();
+        if (!AuthorityTableExists(connection, "PendingTallyVoucherDeletes"))
+            return false;
+
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT EXISTS(
+                SELECT 1 FROM PendingTallyVoucherDeletes
+                WHERE ClientId = $ClientId
+                  AND FinancialYear = $Fy
+                  AND CompanyKey = $CompanyKey COLLATE NOCASE
+                  AND Status = 'Pending' COLLATE NOCASE
+                LIMIT 1
+            );
+            """;
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$Fy", financialYear.Trim());
+        command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;
+    }
+
+    public IReadOnlyList<PendingTallyVoucherDeleteRecord> GetPendingTallyVoucherDeletes(
+        long clientId,
+        string financialYear,
+        string companyKey)
+    {
+        var results = new List<PendingTallyVoucherDeleteRecord>();
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || string.IsNullOrWhiteSpace(companyKey))
+            return results;
+
+        using var connection = OpenConnection();
+        if (!AuthorityTableExists(connection, "PendingTallyVoucherDeletes"))
+            return results;
+
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT Id, ClientId, FinancialYear, CompanyKey, EntityType, SourceAnchor, SourceKey,
+                   TallyMasterId, VoucherDate, VoucherType, Reference, PartyLedger, Amount,
+                   Reason, Status, LastError, CreatedUtc, UpdatedUtc, CompletedUtc
+            FROM PendingTallyVoucherDeletes
+            WHERE ClientId = $ClientId
+              AND FinancialYear = $Fy
+              AND CompanyKey = $CompanyKey COLLATE NOCASE
+              AND Status = 'Pending' COLLATE NOCASE
+            ORDER BY Id;
+            """;
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$Fy", financialYear.Trim());
+        command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            var amount = reader.IsDBNull(12) ? 0m : Convert.ToDecimal(reader.GetValue(12), CultureInfo.InvariantCulture);
+            var completedRaw = reader.IsDBNull(18) ? string.Empty : reader.GetString(18);
+            results.Add(new PendingTallyVoucherDeleteRecord(
+                Id: reader.GetInt64(0),
+                ClientId: reader.GetInt64(1),
+                FinancialYear: reader.GetString(2),
+                CompanyKey: reader.GetString(3),
+                EntityType: reader.GetString(4),
+                SourceAnchor: reader.GetString(5),
+                SourceKey: reader.GetString(6),
+                TallyMasterId: reader.GetString(7),
+                VoucherDate: reader.GetString(8),
+                VoucherType: reader.GetString(9),
+                Reference: reader.GetString(10),
+                PartyLedger: reader.GetString(11),
+                Amount: amount,
+                Reason: reader.GetString(13),
+                Status: reader.GetString(14),
+                LastError: reader.GetString(15),
+                CreatedUtc: ParseDate(reader.GetString(16)),
+                UpdatedUtc: ParseDate(reader.GetString(17)),
+                CompletedUtc: ParseNullableDate(completedRaw)));
+        }
+
+        return results;
+    }
+
+    public void MarkPendingTallyVoucherDeletesCompleted(
+        long clientId,
+        string financialYear,
+        string companyKey,
+        IEnumerable<string> masterIds,
+        string note)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || string.IsNullOrWhiteSpace(companyKey))
+            return;
+
+        var ids = (masterIds ?? Array.Empty<string>())
+            .Select(value => (value ?? string.Empty).Trim())
+            .Where(value => value.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (ids.Length == 0) return;
+
+        var fy = financialYear.Trim();
+        var cKey = companyKey.Trim();
+        var now = DateTime.UtcNow.ToString("O");
+        var responseText = string.IsNullOrWhiteSpace(note) ? "Deleted in Tally after AAH source removal." : note.Trim();
+
+        using var connection = OpenConnection();
+        using var transaction = connection.BeginTransaction();
+        var hasBankLinks = AuthorityTableExists(connection, "BankTallyExportLinks", transaction);
+        var hasHistory = AuthorityTableExists(connection, "TallyObjectVersionHistory", transaction);
+
+        foreach (var mid in ids)
+        {
+            var bindingRows = new List<(string EntityType, string SourceAnchor, string SourceKey, string VerifiedHash, string VerifiedVersion)>();
+            using (var read = connection.CreateCommand())
+            {
+                read.Transaction = transaction;
+                read.CommandText =
+                    """
+                    SELECT EntityType, SourceAnchor, SourceKey, LastContentHash, LastVerifiedVersion
+                    FROM TallySourceBindings
+                    WHERE ClientId = $ClientId AND FinancialYear = $Fy
+                      AND CompanyKey = $CompanyKey COLLATE NOCASE AND TallyMasterId = $MasterId COLLATE NOCASE;
+                    """;
+                read.Parameters.AddWithValue("$ClientId", clientId);
+                read.Parameters.AddWithValue("$Fy", fy);
+                read.Parameters.AddWithValue("$CompanyKey", cKey);
+                read.Parameters.AddWithValue("$MasterId", mid);
+                using var reader = read.ExecuteReader();
+                while (reader.Read())
+                {
+                    bindingRows.Add((reader.GetString(0).Trim(), reader.GetString(1).Trim(), reader.GetString(2).Trim(),
+                        reader.GetString(3).Trim(), reader.GetString(4)));
+                }
+            }
+
+            using (var updQueue = connection.CreateCommand())
+            {
+                updQueue.Transaction = transaction;
+                updQueue.CommandText =
+                    """
+                    UPDATE PendingTallyVoucherDeletes
+                    SET Status = 'Deleted', LastError = '', UpdatedUtc = $Now, CompletedUtc = $Now
+                    WHERE ClientId = $ClientId AND FinancialYear = $Fy
+                      AND CompanyKey = $CompanyKey COLLATE NOCASE AND TallyMasterId = $MasterId COLLATE NOCASE;
+                    """;
+                updQueue.Parameters.AddWithValue("$ClientId", clientId);
+                updQueue.Parameters.AddWithValue("$Fy", fy);
+                updQueue.Parameters.AddWithValue("$CompanyKey", cKey);
+                updQueue.Parameters.AddWithValue("$MasterId", mid);
+                updQueue.Parameters.AddWithValue("$Now", now);
+                updQueue.ExecuteNonQuery();
+            }
+
+            using (var updBind = connection.CreateCommand())
+            {
+                updBind.Transaction = transaction;
+                updBind.CommandText =
+                    """
+                    UPDATE TallySourceBindings
+                    SET State = 'DeletedFromAah', LastResponse = $Note, UpdatedUtc = $Now
+                    WHERE ClientId = $ClientId AND FinancialYear = $Fy
+                      AND CompanyKey = $CompanyKey COLLATE NOCASE AND TallyMasterId = $MasterId COLLATE NOCASE;
+                    """;
+                updBind.Parameters.AddWithValue("$ClientId", clientId);
+                updBind.Parameters.AddWithValue("$Fy", fy);
+                updBind.Parameters.AddWithValue("$CompanyKey", cKey);
+                updBind.Parameters.AddWithValue("$MasterId", mid);
+                updBind.Parameters.AddWithValue("$Note", responseText);
+                updBind.Parameters.AddWithValue("$Now", now);
+                updBind.ExecuteNonQuery();
+            }
+
+            if (hasBankLinks)
+            {
+                using var delBankLink = connection.CreateCommand();
+                delBankLink.Transaction = transaction;
+                delBankLink.CommandText =
+                    """
+                    DELETE FROM BankTallyExportLinks
+                    WHERE ClientId = $ClientId AND FinancialYear = $Fy
+                      AND CompanyKey = $CompanyKey COLLATE NOCASE AND TallyMasterId = $MasterId COLLATE NOCASE;
+                    """;
+                delBankLink.Parameters.AddWithValue("$ClientId", clientId);
+                delBankLink.Parameters.AddWithValue("$Fy", fy);
+                delBankLink.Parameters.AddWithValue("$CompanyKey", cKey);
+                delBankLink.Parameters.AddWithValue("$MasterId", mid);
+                delBankLink.ExecuteNonQuery();
+            }
+
+            if (hasHistory)
+            {
+                foreach (var br in bindingRows)
+                {
+                    using var hist = connection.CreateCommand();
+                    hist.Transaction = transaction;
+                    hist.CommandText =
+                        """
+                        INSERT INTO TallyObjectVersionHistory
+                        (ClientId,FinancialYear,CompanyKey,EntityType,SourceAnchor,SourceKey,TallyMasterId,PreviousContentHash,PreviousVersion,DesiredContentHash,DesiredVersion,Operation,Status,Response,CreatedUtc,VerifiedUtc)
+                        VALUES
+                        ($ClientId,$Fy,$CompanyKey,$EntityType,$SourceAnchor,$SourceKey,$MasterId,$PrevHash,$PrevVer,'','','DELETE','DeletedFromAah',$Note,$Now,$Now);
+                        """;
+                    hist.Parameters.AddWithValue("$ClientId", clientId);
+                    hist.Parameters.AddWithValue("$Fy", fy);
+                    hist.Parameters.AddWithValue("$CompanyKey", cKey);
+                    hist.Parameters.AddWithValue("$EntityType", br.EntityType);
+                    hist.Parameters.AddWithValue("$SourceAnchor", br.SourceAnchor);
+                    hist.Parameters.AddWithValue("$SourceKey", br.SourceKey);
+                    hist.Parameters.AddWithValue("$MasterId", mid);
+                    hist.Parameters.AddWithValue("$PrevHash", br.VerifiedHash);
+                    hist.Parameters.AddWithValue("$PrevVer", br.VerifiedVersion);
+                    hist.Parameters.AddWithValue("$Note", responseText);
+                    hist.Parameters.AddWithValue("$Now", now);
+                    hist.ExecuteNonQuery();
+                }
+            }
+        }
+
+        transaction.Commit();
+    }
+
+    public void MarkPendingTallyVoucherDeleteSkipped(long id, string reason)
+    {
+        if (id <= 0) return;
+        using var connection = OpenConnection();
+        if (!AuthorityTableExists(connection, "PendingTallyVoucherDeletes")) return;
+        using var command = connection.CreateCommand();
+        var now = DateTime.UtcNow.ToString("O");
+        command.CommandText =
+            """
+            UPDATE PendingTallyVoucherDeletes
+            SET Status = 'Skipped', LastError = $Reason, UpdatedUtc = $Now, CompletedUtc = $Now
+            WHERE Id = $Id;
+            """;
+        command.Parameters.AddWithValue("$Id", id);
+        command.Parameters.AddWithValue("$Reason", (reason ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Now", now);
+        command.ExecuteNonQuery();
+    }
+
+    public void MarkPendingTallyVoucherDeleteError(IEnumerable<long> ids, string error)
+    {
+        var list = (ids ?? Array.Empty<long>()).Where(id => id > 0).Distinct().ToArray();
+        if (list.Length == 0) return;
+
+        using var connection = OpenConnection();
+        if (!AuthorityTableExists(connection, "PendingTallyVoucherDeletes")) return;
+        using var transaction = connection.BeginTransaction();
+        var now = DateTime.UtcNow.ToString("O");
+        var msg = (error ?? string.Empty).Trim();
+
+        foreach (var id in list)
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.Transaction = transaction;
+            cmd.CommandText =
+                """
+                UPDATE PendingTallyVoucherDeletes
+                SET Status = 'Pending', LastError = $Error, UpdatedUtc = $Now
+                WHERE Id = $Id AND Status = 'Pending' COLLATE NOCASE;
+                """;
+            cmd.Parameters.AddWithValue("$Id", id);
+            cmd.Parameters.AddWithValue("$Error", msg);
+            cmd.Parameters.AddWithValue("$Now", now);
+            cmd.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
+    }
+
+    private static bool IsMasterIdExclusivelyCreatedByAah(
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        long clientId,
+        string financialYear,
+        string companyKey,
+        string masterId)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) ||
+            string.IsNullOrWhiteSpace(companyKey) || string.IsNullOrWhiteSpace(masterId))
+            return false;
+
+        var fy = financialYear.Trim();
+        var cKey = companyKey.Trim();
+        var mid = masterId.Trim();
+        if (cKey.StartsWith("AAH-OFFLINE-", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (AuthorityTableExists(connection, "TallyBankStatementLinks", transaction))
+        {
+            using var bankCmd = connection.CreateCommand();
+            bankCmd.Transaction = transaction;
+            bankCmd.CommandText =
+                """
+                SELECT EXISTS(
+                    SELECT 1 FROM TallyBankStatementLinks
+                    WHERE CompanyKey = $CompanyKey COLLATE NOCASE
+                      AND FinancialYear = $Fy
+                      AND TallyMasterId = $MasterId COLLATE NOCASE
+                    LIMIT 1
+                );
+                """;
+            bankCmd.Parameters.AddWithValue("$CompanyKey", cKey);
+            bankCmd.Parameters.AddWithValue("$Fy", fy);
+            bankCmd.Parameters.AddWithValue("$MasterId", mid);
+            if (Convert.ToInt32(bankCmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 1)
+                return false;
+        }
+
+        var bindings = new List<(string EntityType, string SourceKey, string LastResponse, int CreatedByAah)>();
+        using (var bindCmd = connection.CreateCommand())
+        {
+            bindCmd.Transaction = transaction;
+            bindCmd.CommandText =
+                """
+                SELECT EntityType, SourceKey, LastResponse, COALESCE(CreatedByAah, 0)
+                FROM TallySourceBindings
+                WHERE ClientId = $ClientId
+                  AND FinancialYear = $Fy
+                  AND CompanyKey = $CompanyKey COLLATE NOCASE
+                  AND TallyMasterId = $MasterId COLLATE NOCASE;
+                """;
+            bindCmd.Parameters.AddWithValue("$ClientId", clientId);
+            bindCmd.Parameters.AddWithValue("$Fy", fy);
+            bindCmd.Parameters.AddWithValue("$CompanyKey", cKey);
+            bindCmd.Parameters.AddWithValue("$MasterId", mid);
+            using var reader = bindCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                bindings.Add((
+                    reader.GetString(0).Trim(),
+                    reader.GetString(1).Trim(),
+                    reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
+                    reader.IsDBNull(3) ? 0 : Convert.ToInt32(reader.GetValue(3), CultureInfo.InvariantCulture)));
+            }
+        }
+
+        if (bindings.Count == 0) return false;
+
+        foreach (var binding in bindings)
+        {
+            if (binding.EntityType.Equals("Consolidated Voucher", StringComparison.OrdinalIgnoreCase) ||
+                binding.EntityType.Equals("GST Journal", StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (binding.LastResponse.Contains("Fix80 adopted", StringComparison.OrdinalIgnoreCase) ||
+                binding.LastResponse.Contains("adopted verified external Tally", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        foreach (var binding in bindings)
+        {
+            if (binding.CreatedByAah == 1)
+                return true;
+
+            if (binding.LastResponse.Contains("LiveVerified=Yes", StringComparison.OrdinalIgnoreCase) &&
+                PositiveCreatedBatchResponseRegex.IsMatch(binding.LastResponse) &&
+                ZeroAlteredBatchResponseRegex.IsMatch(binding.LastResponse))
+                return true;
+        }
+
+        if (AuthorityTableExists(connection, "TallyObjectVersionHistory", transaction))
+        {
+            using var histCmd = connection.CreateCommand();
+            histCmd.Transaction = transaction;
+            histCmd.CommandText =
+                """
+                SELECT EXISTS(
+                    SELECT 1 FROM TallyObjectVersionHistory
+                    WHERE ClientId = $ClientId
+                      AND FinancialYear = $Fy
+                      AND CompanyKey = $CompanyKey COLLATE NOCASE
+                      AND TallyMasterId = $MasterId COLLATE NOCASE
+                      AND Operation = 'CREATE' COLLATE NOCASE
+                      AND Status = 'Verified' COLLATE NOCASE
+                    LIMIT 1
+                );
+                """;
+            histCmd.Parameters.AddWithValue("$ClientId", clientId);
+            histCmd.Parameters.AddWithValue("$Fy", fy);
+            histCmd.Parameters.AddWithValue("$CompanyKey", cKey);
+            histCmd.Parameters.AddWithValue("$MasterId", mid);
+            if (Convert.ToInt32(histCmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 1)
+                return true;
+        }
+
+        if (AuthorityTableExists(connection, "TallyAcceptedWriteBarrier", transaction))
+        {
+            var sourceKeys = bindings
+                .Select(b => b.SourceKey)
+                .Where(k => k.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (sourceKeys.Length > 0)
+            {
+                using var barCmd = connection.CreateCommand();
+                barCmd.Transaction = transaction;
+                var pNames = new List<string>(sourceKeys.Length);
+                for (var i = 0; i < sourceKeys.Length; i++)
+                {
+                    var pName = $"$K{i}";
+                    pNames.Add(pName);
+                    barCmd.Parameters.AddWithValue(pName, sourceKeys[i]);
+                }
+                barCmd.CommandText =
+                    $"""
+                    SELECT EXISTS(
+                        SELECT 1 FROM TallyAcceptedWriteBarrier
+                        WHERE ClientId = $ClientId
+                          AND FinancialYear = $Fy
+                          AND CompanyKey = $CompanyKey COLLATE NOCASE
+                          AND IntendedAction = 'CREATE' COLLATE NOCASE
+                          AND Status = 'Verified' COLLATE NOCASE
+                          AND SourceKey IN ({string.Join(",", pNames)})
+                        LIMIT 1
+                    );
+                    """;
+                barCmd.Parameters.AddWithValue("$ClientId", clientId);
+                barCmd.Parameters.AddWithValue("$Fy", fy);
+                barCmd.Parameters.AddWithValue("$CompanyKey", cKey);
+                if (Convert.ToInt32(barCmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 1)
+                    return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsMasterIdOwnedByAnyActiveAahRecord(
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        long clientId,
+        string financialYear,
+        string companyKey,
+        string masterId)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) ||
+            string.IsNullOrWhiteSpace(companyKey) || string.IsNullOrWhiteSpace(masterId))
+            return false;
+
+        var fy = financialYear.Trim();
+        var cKey = companyKey.Trim();
+        var mid = masterId.Trim();
+
+        var bindings = new List<(string EntityType, string SourceAnchor, string SourceKey)>();
+        using (var bindCmd = connection.CreateCommand())
+        {
+            bindCmd.Transaction = transaction;
+            bindCmd.CommandText =
+                """
+                SELECT EntityType, SourceAnchor, SourceKey
+                FROM TallySourceBindings
+                WHERE ClientId = $ClientId
+                  AND FinancialYear = $Fy
+                  AND CompanyKey = $CompanyKey COLLATE NOCASE
+                  AND TallyMasterId = $MasterId COLLATE NOCASE;
+                """;
+            bindCmd.Parameters.AddWithValue("$ClientId", clientId);
+            bindCmd.Parameters.AddWithValue("$Fy", fy);
+            bindCmd.Parameters.AddWithValue("$CompanyKey", cKey);
+            bindCmd.Parameters.AddWithValue("$MasterId", mid);
+            using var reader = bindCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                bindings.Add((reader.GetString(0).Trim(), reader.GetString(1).Trim(), reader.GetString(2).Trim()));
+            }
+        }
+
+        var liveReference = string.Empty;
+        if (AuthorityTableExists(connection, "TallyVoucherIndex", transaction))
+        {
+            using var refCmd = connection.CreateCommand();
+            refCmd.Transaction = transaction;
+            refCmd.CommandText =
+                """
+                SELECT COALESCE(Reference, '')
+                FROM TallyVoucherIndex
+                WHERE CompanyKey = $CompanyKey COLLATE NOCASE
+                  AND FinancialYear = $Fy
+                  AND MasterId = $MasterId COLLATE NOCASE
+                LIMIT 1;
+                """;
+            refCmd.Parameters.AddWithValue("$CompanyKey", cKey);
+            refCmd.Parameters.AddWithValue("$Fy", fy);
+            refCmd.Parameters.AddWithValue("$MasterId", mid);
+            liveReference = (refCmd.ExecuteScalar() as string ?? string.Empty).Trim();
+        }
+
+        var hasPurchase = AuthorityTableExists(connection, "PurchaseRecords", transaction);
+        var hasSales = AuthorityTableExists(connection, "SalesRecords", transaction);
+        var hasBank = AuthorityTableExists(connection, "BankTransactions", transaction);
+        var hasCash = AuthorityTableExists(connection, "CashEntries", transaction);
+        var hasJournal = AuthorityTableExists(connection, "JournalVouchers", transaction);
+
+        foreach (var b in bindings)
+        {
+            if (b.EntityType.Equals("Purchase Voucher", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!hasPurchase) continue;
+                var pidMatch = PidAnchorRegex.Match(b.SourceAnchor);
+                if (pidMatch.Success &&
+                    long.TryParse(pidMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid) &&
+                    ExistsByClientFyId(connection, transaction, "PurchaseRecords", clientId, fy, pid))
+                    return true;
+
+                var parts = b.SourceKey.Split('|');
+                if (parts.Length >= 8 && parts[7].Trim().Length > 0 &&
+                    ExistsPurchaseOrSalesByGstinDoc(connection, transaction, "PurchaseRecords", "SupplierGstin",
+                        clientId, fy, parts[6].Trim(), parts[7].Trim()))
+                    return true;
+
+                if (liveReference.Length > 0 &&
+                    ExistsByClientFyDocumentNumber(connection, transaction, "PurchaseRecords", clientId, fy, liveReference))
+                    return true;
+            }
+            else if (b.EntityType.Equals("Sales Voucher", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!hasSales) continue;
+                var pidMatch = PidAnchorRegex.Match(b.SourceAnchor);
+                if (pidMatch.Success &&
+                    long.TryParse(pidMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid) &&
+                    ExistsByClientFyId(connection, transaction, "SalesRecords", clientId, fy, pid))
+                    return true;
+
+                var parts = b.SourceKey.Split('|');
+                if (parts.Length >= 8 && parts[7].Trim().Length > 0 &&
+                    ExistsPurchaseOrSalesByGstinDoc(connection, transaction, "SalesRecords", "CustomerGstin",
+                        clientId, fy, parts[6].Trim(), parts[7].Trim()))
+                    return true;
+
+                if (liveReference.Length > 0 &&
+                    ExistsByClientFyDocumentNumber(connection, transaction, "SalesRecords", clientId, fy, liveReference))
+                    return true;
+            }
+            else if (b.EntityType.Equals("Bank Voucher", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!hasBank) continue;
+                var txId = ExtractBankTransactionId(b.SourceAnchor);
+                if (txId.Length == 0) txId = ExtractBankTransactionId(b.SourceKey);
+                if (txId.Length > 0)
+                {
+                    using var cmd = connection.CreateCommand();
+                    cmd.Transaction = transaction;
+                    cmd.CommandText =
+                        """
+                        SELECT EXISTS(
+                            SELECT 1 FROM BankTransactions
+                            WHERE ClientId = $ClientId AND FinancialYear = $Fy
+                              AND TransactionId = $TxId COLLATE NOCASE
+                            LIMIT 1
+                        );
+                        """;
+                    cmd.Parameters.AddWithValue("$ClientId", clientId);
+                    cmd.Parameters.AddWithValue("$Fy", fy);
+                    cmd.Parameters.AddWithValue("$TxId", txId);
+                    if (Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 1)
+                        return true;
+                }
+            }
+            else if (b.EntityType.Equals("Cash Voucher", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!hasCash) continue;
+                var ident = ExtractCashIdentity(b.SourceAnchor);
+                if (ident.Length == 0) ident = ExtractCashIdentity(b.SourceKey);
+                if (ident.Length > 0)
+                {
+                    var identId = long.TryParse(ident, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedId)
+                        ? parsedId
+                        : 0L;
+                    using var cmd = connection.CreateCommand();
+                    cmd.Transaction = transaction;
+                    cmd.CommandText =
+                        """
+                        SELECT EXISTS(
+                            SELECT 1 FROM CashEntries
+                            WHERE ClientId = $ClientId AND FinancialYear = $Fy
+                              AND (EntryId = $Ident COLLATE NOCASE
+                                   OR SourceJobId = $Ident COLLATE NOCASE
+                                   OR ($IdentId > 0 AND Id = $IdentId))
+                            LIMIT 1
+                        );
+                        """;
+                    cmd.Parameters.AddWithValue("$ClientId", clientId);
+                    cmd.Parameters.AddWithValue("$Fy", fy);
+                    cmd.Parameters.AddWithValue("$Ident", ident);
+                    cmd.Parameters.AddWithValue("$IdentId", identId);
+                    if (Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 1)
+                        return true;
+                }
+            }
+            else if (b.EntityType.Equals("Manual Journal", StringComparison.OrdinalIgnoreCase) ||
+                     b.EntityType.Equals("Journal Voucher", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!hasJournal) continue;
+                var pidMatch = PidAnchorRegex.Match(b.SourceAnchor);
+                if (pidMatch.Success &&
+                    long.TryParse(pidMatch.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var pid) &&
+                    ExistsByClientFyId(connection, transaction, "JournalVouchers", clientId, fy, pid))
+                    return true;
+            }
+            else
+            {
+                // Unknown or protected entity types (e.g. Consolidated Voucher, GST Journal) are never orphan-deleted.
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool ExistsByClientFyId(
+        SqliteConnection connection, SqliteTransaction? transaction,
+        string tableName, long clientId, string fy, long id)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = $"SELECT EXISTS(SELECT 1 FROM {tableName} WHERE Id = $Id AND ClientId = $ClientId AND FinancialYear = $Fy LIMIT 1);";
+        cmd.Parameters.AddWithValue("$Id", id);
+        cmd.Parameters.AddWithValue("$ClientId", clientId);
+        cmd.Parameters.AddWithValue("$Fy", fy);
+        return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;
+    }
+
+    private static bool ExistsPurchaseOrSalesByGstinDoc(
+        SqliteConnection connection, SqliteTransaction? transaction,
+        string tableName, string gstinColumn, long clientId, string fy, string gstin, string docNo)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText =
+            $"""
+            SELECT EXISTS(
+                SELECT 1 FROM {tableName}
+                WHERE ClientId = $ClientId AND FinancialYear = $Fy
+                  AND UPPER(TRIM(COALESCE({gstinColumn}, ''))) = UPPER(TRIM($Gstin))
+                  AND UPPER(TRIM(COALESCE(DocumentNumber, ''))) = UPPER(TRIM($DocNo))
+                LIMIT 1
+            );
+            """;
+        cmd.Parameters.AddWithValue("$ClientId", clientId);
+        cmd.Parameters.AddWithValue("$Fy", fy);
+        cmd.Parameters.AddWithValue("$Gstin", gstin);
+        cmd.Parameters.AddWithValue("$DocNo", docNo);
+        return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;
+    }
+
+    private static bool ExistsByClientFyDocumentNumber(
+        SqliteConnection connection, SqliteTransaction? transaction,
+        string tableName, long clientId, string fy, string docNo)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText =
+            $"""
+            SELECT EXISTS(
+                SELECT 1 FROM {tableName}
+                WHERE ClientId = $ClientId AND FinancialYear = $Fy
+                  AND UPPER(TRIM(COALESCE(DocumentNumber, ''))) = UPPER(TRIM($DocNo))
+                LIMIT 1
+            );
+            """;
+        cmd.Parameters.AddWithValue("$ClientId", clientId);
+        cmd.Parameters.AddWithValue("$Fy", fy);
+        cmd.Parameters.AddWithValue("$DocNo", docNo);
+        return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;
+    }
+
+    private static string ExtractBankTransactionId(string anchorOrKey)
+    {
+        if (string.IsNullOrWhiteSpace(anchorOrKey)) return string.Empty;
+        var parts = anchorOrKey.Split(':', 4);
+        return parts.Length >= 4 && parts[0].Equals("AAH-BANK", StringComparison.OrdinalIgnoreCase)
+            ? parts[3].Trim()
+            : string.Empty;
+    }
+
+    private static string ExtractCashIdentity(string anchorOrKey)
+    {
+        if (string.IsNullOrWhiteSpace(anchorOrKey)) return string.Empty;
+        var parts = anchorOrKey.Split('|');
+        return parts.Length >= 5 && parts[1].Equals("CASH", StringComparison.OrdinalIgnoreCase)
+            ? parts[4].Trim()
+            : string.Empty;
+    }
+
+    private static int GetModuleRowCount(
+        SqliteConnection connection, SqliteTransaction? transaction,
+        long clientId, string fy, string tableName)
+    {
+        if (!AuthorityTableExists(connection, tableName, transaction)) return -1;
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText = $"SELECT COUNT(*) FROM {tableName} WHERE ClientId = $ClientId AND FinancialYear = $Fy;";
+        cmd.Parameters.AddWithValue("$ClientId", clientId);
+        cmd.Parameters.AddWithValue("$Fy", fy);
+        return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    private static bool HasCompletedPendingDelete(
+        SqliteConnection connection, SqliteTransaction? transaction,
+        long clientId, string fy, string companyKey, string masterId)
+    {
+        if (!AuthorityTableExists(connection, "PendingTallyVoucherDeletes", transaction)) return false;
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText =
+            """
+            SELECT EXISTS(
+                SELECT 1 FROM PendingTallyVoucherDeletes
+                WHERE ClientId = $ClientId AND FinancialYear = $Fy
+                  AND CompanyKey = $CompanyKey COLLATE NOCASE AND TallyMasterId = $MasterId COLLATE NOCASE
+                  AND Status = 'Deleted' COLLATE NOCASE
+                LIMIT 1
+            );
+            """;
+        cmd.Parameters.AddWithValue("$ClientId", clientId);
+        cmd.Parameters.AddWithValue("$Fy", fy);
+        cmd.Parameters.AddWithValue("$CompanyKey", companyKey);
+        cmd.Parameters.AddWithValue("$MasterId", masterId);
+        return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;
+    }
+
+    private static (string VoucherDate, string VoucherType, string Reference, string PartyLedger, decimal Amount)
+        ReadVoucherMeta(SqliteConnection connection, SqliteTransaction? transaction,
+            string companyKey, string fy, string masterId)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText =
+            """
+            SELECT COALESCE(VoucherDate,''), COALESCE(VoucherType,''), COALESCE(Reference,''),
+                   COALESCE(PartyLedger,''), COALESCE(Amount,0)
+            FROM TallyVoucherIndex
+            WHERE CompanyKey = $CompanyKey COLLATE NOCASE AND FinancialYear = $Fy
+              AND MasterId = $MasterId COLLATE NOCASE
+            LIMIT 1;
+            """;
+        cmd.Parameters.AddWithValue("$CompanyKey", companyKey);
+        cmd.Parameters.AddWithValue("$Fy", fy);
+        cmd.Parameters.AddWithValue("$MasterId", masterId);
+        using var reader = cmd.ExecuteReader();
+        if (!reader.Read()) return (string.Empty, string.Empty, string.Empty, string.Empty, 0m);
+        var amount = reader.IsDBNull(4) ? 0m : Convert.ToDecimal(reader.GetValue(4), CultureInfo.InvariantCulture);
+        return (reader.GetString(0).Trim(), reader.GetString(1).Trim(), reader.GetString(2).Trim(),
+            reader.GetString(3).Trim(), amount);
+    }
+
+    private static void UpsertPendingDeleteRow(
+        SqliteConnection connection, SqliteTransaction? transaction,
+        long clientId, string fy, string companyKey, string entityType,
+        string sourceAnchor, string sourceKey, string masterId,
+        string voucherDate, string voucherType, string reference, string partyLedger, decimal amount,
+        string reason, string now)
+    {
+        using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
+        cmd.CommandText =
+            """
+            INSERT INTO PendingTallyVoucherDeletes
+            (ClientId,FinancialYear,CompanyKey,EntityType,SourceAnchor,SourceKey,TallyMasterId,VoucherDate,VoucherType,Reference,PartyLedger,Amount,Reason,Status,LastError,CreatedUtc,UpdatedUtc,CompletedUtc)
+            VALUES
+            ($ClientId,$Fy,$CompanyKey,$EntityType,$SourceAnchor,$SourceKey,$MasterId,$VoucherDate,$VoucherType,$Reference,$PartyLedger,$Amount,$Reason,'Pending','',$Now,$Now,'')
+            ON CONFLICT(ClientId,FinancialYear,CompanyKey,TallyMasterId) DO UPDATE SET
+              EntityType = CASE WHEN PendingTallyVoucherDeletes.Status='Deleted' THEN PendingTallyVoucherDeletes.EntityType ELSE excluded.EntityType END,
+              SourceAnchor = CASE WHEN PendingTallyVoucherDeletes.Status='Deleted' THEN PendingTallyVoucherDeletes.SourceAnchor ELSE excluded.SourceAnchor END,
+              SourceKey = CASE WHEN PendingTallyVoucherDeletes.Status='Deleted' THEN PendingTallyVoucherDeletes.SourceKey ELSE excluded.SourceKey END,
+              VoucherDate = CASE WHEN excluded.VoucherDate<>'' THEN excluded.VoucherDate ELSE PendingTallyVoucherDeletes.VoucherDate END,
+              VoucherType = CASE WHEN excluded.VoucherType<>'' THEN excluded.VoucherType ELSE PendingTallyVoucherDeletes.VoucherType END,
+              Reference = CASE WHEN excluded.Reference<>'' THEN excluded.Reference ELSE PendingTallyVoucherDeletes.Reference END,
+              PartyLedger = CASE WHEN excluded.PartyLedger<>'' THEN excluded.PartyLedger ELSE PendingTallyVoucherDeletes.PartyLedger END,
+              Amount = CASE WHEN excluded.Amount<>0 THEN excluded.Amount ELSE PendingTallyVoucherDeletes.Amount END,
+              Reason = CASE WHEN PendingTallyVoucherDeletes.Status='Deleted' THEN PendingTallyVoucherDeletes.Reason ELSE excluded.Reason END,
+              Status = CASE WHEN PendingTallyVoucherDeletes.Status='Deleted' THEN 'Deleted' ELSE 'Pending' END,
+              LastError = CASE WHEN PendingTallyVoucherDeletes.Status='Deleted' THEN PendingTallyVoucherDeletes.LastError ELSE '' END,
+              UpdatedUtc = $Now,
+              CompletedUtc = CASE WHEN PendingTallyVoucherDeletes.Status='Deleted' THEN PendingTallyVoucherDeletes.CompletedUtc ELSE '' END;
+            """;
+        cmd.Parameters.AddWithValue("$ClientId", clientId);
+        cmd.Parameters.AddWithValue("$Fy", fy);
+        cmd.Parameters.AddWithValue("$CompanyKey", companyKey);
+        cmd.Parameters.AddWithValue("$EntityType", entityType);
+        cmd.Parameters.AddWithValue("$SourceAnchor", sourceAnchor);
+        cmd.Parameters.AddWithValue("$SourceKey", sourceKey);
+        cmd.Parameters.AddWithValue("$MasterId", masterId);
+        cmd.Parameters.AddWithValue("$VoucherDate", voucherDate);
+        cmd.Parameters.AddWithValue("$VoucherType", voucherType);
+        cmd.Parameters.AddWithValue("$Reference", reference);
+        cmd.Parameters.AddWithValue("$PartyLedger", partyLedger);
+        cmd.Parameters.AddWithValue("$Amount", amount);
+        cmd.Parameters.AddWithValue("$Reason", reason);
+        cmd.Parameters.AddWithValue("$Now", now);
+        cmd.ExecuteNonQuery();
     }
 
     public IReadOnlyList<TallyImportFingerprintAuditRow> GetImportFingerprintAudit(
@@ -3747,9 +4841,13 @@ public sealed class SqliteTallyRepository
         return (true, true);
     }
 
-    private static bool AuthorityTableExists(SqliteConnection connection, string tableName)
+    private static bool AuthorityTableExists(
+        SqliteConnection connection,
+        string tableName,
+        SqliteTransaction? transaction = null)
     {
         using var cmd = connection.CreateCommand();
+        cmd.Transaction = transaction;
         cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=$Name LIMIT 1);";
         cmd.Parameters.AddWithValue("$Name", tableName);
         return Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;

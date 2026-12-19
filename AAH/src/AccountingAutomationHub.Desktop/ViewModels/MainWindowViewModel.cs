@@ -667,6 +667,11 @@ public sealed class MainWindowViewModel :
                 },
                 () => _ = OpenPartyLedgerMappingShortcutAsync(GstAccountLedgerModules.Purchase));
 
+        _journalViewModel.AttachTallyCoordinator(_tallyCoordinator);
+        _bankingViewModel.AttachTallyCoordinator(_tallyCoordinator);
+        _balanceSheetViewModel.AttachTallyCoordinator(_tallyCoordinator);
+        _profitAndLossViewModel.AttachTallyCoordinator(_tallyCoordinator);
+
         _clientsViewModel =
             new ClientManagementViewModel(
                 _clientRepository,

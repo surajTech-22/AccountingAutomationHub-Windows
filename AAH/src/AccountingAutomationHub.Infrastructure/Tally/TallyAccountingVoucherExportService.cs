@@ -870,7 +870,8 @@ public sealed class TallyAccountingVoucherExportService
             _tallyRepository.ConfirmSourceBindingVersion(
                 client.Id, client.FinancialYear, company.CompanyKey, pair.Item.SourceType, anchor, pair.Item.SourceKey,
                 live.MasterId, live.Guid, pair.Item.ContentHash, BuildLiveVoucherVersion(live, ledgerMasterIdByKey),
-                ParseAlterId(live.AlterId), responseSummary + "; LiveVerified=Yes; Previous->Desired version committed with Tally Voucher Number preserved.");
+                ParseAlterId(live.AlterId), responseSummary + "; LiveVerified=Yes; Previous->Desired version committed with Tally Voucher Number preserved.",
+                createdByAah: string.IsNullOrWhiteSpace(pair.Item.ExistingTallyMasterId) ? true : null);
         }
         foreach (var group in unverified.GroupBy(item => (item.SourceType, Accepted: acceptedPrepared.Contains(item))))
         {

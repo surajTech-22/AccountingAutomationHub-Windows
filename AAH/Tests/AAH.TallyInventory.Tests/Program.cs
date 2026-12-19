@@ -62,6 +62,7 @@ internal static class Program
         // changing the independent regression suite's expected test count.
         TallyCompanyMasterScopeTests.Run();
         TallyUnlinkFreshAuthorityTests.Run();
+        TallyExclusiveAahVoucherDeleteTests.Run();
         TallyStandardHierarchyDedupTests.Run();
         TallyGeneratedLedgerDedupTests.Run();
         GstinLatestPartyNameTests.Run();

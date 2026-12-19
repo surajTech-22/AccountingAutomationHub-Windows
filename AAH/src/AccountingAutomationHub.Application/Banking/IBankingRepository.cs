@@ -31,6 +31,7 @@ public interface IBankingRepository
         string sourceSheet,
         IReadOnlyDictionary<int, decimal> runningBalances);
     void DeleteStatement(long statementId);
+    IReadOnlyList<string> GetTransactionIdsForStatement(long statementId);
     void SaveAccount(BankAccountRecord account);
     IReadOnlySet<string> GetTransactionFingerprints(long clientId, string financialYear);
     int InsertTransactions(IEnumerable<BankTransactionRecord> transactions);

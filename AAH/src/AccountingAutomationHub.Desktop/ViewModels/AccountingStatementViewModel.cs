@@ -63,6 +63,7 @@ public sealed class AccountingStatementViewModel : PageViewModel
     private readonly ClientWorkspaceStateCache _workspaceStateCache;
     private readonly AccountingLiveChangeHub _liveChangeHub;
     private readonly SqliteGovernanceRepository _governanceRepository;
+    private TallyLiveConnectionCoordinator? _tallyCoordinator;
     private string _statusText = "Open this report from Dashboard when you want to generate it.";
     private decimal _leftTotal;
     private decimal _rightTotal;
@@ -117,6 +118,9 @@ public sealed class AccountingStatementViewModel : PageViewModel
         // Reports remain on-demand; the hub is retained only so explicit accounting
         // mutations from the Balance Sheet can invalidate other prepared module streams.
     }
+
+    public void AttachTallyCoordinator(TallyLiveConnectionCoordinator coordinator) =>
+        _tallyCoordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
 
     public ObservableCollection<AccountingStatementLine> LeftRows { get; } = [];
     public ObservableCollection<AccountingStatementLine> RightRows { get; } = [];
@@ -420,6 +424,40 @@ public sealed class AccountingStatementViewModel : PageViewModel
             return;
         }
 
+        var queuedTallyDeletes = 0;
+        if (_tallyCoordinator is not null)
+        {
+            if (cashRows.Length > 0)
+            {
+                var cashAnchors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var row in cashRows)
+                {
+                    var identity = string.IsNullOrWhiteSpace(row.EntryId)
+                        ? row.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                        : row.EntryId.Trim();
+                    if (identity.Length > 0)
+                        cashAnchors.Add($"AAH|CASH|{client.Id}|{client.FinancialYear}|{identity}");
+                    if (!string.IsNullOrWhiteSpace(row.SourceJobId) &&
+                        row.SourceJobId.StartsWith("R23-CASH:", StringComparison.Ordinal))
+                        cashAnchors.Add($"AAH|CASH|{client.Id}|{client.FinancialYear}|{row.SourceJobId.Trim()}");
+                }
+                if (cashAnchors.Count > 0)
+                    queuedTallyDeletes += _tallyCoordinator.QueueExclusiveAahVoucherDeletesForAnchors(
+                        client, "Cash Voucher", cashAnchors.ToArray(), "Cash entry deleted from Ledger in AAH");
+            }
+
+            var manualJournalAnchors = journalRows
+                .Where(item => item.ClientId == client.Id &&
+                               item.FinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+                               item.PersistentId > 0 &&
+                               !item.GenerationMode.Equals("Automatic", StringComparison.OrdinalIgnoreCase))
+                .Select(item => $"AAH|JOURNAL|{client.Id}|{client.FinancialYear}|PID:{item.PersistentId}")
+                .ToArray();
+            if (manualJournalAnchors.Length > 0)
+                queuedTallyDeletes += _tallyCoordinator.QueueExclusiveAahVoucherDeletesForAnchors(
+                    client, "Manual Journal", manualJournalAnchors, "Manual journal deleted from Ledger in AAH");
+        }
+
         _ledgerTotalService.Invalidate(client.Id, client.FinancialYear);
         _preparedLedgerTotals = [];
         _workspaceStateCache.Invalidate(client.Id, client.FinancialYear, ClientWorkspaceModule.Statements, ClientWorkspaceModule.Cash, ClientWorkspaceModule.Journal);
@@ -432,7 +470,10 @@ public sealed class AccountingStatementViewModel : PageViewModel
         // the already-open Ledger from that cache so Debit/Credit/Closing update immediately.
         RefreshFromLiveLedgerTotals();
         StatusText = $"Deleted {deletedCash:N0} Cash entr{(deletedCash == 1 ? "y" : "ies")} and {deletedJournal:N0} Journal voucher(s)." +
-                     (protectedCount > 0 ? $" {protectedCount:N0} protected source row(s) were retained." : string.Empty);
+                     (protectedCount > 0 ? $" {protectedCount:N0} protected source row(s) were retained." : string.Empty) +
+                     (queuedTallyDeletes > 0
+                         ? $" Queued {queuedTallyDeletes:N0} AAH-created Tally voucher(s) for background deletion."
+                         : string.Empty);
     }
 
     private static string CashSourcePrefix(AccountingAutomationHub.Domain.Banking.CashEntryRecord row)

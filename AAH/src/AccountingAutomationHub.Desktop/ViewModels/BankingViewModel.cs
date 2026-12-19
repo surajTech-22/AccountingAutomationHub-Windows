@@ -63,6 +63,7 @@ public sealed class BankingViewModel : PageViewModel
     private readonly IClientPreferenceRepository _clientPreferences;
     private readonly TransactionAutomationService _transactionAutomationService;
     private readonly TallyBankStatementReconciliationService? _tallyBankStatementReconciliationService;
+    private TallyLiveConnectionCoordinator? _tallyCoordinator;
     private readonly Func<bool> _isTallyConnected;
     private CancellationTokenSource? _ledgerMappingExistingMatchRefreshCancellation;
     private LedgerMappingWorkbenchRow? _activeLedgerMappingEditorRow;
@@ -3041,7 +3042,7 @@ public sealed class BankingViewModel : PageViewModel
         var row = SelectedObVerificationRow;
         if (row is null) return;
         if (MessageBox.Show(
-                $"Delete {row.FileName} and all of its Bank Statement rows?",
+                $"Delete {row.FileName} and all of its Bank Statement rows?\n\nAny Tally voucher exclusively created by AAH for this statement will also be deleted in Tally in the background (Tally-extracted vouchers are preserved).",
                 "OB Verification Dashboard",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
@@ -3049,9 +3050,14 @@ public sealed class BankingViewModel : PageViewModel
         var deletedStatementId = deletedStatement.Id;
         var deletedBankAccountId = deletedStatement.BankAccountId;
         var deletedSourcePath = deletedStatement.SourcePath;
+        var deletedTxIds = _repository.GetTransactionIdsForStatement(deletedStatementId);
         _repository.DeleteStatement(deletedStatementId);
+        var queuedTallyDeletes = QueueDeletedBankStatementTallyDeletes(deletedTxIds);
         CompleteStatementDeletionUiUpdate(deletedStatementId, deletedBankAccountId, deletedSourcePath);
-        StatusText = "Statement deleted; Banking cache streams are refreshing. Re-pasting the source into its Automation Folder can import it again.";
+        StatusText = "Statement deleted; Banking cache streams are refreshing. Re-pasting the source into its Automation Folder can import it again." +
+                     (queuedTallyDeletes > 0
+                         ? $" Queued {queuedTallyDeletes:N0} AAH-created Tally voucher(s) for background deletion."
+                         : string.Empty);
     }
 
     private void BuildObVerificationRows(string clientName)
@@ -6076,13 +6082,54 @@ public sealed class BankingViewModel : PageViewModel
         if (!DemandGovernancePermission(GovernancePermissions.DeleteAccounting, "delete Bank statements")) return;
         var deletedStatement = SelectedStatement;
         if (deletedStatement is null) return;
-        if (MessageBox.Show($"Delete statement '{deletedStatement.SourceFile}' and all transactions imported from it?", "Statement_Metadata", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+        if (MessageBox.Show($"Delete statement '{deletedStatement.SourceFile}' and all transactions imported from it?\n\nAny Tally voucher exclusively created by AAH for this statement will also be deleted in Tally in the background (Tally-extracted vouchers are preserved).", "Statement_Metadata", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
         var deletedStatementId = deletedStatement.Id;
         var deletedBankAccountId = deletedStatement.BankAccountId;
         var deletedSourcePath = deletedStatement.SourcePath;
+        var deletedTxIds = _repository.GetTransactionIdsForStatement(deletedStatementId);
         _repository.DeleteStatement(deletedStatementId);
+        var queuedTallyDeletes = QueueDeletedBankStatementTallyDeletes(deletedTxIds);
         CompleteStatementDeletionUiUpdate(deletedStatementId, deletedBankAccountId, deletedSourcePath);
-        StatusText = "Selected statement deleted; Banking cache streams are refreshing. Re-pasting the source into its Automation Folder can import it again.";
+        StatusText = "Selected statement deleted; Banking cache streams are refreshing. Re-pasting the source into its Automation Folder can import it again." +
+                     (queuedTallyDeletes > 0
+                         ? $" Queued {queuedTallyDeletes:N0} AAH-created Tally voucher(s) for background deletion."
+                         : string.Empty);
+    }
+
+    public void AttachTallyCoordinator(TallyLiveConnectionCoordinator coordinator) =>
+        _tallyCoordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
+
+    private int QueueDeletedBankStatementTallyDeletes(IReadOnlyList<string> transactionIds)
+    {
+        var client = _clientContext.CurrentClient;
+        if (_tallyCoordinator is null || client is null || transactionIds.Count == 0) return 0;
+        var anchors = transactionIds
+            .Select(txId => $"AAH-BANK:{client.Id}:{client.FinancialYear}:{txId.Trim()}")
+            .ToArray();
+        return _tallyCoordinator.QueueExclusiveAahVoucherDeletesForAnchors(
+            client, "Bank Voucher", anchors, "Bank statement deleted in AAH");
+    }
+
+    private int QueueDeletedCashEntriesTallyDeletes(IReadOnlyCollection<CashEntryRecord> rows)
+    {
+        var client = _clientContext.CurrentClient;
+        if (_tallyCoordinator is null || client is null || rows.Count == 0) return 0;
+        var anchors = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows)
+        {
+            var identity = string.IsNullOrWhiteSpace(row.EntryId)
+                ? row.Id.ToString(CultureInfo.InvariantCulture)
+                : row.EntryId.Trim();
+            if (identity.Length > 0)
+                anchors.Add($"AAH|CASH|{client.Id}|{client.FinancialYear}|{identity}");
+            if (!string.IsNullOrWhiteSpace(row.SourceJobId) &&
+                row.SourceJobId.StartsWith("R23-CASH:", StringComparison.Ordinal))
+                anchors.Add($"AAH|CASH|{client.Id}|{client.FinancialYear}|{row.SourceJobId.Trim()}");
+        }
+        return anchors.Count == 0
+            ? 0
+            : _tallyCoordinator.QueueExclusiveAahVoucherDeletesForAnchors(
+                client, "Cash Voucher", anchors.ToArray(), "Cash entry deleted in AAH");
     }
 
     private void CompleteStatementDeletionUiUpdate(long deletedStatementId, long deletedBankAccountId, string deletedSourcePath)
@@ -7520,9 +7567,13 @@ public sealed class BankingViewModel : PageViewModel
             return;
         }
 
+        var queuedTallyDeletes = QueueDeletedCashEntriesTallyDeletes(rows);
         _ledgerTotalService.Invalidate(CurrentClientId, CurrentFinancialYear);
         ReloadCashEntries();
-        CashStatusText = $"Deleted {deleted:N0} selected Cash entr{(deleted == 1 ? "y" : "ies")}. Unselected rows were retained.";
+        CashStatusText = $"Deleted {deleted:N0} selected Cash entr{(deleted == 1 ? "y" : "ies")}. Unselected rows were retained." +
+                         (queuedTallyDeletes > 0
+                             ? $" Queued {queuedTallyDeletes:N0} AAH-created Tally voucher(s) for background deletion."
+                             : string.Empty);
     }
 
     public void ApproveSelectedCashEntries(IReadOnlyCollection<CashEntryRecord> selectedRows)
@@ -7603,12 +7654,16 @@ public sealed class BankingViewModel : PageViewModel
         if (SelectedCashEntry is null || SelectedCashEntry.Id <= 0) return;
         if (!DemandGovernancePermission(GovernancePermissions.DeleteAccounting, "delete Cash entries")) return;
         if (MessageBox.Show("Delete the selected Cash Entry?", "Cash Entry", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        var deletedClientId = SelectedCashEntry.ClientId;
-        var deletedFinancialYear = SelectedCashEntry.FinancialYear;
-        _repository.DeleteCashEntry(SelectedCashEntry.Id);
+        var deletedEntry = SelectedCashEntry;
+        var deletedClientId = deletedEntry.ClientId;
+        var deletedFinancialYear = deletedEntry.FinancialYear;
+        _repository.DeleteCashEntry(deletedEntry.Id);
+        var queuedTallyDeletes = QueueDeletedCashEntriesTallyDeletes(new[] { deletedEntry });
         _ledgerTotalService.Invalidate(deletedClientId, deletedFinancialYear);
         ReloadCashEntries();
-        CashStatusText = "Cash Entry deleted.";
+        CashStatusText = queuedTallyDeletes > 0
+            ? $"Cash Entry deleted. Queued {queuedTallyDeletes:N0} AAH-created Tally voucher(s) for background deletion."
+            : "Cash Entry deleted.";
         _liveChangeHub.Publish(deletedClientId, deletedFinancialYear, AccountingLiveArea.Cash, "Cash Entry deleted");
     }
 

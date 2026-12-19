@@ -2418,7 +2418,7 @@ public sealed class PurchaseImportViewModel :
         }
 
         var answer = MessageBox.Show(
-            $"Delete {persisted.Length:N0} selected Purchase row(s) from AAH?\n\nThis does not delete anything from Tally or the original GSTR source files.",
+            $"Delete {persisted.Length:N0} selected Purchase row(s) from AAH?\n\nAny Tally voucher exclusively created by AAH for these rows will also be deleted in Tally in the background. Vouchers extracted from Tally and the original GSTR source files are not touched.",
             "Delete Purchase Rows",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning);
@@ -2434,6 +2434,12 @@ public sealed class PurchaseImportViewModel :
                 EditStatusText = "No selected Purchase rows were deleted.";
                 return;
             }
+
+            var anchors = persisted
+                .Select(row => $"AAH|PURCHASE|{client.Id}|{client.FinancialYear}|PID:{row.PersistentId}")
+                .ToArray();
+            var queuedTallyDeletes = _tallyCoordinator?.QueueExclusiveAahVoucherDeletesForAnchors(
+                client, "Purchase Voucher", anchors, "Purchase row deleted in AAH") ?? 0;
 
             _ledgerTotalService?.Invalidate(client.Id, client.FinancialYear);
             if (_refreshCoordinator is not null)
@@ -2451,7 +2457,10 @@ public sealed class PurchaseImportViewModel :
             var periodText = affectedGstDates.Length == 0
                 ? "GST Date missing"
                 : string.Join(", ", affectedGstDates);
-            EditStatusText = $"Deleted {deleted:N0} Purchase row(s); GST-Date period(s) refreshed: {periodText}.";
+            EditStatusText = $"Deleted {deleted:N0} Purchase row(s); GST-Date period(s) refreshed: {periodText}." +
+                             (queuedTallyDeletes > 0
+                                 ? $" Queued {queuedTallyDeletes:N0} AAH-created Tally voucher(s) for background deletion."
+                                 : string.Empty);
         }
         catch (Exception exception)
         {

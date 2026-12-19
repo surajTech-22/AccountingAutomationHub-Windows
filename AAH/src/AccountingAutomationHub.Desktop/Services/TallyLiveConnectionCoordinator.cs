@@ -153,8 +153,41 @@ public sealed class TallyLiveConnectionCoordinator :
 
     private bool HasPendingOutboundWork(ClientProfile client)
     {
-        try { return _outboundAutomaticWorkPending?.Invoke(client) == true; }
+        try
+        {
+            var link = _repository.GetLinkForClient(client.Id);
+            if (link is not null && !string.IsNullOrWhiteSpace(link.CompanyKey) &&
+                _repository.HasPendingTallyVoucherDeletes(client.Id, client.FinancialYear, link.CompanyKey))
+                return true;
+            return _outboundAutomaticWorkPending?.Invoke(client) == true;
+        }
         catch { return true; } // Unknown state cannot authorize Auto Close.
+    }
+
+    public int QueueExclusiveAahVoucherDeletesForAnchors(
+        ClientProfile client,
+        string entityType,
+        IReadOnlyCollection<string> sourceAnchors,
+        string reason)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        var queued = _repository.QueueExclusiveAahVoucherDeletesForAnchors(
+            client.Id, client.FinancialYear, entityType, sourceAnchors, reason);
+        if (queued <= 0) return 0;
+
+        var link = _repository.GetLinkForClient(client.Id);
+        if (link is null || string.IsNullOrWhiteSpace(link.CompanyKey)) return queued;
+
+        var scopeKey = $"{client.Id}|{client.FinancialYear}|{link.CompanyKey}";
+        _aahDeleteRetryNotBeforeUtc.TryRemove(scopeKey, out _);
+
+        var openCompany = OpenCompanies.FirstOrDefault(company =>
+            company.CompanyKey.Equals(link.CompanyKey, StringComparison.OrdinalIgnoreCase));
+        if (IsConnected && openCompany is not null && !_isBackgroundSyncPaused && IsInitialLocalPreparationReady())
+        {
+            QueueBackgroundSynchronization(client, openCompany, "AAH deleted voucher cleanup");
+        }
+        return queued;
     }
 
     private readonly DispatcherTimer _timer;
@@ -190,6 +223,8 @@ public sealed class TallyLiveConnectionCoordinator :
     // application's zero-stock proof forever. Every app session verifies Stock authority
     // once per Client/FY/company with a real Master read.
     private readonly ConcurrentDictionary<string, byte> _erp9StockAuthorityVerifiedThisSession = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, byte> _orphanDeleteScanCompletedThisSession = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTime> _aahDeleteRetryNotBeforeUtc = new(StringComparer.OrdinalIgnoreCase);
     private Func<bool>? _localPreparationReadyProvider;
     // FIXED41: startup keeps the Tally-last ordering, but once local preparation has
     // completed once, ordinary Auto Import/local cache work must never suppress the
@@ -529,13 +564,33 @@ public sealed class TallyLiveConnectionCoordinator :
                     var changed = state is null || !marker.Token.Equals(state.LastTallyChangeToken, StringComparison.Ordinal) ||
                                   (marker.HasReliableAlterId && marker.LastAlterId > state.LastAlterId);
 
+                    if (forceLinkedSynchronization)
+                        _aahDeleteRetryNotBeforeUtc.TryRemove(pathScope, out _);
+
+                    var hasPendingAahDeletes = _repository.HasPendingTallyVoucherDeletes(
+                        client.Id, client.FinancialYear, linkedCompany.CompanyKey);
+                    if (!hasPendingAahDeletes && voucherAuthorityReady && !needsBaseline &&
+                        _orphanDeleteScanCompletedThisSession.TryAdd(pathScope, 0))
+                    {
+                        if (_repository.EnqueueOrphanedExclusiveAahVoucherDeletes(
+                                client.Id, client.FinancialYear, linkedCompany.CompanyKey) > 0)
+                        {
+                            hasPendingAahDeletes = true;
+                        }
+                    }
+
+                    var pendingAahDeletesReady = hasPendingAahDeletes &&
+                        (forceLinkedSynchronization ||
+                         !_aahDeleteRetryNotBeforeUtc.TryGetValue(pathScope, out var retryNotBeforeUtc) ||
+                         DateTime.UtcNow >= retryNotBeforeUtc);
+
                     // A normal 5-second Tally pulse that confirms the linked company,
                     // marker, and all local FY/Master/Stock authorities is an idle
                     // heartbeat. Do NOT write to the database just to count it.
                     // Other-company probes, failed requests, pending deltas and forced
                     // refreshes cannot count toward automatic shutdown.
                     if (isFiveSecondBackgroundPulse && !forceLinkedSynchronization &&
-                        !changed && !needsBaseline && state is not null &&
+                        !changed && !needsBaseline && !hasPendingAahDeletes && state is not null &&
                         marker.HasReliableAlterId && marker.LastAlterId == state.LastAlterId)
                     {
                         _confirmedIdlePulseClientId = client.Id;
@@ -545,13 +600,14 @@ public sealed class TallyLiveConnectionCoordinator :
                         _confirmedIdlePulseUtc = DateTime.UtcNow;
                     }
 
-                    if (forceLinkedSynchronization || becameConnected || linkedCompanyBecameAvailable || needsBaseline || changed)
+                    if (forceLinkedSynchronization || becameConnected || linkedCompanyBecameAvailable || needsBaseline || changed || pendingAahDeletesReady)
                     {
                         var reason = forceLinkedSynchronization ? "Manual refresh" :
                             (becameConnected || linkedCompanyBecameAvailable) ? "Tally connected" :
                             !accountingMasterAuthorityReady ? "Tally accounting Master authority incomplete" :
                             !voucherAuthorityReady ? "Tally active-FY Voucher authority incomplete" :
                             !stockAuthorityReady ? "Tally Stock Master authority incomplete" :
+                            pendingAahDeletesReady ? "Pending AAH-created Tally voucher delete" :
                             needsBaseline ? "Initial authority baseline" : "Tally ALTERID update detected";
                         if (!forceLinkedSynchronization && !AutoTallyImportPreference.IsEnabled(_clientPreferenceRepository, client))
                         {
@@ -1079,6 +1135,8 @@ public sealed class TallyLiveConnectionCoordinator :
             // Do not reuse a previously approved stock/master baseline or
             // Tally change pulse on the next link, including the SAME book.
             _erp9StockAuthorityVerifiedThisSession.Clear();
+            _orphanDeleteScanCompletedThisSession.Clear();
+            _aahDeleteRetryNotBeforeUtc.Clear();
             _lastErp9CoreMasterScope = string.Empty;
             _lastErp9CoreMasterFingerprint = string.Empty;
             _lastAvailableLinkedCompanyKey = string.Empty;
@@ -3582,6 +3640,11 @@ Tally-style report availability
             var autoDuplicatesDeleted = await CleanupVerifiedDuplicateVouchersAsync(
                 client, company, fromDate, toDate, CancellationToken.None);
 
+            // Background cleanup of vouchers exclusively created by AAH whose AAH source record
+            // has since been deleted (explicit deletes + safe orphan detection).
+            var aahVouchersDeleted = await ProcessPendingAahExclusiveVoucherDeletesAsync(
+                client, company, fromDate, toDate, CancellationToken.None);
+
             // Fix52: after the one normal baseline/delta has refreshed the shared
             // complete FY authority, apply any durable Ledger FROM -> INTO merge rules
             // directly from that cache. This stage performs writes only; it never asks
@@ -3589,7 +3652,7 @@ Tally-style report availability
             var mergeWroteToTally = await ProcessPendingTallyLedgerMergeAliasesFromAuthorityAsync(
                 client, company, fromDate, toDate, CancellationToken.None);
 
-            if (autoDuplicatesDeleted > 0 || mergeWroteToTally)
+            if (autoDuplicatesDeleted > 0 || aahVouchersDeleted > 0 || mergeWroteToTally)
             {
                 await RefreshAuthorityDeltaAfterWriteAsync(
                     client, company, fromDate, toDate, CancellationToken.None);
@@ -3913,6 +3976,182 @@ Tally-style report availability
         }
 
         return totalDeleted;
+    }
+
+    private async Task<int> ProcessPendingAahExclusiveVoucherDeletesAsync(
+        ClientProfile client,
+        TallyCompanyInfo company,
+        DateTime fromDate,
+        DateTime toDate,
+        CancellationToken cancellationToken)
+    {
+        var scopeKey = $"{client.Id}|{client.FinancialYear}|{company.CompanyKey}";
+        var syncState = _repository.GetBankSyncState(client.Id, client.FinancialYear, company.CompanyKey);
+        if (HasCompleteActiveFyVoucherAuthority(client, company, syncState))
+        {
+            _repository.EnqueueOrphanedExclusiveAahVoucherDeletes(
+                client.Id, client.FinancialYear, company.CompanyKey);
+            _orphanDeleteScanCompletedThisSession[scopeKey] = 0;
+        }
+
+        var pending = _repository.GetPendingTallyVoucherDeletes(
+            client.Id, client.FinancialYear, company.CompanyKey);
+        if (pending.Count == 0) return 0;
+
+        var liveByMasterId = _repository
+            .GetVoucherIndexRange(company.CompanyKey, client.FinancialYear, fromDate.Date, toDate.Date)
+            .Where(item => !string.IsNullOrWhiteSpace(item.MasterId))
+            .GroupBy(item => item.MasterId.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase);
+
+        var alreadyAbsentMasterIds = new List<string>();
+        var eligible = new List<(PendingTallyVoucherDeleteRecord PendingRow, TallyVoucherDeleteItem Item)>();
+
+        foreach (var row in pending)
+        {
+            var masterId = row.TallyMasterId.Trim();
+            if (masterId.Length == 0)
+            {
+                _repository.MarkPendingTallyVoucherDeleteSkipped(row.Id, "Blank Tally MASTERID; skipped.");
+                continue;
+            }
+
+            if (!liveByMasterId.TryGetValue(masterId, out var live))
+            {
+                alreadyAbsentMasterIds.Add(masterId);
+                continue;
+            }
+
+            if (_repository.IsMasterIdOwnedByAnyActiveAahRecord(
+                    client.Id, client.FinancialYear, company.CompanyKey, masterId))
+            {
+                _repository.MarkPendingTallyVoucherDeleteSkipped(
+                    row.Id, "Active AAH source record exists; Tally voucher retained.");
+                continue;
+            }
+
+            if (!_repository.IsMasterIdExclusivelyCreatedByAah(
+                    client.Id, client.FinancialYear, company.CompanyKey, masterId))
+            {
+                _repository.MarkPendingTallyVoucherDeleteSkipped(
+                    row.Id, "Not proven exclusively created by AAH; Tally voucher retained.");
+                continue;
+            }
+
+            var voucherType = !string.IsNullOrWhiteSpace(live.VoucherType)
+                ? live.VoucherType.Trim()
+                : row.VoucherType.Trim();
+            if (voucherType.Length == 0)
+            {
+                _repository.MarkPendingTallyVoucherDeleteSkipped(
+                    row.Id, "Voucher Type unavailable for live MASTERID; skipped.");
+                continue;
+            }
+
+            var voucherDate = live.VoucherDate?.Date
+                ?? (DateTime.TryParse(row.VoucherDate, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate)
+                    ? parsedDate.Date
+                    : fromDate.Date);
+
+            eligible.Add((row, new TallyVoucherDeleteItem(voucherDate, voucherType, masterId)));
+        }
+
+        if (alreadyAbsentMasterIds.Count > 0)
+        {
+            _repository.MarkPendingTallyVoucherDeletesCompleted(
+                client.Id, client.FinancialYear, company.CompanyKey,
+                alreadyAbsentMasterIds,
+                "Voucher already absent in live Tally.");
+        }
+
+        if (eligible.Count == 0) return 0;
+
+        static IEnumerable<List<(PendingTallyVoucherDeleteRecord PendingRow, TallyVoucherDeleteItem Item)>> BuildBatches(
+            IReadOnlyList<(PendingTallyVoucherDeleteRecord PendingRow, TallyVoucherDeleteItem Item)> items)
+        {
+            if (items.Count == 0) yield break;
+            yield return new List<(PendingTallyVoucherDeleteRecord, TallyVoucherDeleteItem)>(1) { items[0] };
+            if (items.Count == 1) yield break;
+            foreach (var chunk in items.Skip(1).Chunk(25))
+                yield return chunk.ToList();
+        }
+
+        var deletedMasterIds = new List<string>();
+        var batches = BuildBatches(eligible).ToArray();
+        for (var batchIndex = 0; batchIndex < batches.Length; batchIndex++)
+        {
+            var batch = batches[batchIndex];
+            var batchItems = batch.Select(entry => entry.Item).ToArray();
+            try
+            {
+                var deleteXml = TallyVoucherDeleteXmlBuilder.Build(company.Name, batchItems);
+                TallyVoucherDeleteXmlValidator.Validate(deleteXml, company.Name, batchItems);
+                var responseText = await _httpService.ImportXmlAsync(deleteXml, cancellationToken).ConfigureAwait(false);
+                var response = TallyHttpService.ParseImportResponse(responseText);
+                if (response.Errors > 0 || !string.IsNullOrWhiteSpace(response.LineError) || response.Deleted == 0)
+                {
+                    var errorDetail =
+                        $"Tally rejected AAH-created voucher DELETE batch: Deleted={response.Deleted}; Errors={response.Errors}; {response.LineError}".Trim();
+                    AutomationDiagnosticLog.Write("TALLY-AAH-DELETE", errorDetail, client.ClientCode);
+                    _repository.MarkPendingTallyVoucherDeleteError(
+                        batch.Select(entry => entry.PendingRow.Id), errorDetail);
+                    _aahDeleteRetryNotBeforeUtc[scopeKey] = DateTime.UtcNow.AddMinutes(2);
+                    break;
+                }
+
+                foreach (var entry in batch)
+                    deletedMasterIds.Add(entry.Item.MasterId);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                var errorDetail = $"AAH-created voucher DELETE failed: {ex.Message}";
+                AutomationDiagnosticLog.Write("TALLY-AAH-DELETE", errorDetail, client.ClientCode);
+                var remainingIds = batches.Skip(batchIndex).SelectMany(b => b).Select(entry => entry.PendingRow.Id);
+                _repository.MarkPendingTallyVoucherDeleteError(remainingIds, errorDetail);
+                _aahDeleteRetryNotBeforeUtc[scopeKey] = DateTime.UtcNow.AddMinutes(2);
+                break;
+            }
+        }
+
+        if (deletedMasterIds.Count > 0)
+        {
+            _repository.DeleteVoucherIndexByMasterIds(
+                company.CompanyKey, client.FinancialYear, deletedMasterIds);
+            _repository.DeleteVoucherXmlAuthorityByMasterIds(
+                company.CompanyKey, client.FinancialYear, deletedMasterIds);
+            _repository.MarkPendingTallyVoucherDeletesCompleted(
+                client.Id, client.FinancialYear, company.CompanyKey,
+                deletedMasterIds,
+                $"Auto-deleted {deletedMasterIds.Count:N0} AAH-created voucher(s) in Tally after deletion in AAH.");
+
+            var currentState = _repository.GetBankSyncState(
+                client.Id, client.FinancialYear, company.CompanyKey);
+            if (currentState is not null)
+            {
+                currentState.LastFyVoucherCount = _repository.GetVoucherIndexRange(
+                    company.CompanyKey, client.FinancialYear, fromDate.Date, toDate.Date).Count;
+                if (currentState.LastVoucherCount >= deletedMasterIds.Count)
+                    currentState.LastVoucherCount -= deletedMasterIds.Count;
+                currentState.LastIncrementalSyncUtc = DateTime.UtcNow;
+                currentState.LastStatus =
+                    $"Auto-deleted {deletedMasterIds.Count:N0} AAH-created Tally voucher(s) by MASTERID.";
+                _repository.UpsertBankSyncState(currentState);
+            }
+
+            LastOperationStatus =
+                $"Background Tally cleanup deleted {deletedMasterIds.Count:N0} AAH-created voucher(s).";
+            AutomationDiagnosticLog.Write(
+                "TALLY-AAH-DELETE",
+                $"Deleted {deletedMasterIds.Count:N0} AAH-created MASTERID(s): {string.Join(", ", deletedMasterIds.Take(15))}",
+                client.ClientCode);
+            _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Journal, LastOperationStatus);
+        }
+
+        return deletedMasterIds.Count;
     }
 
     private long GetLocalMaxMasterAlterId(ClientProfile client)
