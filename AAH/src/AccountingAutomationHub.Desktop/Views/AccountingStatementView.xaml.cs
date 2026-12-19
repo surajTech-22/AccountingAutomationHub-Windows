@@ -287,6 +287,12 @@ public partial class AccountingStatementView : UserControl
         Count = line.MovementCount
     };
 
+    private void VerifyPartyStatement_Click(object sender, RoutedEventArgs e)
+    {
+        if (MainViewModel is null || ViewModel is null || string.IsNullOrWhiteSpace(ViewModel.SelectedLedgerName)) return;
+        MainViewModel.OpenLedgerVerification(ViewModel.SelectedLedgerName.Trim());
+    }
+
     private void ClosingEntry_Click(object sender, RoutedEventArgs e)
     {
         if (MainViewModel is null) return;

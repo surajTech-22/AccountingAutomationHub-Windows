@@ -217,7 +217,8 @@ public sealed class TallyBankVoucherImportService
             var expectation = new TallyBankCreateAlterExpectation(
                 transaction.TransactionDate.Date, mode,
                 (transaction.ReferenceNumber ?? string.Empty).Trim(),
-                transaction.Narration ?? string.Empty, lines, "");
+                AccountingAutomationHub.Domain.Reconciliation.VoucherBeingPolicyRuntime.ApplyForNewOrUnbound(transaction.Narration ?? string.Empty, mode),
+                lines, "");
             result.Add(new OfflineConsolidatedBankVoucher(
                 transaction.Id, expectation, bankLedger, counterpart));
         }
@@ -2542,7 +2543,10 @@ liveBefore = await RefreshVoucherAuthorityAsync(fromDate, toDate);
             var voucherExpectations = bankBatch
                 .Select(voucher => new TallyBankCreateAlterExpectation(
                     voucher.Transaction.TransactionDate, voucher.VoucherType, voucher.ReferenceNumber,
-                    voucher.Transaction.Narration, BuildErp9Entries(voucher).ToArray(), voucher.ExistingTallyMasterId))
+                    string.IsNullOrWhiteSpace(voucher.ExistingTallyMasterId)
+                        ? AccountingAutomationHub.Domain.Reconciliation.VoucherBeingPolicyRuntime.ApplyForNewOrUnbound(voucher.Transaction.Narration, voucher.VoucherType)
+                        : voucher.Transaction.Narration,
+                    BuildErp9Entries(voucher).ToArray(), voucher.ExistingTallyMasterId))
                 .ToArray();
             var xml = TallyBankCreateAlterXmlBuilder.Build(company.Name, voucherExpectations);
             TallyBankCreateAlterXmlValidator.Validate(xml, company.Name, voucherExpectations);

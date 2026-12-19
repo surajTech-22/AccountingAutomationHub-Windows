@@ -61,6 +61,16 @@ public static class ApplicationSettingKeys
     public const string TallyAutoConnect = "Tally.AutoConnect";
     public const string TallySelectAllDefault = "Tally.SelectAllDefault";
 
+    public const string NarrationPrefixBeingJournal = "Narration.PrefixBeing.Journal";
+    public const string NarrationPrefixBeingPurchase = "Narration.PrefixBeing.Purchase";
+    public const string NarrationPrefixBeingSales = "Narration.PrefixBeing.Sales";
+    public const string NarrationPrefixBeingDebitNote = "Narration.PrefixBeing.DebitNote";
+    public const string NarrationPrefixBeingCreditNote = "Narration.PrefixBeing.CreditNote";
+    public const string NarrationPrefixBeingPayment = "Narration.PrefixBeing.Payment";
+    public const string NarrationPrefixBeingReceipt = "Narration.PrefixBeing.Receipt";
+    public const string NarrationPrefixBeingContra = "Narration.PrefixBeing.Contra";
+    public const string NarrationPrefixBeingCashEntry = "Narration.PrefixBeing.CashEntry";
+
     public const string SecurityLanEnabled = "Security.LanEnabled";
     public const string SecurityLanBindAddress = "Security.LanBindAddress";
     public const string SecurityLanPort = "Security.LanPort";
@@ -156,6 +166,15 @@ public static class ApplicationSettingKeys
             [TallyPort] = "9000",
             [TallyAutoConnect] = "True",
             [TallySelectAllDefault] = "True",
+            [NarrationPrefixBeingJournal] = "False",
+            [NarrationPrefixBeingPurchase] = "False",
+            [NarrationPrefixBeingSales] = "False",
+            [NarrationPrefixBeingDebitNote] = "False",
+            [NarrationPrefixBeingCreditNote] = "False",
+            [NarrationPrefixBeingPayment] = "False",
+            [NarrationPrefixBeingReceipt] = "False",
+            [NarrationPrefixBeingContra] = "False",
+            [NarrationPrefixBeingCashEntry] = "False",
             [SecurityLanEnabled] = "True",
             [SecurityLanBindAddress] = "127.0.0.1",
             [SecurityLanPort] = "47831",

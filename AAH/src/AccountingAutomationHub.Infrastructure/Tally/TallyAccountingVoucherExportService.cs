@@ -1705,6 +1705,17 @@ public sealed class TallyAccountingVoucherExportService
         IReadOnlySet<string>? explicitRestoreSourceAnchors = null)
     {
         incoming = CanonicalizePreparedVoucher(client, incoming);
+        var sourceAnchorPre = incoming.SourceAnchor.Trim().Length > 0 ? incoming.SourceAnchor.Trim() : incoming.SourceKey.Trim();
+        var bindingForNarration = skipTallyDuplicateChecks
+            ? null
+            : _tallyRepository.GetSourceBinding(client.Id, client.FinancialYear, company.CompanyKey, incoming.SourceType, sourceAnchorPre);
+        if (bindingForNarration is null || string.IsNullOrWhiteSpace(bindingForNarration.Value.MasterId))
+        {
+            var styledNarration = AccountingAutomationHub.Domain.Reconciliation.VoucherBeingPolicyRuntime
+                .ApplyForNewOrUnbound(incoming.Narration, incoming.VoucherType);
+            if (!string.Equals(styledNarration, incoming.Narration, StringComparison.Ordinal))
+                incoming = incoming with { Narration = styledNarration };
+        }
         var detailedAmount = incoming.Entries.Where(entry => entry.IsDebit).Sum(entry => Math.Abs(entry.Amount)) +
                              (incoming.InventoryEntries?.Where(entry => entry.IsDeemedPositive).Sum(entry => Math.Abs(entry.AccountingAmount)) ?? 0m);
         var inventoryDetail = string.Join("|", (incoming.InventoryEntries ?? []).Select(entry =>

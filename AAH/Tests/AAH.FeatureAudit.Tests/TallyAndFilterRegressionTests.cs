@@ -1618,6 +1618,21 @@ internal static class TallyAndFilterRegressionTests
                   !balajiWhenTally.Any(c => c.Name is "Purchase @5%" or "Purchase @ 12%" or "Round Off" or "Salary Expenses"),
                 $"When current is Live Tally 'Purchase @5%', dropdown must show ONLY AAH ledgers (got: [{string.Join(", ", balajiWhenTally.Select(x => x.Name))}]).");
 
+            // Purchase & RCM Grid dropdown (GetOptionsForGrid) and RCM Mapping dropdown (GetViceVersaCandidates with Rcm variant)
+            // MUST allow Indirect Expenses (e.g. Round Off, Freight, Professional Fees) while keeping Purchase Accounts first and preserving SuggestLiveTallyMatch!
+            var gridPurchase = GstAccountLedgerCatalog.GetOptionsForGrid(
+                GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, balajiMixedMasters, null, balajiCompany);
+            Check(gridPurchase.Any(c => c.Name == "Round Off") &&
+                  gridPurchase.Any(c => c.Name == "Purchase @5%") &&
+                  Array.FindIndex(gridPurchase.ToArray(), c => c.Name == "Purchase @5%") < Array.FindIndex(gridPurchase.ToArray(), c => c.Name == "Round Off"),
+                "Purchase & RCM grid dropdown must include Indirect Expenses ledgers ranked after Purchase Accounts.");
+
+            var rcmCandidates = GstAccountLedgerCatalog.GetViceVersaCandidates(
+                GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Purchase, GstAccountLedgerRateKeys.All,
+                GstAccountLedgerScopes.Any, GstLedgerVariants.Rcm, string.Empty, balajiMixedMasters, balajiCompany);
+            Check(rcmCandidates.Any(c => c.Name == "Round Off") && rcmCandidates.Any(c => c.Name == "Purchase @5%"),
+                "RCM ledger mapping dropdown must include Indirect Expenses ledgers.");
+
             // Strict per-tax-head isolation in vice-versa & grid dropdowns (CGST/SGST/IGST)
             var cgst25Tally = GstAccountLedgerCatalog.GetViceVersaCandidates(
                 GstAccountLedgerModules.Purchase, GstAccountLedgerRoles.Cgst, "2.5",

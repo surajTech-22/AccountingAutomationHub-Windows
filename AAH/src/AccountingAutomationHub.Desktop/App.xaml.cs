@@ -269,7 +269,12 @@ public partial class App : System.Windows.Application
                         ? "Text Scramble"
                         : value.Trim();
                 }
+                else if (key.StartsWith("Narration.PrefixBeing.", StringComparison.OrdinalIgnoreCase))
+                {
+                    SyncVoucherBeingPolicy(Preferences);
+                }
             };
+            SyncVoucherBeingPolicy(Preferences);
             if (!networkClientMode) MainServerAutoConfiguration.Apply(Preferences);
             else NetworkLocalPreferenceService.ApplyTo(Preferences);
             AppearanceService.Apply(Preferences);
@@ -1937,5 +1942,22 @@ public partial class App : System.Windows.Application
         {
             return "The crash log could not be written.";
         }
+    }
+
+    private static void SyncVoucherBeingPolicy(ApplicationPreferenceService? settings)
+    {
+        if (settings is null) return;
+        AccountingAutomationHub.Domain.Reconciliation.VoucherBeingPolicyRuntime.Update(new AccountingAutomationHub.Domain.Reconciliation.VoucherBeingSettings
+        {
+            Journal = settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingJournal),
+            Purchase = settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingPurchase),
+            Sales = settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingSales),
+            DebitNote = settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingDebitNote),
+            CreditNote = settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingCreditNote),
+            Payment = settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingPayment),
+            Receipt = settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingReceipt),
+            Contra = settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingContra),
+            CashEntry = settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingCashEntry)
+        });
     }
 }

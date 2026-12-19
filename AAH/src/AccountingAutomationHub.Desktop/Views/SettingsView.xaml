@@ -688,6 +688,25 @@
                                                 <CheckBox Content="Auto-connect to Tally on startup" IsChecked="{Binding TallyAutoConnect}" Margin="0,0,22,4" />
                                                 <CheckBox Content="Tally Export Select All ON by default" IsChecked="{Binding TallySelectAllDefault}" Margin="0,0,0,4" />
                                             </WrapPanel>
+                                            <Border Margin="0,10,0,0" Padding="10,8" CornerRadius="8" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
+                                                <StackPanel>
+                                                    <DockPanel LastChildFill="False">
+                                                        <TextBlock Text="Add 'Being ' at start of narration (new / unbound vouchers)" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                                        <CheckBox DockPanel.Dock="Right" Content="All Voucher Types" IsChecked="{Binding PrefixBeingAll}" FontWeight="SemiBold" />
+                                                    </DockPanel>
+                                                    <WrapPanel Margin="0,6,0,0">
+                                                        <CheckBox Content="Journal" IsChecked="{Binding PrefixBeingJournal}" Margin="0,0,16,4" />
+                                                        <CheckBox Content="Purchase" IsChecked="{Binding PrefixBeingPurchase}" Margin="0,0,16,4" />
+                                                        <CheckBox Content="Sales" IsChecked="{Binding PrefixBeingSales}" Margin="0,0,16,4" />
+                                                        <CheckBox Content="Debit Note" IsChecked="{Binding PrefixBeingDebitNote}" Margin="0,0,16,4" />
+                                                        <CheckBox Content="Credit Note" IsChecked="{Binding PrefixBeingCreditNote}" Margin="0,0,16,4" />
+                                                        <CheckBox Content="Payment" IsChecked="{Binding PrefixBeingPayment}" Margin="0,0,16,4" />
+                                                        <CheckBox Content="Receipt" IsChecked="{Binding PrefixBeingReceipt}" Margin="0,0,16,4" />
+                                                        <CheckBox Content="Contra" IsChecked="{Binding PrefixBeingContra}" Margin="0,0,16,4" />
+                                                        <CheckBox Content="Cash Entry" IsChecked="{Binding PrefixBeingCashEntry}" Margin="0,0,0,4" />
+                                                    </WrapPanel>
+                                                </StackPanel>
+                                            </Border>
                                         </StackPanel>
                                     </Border>
                                     <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}">

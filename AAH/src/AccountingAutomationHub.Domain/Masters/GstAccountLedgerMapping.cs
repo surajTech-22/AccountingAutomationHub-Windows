@@ -415,7 +415,8 @@ public static class GstAccountLedgerCatalog
     {
         var (tallyLedgers, aahLedgers) = CollectAllowedLedgersSplit(
             module, role, GstAccountLedgerRateKeys.All, GstAccountLedgerScopes.Any, GstLedgerVariants.Normal,
-            masters, aahObservedNames, linkedTallyCompany);
+            masters, aahObservedNames, linkedTallyCompany,
+            includeIndirectExpenses: role.Equals(GstAccountLedgerRoles.Purchase, StringComparison.OrdinalIgnoreCase));
 
         var observedSet = aahObservedNames is null
             ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)
@@ -464,7 +465,9 @@ public static class GstAccountLedgerCatalog
         var (rawTally, rawAah) = CollectAllowedLedgersSplit(
             module, role, rateKey, supplyScope, variant, masters,
             string.IsNullOrWhiteSpace(defaultAahName) ? null : [defaultAahName],
-            linkedTallyCompany);
+            linkedTallyCompany,
+            includeIndirectExpenses: role.Equals(GstAccountLedgerRoles.Purchase, StringComparison.OrdinalIgnoreCase) &&
+                                     variant.Equals(GstLedgerVariants.Rcm, StringComparison.OrdinalIgnoreCase));
 
         IReadOnlyList<GstLedgerCandidate> filteredRawTally;
         IReadOnlyList<GstLedgerCandidate> filteredRawAah;
@@ -552,11 +555,12 @@ public static class GstAccountLedgerCatalog
         string variant,
         IReadOnlyList<MasterRecord> masters,
         IReadOnlyList<string>? extraAahNames,
-        string? linkedTallyCompany)
+        string? linkedTallyCompany,
+        bool includeIndirectExpenses = false)
     {
         var defaultAahName = GstAccountLedgerMappingProfile.DefaultAahLedgerName(module, role, rateKey, supplyScope, variant);
         var defaultAahTrimmed = (defaultAahName ?? string.Empty).Trim();
-        var allowedGroupKeys = ResolveAllowedGroupKeys(module, role, masters);
+        var allowedGroupKeys = ResolveAllowedGroupKeys(module, role, masters, includeIndirectExpenses);
 
         var effectiveTally = ResolveEffectiveTallyMasters(masters, linkedTallyCompany);
         var effectiveTallyIds = effectiveTally
@@ -649,12 +653,14 @@ public static class GstAccountLedgerCatalog
         return "Duties & Taxes";
     }
 
-    private static HashSet<string> ResolveAllowedGroupKeys(string module, string role, IReadOnlyList<MasterRecord> masters)
+    private static HashSet<string> ResolveAllowedGroupKeys(string module, string role, IReadOnlyList<MasterRecord> masters, bool includeIndirectExpenses = false)
     {
         var roots = role.Equals(GstAccountLedgerRoles.Purchase, StringComparison.OrdinalIgnoreCase)
-            ? new[] { "Purchase Accounts", "Direct Expenses", "Purchase" }
+            ? (includeIndirectExpenses
+                ? new[] { "Purchase Accounts", "Direct Expenses", "Direct Expense", "Indirect Expenses", "Indirect Expense", "Purchase" }
+                : new[] { "Purchase Accounts", "Direct Expenses", "Direct Expense", "Purchase" })
             : role.Equals(GstAccountLedgerRoles.Sales, StringComparison.OrdinalIgnoreCase)
-                ? new[] { "Sales Accounts", "Direct Incomes", "Sales" }
+                ? new[] { "Sales Accounts", "Direct Incomes", "Direct Income", "Sales" }
                 : module.Equals(GstAccountLedgerModules.Purchase, StringComparison.OrdinalIgnoreCase)
                     ? new[] { "Duties & Taxes", "Duties and Taxes", GstMasterClassificationPolicy.InputNotShownInTwoBGroup }
                     : new[] { "Duties & Taxes", "Duties and Taxes" };

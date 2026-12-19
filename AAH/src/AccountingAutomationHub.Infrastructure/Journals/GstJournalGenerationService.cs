@@ -314,7 +314,8 @@ public sealed class GstJournalGenerationService(
             PeriodLabel = PeriodLabel(periodKey, settings.FilingFrequency),
             VoucherDate = PeriodEndDate(periodKey),
             VoucherNumber = $"GST-{periodKey}-{sequence:00}",
-            Narration = $"GST adjustment for {PeriodLabel(periodKey, settings.FilingFrequency)}",
+            Narration = AccountingAutomationHub.Domain.Reconciliation.VoucherBeingPolicyRuntime.ApplyForNewOrUnbound(
+                $"GST adjustment for {PeriodLabel(periodKey, settings.FilingFrequency)}", "Journal"),
             GenerationMode = "Automatic",
             OutputIgst = Round(totals.OutputIgst),
             OutputCgst = Round(totals.OutputCgst),

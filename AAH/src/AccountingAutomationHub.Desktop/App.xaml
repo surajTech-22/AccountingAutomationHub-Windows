@@ -381,6 +381,10 @@
                 <views:TaxCreditReconciliationView />
             </DataTemplate>
 
+            <DataTemplate DataType="{x:Type viewModels:LedgerVerificationViewModel}">
+                <views:LedgerVerificationView />
+            </DataTemplate>
+
             <DataTemplate DataType="{x:Type viewModels:PortalLoginsViewModel}">
                 <views:PortalLoginsView />
             </DataTemplate>

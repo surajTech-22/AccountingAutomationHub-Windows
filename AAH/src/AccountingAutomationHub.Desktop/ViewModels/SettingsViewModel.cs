@@ -89,6 +89,15 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     private int _tallyPort = 9000;
     private bool _tallyAutoConnect;
     private bool _tallySelectAllDefault;
+    private bool _prefixBeingJournal;
+    private bool _prefixBeingPurchase;
+    private bool _prefixBeingSales;
+    private bool _prefixBeingDebitNote;
+    private bool _prefixBeingCreditNote;
+    private bool _prefixBeingPayment;
+    private bool _prefixBeingReceipt;
+    private bool _prefixBeingContra;
+    private bool _prefixBeingCashEntry;
     private bool _secureLanEnabled;
     private string _secureLanBindAddress = "127.0.0.1";
     private int _secureLanPort = 47831;
@@ -539,6 +548,32 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     public int TallyPort { get => _tallyPort; set => SetProperty(ref _tallyPort, Math.Clamp(value, 1, 65535)); }
     public bool TallyAutoConnect { get => _tallyAutoConnect; set => SetProperty(ref _tallyAutoConnect, value); }
     public bool TallySelectAllDefault { get => _tallySelectAllDefault; set => SetProperty(ref _tallySelectAllDefault, value); }
+    public bool PrefixBeingJournal { get => _prefixBeingJournal; set { if (SetProperty(ref _prefixBeingJournal, value)) OnPropertyChanged(nameof(PrefixBeingAll)); } }
+    public bool PrefixBeingPurchase { get => _prefixBeingPurchase; set { if (SetProperty(ref _prefixBeingPurchase, value)) OnPropertyChanged(nameof(PrefixBeingAll)); } }
+    public bool PrefixBeingSales { get => _prefixBeingSales; set { if (SetProperty(ref _prefixBeingSales, value)) OnPropertyChanged(nameof(PrefixBeingAll)); } }
+    public bool PrefixBeingDebitNote { get => _prefixBeingDebitNote; set { if (SetProperty(ref _prefixBeingDebitNote, value)) OnPropertyChanged(nameof(PrefixBeingAll)); } }
+    public bool PrefixBeingCreditNote { get => _prefixBeingCreditNote; set { if (SetProperty(ref _prefixBeingCreditNote, value)) OnPropertyChanged(nameof(PrefixBeingAll)); } }
+    public bool PrefixBeingPayment { get => _prefixBeingPayment; set { if (SetProperty(ref _prefixBeingPayment, value)) OnPropertyChanged(nameof(PrefixBeingAll)); } }
+    public bool PrefixBeingReceipt { get => _prefixBeingReceipt; set { if (SetProperty(ref _prefixBeingReceipt, value)) OnPropertyChanged(nameof(PrefixBeingAll)); } }
+    public bool PrefixBeingContra { get => _prefixBeingContra; set { if (SetProperty(ref _prefixBeingContra, value)) OnPropertyChanged(nameof(PrefixBeingAll)); } }
+    public bool PrefixBeingCashEntry { get => _prefixBeingCashEntry; set { if (SetProperty(ref _prefixBeingCashEntry, value)) OnPropertyChanged(nameof(PrefixBeingAll)); } }
+    public bool PrefixBeingAll
+    {
+        get => _prefixBeingJournal && _prefixBeingPurchase && _prefixBeingSales && _prefixBeingDebitNote &&
+               _prefixBeingCreditNote && _prefixBeingPayment && _prefixBeingReceipt && _prefixBeingContra && _prefixBeingCashEntry;
+        set
+        {
+            PrefixBeingJournal = value;
+            PrefixBeingPurchase = value;
+            PrefixBeingSales = value;
+            PrefixBeingDebitNote = value;
+            PrefixBeingCreditNote = value;
+            PrefixBeingPayment = value;
+            PrefixBeingReceipt = value;
+            PrefixBeingContra = value;
+            PrefixBeingCashEntry = value;
+        }
+    }
     public bool SecureLanEnabled { get => _secureLanEnabled; set => SetProperty(ref _secureLanEnabled, value); }
     public string SecureLanBindAddress { get => _secureLanBindAddress; set => SetProperty(ref _secureLanBindAddress, value); }
     public int SecureLanPort { get => _secureLanPort; set => SetProperty(ref _secureLanPort, Math.Clamp(value, 1024, 65535)); }
@@ -866,6 +901,16 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         TallyPort = _settings.GetInt(ApplicationSettingKeys.TallyPort, 9000);
         TallyAutoConnect = _settings.GetBool(ApplicationSettingKeys.TallyAutoConnect);
         TallySelectAllDefault = _settings.GetBool(ApplicationSettingKeys.TallySelectAllDefault);
+        PrefixBeingJournal = _settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingJournal);
+        PrefixBeingPurchase = _settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingPurchase);
+        PrefixBeingSales = _settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingSales);
+        PrefixBeingDebitNote = _settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingDebitNote);
+        PrefixBeingCreditNote = _settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingCreditNote);
+        PrefixBeingPayment = _settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingPayment);
+        PrefixBeingReceipt = _settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingReceipt);
+        PrefixBeingContra = _settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingContra);
+        PrefixBeingCashEntry = _settings.GetBool(ApplicationSettingKeys.NarrationPrefixBeingCashEntry);
+        AccountingAutomationHub.Domain.Reconciliation.VoucherBeingPolicyRuntime.Update(BuildVoucherBeingSettings());
         SecureLanEnabled = _settings.GetBool(ApplicationSettingKeys.SecurityLanEnabled);
         SecureLanBindAddress = _settings.Get(ApplicationSettingKeys.SecurityLanBindAddress);
         SecureLanPort = _settings.GetInt(ApplicationSettingKeys.SecurityLanPort, 47831);
@@ -1101,6 +1146,16 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         _settings.Set(ApplicationSettingKeys.TallyPort, TallyPort);
         _settings.Set(ApplicationSettingKeys.TallyAutoConnect, TallyAutoConnect);
         _settings.Set(ApplicationSettingKeys.TallySelectAllDefault, TallySelectAllDefault);
+        _settings.Set(ApplicationSettingKeys.NarrationPrefixBeingJournal, PrefixBeingJournal);
+        _settings.Set(ApplicationSettingKeys.NarrationPrefixBeingPurchase, PrefixBeingPurchase);
+        _settings.Set(ApplicationSettingKeys.NarrationPrefixBeingSales, PrefixBeingSales);
+        _settings.Set(ApplicationSettingKeys.NarrationPrefixBeingDebitNote, PrefixBeingDebitNote);
+        _settings.Set(ApplicationSettingKeys.NarrationPrefixBeingCreditNote, PrefixBeingCreditNote);
+        _settings.Set(ApplicationSettingKeys.NarrationPrefixBeingPayment, PrefixBeingPayment);
+        _settings.Set(ApplicationSettingKeys.NarrationPrefixBeingReceipt, PrefixBeingReceipt);
+        _settings.Set(ApplicationSettingKeys.NarrationPrefixBeingContra, PrefixBeingContra);
+        _settings.Set(ApplicationSettingKeys.NarrationPrefixBeingCashEntry, PrefixBeingCashEntry);
+        AccountingAutomationHub.Domain.Reconciliation.VoucherBeingPolicyRuntime.Update(BuildVoucherBeingSettings());
         _settings.Set(ApplicationSettingKeys.SecurityLanEnabled, SecureLanEnabled);
         _settings.Set(ApplicationSettingKeys.SecurityLanBindAddress, SecureLanBindAddress.Trim());
         _settings.Set(ApplicationSettingKeys.SecurityLanPort, SecureLanPort);
@@ -1137,6 +1192,19 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         _ = ApplyBankOcrGpuHostCoreAsync(persistFirst: false);
         StatusText = "Settings saved. Tally host/port changes apply fully on the next app start; appearance, folder automation and Main Server/LAN policy are applied now.";
     }
+
+    private AccountingAutomationHub.Domain.Reconciliation.VoucherBeingSettings BuildVoucherBeingSettings() => new()
+    {
+        Journal = PrefixBeingJournal,
+        Purchase = PrefixBeingPurchase,
+        Sales = PrefixBeingSales,
+        DebitNote = PrefixBeingDebitNote,
+        CreditNote = PrefixBeingCreditNote,
+        Payment = PrefixBeingPayment,
+        Receipt = PrefixBeingReceipt,
+        Contra = PrefixBeingContra,
+        CashEntry = PrefixBeingCashEntry
+    };
 
     private void SaveNetworkLocalSettings()
     {

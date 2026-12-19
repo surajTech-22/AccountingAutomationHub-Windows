@@ -30,6 +30,7 @@ public sealed class NavigationIconKindConverter : IValueConverter
             "GST" => PackIconMaterialKind.FilePercentOutline,
             "Portal Logins" => PackIconMaterialKind.ShieldKeyOutline,
             "26AS" => PackIconMaterialKind.FileDocumentCheckOutline,
+            "Ledger Verification" => PackIconMaterialKind.FileDocumentCheckOutline,
             "Tally" => PackIconMaterialKind.SyncCircle,
             "Tally Import" => PackIconMaterialKind.DatabaseImportOutline,
             "Mobile Link" => PackIconMaterialKind.CellphoneLink,

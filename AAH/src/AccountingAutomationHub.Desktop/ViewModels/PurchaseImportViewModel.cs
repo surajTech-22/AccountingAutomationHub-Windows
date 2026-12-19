@@ -3627,7 +3627,10 @@ public sealed class PurchaseImportViewModel :
             .ToArray();
         var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            TallyMasterIdentity.Key("Indirect Expenses")
+            TallyMasterIdentity.Key("Indirect Expenses"),
+            TallyMasterIdentity.Key("Indirect Expense"),
+            TallyMasterIdentity.Key("Direct Expenses"),
+            TallyMasterIdentity.Key("Direct Expense")
         };
 
         bool changed;

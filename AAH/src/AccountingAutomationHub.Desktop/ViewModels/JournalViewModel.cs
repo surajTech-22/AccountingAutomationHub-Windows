@@ -924,7 +924,7 @@ public sealed class JournalViewModel : PageViewModel
             VoucherDate = voucherDate,
             VoucherNumber = $"MANUAL-{periodKey}-{DateTime.Now:HHmmss}",
             VoucherType = "Journal",
-            Narration = "Manual GST adjustment",
+            Narration = AccountingAutomationHub.Domain.Reconciliation.VoucherBeingPolicyRuntime.ApplyForNewOrUnbound("Manual GST adjustment", "Journal"),
             GenerationMode = "Manual",
             IsUserEdited = true,
             Lines = [CreateBlankLine(1)]

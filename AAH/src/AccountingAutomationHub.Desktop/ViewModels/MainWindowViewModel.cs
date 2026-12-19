@@ -27,11 +27,13 @@ using AccountingAutomationHub.Infrastructure.Journals;
 using AccountingAutomationHub.Infrastructure.Masters;
 using AccountingAutomationHub.Infrastructure.Purchases;
 using AccountingAutomationHub.Infrastructure.Persistence;
+using AccountingAutomationHub.Infrastructure.Reconciliation;
 using AccountingAutomationHub.Infrastructure.Sales;
 using AccountingAutomationHub.Infrastructure.Settings;
 using AccountingAutomationHub.Infrastructure.Tally;
 using AccountingAutomationHub.Infrastructure.Tax;
 using AccountingAutomationHub.Domain.Masters;
+using AccountingAutomationHub.Domain.Reconciliation;
 using AccountingAutomationHub.Domain.Tally;
 
 namespace AccountingAutomationHub.Desktop.ViewModels;
@@ -115,6 +117,7 @@ public sealed class MainWindowViewModel :
     private readonly GstReconciliationViewModel _gstViewModel;
     private readonly PortalLoginsViewModel _portalLoginsViewModel;
     private readonly TaxCreditReconciliationViewModel _taxCreditViewModel;
+    private readonly LedgerVerificationViewModel _ledgerVerificationViewModel;
     private readonly TallyClientViewModel _tallyClientViewModel;
     private readonly MobileLinkViewModel _mobileLinkViewModel;
     private readonly AccountingStatementViewModel _balanceSheetViewModel;
@@ -140,6 +143,7 @@ public sealed class MainWindowViewModel :
     private readonly NavigationItem _gstNavigationItem;
     private readonly NavigationItem _portalLoginsNavigationItem;
     private readonly NavigationItem _taxCreditNavigationItem;
+    private readonly NavigationItem _ledgerVerificationNavigationItem;
     private readonly NavigationItem _tallyNavigationItem;
     private readonly NavigationItem _mobileLinkNavigationItem;
     private readonly NavigationItem _nilReturnsNavigationItem;
@@ -633,6 +637,72 @@ public sealed class MainWindowViewModel :
             _masterRepository,
             _automationService);
 
+        var ledgerVerificationRepo = new SqliteLedgerVerificationRepository();
+        ledgerVerificationRepo.Initialize();
+        var ledgerVerificationBookSource = new AccountingPartyLedgerBookSource(
+            _ledgerTotalService,
+            _masterRepository,
+            _bankingRepository,
+            _tallyRepository,
+            ledgerVerificationRepo);
+        var ledgerStatementParser = new PartyStatementFormatAnalyzer(
+            new DesktopOcrStatementTextExtractor(),
+            ledgerVerificationRepo);
+        var ledgerVerificationService = new LedgerVerificationEngine(
+            ledgerStatementParser,
+            ledgerVerificationBookSource,
+            ledgerVerificationRepo);
+        var ledgerVoucherActionService = new AccountingPartyVoucherActionService(
+            ledgerVerificationBookSource,
+            ledgerVerificationRepo,
+            _journalRepository,
+            _bankingRepository,
+            _purchaseRecordRepository,
+            _salesRecordRepository,
+            _masterRepository,
+            _ledgerTotalService,
+            async (clientId, financialYear, ct) =>
+            {
+                if (NetworkClientRuntime.IsNetworkClient || !_tallyCoordinator.IsConnected)
+                    return 0;
+                var openClient = _clientContext.CurrentClient;
+                if (openClient is null || openClient.Id != clientId ||
+                    _privateBranchAccounts.FindByParent(clientId).Count > 0)
+                    return 0;
+                if (_tallyRepository.GetLinkForClient(clientId) is null)
+                    return 0;
+
+                var startYear = 2025;
+                var digits = new string((financialYear ?? string.Empty).TakeWhile(char.IsDigit).ToArray());
+                if (digits.Length >= 4 && int.TryParse(digits[..4], out var parsedYear) && parsedYear is >= 2000 and <= 2100)
+                    startYear = parsedYear;
+                var fyRange = new TallyVoucherExportRange
+                {
+                    FromDate = new DateTime(startYear, 4, 1),
+                    ToDate = new DateTime(startYear + 1, 3, 31)
+                };
+                await _tallyCoordinator.ExportSelectedAsync(
+                    new TallyVoucherExportRequest
+                    {
+                        JournalRanges = [fyRange],
+                        PurchaseRanges = [fyRange],
+                        SalesRanges = [fyRange],
+                        BankStatementRanges = [fyRange],
+                        CashEntryRanges = [fyRange],
+                        GenerateDiagnosticPack = false
+                    },
+                    ct).ConfigureAwait(false);
+                return 1;
+            });
+        _ledgerVerificationViewModel = new LedgerVerificationViewModel(
+            _clientContext,
+            ledgerVerificationService,
+            ledgerVerificationBookSource,
+            ledgerVerificationRepo,
+            ledgerVoucherActionService,
+            new PartyReconciliationWorkbookExporter(),
+            _liveChangeHub);
+
         var tallyExportSelectionContext = new TallyExportSelectionContext();
 
         _bankingViewModel =
@@ -847,6 +917,13 @@ public sealed class MainWindowViewModel :
                 "26",
                 "Form 26AS tax-credit import and Books reconciliation",
                 () => _taxCreditViewModel);
+
+        _ledgerVerificationNavigationItem =
+            new NavigationItem(
+                "Ledger Verification",
+                "LV",
+                "3-Way Party Statement, AAH Books & Tally XML matching, monthly closing & voucher creation",
+                () => { _ledgerVerificationViewModel.PrepareForDisplay(); return _ledgerVerificationViewModel; });
 
         _tallyClientViewModel = new TallyClientViewModel(
             _clientContext, _tallyRepository, _tallyCoordinator, _governanceRepository);
@@ -2162,6 +2239,7 @@ public sealed class MainWindowViewModel :
         if (title.Equals("Fixed Assets", StringComparison.OrdinalIgnoreCase) && (NetworkClientRuntime.IsNetworkClient || !CanViewModule(GovernancePermissions.ReadData))) return false;
         if (title.Equals("Journal", StringComparison.OrdinalIgnoreCase) && !CanViewModule(GovernancePermissions.JournalView)) return false;
         if ((title.Equals("Balance Sheet", StringComparison.OrdinalIgnoreCase) || title.Equals("P&L", StringComparison.OrdinalIgnoreCase) || title.Equals("Profit & Loss", StringComparison.OrdinalIgnoreCase)) && !CanViewModule(GovernancePermissions.ReadData)) return false;
+        if (title.Equals("Ledger Verification", StringComparison.OrdinalIgnoreCase) && !CanViewModule(GovernancePermissions.ReadData)) return false;
 
         var listed = NavigationItems.FirstOrDefault(candidate =>
             candidate.Title.Equals(title, StringComparison.OrdinalIgnoreCase));
@@ -2191,7 +2269,9 @@ public sealed class MainWindowViewModel :
                                 ? _balanceSheetNavigationItem
                                 : title.Equals("P&L", StringComparison.OrdinalIgnoreCase) || title.Equals("Profit & Loss", StringComparison.OrdinalIgnoreCase)
                                     ? _profitAndLossNavigationItem
-                                    : null;
+                                    : title.Equals("Ledger Verification", StringComparison.OrdinalIgnoreCase)
+                                        ? _ledgerVerificationNavigationItem
+                                        : null;
         if (hidden is null) return false;
 
         _selectedNavigationItem = null;
@@ -2207,6 +2287,14 @@ public sealed class MainWindowViewModel :
             ? $"{hidden.Title} generated on demand."
             : $"{hidden.Title} manual import opened from Accounting Activity.";
         return true;
+    }
+
+    public void OpenLedgerVerification(string partyLedgerName)
+    {
+        if (!CanViewModule(GovernancePermissions.ReadData) || _clientContext.CurrentClient is null) return;
+        SelectedNavigationItem = _ledgerVerificationNavigationItem;
+        _ledgerVerificationViewModel.OpenParty(partyLedgerName);
+        ApplicationState = $"Ledger Verification opened for '{partyLedgerName}'.";
     }
 
     public bool NavigateFromGstPeriod(
@@ -3778,6 +3866,7 @@ public sealed class MainWindowViewModel :
         }
         if (!NetworkClientRuntime.IsNetworkClient && CanViewModule(GovernancePermissions.ReadData)) available.Add(_portalLoginsNavigationItem);
         if (CanViewModule(GovernancePermissions.ReadData)) available.Add(_taxCreditNavigationItem);
+        if (CanViewModule(GovernancePermissions.ReadData)) available.Add(_ledgerVerificationNavigationItem);
         if (!NetworkClientRuntime.IsNetworkClient && CanViewModule(GovernancePermissions.TallyView)) available.Add(_tallyNavigationItem);
         // R42 Mobile Link is a Client/FY module on the Main Server Windows app. Android
         // authentication and access checks remain enforced by SecureLanServerService.
@@ -5598,6 +5687,9 @@ public sealed class MainWindowViewModel :
             case TaxCreditReconciliationViewModel taxCreditReconciliationViewModel:
                 taxCreditReconciliationViewModel.PrepareForDisplay();
                 break;
+            case LedgerVerificationViewModel ledgerVerificationViewModel:
+                ledgerVerificationViewModel.PrepareForDisplay();
+                break;
             case FinanceControlCenterViewModel:
                 _financeControlCenterViewModel.PrepareForDisplay();
                 break;
@@ -5646,6 +5738,7 @@ public sealed class MainWindowViewModel :
         _tallyCoordinator.Changed -= OnTallyCoordinatorChanged;
         TryShutdown(() => _tallyClientViewModel.Dispose());
         TryShutdown(() => _mobileLinkViewModel.Dispose());
+        TryShutdown(() => _ledgerVerificationViewModel.Dispose());
         App.WriteShutdownDiagnostic("Stopping Tally connection timers and HTTP requests.");
         TryShutdown(() => _tallyCoordinator.Dispose());
         App.WriteShutdownDiagnostic("Tally coordinator disposal completed.");
