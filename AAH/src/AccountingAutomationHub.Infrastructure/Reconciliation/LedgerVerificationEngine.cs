@@ -16,8 +16,18 @@ public sealed class LedgerVerificationEngine(
     IPartyLedgerBookSource bookSource,
     ILedgerVerificationRepository repository) : IPartyLedgerVerificationService
 {
+    private const decimal ExactAmountTolerance = 0.005m;
     private const decimal AmountTolerance = 0.05m;
     private const decimal RoundingTolerance = 1.50m;
+
+    private sealed class MatchedLinePair
+    {
+        public List<PartyLedgerBookEntry> Aah { get; init; } = [];
+        public List<PartyLedgerBookEntry> Tally { get; init; } = [];
+        public string Rule { get; set; } = string.Empty;
+        public decimal AahRoundDelta { get; set; }
+        public decimal TallyRoundDelta { get; set; }
+    }
 
     public async Task<LedgerVerificationResult> VerifyAsync(
         long clientId,
@@ -35,6 +45,14 @@ public sealed class LedgerVerificationEngine(
         try { repository.SaveVerificationSnapshot(result); } catch { /* best-effort snapshot cache */ }
         return result;
     }
+
+    public Task<ParsedPartyStatement> ParseStatementAsync(
+        long clientId,
+        string statementFilePath,
+        PartyStatementFormatProfile? profileOverride = null,
+        StatementPerspective? perspectiveOverride = null,
+        CancellationToken cancellationToken = default) =>
+        parser.ParseAsync(statementFilePath, profileOverride, perspectiveOverride, cancellationToken);
 
     public string BuildNormalizedClusterKey(string? remarks, string? statementType, string? refTag) =>
         PartyStatementClusterHelper.BuildClusterKey(remarks, statementType, refTag);
@@ -57,7 +75,10 @@ public sealed class LedgerVerificationEngine(
             StatementOpeningBalance = statement.OpeningBalanceSigned,
             StatementClosingBalance = statement.ClosingBalanceSigned,
             SecurityDepositBooksBalance = books.SecurityDepositAssetBalance,
-            SecurityDepositBooksLedger = books.SecurityDepositAssetLedgerName
+            SecurityDepositBooksLedger = books.SecurityDepositAssetLedgerName,
+            TallyLastSyncUtc = books.TallyLastSyncUtc,
+            IsTallyLiveConnected = books.IsTallyLiveConnected,
+            TallyLiveStatusSummary = books.TallyLiveStatusSummary
         };
 
         var vendorKey = !string.IsNullOrWhiteSpace(books.PartyGstin)
@@ -87,8 +108,8 @@ public sealed class LedgerVerificationEngine(
         var usedTally = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var lineMatches = new List<LedgerVerificationLineMatch>(stmtLines.Count + 16);
 
-        // Pass 1: Strong ID Matches (GST ODN / Tax Doc No, UTR / Pay Ref)
-        var pass1Map = new Dictionary<int, (List<PartyLedgerBookEntry> Aah, List<PartyLedgerBookEntry> Tally, string Rule, decimal RoundDelta)>();
+        // Pass 1: Strong ID Matches (GST ODN / Tax Doc No, DocNo, UTR / Pay Ref)
+        var pass1Map = new Dictionary<int, MatchedLinePair>();
         foreach (var line in stmtLines)
         {
             if (contraPairs.ContainsKey(line.LineNumber)) continue;
@@ -100,11 +121,18 @@ public sealed class LedgerVerificationEngine(
             {
                 foreach (var a in matchedAah) usedAah.Add(a.EntryId);
                 foreach (var t in matchedTally) usedTally.Add(t.EntryId);
-                pass1Map[line.LineNumber] = (matchedAah, matchedTally, aahRule.Length > 0 ? aahRule : tallyRule, Math.Abs(aahRound) > 0.005m ? aahRound : tallyRound);
+                pass1Map[line.LineNumber] = new MatchedLinePair
+                {
+                    Aah = matchedAah,
+                    Tally = matchedTally,
+                    Rule = aahRule.Length > 0 ? aahRule : tallyRule,
+                    AahRoundDelta = aahRound,
+                    TallyRoundDelta = tallyRound
+                };
             }
         }
 
-        // Pass 2: Date + Exact Amount (<= 7d), Subset 1->Many / Many->1, or Same-Month/31d Exact Amount Timing Match
+        // Pass 2: Date + Exact Amount (<= 5d), Subset Many->1, or Same-Month/31d Exact Amount Timing Match
         foreach (var line in stmtLines)
         {
             if (contraPairs.ContainsKey(line.LineNumber)) continue;
@@ -114,12 +142,26 @@ public sealed class LedgerVerificationEngine(
                 if (existing.Aah.Count == 0)
                 {
                     var moreAah = FindFuzzyOrAmountMatches(line, availableAah, usedAah, out var r1, out var rd1);
-                    if (moreAah.Count > 0) { foreach (var a in moreAah) usedAah.Add(a.EntryId); existing.Aah.AddRange(moreAah); }
+                    if (moreAah.Count > 0)
+                    {
+                        foreach (var a in moreAah) usedAah.Add(a.EntryId);
+                        existing.Aah.AddRange(moreAah);
+                        existing.AahRoundDelta = rd1;
+                        if (string.IsNullOrWhiteSpace(existing.Rule) && r1.Length > 0)
+                            existing.Rule = r1;
+                    }
                 }
                 if (existing.Tally.Count == 0)
                 {
                     var moreTally = FindFuzzyOrAmountMatches(line, availableTally, usedTally, out var r2, out var rd2);
-                    if (moreTally.Count > 0) { foreach (var t in moreTally) usedTally.Add(t.EntryId); existing.Tally.AddRange(moreTally); }
+                    if (moreTally.Count > 0)
+                    {
+                        foreach (var t in moreTally) usedTally.Add(t.EntryId);
+                        existing.Tally.AddRange(moreTally);
+                        existing.TallyRoundDelta = rd2;
+                        if (string.IsNullOrWhiteSpace(existing.Rule) && r2.Length > 0)
+                            existing.Rule = r2;
+                    }
                 }
                 continue;
             }
@@ -130,7 +172,14 @@ public sealed class LedgerVerificationEngine(
             {
                 foreach (var a in mAah) usedAah.Add(a.EntryId);
                 foreach (var t in mTally) usedTally.Add(t.EntryId);
-                pass1Map[line.LineNumber] = (mAah, mTally, ruleA.Length > 0 ? ruleA : ruleT, Math.Abs(rndA) > 0.005m ? rndA : rndT);
+                pass1Map[line.LineNumber] = new MatchedLinePair
+                {
+                    Aah = mAah,
+                    Tally = mTally,
+                    Rule = ruleA.Length > 0 ? ruleA : ruleT,
+                    AahRoundDelta = rndA,
+                    TallyRoundDelta = rndT
+                };
             }
         }
 
@@ -164,24 +213,52 @@ public sealed class LedgerVerificationEngine(
                 var hasAah = m.Aah.Count > 0;
                 var hasTally = m.Tally.Count > 0;
                 var crossHit = !hasAah ? FindCrossLedgerHit(line, books.OtherLedgerPaymentsAndReceipts, partyKeywords) : null;
+                var aahRoundDelta = hasAah ? m.AahRoundDelta : 0m;
+                var hasAahRounding = Math.Abs(aahRoundDelta) > ExactAmountTolerance;
+                var isTallyLinked = !string.IsNullOrWhiteSpace(books.LinkedTallyCompany);
+                var firstTally = m.Tally.FirstOrDefault();
 
                 var status = hasAah && hasTally
-                    ? (Math.Abs(m.RoundDelta) > 0.005m ? LedgerMatchStatus.MatchedRounding : LedgerMatchStatus.Matched3Way)
+                    ? (hasAahRounding ? LedgerMatchStatus.MatchedRounding : LedgerMatchStatus.Matched3Way)
                     : crossHit is not null ? LedgerMatchStatus.CrossLedgerAlert
-                    : (hasTally && !hasAah) || (hasAah && !hasTally && !string.IsNullOrWhiteSpace(books.LinkedTallyCompany))
-                        ? LedgerMatchStatus.TallyAahMismatch
-                        : hasAah ? LedgerMatchStatus.Matched3Way
-                        : LedgerMatchStatus.MissingInBooks;
+                    : hasTally && !hasAah ? LedgerMatchStatus.TallyAahMismatch
+                    : hasAah && !hasTally && isTallyLinked ? LedgerMatchStatus.MissingInTally
+                    : hasAah ? (hasAahRounding ? LedgerMatchStatus.MatchedRounding : LedgerMatchStatus.Matched3Way)
+                    : LedgerMatchStatus.MissingInBooks;
 
-                var bucket = Math.Abs(m.RoundDelta) > 0.005m
-                    ? DiscrepancyBucketKind.InvoiceRounding
-                    : crossHit is not null ? DiscrepancyBucketKind.CrossLedgerMisclassification
+                var bucket = crossHit is not null ? DiscrepancyBucketKind.CrossLedgerMisclassification
+                    : (hasTally && !hasAah) || (hasAah && !hasTally && isTallyLinked) ? DiscrepancyBucketKind.TallyAahSyncDrift
+                    : hasAahRounding ? DiscrepancyBucketKind.InvoiceRounding
                     : DiscrepancyBucketKind.Matched;
 
                 // Note: If Statement & Tally matched 13,000 but AAH was in Drawings, keep CrossLedgerMisclassification bridge!
                 var signedDiffVsAah = !hasAah
                     ? (line.BookDebit - line.BookCredit)
-                    : m.RoundDelta;
+                    : aahRoundDelta;
+
+                var tallyContraLedger = (firstTally?.OtherLedgers ?? string.Empty)
+                    .Split([',', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .FirstOrDefault(s => !string.IsNullOrWhiteSpace(s)) ?? string.Empty;
+                var tallyDocLabel = firstTally is not null && !string.IsNullOrWhiteSpace(firstTally.DisplayDoc)
+                    ? firstTally.DisplayDoc
+                    : (firstTally?.VoucherNumber ?? string.Empty).Trim();
+
+                var matchedSuggestedAction = crossHit is not null ? DirectVoucherActionKind.BankLedgerRemap
+                    : hasTally && !hasAah ? DirectVoucherActionKind.JournalVoucher
+                    : DirectVoucherActionKind.None;
+                var matchedSuggestedContra = crossHit is not null ? books.PartyLedgerName
+                    : hasTally && !hasAah ? tallyContraLedger
+                    : string.Empty;
+
+                var note = crossHit is not null
+                    ? $"Matched in Tally ({firstTally?.DisplayDoc}); AAH has {crossHit.AmountLabel()} mapped to '{crossHit.MappedLedgerName}'"
+                    : hasTally && !hasAah
+                        ? $"Matched in Tally ({tallyDocLabel}); missing in AAH Books"
+                        : hasAah && !hasTally && isTallyLinked
+                            ? "Matched in AAH Books; not yet synced/exported to Tally"
+                            : hasAahRounding
+                                ? $"Matched within ±₹1 rounding ({aahRoundDelta:+0.00;-0.00})"
+                                : m.Rule;
 
                 var matchRow = new LedgerVerificationLineMatch
                 {
@@ -194,20 +271,14 @@ public sealed class LedgerVerificationEngine(
                     Status = status,
                     Bucket = bucket,
                     MatchRule = m.Rule,
-                    RoundingDelta = m.RoundDelta,
+                    RoundingDelta = aahRoundDelta,
                     SignedDifference = signedDiffVsAah,
                     NormalizedClusterKey = line.NormalizedClusterKey,
                     ClusterLabel = line.ClusterLabel,
-                    SuggestedAction = crossHit is not null ? DirectVoucherActionKind.BankLedgerRemap : DirectVoucherActionKind.None,
-                    SuggestedContraLedger = crossHit is not null ? books.PartyLedgerName : string.Empty,
+                    SuggestedAction = matchedSuggestedAction,
+                    SuggestedContraLedger = matchedSuggestedContra,
                     OriginalNarration = BuildCleanOriginalNarration(line),
-                    Note = crossHit is not null
-                        ? $"Matched in Tally ({m.Tally.FirstOrDefault()?.DisplayDoc}); AAH has {crossHit.AmountLabel()} mapped to '{crossHit.MappedLedgerName}'"
-                        : Math.Abs(m.RoundDelta) > 0.005m
-                            ? $"Matched within ±₹1 rounding ({m.RoundDelta:+0.00;-0.00})"
-                            : !hasTally && !string.IsNullOrWhiteSpace(books.LinkedTallyCompany)
-                                ? "Matched in AAH Books; not yet synced/exported to Tally"
-                                : m.Rule
+                    Note = note
                 };
                 lineMatches.Add(matchRow);
                 continue;
@@ -319,7 +390,13 @@ public sealed class LedgerVerificationEngine(
         result.ContraLoopCount = result.LineMatches.Count(m => m.Status == LedgerMatchStatus.ContraLoop);
         result.CrossLedgerAlertCount = result.LineMatches.Count(m => m.Status == LedgerMatchStatus.CrossLedgerAlert);
         result.TallyAahMismatchCount = result.LineMatches.Count(m => m.Status == LedgerMatchStatus.TallyAahMismatch);
-        result.ActionRequiredCount = result.LineMatches.Count(m => m.Status is LedgerMatchStatus.MissingInBooks or LedgerMatchStatus.CrossLedgerAlert && !m.IsResolved);
+        result.ActionRequiredCount = result.LineMatches.Count(m =>
+            !m.IsResolved &&
+            m.Status is LedgerMatchStatus.MissingInBooks
+                or LedgerMatchStatus.CrossLedgerAlert
+                or LedgerMatchStatus.MissingInStatement
+                or LedgerMatchStatus.TallyAahMismatch
+                or LedgerMatchStatus.MissingInTally);
 
         result.ExplainedBridgeTotal = Math.Round(result.BridgeBuckets.Sum(b => b.SignedAdjustmentDelta), 2, MidpointRounding.AwayFromZero);
         result.UnexplainedDifference = Math.Round(
@@ -415,13 +492,14 @@ public sealed class LedgerVerificationEngine(
         if (odnKey.Length >= 5)
         {
             var cands = pool.Where(b => !usedIds.Contains(b.EntryId) && SameSide(b, isStmtBookDebit) &&
-                                        (b.DocumentKey.Equals(odnKey, StringComparison.OrdinalIgnoreCase) ||
+                                        (NormalizeAlnum(b.DocumentKey).Equals(odnKey, StringComparison.OrdinalIgnoreCase) ||
                                          NormalizeAlnum(b.VoucherNumber).Equals(odnKey, StringComparison.OrdinalIgnoreCase) ||
                                          NormalizeAlnum(b.ReferenceNumber).Equals(odnKey, StringComparison.OrdinalIgnoreCase)))
                 .OrderBy(b => Math.Abs((isStmtBookDebit ? b.Debit : b.Credit) - stmtAmt))
+                .ThenBy(b => Math.Abs((b.Date.Date - line.Date.Date).TotalDays))
                 .ToList();
 
-            var exact = cands.FirstOrDefault(b => Math.Abs((isStmtBookDebit ? b.Debit : b.Credit) - stmtAmt) <= AmountTolerance);
+            var exact = cands.FirstOrDefault(b => Math.Abs((isStmtBookDebit ? b.Debit : b.Credit) - stmtAmt) <= ExactAmountTolerance);
             if (exact is not null)
             {
                 rule = $"Exact Doc Key ({line.OdnOrTaxDocNo})";
@@ -439,6 +517,38 @@ public sealed class LedgerVerificationEngine(
             }
         }
 
+        // 1b. Statement DocNo strong-key matching (e.g. SAP / ERP DocNo vs Tally/AAH Ref, VoucherNo, or Narration)
+        var docNoKey = NormalizeAlnum(line.DocNo);
+        if (docNoKey.Length >= 5 && !docNoKey.Equals(odnKey, StringComparison.OrdinalIgnoreCase))
+        {
+            var docCands = pool.Where(b => !usedIds.Contains(b.EntryId) && SameSide(b, isStmtBookDebit) &&
+                                           (NormalizeAlnum(b.DocumentKey).Equals(docNoKey, StringComparison.OrdinalIgnoreCase) ||
+                                            NormalizeAlnum(b.VoucherNumber).Equals(docNoKey, StringComparison.OrdinalIgnoreCase) ||
+                                            NormalizeAlnum(b.ReferenceNumber).Equals(docNoKey, StringComparison.OrdinalIgnoreCase) ||
+                                            (docNoKey.Length >= 8 &&
+                                             (NormalizeAlnum(b.ReferenceNumber).Contains(docNoKey, StringComparison.OrdinalIgnoreCase) ||
+                                              NormalizeAlnum(b.Narration).Contains(docNoKey, StringComparison.OrdinalIgnoreCase)))))
+                .OrderBy(b => Math.Abs((isStmtBookDebit ? b.Debit : b.Credit) - stmtAmt))
+                .ThenBy(b => Math.Abs((b.Date.Date - line.Date.Date).TotalDays))
+                .ToList();
+
+            var exact = docCands.FirstOrDefault(b => Math.Abs((isStmtBookDebit ? b.Debit : b.Credit) - stmtAmt) <= ExactAmountTolerance);
+            if (exact is not null)
+            {
+                rule = $"DocNo Exact ({line.DocNo})";
+                return [exact];
+            }
+
+            var rounded = docCands.FirstOrDefault(b => Math.Abs((isStmtBookDebit ? b.Debit : b.Credit) - stmtAmt) <= RoundingTolerance);
+            if (rounded is not null)
+            {
+                var bookAmt = isStmtBookDebit ? rounded.Debit : rounded.Credit;
+                roundingDelta = Math.Round((isStmtBookDebit ? stmtAmt - bookAmt : bookAmt - stmtAmt), 2, MidpointRounding.AwayFromZero);
+                rule = $"DocNo ±₹1 Rounding ({line.DocNo})";
+                return [rounded];
+            }
+        }
+
         // 2. Payment / UTR / IMPS / NEFT / Razorpay ref key
         var payKey = NormalizeAlnum(line.PaymentRef);
         if (payKey.Length >= 6)
@@ -446,7 +556,7 @@ public sealed class LedgerVerificationEngine(
             var exact = pool.FirstOrDefault(b =>
                 !usedIds.Contains(b.EntryId) &&
                 SameSide(b, isStmtBookDebit) &&
-                Math.Abs((isStmtBookDebit ? b.Debit : b.Credit) - stmtAmt) <= AmountTolerance &&
+                Math.Abs((isStmtBookDebit ? b.Debit : b.Credit) - stmtAmt) <= ExactAmountTolerance &&
                 (NormalizeAlnum(b.ReferenceNumber).Contains(payKey, StringComparison.OrdinalIgnoreCase) ||
                  NormalizeAlnum(b.Narration).Contains(payKey, StringComparison.OrdinalIgnoreCase)));
             if (exact is not null)
@@ -472,13 +582,35 @@ public sealed class LedgerVerificationEngine(
         var stmtAmt = isStmtBookDebit ? line.BookDebit : line.BookCredit;
         if (stmtAmt <= 0m) return [];
 
-        // Do not auto-fuzzy-match explicit non-GST commercial discounts/schemes/transfers against unrelated books items
-        if (line.RefTag.Equals("PCC", StringComparison.OrdinalIgnoreCase) ||
+        // Strict adjustment-voucher matching for explicit non-GST commercial discounts/schemes/transfers:
+        // allow matching ONLY against Journal / Credit Note / Debit Note within exact amount & +-2 days.
+        var isAdjustmentLine =
+            line.RefTag.Equals("PCC", StringComparison.OrdinalIgnoreCase) ||
             line.NormalizedClusterKey.Contains("SD_", StringComparison.OrdinalIgnoreCase) ||
             line.NormalizedClusterKey.Contains("TDS_", StringComparison.OrdinalIgnoreCase) ||
             line.NormalizedClusterKey.Contains("TOUR_SCHEME", StringComparison.OrdinalIgnoreCase) ||
-            line.NormalizedClusterKey.Contains("PARKED_AC", StringComparison.OrdinalIgnoreCase))
+            line.NormalizedClusterKey.Contains("PARKED_AC", StringComparison.OrdinalIgnoreCase);
+
+        if (isAdjustmentLine)
         {
+            var adjMatch = pool
+                .Where(b => !usedIds.Contains(b.EntryId) &&
+                            SameSide(b, isStmtBookDebit) &&
+                            ((b.VoucherType ?? string.Empty).Trim().Equals("Journal", StringComparison.OrdinalIgnoreCase) ||
+                             (b.VoucherType ?? string.Empty).Trim().Equals("Credit Note", StringComparison.OrdinalIgnoreCase) ||
+                             (b.VoucherType ?? string.Empty).Trim().Equals("Debit Note", StringComparison.OrdinalIgnoreCase)) &&
+                            Math.Abs((isStmtBookDebit ? b.Debit : b.Credit) - stmtAmt) <= ExactAmountTolerance &&
+                            Math.Abs((b.Date.Date - line.Date.Date).TotalDays) <= 2.0)
+                .OrderBy(b => Math.Abs((b.Date.Date - line.Date.Date).TotalDays))
+                .FirstOrDefault();
+            if (adjMatch is not null)
+            {
+                var dayDiff = Math.Abs((adjMatch.Date.Date - line.Date.Date).TotalDays);
+                rule = dayDiff == 0
+                    ? $"Adjustment {adjMatch.VoucherType} Exact Date + Amount"
+                    : $"Adjustment {adjMatch.VoucherType} (±{dayDiff:0}d)";
+                return [adjMatch];
+            }
             return [];
         }
 
@@ -489,7 +621,7 @@ public sealed class LedgerVerificationEngine(
 
         // 1. Exact amount within +-5 days
         var nearExact = cands
-            .Where(x => Math.Abs(x.Amt - stmtAmt) <= AmountTolerance && x.DayDiff <= 5.0)
+            .Where(x => Math.Abs(x.Amt - stmtAmt) <= ExactAmountTolerance && x.DayDiff <= 5.0)
             .OrderBy(x => x.DayDiff)
             .FirstOrDefault();
         if (nearExact.Entry is not null)
@@ -498,12 +630,12 @@ public sealed class LedgerVerificationEngine(
             return [nearExact.Entry];
         }
 
-        // 2. Same-date (or +-2d) Many-to-One split entries summing to Statement amount
+        // 2. Same-date (or +-1d) Many-to-One split entries summing to Statement amount
         var sameDaySplits = cands.Where(x => x.DayDiff <= 1.0 && x.Amt < stmtAmt).OrderBy(x => x.Amt).ToList();
         if (sameDaySplits.Count >= 2 && sameDaySplits.Count <= 6)
         {
             var sum = sameDaySplits.Sum(x => x.Amt);
-            if (Math.Abs(sum - stmtAmt) <= AmountTolerance)
+            if (Math.Abs(sum - stmtAmt) <= ExactAmountTolerance)
             {
                 rule = $"Many→1 Exact Date Split ({sameDaySplits.Count} entries)";
                 return sameDaySplits.Select(x => x.Entry).ToList();
@@ -511,7 +643,7 @@ public sealed class LedgerVerificationEngine(
         }
 
         // 3. Date-shifted within 31 days (month/clearing timing difference) for same exact amount (if uniquely matched)
-        var monthShift = cands.Where(x => Math.Abs(x.Amt - stmtAmt) <= AmountTolerance && x.DayDiff <= 31.0)
+        var monthShift = cands.Where(x => Math.Abs(x.Amt - stmtAmt) <= ExactAmountTolerance && x.DayDiff <= 31.0)
             .OrderBy(x => x.DayDiff)
             .ToList();
         if (monthShift.Count == 1)
@@ -775,8 +907,11 @@ public sealed class LedgerVerificationEngine(
     {
         var buckets = new List<ReconciliationBridgeBucket>();
 
-        // 1. Invoice Rounding Bucket (sum of SignedDifference across MatchedRounding rows)
-        var roundingRows = result.LineMatches.Where(m => m.Status == LedgerMatchStatus.MatchedRounding && Math.Abs(m.RoundingDelta) > 0m).ToArray();
+        // 1. Invoice Rounding Bucket (sum of RoundingDelta across MatchedRounding / MissingInTally rows with rounding)
+        var roundingRows = result.LineMatches
+            .Where(m => Math.Abs(m.RoundingDelta) > ExactAmountTolerance &&
+                        m.Status is LedgerMatchStatus.MatchedRounding or LedgerMatchStatus.MissingInTally)
+            .ToArray();
         if (roundingRows.Length > 0)
         {
             var sumRnd = Math.Round(roundingRows.Sum(r => r.RoundingDelta), 2, MidpointRounding.AwayFromZero);
@@ -800,7 +935,10 @@ public sealed class LedgerVerificationEngine(
 
         // 2. Group remaining discrepancies cleanly by DiscrepancyBucketKind + Cluster
         var actionable = result.LineMatches
-            .Where(m => m.Status is LedgerMatchStatus.CrossLedgerAlert or LedgerMatchStatus.MissingInBooks or LedgerMatchStatus.MissingInStatement)
+            .Where(m => m.Status is LedgerMatchStatus.CrossLedgerAlert
+                or LedgerMatchStatus.MissingInBooks
+                or LedgerMatchStatus.MissingInStatement
+                || (m.Status == LedgerMatchStatus.TallyAahMismatch && Math.Abs(m.SignedDifference) > ExactAmountTolerance))
             .GroupBy(m => m.Bucket == DiscrepancyBucketKind.CrossLedgerMisclassification
                 ? $"CROSS|{m.RowKey}"
                 : $"BUCKET|{m.Bucket}");
@@ -809,7 +947,7 @@ public sealed class LedgerVerificationEngine(
         {
             var first = g.First();
             var netDelta = Math.Round(g.Sum(x => x.SignedDifference), 2, MidpointRounding.AwayFromZero);
-            if (Math.Abs(netDelta) < 0.005m) continue;
+            if (Math.Abs(netDelta) < ExactAmountTolerance) continue;
 
             var grossDr = g.Sum(x => x.StatementLine?.BookDebit ?? 0m);
             var grossCr = g.Sum(x => x.StatementLine?.BookCredit ?? 0m);
@@ -817,6 +955,8 @@ public sealed class LedgerVerificationEngine(
             {
                 DiscrepancyBucketKind.CrossLedgerMisclassification =>
                     $"Misclassified Entry in '{first.CrossLedgerHit?.MappedLedgerName}' ({first.Date:dd-MM-yyyy} • {first.CrossLedgerHit?.ReferenceNumber})",
+                DiscrepancyBucketKind.TallyAahSyncDrift =>
+                    $"In Tally & Statement (Missing in AAH Books: {g.Count()} items)",
                 DiscrepancyBucketKind.NonGstCommercialDiscount =>
                     $"Non-GST Commercial Discounts / Schemes ({g.Count()} items: Dr {grossDr:N2} / Cr {grossCr:N2})",
                 DiscrepancyBucketKind.ParkedGstHoldCarryover =>
@@ -858,17 +998,18 @@ public sealed class LedgerVerificationEngine(
 
     private static string BuildCleanOriginalNarration(ParsedStatementLine line)
     {
-        var docPart = !string.IsNullOrWhiteSpace(line.OdnOrTaxDocNo) ? line.OdnOrTaxDocNo
-            : !string.IsNullOrWhiteSpace(line.DocNo) ? $"{line.StatementType} {line.DocNo}".Trim()
-            : line.StatementType;
         var remarks = (line.Particulars ?? string.Empty).Trim();
-        return remarks.Length > 0 && !remarks.Equals(docPart, StringComparison.OrdinalIgnoreCase)
-            ? $"{remarks} ({docPart}, {line.Date:dd-MM-yyyy})"
-            : $"{docPart} ({line.Date:dd-MM-yyyy})";
+        if (remarks.Length > 0)
+            return remarks;
+
+        var docPart = !string.IsNullOrWhiteSpace(line.OdnOrTaxDocNo) ? line.OdnOrTaxDocNo.Trim()
+            : !string.IsNullOrWhiteSpace(line.DocNo) ? $"{line.StatementType} {line.DocNo}".Trim()
+            : (line.StatementType ?? string.Empty).Trim();
+        return docPart;
     }
 
     private static bool SameSide(PartyLedgerBookEntry entry, bool wantBookDebit) =>
-        wantBookDebit ? entry.Debit > 0.005m : entry.Credit > 0.005m;
+        wantBookDebit ? entry.Debit > ExactAmountTolerance : entry.Credit > ExactAmountTolerance;
 
     private static string NormalizeAlnum(string? text) =>
         new((text ?? string.Empty).Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());

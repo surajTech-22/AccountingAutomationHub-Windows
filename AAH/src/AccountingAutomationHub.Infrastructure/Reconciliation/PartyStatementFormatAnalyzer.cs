@@ -938,21 +938,29 @@ public sealed partial class PartyStatementFormatAnalyzer(
         else if (Regex.IsMatch(rawJoined, @"\b(IMPS|NEFT|RTGS|UPI)\b", RegexOptions.IgnoreCase))
             refTag = Regex.Match(rawJoined, @"\b(IMPS|NEFT|RTGS|UPI)\b", RegexOptions.IgnoreCase).Value.ToUpperInvariant();
 
+        var previousTokenWasQty = false;
         foreach (var tok in allTokens)
         {
             var text = tok.Text.Trim();
             if (text.Length == 0) continue;
 
             // Skip Date and trailing Money columns
-            if (TryParseDateToken(text, out _)) continue;
+            if (TryParseDateToken(text, out _))
+            {
+                previousTokenWasQty = false;
+                continue;
+            }
             if (TryParseMoneyToken(text, out var mVal, out _, out var isQty3))
             {
                 if (isQty3) qty = Math.Abs(mVal);
+                previousTokenWasQty = isQty3;
                 continue;
             }
 
-            // Detect 35 TO unit quantities
-            if (text is "TO" or "MT" or "KG" or "NOS" or "BAGS")
+            // Skip unit quantities (e.g. "35.000 TO" or "10.000 MT") only immediately following a 3-decimal quantity token
+            var wasQty = previousTokenWasQty;
+            previousTokenWasQty = false;
+            if (wasQty && text.ToUpperInvariant() is "TO" or "MT" or "KG" or "NOS" or "BAGS")
                 continue;
 
             var inParticularsBand = partCol is not null && !isTabularGrid && tok.Left >= partCol.LeftX - 18 && tok.Right <= (refCol?.RightX ?? partCol.RightX) + 85;
@@ -992,7 +1000,6 @@ public sealed partial class PartyStatementFormatAnalyzer(
 
             // Skip depot codes (3002, 3C34) and raw type words from narrative if already captured
             if (text.Equals(stmtType, StringComparison.OrdinalIgnoreCase)) continue;
-            if (text is "TO" or "MT") continue;
             descTokens.Add(text);
         }
 
@@ -1251,12 +1258,12 @@ public static class PartyStatementClusterHelper
         // Canonical known scheme families (self-learning baseline + preserved custom text normalization)
         if (r.Contains("PARKED A/C") && (r.Contains("TRANSFER TO") || r.Contains("HOLD"))) return $"{statementType}|PARKED_AC_HOLD";
         if (r.Contains("PARKED A/C") && (r.Contains("TRANSFER FROM") || r.Contains("RELEASE"))) return $"{statementType}|PARKED_AC_RELEASE";
-        if (r.Contains("SSD TO TRADING") || r.Contains("SECURITY DEPOSITE ADJUSTED")) return $"{statementType}|SD_ADJUST_OR_TRF_OUT";
+        if (r.Contains("SSD TO TRADING") || r.Contains("SSD TRADING TRF") || r.Contains("TRF FROM SSD") || r.Contains("SECURITY DEPOSITE ADJUSTED")) return $"{statementType}|SD_ADJUST_OR_TRF_OUT";
         if (r.Contains("AMT TRF TO SECURITY") || r.Contains("AMOUNT TRANS TO SECURITY")) return $"{statementType}|SD_TRF_TO_DEPOSIT";
         if (r.Contains("SD INT") || r.Contains("SECURITY INTEREST")) return $"{statementType}|SD_INTEREST";
         if (r.Contains("TDS") && r.Contains("194R")) return $"{statementType}|TDS_194R";
         if (r.Contains("TDS ON SD") || r.Contains("TDS U/S 194A")) return $"{statementType}|TDS_ON_SD";
-        if (r.Contains("TRF.TO S") || r.Contains("TRF TO SSD") || r.Contains("TRF. TO SSD")) return $"{statementType}|TRF_TO_SSD";
+        if (r.Contains("TRF.TO S") || r.Contains("TRF TO SSD") || r.Contains("TRF. TO SSD") || r.Contains("TRF SSD")) return $"{statementType}|TRF_TO_SSD";
         if (r.Contains("QUANTITY DISC")) return $"{statementType}|QUANTITY_DISC";
         if (r.Contains("RATE DIFF") || r.Contains("RD POST SALES")) return $"{statementType}|RATE_DIFF_POST_SALES";
         if (r.Contains("FREIGHT RBT") || r.Contains("FAC DISP FREIGHT")) return $"{statementType}|FREIGHT_REBATE";

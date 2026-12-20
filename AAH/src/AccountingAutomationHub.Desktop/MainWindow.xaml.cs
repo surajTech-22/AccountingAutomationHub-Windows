@@ -1454,6 +1454,10 @@ public partial class MainWindow : Window
                 Execute(banking.RefreshCommand);
                 break;
 
+            case LedgerVerificationViewModel ledgerVerification:
+                Execute(ledgerVerification.RefreshPartiesCommand);
+                break;
+
             case SettingsViewModel settings:
                 if (NetworkClientRuntime.IsNetworkClient) Execute(settings.CheckNetworkUpdateCommand);
                 else Execute(settings.RefreshFoldersCommand);

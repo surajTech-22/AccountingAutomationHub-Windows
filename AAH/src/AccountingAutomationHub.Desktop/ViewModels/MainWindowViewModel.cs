@@ -644,7 +644,8 @@ public sealed class MainWindowViewModel :
             _masterRepository,
             _bankingRepository,
             _tallyRepository,
-            ledgerVerificationRepo);
+            ledgerVerificationRepo,
+            BuildLedgerVerificationLiveTallyStatus);
         var ledgerStatementParser = new PartyStatementFormatAnalyzer(
             new DesktopOcrStatementTextExtractor(),
             ledgerVerificationRepo);
@@ -661,7 +662,7 @@ public sealed class MainWindowViewModel :
             _salesRecordRepository,
             _masterRepository,
             _ledgerTotalService,
-            async (clientId, financialYear, ct) =>
+            async (clientId, financialYear, actionKind, ct) =>
             {
                 if (NetworkClientRuntime.IsNetworkClient || !_tallyCoordinator.IsConnected)
                     return 0;
@@ -669,30 +670,52 @@ public sealed class MainWindowViewModel :
                 if (openClient is null || openClient.Id != clientId ||
                     _privateBranchAccounts.FindByParent(clientId).Count > 0)
                     return 0;
-                if (_tallyRepository.GetLinkForClient(clientId) is null)
+                var link = _tallyRepository.GetLinkForClient(clientId);
+                if (link is null || string.IsNullOrWhiteSpace(link.CompanyKey))
+                    return 0;
+                if (!IsTallyCompanyOpenInCoordinator(link.CompanyKey))
                     return 0;
 
-                var startYear = 2025;
-                var digits = new string((financialYear ?? string.Empty).TakeWhile(char.IsDigit).ToArray());
-                if (digits.Length >= 4 && int.TryParse(digits[..4], out var parsedYear) && parsedYear is >= 2000 and <= 2100)
-                    startYear = parsedYear;
+                var (fyFrom, fyTo) = TallyLiveConnectionCoordinator.FinancialYearDates(financialYear);
                 var fyRange = new TallyVoucherExportRange
                 {
-                    FromDate = new DateTime(startYear, 4, 1),
-                    ToDate = new DateTime(startYear + 1, 3, 31)
+                    FromDate = fyFrom,
+                    ToDate = fyTo
                 };
-                await _tallyCoordinator.ExportSelectedAsync(
-                    new TallyVoucherExportRequest
+                var exportRequest = actionKind switch
+                {
+                    DirectVoucherActionKind.JournalVoucher => new TallyVoucherExportRequest
                     {
                         JournalRanges = [fyRange],
-                        PurchaseRanges = [fyRange],
-                        SalesRanges = [fyRange],
+                        GenerateDiagnosticPack = false
+                    },
+                    DirectVoucherActionKind.BankLedgerRemap => new TallyVoucherExportRequest
+                    {
                         BankStatementRanges = [fyRange],
+                        GenerateDiagnosticPack = false
+                    },
+                    DirectVoucherActionKind.CashOrPaymentReceipt => new TallyVoucherExportRequest
+                    {
                         CashEntryRanges = [fyRange],
                         GenerateDiagnosticPack = false
                     },
-                    ct).ConfigureAwait(false);
-                return 1;
+                    DirectVoucherActionKind.PurchaseOrDebitNote => new TallyVoucherExportRequest
+                    {
+                        PurchaseRanges = [fyRange],
+                        GenerateDiagnosticPack = false
+                    },
+                    DirectVoucherActionKind.SalesOrCreditNote => new TallyVoucherExportRequest
+                    {
+                        SalesRanges = [fyRange],
+                        GenerateDiagnosticPack = false
+                    },
+                    _ => null
+                };
+                if (exportRequest is null)
+                    return 0;
+
+                var exportResult = await _tallyCoordinator.ExportSelectedAsync(exportRequest, ct).ConfigureAwait(false);
+                return exportResult.Imported;
             });
         _ledgerVerificationViewModel = new LedgerVerificationViewModel(
             _clientContext,
@@ -701,7 +724,11 @@ public sealed class MainWindowViewModel :
             ledgerVerificationRepo,
             ledgerVoucherActionService,
             new PartyReconciliationWorkbookExporter(),
-            _liveChangeHub);
+            _liveChangeHub,
+            (clientId, fy) => _masterRepository.Get(clientId, fy, includeArchived: false)
+                .Where(m => m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !m.IsArchived && !string.IsNullOrWhiteSpace(m.Gstin))
+                .GroupBy(m => TallyMasterIdentity.Key(m.Name), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.First().Gstin.Trim(), StringComparer.OrdinalIgnoreCase));
 
         var tallyExportSelectionContext = new TallyExportSelectionContext();
 
@@ -741,6 +768,7 @@ public sealed class MainWindowViewModel :
         _bankingViewModel.AttachTallyCoordinator(_tallyCoordinator);
         _balanceSheetViewModel.AttachTallyCoordinator(_tallyCoordinator);
         _profitAndLossViewModel.AttachTallyCoordinator(_tallyCoordinator);
+        _ledgerVerificationViewModel.AttachTallyCoordinator(_tallyCoordinator);
 
         _clientsViewModel =
             new ClientManagementViewModel(
@@ -1044,7 +1072,7 @@ public sealed class MainWindowViewModel :
         CloseWorkspaceCommand = new RelayCommand(CloseWorkspace);
         OpenSettingsCommand = new RelayCommand(OpenSettings);
         RefreshTallyCommand = new AsyncRelayCommand(
-            () => _tallyCoordinator.RefreshNowAsync(forceLinkedSynchronization: true),
+            RefreshTallySafeAsync,
             () => !_tallyCoordinator.IsBusy);
         ConfirmTopTallyLinkCommand = new AsyncRelayCommand(
             ConfirmTopTallyLinkAsync, CanConfirmTopTallyLink);
@@ -4510,6 +4538,84 @@ public sealed class MainWindowViewModel :
             "• Manual Export and Automatic Tally Sync remain separate and keep the existing MASTERID/duplicate/version checks.";
 
         MessageBox.Show(message, "Tally Launcher Information", MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private (bool IsLive, string StatusText) BuildLedgerVerificationLiveTallyStatus(long clientId)
+    {
+        if (NetworkClientRuntime.IsNetworkClient)
+            return (false, "LAN read-only snapshot (Main Server Tally)");
+
+        var link = clientId > 0 ? _tallyRepository.GetLinkForClient(clientId) : null;
+        if (link is null || string.IsNullOrWhiteSpace(link.CompanyKey))
+        {
+            return _tallyCoordinator.IsConnected
+                ? (false, "Tally connected • client not linked")
+                : (false, "Tally offline • client not linked");
+        }
+
+        if (!_tallyCoordinator.IsConnected)
+        {
+            var lastSync = link.LastMasterSyncUtc != DateTime.MinValue ? link.LastMasterSyncUtc : link.LastSeenUtc;
+            var lastSyncText = lastSync != DateTime.MinValue
+                ? $" • last sync {AppTime.ToLocal(lastSync):dd-MMM HH:mm}"
+                : string.Empty;
+            return (false, $"Tally offline ({link.CompanyName}){lastSyncText}");
+        }
+
+        if (!IsTallyCompanyOpenInCoordinator(link.CompanyKey))
+            return (false, $"Tally connected • '{link.CompanyName}' not open");
+
+        if (_tallyCoordinator.IsBusy)
+            return (true, $"Tally Live Connected • syncing {link.CompanyName}…");
+
+        var syncedUtc = link.LastMasterSyncUtc != DateTime.MinValue ? link.LastMasterSyncUtc : link.LastSeenUtc;
+        var syncedText = syncedUtc != DateTime.MinValue
+            ? $" • synced {AppTime.ToLocal(syncedUtc):dd-MMM HH:mm}"
+            : string.Empty;
+        return (true, $"Tally Live Connected • {link.CompanyName}{syncedText}");
+    }
+
+    private bool IsTallyCompanyOpenInCoordinator(string companyKey)
+    {
+        if (string.IsNullOrWhiteSpace(companyKey))
+            return false;
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                return _tallyCoordinator.OpenCompanies.Any(c =>
+                    c.CompanyKey.Equals(companyKey, StringComparison.OrdinalIgnoreCase));
+            }
+            catch (InvalidOperationException)
+            {
+                // Retry if OpenCompanies is mutated concurrently on the UI dispatcher.
+            }
+        }
+        return false;
+    }
+
+    private async Task RefreshTallySafeAsync()
+    {
+        if (NetworkClientRuntime.IsNetworkClient)
+            return;
+
+        try
+        {
+            ApplicationState = "Refreshing Tally connection…";
+            await _tallyCoordinator.RefreshNowAsync(forceLinkedSynchronization: true);
+            ApplicationState = string.IsNullOrWhiteSpace(_tallyCoordinator.LastOperationStatus)
+                ? _tallyCoordinator.ConnectionStatus
+                : _tallyCoordinator.LastOperationStatus;
+        }
+        catch (OperationCanceledException)
+        {
+            ApplicationState = "Tally refresh cancelled.";
+        }
+        catch (Exception exception)
+        {
+            ApplicationState = $"Tally refresh failed: {exception.Message}";
+        }
     }
 
     private async Task ConfirmTopTallyLinkAsync()

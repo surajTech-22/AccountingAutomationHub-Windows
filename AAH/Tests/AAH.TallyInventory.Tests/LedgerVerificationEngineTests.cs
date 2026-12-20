@@ -45,6 +45,9 @@ internal static class LedgerVerificationEngineTests
         TestFiveSheetWorkbookExport();
         Console.WriteLine("PASS: 5-sheet OpenXML Ledger Verification workbook export verified.");
 
+        TestDocNoTdsTransferFixesAndWholePeriodBatch();
+        Console.WriteLine("PASS: DocNo strong-key, strict TDS/PCC/SD matching, 0.05 rounding, MissingInTally, verbatim narration, whole-period batch & TO preservation verified.");
+
         TestUploadedCl017RealPdfsIfPresent();
     }
 
@@ -529,12 +532,14 @@ internal static class LedgerVerificationEngineTests
             var line1 = new LedgerVerificationLineMatch
             {
                 RowKey = "L1", Date = new DateTime(2025, 8, 1),
+                Status = LedgerMatchStatus.MissingInBooks,
                 NormalizedClusterKey = "CD_AUGUST", OriginalNarration = "CD Aug 25 -KA2502085141",
                 StatementLine = new ParsedStatementLine { LineNumber = 1, Date = new DateTime(2025, 8, 1), BookDebit = 1200m, DocNo = "CD-01", Particulars = "CD Aug 25 -KA2502085141" }
             };
             var line2 = new LedgerVerificationLineMatch
             {
                 RowKey = "L2", Date = new DateTime(2025, 9, 1),
+                Status = LedgerMatchStatus.MissingInBooks,
                 NormalizedClusterKey = "CD_AUGUST", OriginalNarration = "CD Sep 25 -KA2502085999",
                 StatementLine = new ParsedStatementLine { LineNumber = 2, Date = new DateTime(2025, 9, 1), BookDebit = 800m, DocNo = "CD-02", Particulars = "CD Sep 25 -KA2502085999" }
             };
@@ -666,6 +671,14 @@ internal static class LedgerVerificationEngineTests
             $"JSW Closing mismatch: expected -366493.90, got {jsw.ClosingBalanceSigned}");
         Check(Math.Abs(jswComputedClose - jsw.ClosingBalanceSigned) < 1m,
             $"JSW arithmetic continuity mismatch: Open+Dr-Cr={jswComputedClose:N2}, Reported={jsw.ClosingBalanceSigned:N2}");
+        Check(jsw.Lines.Any(l =>
+                l.Particulars.Contains("SSD TO TRADING TRF", StringComparison.OrdinalIgnoreCase) &&
+                l.NormalizedClusterKey.Contains("SD_ADJUST_OR_TRF_OUT", StringComparison.OrdinalIgnoreCase)),
+            "JSW 'SSD TO TRADING TRF' must preserve 'TO' and cluster into SD_ADJUST_OR_TRF_OUT.");
+        Check(jsw.Lines.Any(l =>
+                l.Particulars.Contains("QD-KA-Mar-26-TRF TO SSD", StringComparison.OrdinalIgnoreCase) &&
+                l.NormalizedClusterKey.Contains("TRF_TO_SSD", StringComparison.OrdinalIgnoreCase)),
+            "JSW 'QD-KA-Mar-26-TRF TO SSD' must preserve 'TO' and cluster into TRF_TO_SSD.");
 
         var shree = parser.ParseAsync(shreePdf).GetAwaiter().GetResult();
         var shreeComputedClose = shree.OpeningBalanceSigned + shree.Lines.Sum(l => l.BookDebit - l.BookCredit);
@@ -685,6 +698,410 @@ internal static class LedgerVerificationEngineTests
             "Shree embedded Security Balance & SPL GL GST Hold subsections mismatch.");
 
         Console.WriteLine($"PASS: Real CL017 PDFs verified (JSW: {jsw.Lines.Count} lines, Close={jsw.ClosingBalanceSigned:N2}; Shree: {shree.Lines.Count} lines, Close={shree.ClosingBalanceSigned:N2}, SD={shree.SecurityDepositAmount:N2}, SubSections={shree.SubLedgerSections.Count}).");
+    }
+
+    private static void TestDocNoTdsTransferFixesAndWholePeriodBatch()
+    {
+        const long cid = 17;
+        const string fy = "2025-26";
+        const string party = "JSW Cement Ltd";
+
+        // 1. Engine fixes (a)-(e) + live Tally metadata + cache invalidation + LastStatementFile preservation
+        using (var env = new RepoBundle(cid, fy))
+        {
+            env.Masters.Upsert(cid, fy,
+            [
+                new MasterRecord { Name = "Sundry Creditors", Parent = "Current Liabilities", Type = "Group", Source = "Live Tally", TallyMasterId = "10" },
+                new MasterRecord { Name = "Current Assets", Parent = "Primary", Type = "Group", Source = "Live Tally", TallyMasterId = "11" },
+                new MasterRecord { Name = "Indirect Expenses", Parent = "Primary", Type = "Group", Source = "Live Tally", TallyMasterId = "12" },
+                new MasterRecord { Name = "Indirect Incomes", Parent = "Primary", Type = "Group", Source = "Live Tally", TallyMasterId = "13" },
+                new MasterRecord { Name = "Purchase Accounts", Parent = "Primary", Type = "Group", Source = "Live Tally", TallyMasterId = "14" },
+                new MasterRecord { Name = "Bank Accounts", Parent = "Current Assets", Type = "Group", Source = "Live Tally", TallyMasterId = "15" },
+                new MasterRecord { Name = "Capital Account", Parent = "Primary", Type = "Group", Source = "Live Tally", TallyMasterId = "16" },
+                new MasterRecord { Name = party, Parent = "Sundry Creditors", Type = "Ledger", OpeningBalance = 0m, Gstin = "29AAACC1234A1Z9", Source = "Live Tally", TallyMasterId = "201" },
+                new MasterRecord { Name = "HDFC Bank", Parent = "Bank Accounts", Type = "Ledger", OpeningBalance = 500000m, Source = "Live Tally", TallyMasterId = "202" },
+                new MasterRecord { Name = "Drawings", Parent = "Capital Account", Type = "Ledger", Source = "Live Tally", TallyMasterId = "203" },
+                new MasterRecord { Name = "Purchase @18%", Parent = "Purchase Accounts", Type = "Ledger", Source = "Live Tally", TallyMasterId = "204" },
+                new MasterRecord { Name = "Discount Received", Parent = "Indirect Incomes", Type = "Ledger", Source = "Live Tally", TallyMasterId = "205" },
+                new MasterRecord { Name = "TDS Receivable", Parent = "Current Assets", Type = "Ledger", Source = "Live Tally", TallyMasterId = "206" }
+            ], markUserEdited: false);
+
+            var company = new TallyCompanyInfo
+            {
+                CompanyKey = "DEMO-CO-17",
+                Name = "Demo Hardware Co",
+                FinancialYear = fy
+            };
+            env.Tally.ConfirmLink(cid, company);
+
+            env.BankingState.Accounts.Add(new BankAccountRecord
+            {
+                Id = 1, ClientId = cid, FinancialYear = fy, BankName = "HDFC Bank", AccountType = "Current", LedgerName = "HDFC Bank"
+            });
+            env.BankingState.Transactions.AddRange(
+            [
+                // Unrelated Payment 5,000 Dr on 2026-02-24 (must NOT fuzzy-match SD line)
+                new BankTransactionRecord
+                {
+                    Id = 601, ClientId = cid, FinancialYear = fy, BankAccountId = 1,
+                    Mode = "Payment", LedgerName = party, MappingStatus = "Mapped",
+                    TransactionDate = new DateTime(2026, 2, 24), ReferenceNumber = "UTR-UNREL-601",
+                    Narration = "Advance Paid", Debit = 5000m, RecordStatus = "Active"
+                },
+                // Cross-ledger candidate mapped to Drawings (900 Dr)
+                new BankTransactionRecord
+                {
+                    Id = 602, ClientId = cid, FinancialYear = fy, BankAccountId = 1,
+                    Mode = "Payment", LedgerName = "Drawings", MappingStatus = "Mapped",
+                    TransactionDate = new DateTime(2025, 6, 12), ReferenceNumber = "UTR-XLEDGER-900",
+                    Narration = "JSW RTGS Paid", Debit = 900m, RecordStatus = "Active"
+                }
+            ]);
+
+            env.PurchaseState.Records.AddRange(
+            [
+                // Unrelated Purchase 3,600 Cr on 2026-02-23 (must NOT fuzzy-match PCC line)
+                new PurchaseImportRecord
+                {
+                    PersistentId = 2, SupplierName = party, SupplierGstin = "29AAACC1234A1Z9", DocumentType = "Invoice",
+                    DocumentNumber = "PUR-UNREL-3600", DocumentDate = new DateTime(2026, 2, 23), GstDate = new DateTime(2026, 2, 23),
+                    TaxableValue = 3600m, DocumentValue = 3600m, PurchaseLedger = "Purchase @18%",
+                    Destination = "Purchase", ReconciliationStatus = "Matched"
+                },
+                // Purchase with 0.05 difference vs Statement (1,000.00 vs 1,000.05)
+                new PurchaseImportRecord
+                {
+                    PersistentId = 3, SupplierName = party, SupplierGstin = "29AAACC1234A1Z9", DocumentType = "Invoice",
+                    DocumentNumber = "INV-RND-05", DocumentDate = new DateTime(2025, 5, 10), GstDate = new DateTime(2025, 5, 10),
+                    TaxableValue = 1000.00m, DocumentValue = 1000.00m, PurchaseLedger = "Purchase @18%",
+                    Destination = "Purchase", ReconciliationStatus = "Matched"
+                }
+            ]);
+
+            // Warm LedgerTotalService cache BEFORE adding Journals to prove LoadPartyBookSnapshot/ListPartyLedgers invalidate cache!
+            _ = env.LedgerTotals.GetAll(cid, fy);
+
+            env.JournalState.Vouchers.AddRange(
+            [
+                // (a) AAH Journal with Ref=1900026376 (20,020 Dr)
+                new JournalVoucher
+                {
+                    PersistentId = 901, ClientId = cid, FinancialYear = fy, VoucherType = "Journal",
+                    VoucherNumber = "JV-DOCNO", ReferenceNumber = "1900026376",
+                    VoucherDate = new DateTime(2025, 4, 10), Narration = "Quantity Disc Mar 25",
+                    Lines =
+                    [
+                        new JournalLine { LineNumber = 1, LedgerName = party, DrCr = "Dr", Amount = 20020m },
+                        new JournalLine { LineNumber = 2, LedgerName = "Discount Received", DrCr = "Cr", Amount = 20020m }
+                    ]
+                },
+                // (d) AAH-only Journal (700 Dr) absent from Tally -> MissingInTally
+                new JournalVoucher
+                {
+                    PersistentId = 902, ClientId = cid, FinancialYear = fy, VoucherType = "Journal",
+                    VoucherNumber = "JV-ONLY-AAH", ReferenceNumber = "AAH7001",
+                    VoucherDate = new DateTime(2026, 1, 15), Narration = "AAH Only Journal Entry",
+                    Lines =
+                    [
+                        new JournalLine { LineNumber = 1, LedgerName = party, DrCr = "Dr", Amount = 700m },
+                        new JournalLine { LineNumber = 2, LedgerName = "Discount Received", DrCr = "Cr", Amount = 700m }
+                    ]
+                }
+            ]);
+
+            var docNoXml =
+                "<VOUCHER><VOUCHERNUMBER>JV-DOCNO</VOUCHERNUMBER><VOUCHERTYPENAME>Journal</VOUCHERTYPENAME>" +
+                "<ALLLEDGERENTRIES.LIST><LEDGERNAME>JSW Cement Ltd</LEDGERNAME><AMOUNT>-20020.00</AMOUNT></ALLLEDGERENTRIES.LIST>" +
+                "<ALLLEDGERENTRIES.LIST><LEDGERNAME>Discount Received</LEDGERNAME><AMOUNT>20020.00</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>";
+            var tdsXml =
+                "<VOUCHER><VOUCHERNUMBER>JV-TDS</VOUCHERNUMBER><VOUCHERTYPENAME>Journal</VOUCHERTYPENAME>" +
+                "<ALLLEDGERENTRIES.LIST><LEDGERNAME>JSW Cement Ltd</LEDGERNAME><AMOUNT>1094.00</AMOUNT></ALLLEDGERENTRIES.LIST>" +
+                "<ALLLEDGERENTRIES.LIST><LEDGERNAME>TDS Receivable</LEDGERNAME><AMOUNT>-1094.00</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>";
+            var purUnrelXml =
+                "<VOUCHER><VOUCHERNUMBER>PUR-UNREL-3600</VOUCHERNUMBER><VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME>" +
+                "<ALLLEDGERENTRIES.LIST><LEDGERNAME>JSW Cement Ltd</LEDGERNAME><AMOUNT>3600.00</AMOUNT></ALLLEDGERENTRIES.LIST>" +
+                "<ALLLEDGERENTRIES.LIST><LEDGERNAME>Purchase @18%</LEDGERNAME><AMOUNT>-3600.00</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>";
+            var payUnrelXml =
+                "<VOUCHER><VOUCHERNUMBER>PAY-601</VOUCHERNUMBER><VOUCHERTYPENAME>Payment</VOUCHERTYPENAME>" +
+                "<ALLLEDGERENTRIES.LIST><LEDGERNAME>JSW Cement Ltd</LEDGERNAME><AMOUNT>-5000.00</AMOUNT></ALLLEDGERENTRIES.LIST>" +
+                "<ALLLEDGERENTRIES.LIST><LEDGERNAME>HDFC Bank</LEDGERNAME><AMOUNT>5000.00</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>";
+            var rndXml =
+                "<VOUCHER><VOUCHERNUMBER>INV-RND-05</VOUCHERNUMBER><VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME>" +
+                "<ALLLEDGERENTRIES.LIST><LEDGERNAME>JSW Cement Ltd</LEDGERNAME><AMOUNT>1000.00</AMOUNT></ALLLEDGERENTRIES.LIST>" +
+                "<ALLLEDGERENTRIES.LIST><LEDGERNAME>Purchase @18%</LEDGERNAME><AMOUNT>-1000.00</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>";
+
+            env.Tally.UpsertVoucherIndexRecords(company.CompanyKey, fy,
+            [
+                new TallyVoucherIndexRecord { CompanyKey = company.CompanyKey, FinancialYear = fy, MasterId = "9101", Guid = "G9101", VoucherDate = new DateTime(2025, 4, 10), VoucherType = "Journal", VoucherNumber = "JV-DOCNO", Reference = "1900026376", PartyLedger = party, DebitLedgers = party, CreditLedgers = "Discount Received", Amount = 20020m, Narration = "Quantity Disc Mar 25" },
+                new TallyVoucherIndexRecord { CompanyKey = company.CompanyKey, FinancialYear = fy, MasterId = "9102", Guid = "G9102", VoucherDate = new DateTime(2026, 3, 31), VoucherType = "Journal", VoucherNumber = "JV-TDS", PartyLedger = party, DebitLedgers = "TDS Receivable", CreditLedgers = party, Amount = 1094m, Narration = "TDS on SD FY 25-26" },
+                new TallyVoucherIndexRecord { CompanyKey = company.CompanyKey, FinancialYear = fy, MasterId = "9103", Guid = "G9103", VoucherDate = new DateTime(2026, 2, 23), VoucherType = "Purchase", VoucherNumber = "PUR-UNREL-3600", Reference = "PUR-UNREL-3600", PartyLedger = party, DebitLedgers = "Purchase @18%", CreditLedgers = party, Amount = 3600m },
+                new TallyVoucherIndexRecord { CompanyKey = company.CompanyKey, FinancialYear = fy, MasterId = "9104", Guid = "G9104", VoucherDate = new DateTime(2026, 2, 24), VoucherType = "Payment", VoucherNumber = "PAY-601", Reference = "UTR-UNREL-601", PartyLedger = party, DebitLedgers = party, CreditLedgers = "HDFC Bank", Amount = 5000m },
+                new TallyVoucherIndexRecord { CompanyKey = company.CompanyKey, FinancialYear = fy, MasterId = "9105", Guid = "G9105", VoucherDate = new DateTime(2025, 5, 10), VoucherType = "Purchase", VoucherNumber = "INV-RND-05", Reference = "INV-RND-05", PartyLedger = party, DebitLedgers = "Purchase @18%", CreditLedgers = party, Amount = 1000.00m }
+            ]);
+            env.Tally.UpsertVoucherXmlAuthority(company.CompanyKey, fy,
+            [
+                new TallyVoucherXmlSnapshot("9101", "G9101", "Journal", new DateTime(2025, 4, 10), docNoXml),
+                new TallyVoucherXmlSnapshot("9102", "G9102", "Journal", new DateTime(2026, 3, 31), tdsXml),
+                new TallyVoucherXmlSnapshot("9103", "G9103", "Purchase", new DateTime(2026, 2, 23), purUnrelXml),
+                new TallyVoucherXmlSnapshot("9104", "G9104", "Payment", new DateTime(2026, 2, 24), payUnrelXml),
+                new TallyVoucherXmlSnapshot("9105", "G9105", "Purchase", new DateTime(2025, 5, 10), rndXml)
+            ]);
+
+            var defaultBookSource = new AccountingPartyLedgerBookSource(
+                env.LedgerTotals, env.Masters, env.Banking, env.Tally, env.VerificationRepo);
+            var defaultSnap = defaultBookSource.LoadPartyBookSnapshot(cid, fy, party);
+            Check(!defaultSnap.IsTallyLiveConnected && !string.IsNullOrWhiteSpace(defaultSnap.TallyLiveStatusSummary),
+                "Default bookSource without liveTallyStatusProvider must expose offline fallback status summary.");
+
+            var bookSource = new AccountingPartyLedgerBookSource(
+                env.LedgerTotals, env.Masters, env.Banking, env.Tally, env.VerificationRepo,
+                id => id == cid ? (true, "Live connected (Demo Hardware Co)") : (false, "Offline"));
+            var snap = bookSource.LoadPartyBookSnapshot(cid, fy, party);
+            Check(snap.IsTallyLiveConnected && snap.TallyLiveStatusSummary == "Live connected (Demo Hardware Co)",
+                $"Expected live Tally status summary propagation, got IsLive={snap.IsTallyLiveConnected}, Summary='{snap.TallyLiveStatusSummary}'");
+            Check(snap.AahEntries.Any(e => e.ReferenceNumber == "1900026376"),
+                "LoadPartyBookSnapshot must invalidate stale LedgerTotalService cache and read newly added Journal entries.");
+
+            var fullStmtPath = Path.Combine(Path.GetTempPath(), $"AAH-StmtPath-{Guid.NewGuid():N}.pdf");
+            var statement = new ParsedPartyStatement
+            {
+                FilePath = fullStmtPath,
+                FileName = Path.GetFileName(fullStmtPath),
+                SourceFormat = "PDF",
+                PartyName = party,
+                Perspective = StatementPerspective.VendorMirror,
+                OpeningBalanceSigned = 0m,
+                // +20020 -1094 -3600 +5000 -1000.05 +700 +900 = +20925.95
+                ClosingBalanceSigned = 20925.95m,
+                Lines =
+                [
+                    // (a) 18 days apart & RefTag=PCC so ONLY DocNo strong-key matches Ref=1900026376
+                    new ParsedStatementLine { LineNumber = 1, Date = new DateTime(2025, 4, 28), StatementType = "CN", DocNo = "1900026376", RefTag = "PCC", Particulars = "Quantity Disc - Mar 25", BookDebit = 20020m, StatementCredit = 20020m },
+                    // (b1) TDS line matching Tally Journal 1,094.00 Cr on 2026-03-31 -> TallyAahMismatch
+                    new ParsedStatementLine { LineNumber = 2, Date = new DateTime(2026, 3, 31), StatementType = "DN", DocNo = "1001439958", Particulars = "TDS ON SD-FY 25-26", BookCredit = 1094m, StatementDebit = 1094m },
+                    // (b2) PCC line must NOT fuzzy-match Purchase PUR-UNREL-3600
+                    new ParsedStatementLine { LineNumber = 3, Date = new DateTime(2026, 2, 23), StatementType = "DN", DocNo = "PCC-3600", RefTag = "PCC", Particulars = "PCC Scheme Reversal", BookCredit = 3600m, StatementDebit = 3600m },
+                    // (b3) SD line must NOT fuzzy-match Payment PAY-601
+                    new ParsedStatementLine { LineNumber = 4, Date = new DateTime(2026, 2, 24), StatementType = "CN", DocNo = "SD-5000", Particulars = "SSD TO TRADING TRF", BookDebit = 5000m, StatementCredit = 5000m },
+                    // (c) 0.05 difference routes to MatchedRounding with RoundingDelta=-0.05
+                    new ParsedStatementLine { LineNumber = 5, Date = new DateTime(2025, 5, 10), StatementType = "RE", OdnOrTaxDocNo = "INV-RND-05", Particulars = "Cement Supply INV-RND-05", BookCredit = 1000.05m, StatementDebit = 1000.05m },
+                    // (d) Matched in AAH only (Tally linked) -> MissingInTally
+                    new ParsedStatementLine { LineNumber = 6, Date = new DateTime(2026, 1, 15), StatementType = "CN", DocNo = "AAH7001", OdnOrTaxDocNo = "AAH7001", Particulars = "AAH Unsynced Credit Note", BookDebit = 700m, StatementCredit = 700m },
+                    // Cross-ledger alert in Drawings
+                    new ParsedStatementLine { LineNumber = 7, Date = new DateTime(2025, 6, 12), StatementType = "DZ", PaymentRef = "UTR-XLEDGER-900", Particulars = "RTGS Receipt UTR-XLEDGER-900", BookDebit = 900m, StatementCredit = 900m }
+                ]
+            };
+
+            var engine = new LedgerVerificationEngine(new PartyStatementFormatAnalyzer(repository: env.VerificationRepo), bookSource, env.VerificationRepo);
+            var result = engine.Reconcile(statement, snap);
+
+            // (a) DocNo strong-key match
+            var docNoRow = result.LineMatches.Single(m => m.RowKey == "STMT-1");
+            Check(docNoRow.Status == LedgerMatchStatus.Matched3Way &&
+                  docNoRow.AahEntries.Any(e => e.ReferenceNumber == "1900026376") &&
+                  docNoRow.MatchRule.Contains("DocNo", StringComparison.OrdinalIgnoreCase),
+                $"DocNo strong-key match failed: Status={docNoRow.Status}, Rule='{docNoRow.MatchRule}'");
+
+            // (b) Strict adjustment-voucher matching
+            var tdsRow = result.LineMatches.Single(m => m.RowKey == "STMT-2");
+            Check(tdsRow.Status == LedgerMatchStatus.TallyAahMismatch &&
+                  tdsRow.Bucket == DiscrepancyBucketKind.TallyAahSyncDrift &&
+                  tdsRow.TallyEntries.Count == 1 && tdsRow.TallyEntries[0].Credit == 1094m &&
+                  tdsRow.SuggestedAction == DirectVoucherActionKind.JournalVoucher,
+                $"TDS Tally Journal adjustment match failed: Status={tdsRow.Status}, Bucket={tdsRow.Bucket}, TallyCount={tdsRow.TallyEntries.Count}");
+            Check(result.BridgeBuckets.Any(b => b.Bucket == DiscrepancyBucketKind.TallyAahSyncDrift && b.SignedAdjustmentDelta == -1094m),
+                "TallyAahSyncDrift bridge bucket must explain the Tally-only TDS Journal (-1,094.00).");
+
+            var pccRow = result.LineMatches.Single(m => m.RowKey == "STMT-3");
+            var sdRow = result.LineMatches.Single(m => m.RowKey == "STMT-4");
+            Check(pccRow.Status == LedgerMatchStatus.MissingInBooks && pccRow.AahEntries.Count == 0 && pccRow.TallyEntries.Count == 0,
+                $"Unrelated Purchase must NOT fuzzy-match PCC line (got Status={pccRow.Status}).");
+            Check(sdRow.Status == LedgerMatchStatus.MissingInBooks && sdRow.AahEntries.Count == 0 && sdRow.TallyEntries.Count == 0,
+                $"Unrelated Payment must NOT fuzzy-match SD line (got Status={sdRow.Status}).");
+
+            // (c) 0.05 diff -> MatchedRounding with RoundingDelta = -0.05 and UnexplainedDifference == 0
+            var rndRow = result.LineMatches.Single(m => m.RowKey == "STMT-5");
+            Check(rndRow.Status == LedgerMatchStatus.MatchedRounding && rndRow.RoundingDelta == -0.05m,
+                $"Expected 0.05 diff to route to MatchedRounding with RoundingDelta=-0.05, got Status={rndRow.Status}, Delta={rndRow.RoundingDelta}");
+            Check(result.UnexplainedDifference == 0m,
+                $"Expected UnexplainedDifference == 0.00m with 0.05 rounding + TallyAahSyncDrift bridge, got {result.UnexplainedDifference}");
+
+            // (d) MissingInTally + ActionRequiredCount across all 5 open statuses
+            var missingTallyRow = result.LineMatches.Single(m => m.RowKey == "STMT-6");
+            Check(missingTallyRow.Status == LedgerMatchStatus.MissingInTally &&
+                  missingTallyRow.AahEntries.Count == 1 && missingTallyRow.TallyEntries.Count == 0,
+                $"Expected MissingInTally for AAH-only matched entry when Tally linked, got {missingTallyRow.Status}");
+            Check(result.LineMatches.Any(m => m.Status == LedgerMatchStatus.MissingInBooks) &&
+                  result.LineMatches.Any(m => m.Status == LedgerMatchStatus.CrossLedgerAlert) &&
+                  result.LineMatches.Any(m => m.Status == LedgerMatchStatus.MissingInStatement) &&
+                  result.LineMatches.Any(m => m.Status == LedgerMatchStatus.TallyAahMismatch) &&
+                  result.LineMatches.Any(m => m.Status == LedgerMatchStatus.MissingInTally) &&
+                  result.ActionRequiredCount == 7,
+                $"ActionRequiredCount must include all 5 open statuses (expected 7, got {result.ActionRequiredCount}).");
+
+            // (e) BuildCleanOriginalNarration verbatim Particulars without (docPart, date)
+            Check(docNoRow.OriginalNarration == "Quantity Disc - Mar 25" &&
+                  tdsRow.OriginalNarration == "TDS ON SD-FY 25-26" &&
+                  !tdsRow.OriginalNarration.Contains("31-03-2026", StringComparison.Ordinal) &&
+                  !tdsRow.OriginalNarration.Contains('('),
+                $"BuildCleanOriginalNarration must preserve Particulars verbatim without appending (doc, date), got '{tdsRow.OriginalNarration}'.");
+
+            // Verify ListPartyLedgers preserves full Statement.FilePath
+            env.VerificationRepo.SaveVerificationSnapshot(result);
+            var overview = bookSource.ListPartyLedgers(cid, fy).Single(r => r.PartyLedgerName == party);
+            Check(overview.LastStatementFile == fullStmtPath,
+                $"ListPartyLedgers must preserve full Statement.FilePath '{fullStmtPath}', got '{overview.LastStatementFile}'.");
+        }
+
+        // 2. (f) Whole-period batch Journal creation skips already-matched lines and forwards DirectVoucherActionKind
+        using (var batchEnv = new RepoBundle(cid, fy))
+        {
+            const string batchParty = "Shree Cement Co";
+            batchEnv.Masters.Upsert(cid, fy,
+            [
+                new MasterRecord { Name = "Sundry Creditors", Parent = "Current Liabilities", Type = "Group" },
+                new MasterRecord { Name = "Indirect Incomes", Parent = "Primary", Type = "Group" },
+                new MasterRecord { Name = batchParty, Parent = "Sundry Creditors", Type = "Ledger", OpeningBalance = 0m },
+                new MasterRecord { Name = "Discount Received", Parent = "Indirect Incomes", Type = "Ledger" }
+            ], markUserEdited: false);
+
+            var batchBookSource = new AccountingPartyLedgerBookSource(
+                batchEnv.LedgerTotals, batchEnv.Masters, batchEnv.Banking, batchEnv.Tally, batchEnv.VerificationRepo);
+            DirectVoucherActionKind? capturedSyncKind = null;
+            var syncCalls = 0;
+            var actionService = new AccountingPartyVoucherActionService(
+                batchBookSource, batchEnv.VerificationRepo, batchEnv.Journals, batchEnv.Banking,
+                batchEnv.Purchases, batchEnv.Sales, batchEnv.Masters, batchEnv.LedgerTotals,
+                (_, _, actionKind, _) =>
+                {
+                    syncCalls++;
+                    capturedSyncKind = actionKind;
+                    return Task.FromResult(2);
+                });
+
+            var prevPolicy = VoucherBeingPolicyRuntime.Current;
+            try
+            {
+                VoucherBeingPolicyRuntime.Update(new VoucherBeingSettings { Journal = false });
+                var targets = new List<LedgerVerificationLineMatch>
+                {
+                    new()
+                    {
+                        RowKey = "U1", Date = new DateTime(2025, 4, 15), Status = LedgerMatchStatus.MissingInBooks,
+                        NormalizedClusterKey = "CN|PCC_DISC", OriginalNarration = "PCC Scheme Apr",
+                        StatementLine = new ParsedStatementLine { LineNumber = 1, Date = new DateTime(2025, 4, 15), BookDebit = 1500m, DocNo = "BATCH-1", Particulars = "PCC Scheme Apr" }
+                    },
+                    new()
+                    {
+                        RowKey = "U2", Date = new DateTime(2025, 5, 15), Status = LedgerMatchStatus.MissingInBooks,
+                        NormalizedClusterKey = "CN|PCC_DISC", OriginalNarration = "PCC Scheme May",
+                        StatementLine = new ParsedStatementLine { LineNumber = 2, Date = new DateTime(2025, 5, 15), BookDebit = 2200m, DocNo = "BATCH-2", Particulars = "PCC Scheme May" }
+                    },
+                    new()
+                    {
+                        RowKey = "SKIP-AAH", Date = new DateTime(2025, 6, 15), Status = LedgerMatchStatus.MissingInBooks,
+                        AahEntries = [new PartyLedgerBookEntry { EntryId = "AAH-99", Debit = 900m }],
+                        StatementLine = new ParsedStatementLine { LineNumber = 3, Date = new DateTime(2025, 6, 15), BookDebit = 900m, DocNo = "BATCH-3", Particulars = "Already in AAH" }
+                    },
+                    new()
+                    {
+                        RowKey = "SKIP-RES", Date = new DateTime(2025, 7, 15), Status = LedgerMatchStatus.MissingInBooks, IsResolved = true,
+                        StatementLine = new ParsedStatementLine { LineNumber = 4, Date = new DateTime(2025, 7, 15), BookDebit = 400m, DocNo = "BATCH-4", Particulars = "Resolved Row" }
+                    },
+                    new()
+                    {
+                        RowKey = "SKIP-3WAY", Date = new DateTime(2025, 8, 15), Status = LedgerMatchStatus.Matched3Way,
+                        StatementLine = new ParsedStatementLine { LineNumber = 5, Date = new DateTime(2025, 8, 15), BookDebit = 500m, DocNo = "BATCH-5", Particulars = "Matched 3Way" }
+                    },
+                    new()
+                    {
+                        RowKey = "SKIP-RND", Date = new DateTime(2025, 9, 15), Status = LedgerMatchStatus.MatchedRounding,
+                        StatementLine = new ParsedStatementLine { LineNumber = 6, Date = new DateTime(2025, 9, 15), BookDebit = 600m, DocNo = "BATCH-6", Particulars = "Matched Rounding" }
+                    },
+                    new()
+                    {
+                        RowKey = "SKIP-TALLY", Date = new DateTime(2025, 10, 15), Status = LedgerMatchStatus.MissingInTally,
+                        StatementLine = new ParsedStatementLine { LineNumber = 7, Date = new DateTime(2025, 10, 15), BookDebit = 700m, DocNo = "BATCH-7", Particulars = "Missing in Tally" }
+                    }
+                };
+
+                var batchExec = actionService.ExecuteAsync(new DirectVoucherDraftRequest
+                {
+                    ClientId = cid,
+                    FinancialYear = fy,
+                    PartyLedgerName = batchParty,
+                    ActionKind = DirectVoucherActionKind.JournalVoucher,
+                    VoucherType = "Journal",
+                    VoucherDate = new DateTime(2025, 4, 15),
+                    CounterLedgerName = "Discount Received",
+                    CounterIsDebit = false,
+                    Amount = 1500m,
+                    Narration = "PCC Scheme Apr",
+                    PropagateToRelatedEntries = true,
+                    ConsolidateBatch = false,
+                    QueueOrExportToTally = true,
+                    LearnNarrationRule = false,
+                    TargetLines = targets
+                }).GetAwaiter().GetResult();
+
+                Check(batchExec.Success && batchExec.CreatedVoucherCount == 2 && batchExec.ExportedOrQueuedToTallyCount == 2,
+                    $"Expected 2 vouchers created & synced in whole-period batch (skipping 5 matched/resolved), got Created={batchExec.CreatedVoucherCount}, Synced={batchExec.ExportedOrQueuedToTallyCount}");
+                Check(syncCalls == 1 && capturedSyncKind == DirectVoucherActionKind.JournalVoucher,
+                    $"Expected syncNewVouchersToTallyAsync called once with DirectVoucherActionKind.JournalVoucher, got calls={syncCalls}, kind={capturedSyncKind}");
+                Check(batchEnv.JournalState.Vouchers.Count == 2 &&
+                      batchEnv.JournalState.Vouchers.Select(v => v.ReferenceNumber).OrderBy(x => x).SequenceEqual(["BATCH-1", "BATCH-2"]),
+                    "Whole-period batch must create vouchers only for unmatched target lines BATCH-1 and BATCH-2.");
+            }
+            finally
+            {
+                VoucherBeingPolicyRuntime.Update(prevPolicy);
+            }
+        }
+
+        // 3. (g) PartyStatementFormatAnalyzer TO preservation vs 3-dec qty TO stripping + Shree AMT TRF TO SECURITY
+        var pdfPath = Path.Combine(Path.GetTempPath(), $"AAH-ToCheck-{Guid.NewGuid():N}.pdf");
+        try
+        {
+            WriteMinimalPdf(pdfPath,
+            [
+                "JSW Cement Limited",
+                "GSTIN: 29AAACC1234A1Z9",
+                "Opening Balance : 0.00",
+                "Date       Type   DocNo      ODN             Qty     Remarks                            Debit      Credit      Balance",
+                "10.04.2025 INV    5100001000 KA2502085100    35.000  TO Cement Bag Supply            50,000.00               50,000.00",
+                "24.06.2025 CN     1000301929                 0.000   SSD TO TRADING TRF                              5,000.00  45,000.00",
+                "31.03.2026 DN     1001436012                 0.000   QD-KA-Mar-26-TRF TO SSD          1,660.00                 46,660.00",
+                "31.03.2026 JV     1001439999                 0.000   AMT TRF TO SECURITY              2,000.00                 48,660.00",
+                "Closing Balance : 48,660.00"
+            ]);
+
+            var parsed = new PartyStatementFormatAnalyzer().ParseAsync(pdfPath).GetAwaiter().GetResult();
+            Check(parsed.Lines.Count == 4, $"Expected 4 parsed lines in TO-preservation PDF, got {parsed.Lines.Count}");
+
+            var qtyLine = parsed.Lines[0];
+            var ssdTrfLine = parsed.Lines[1];
+            var qdToSsdLine = parsed.Lines[2];
+            var shreeSecLine = parsed.Lines[3];
+
+            Check(qtyLine.Quantity == 35m &&
+                  !qtyLine.Particulars.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains("TO", StringComparer.OrdinalIgnoreCase) &&
+                  qtyLine.Particulars.Contains("Cement Bag Supply", StringComparison.OrdinalIgnoreCase),
+                $"Expected 'TO' right after 3-decimal qty 35.000 to be stripped, got Qty={qtyLine.Quantity}, Particulars='{qtyLine.Particulars}'");
+            Check(ssdTrfLine.Particulars.Contains("SSD TO TRADING TRF", StringComparison.OrdinalIgnoreCase) &&
+                  ssdTrfLine.NormalizedClusterKey.EndsWith("SD_ADJUST_OR_TRF_OUT", StringComparison.OrdinalIgnoreCase),
+                $"Expected 'SSD TO TRADING TRF' to preserve 'TO' and cluster into SD_ADJUST_OR_TRF_OUT, got Particulars='{ssdTrfLine.Particulars}', Key='{ssdTrfLine.NormalizedClusterKey}'");
+            Check(qdToSsdLine.Particulars.Contains("QD-KA-Mar-26-TRF TO SSD", StringComparison.OrdinalIgnoreCase) &&
+                  qdToSsdLine.NormalizedClusterKey.EndsWith("TRF_TO_SSD", StringComparison.OrdinalIgnoreCase),
+                $"Expected 'QD-KA-Mar-26-TRF TO SSD' to preserve 'TO' and cluster into TRF_TO_SSD, got Particulars='{qdToSsdLine.Particulars}', Key='{qdToSsdLine.NormalizedClusterKey}'");
+            Check(shreeSecLine.Particulars.Contains("AMT TRF TO SECURITY", StringComparison.OrdinalIgnoreCase) &&
+                  shreeSecLine.NormalizedClusterKey.EndsWith("SD_TRF_TO_DEPOSIT", StringComparison.OrdinalIgnoreCase) &&
+                  PartyStatementClusterHelper.BuildClusterKey("AMT TRF TO SECURITY DEPOSIT", "JV", "") == "JV|SD_TRF_TO_DEPOSIT",
+                $"Shree Cement 'AMT TRF TO SECURITY' must preserve 'TO' and stay SD_TRF_TO_DEPOSIT, got Particulars='{shreeSecLine.Particulars}', Key='{shreeSecLine.NormalizedClusterKey}'");
+        }
+        finally
+        {
+            try { if (File.Exists(pdfPath)) File.Delete(pdfPath); } catch { }
+        }
     }
 
     // Minimal valid single-page PDF 1.4 generator with explicit Tm text positioning so PdfPig reads column words natively.

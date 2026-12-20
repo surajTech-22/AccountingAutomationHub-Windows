@@ -31,7 +31,7 @@ public sealed class AccountingPartyVoucherActionService(
     ISalesRecordRepository salesRepository,
     IMasterRepository masterRepository,
     LedgerTotalService ledgerTotalService,
-    Func<long, string, CancellationToken, Task<int>>? syncNewVouchersToTallyAsync = null) : IPartyVoucherActionService
+    Func<long, string, DirectVoucherActionKind, CancellationToken, Task<int>>? syncNewVouchersToTallyAsync = null) : IPartyVoucherActionService
 {
     public IReadOnlyList<LedgerMasterSummaryItem> GetFilteredCounterLedgers(
         long clientId,
@@ -174,6 +174,12 @@ public sealed class AccountingPartyVoucherActionService(
                 foreach (var target in request.TargetLines.Where(t => t.StatementLine is not null))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (target.AahEntries.Count > 0 ||
+                        target.IsResolved ||
+                        target.Status is LedgerMatchStatus.Matched3Way or LedgerMatchStatus.MatchedRounding or LedgerMatchStatus.MissingInTally)
+                    {
+                        continue;
+                    }
                     var line = target.StatementLine!;
                     var amt = Math.Abs(line.BookDebit > 0 ? line.BookDebit : line.BookCredit);
                     if (amt <= 0.005m) continue;
@@ -331,7 +337,7 @@ public sealed class AccountingPartyVoucherActionService(
         {
             try
             {
-                syncedCount = await syncNewVouchersToTallyAsync(clientId, fy, cancellationToken).ConfigureAwait(false);
+                syncedCount = await syncNewVouchersToTallyAsync(clientId, fy, request.ActionKind, cancellationToken).ConfigureAwait(false);
             }
             catch
             {

@@ -25,7 +25,8 @@ public sealed class AccountingPartyLedgerBookSource(
     IMasterRepository masterRepository,
     IBankingRepository bankingRepository,
     SqliteTallyRepository tallyRepository,
-    ILedgerVerificationRepository verificationRepository) : IPartyLedgerBookSource
+    ILedgerVerificationRepository verificationRepository,
+    Func<long, (bool IsLive, string StatusText)>? liveTallyStatusProvider = null) : IPartyLedgerBookSource
 {
     private static readonly HashSet<string> ExpenseOrAssetRoots = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -50,6 +51,7 @@ public sealed class AccountingPartyLedgerBookSource(
     {
         if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear)) return [];
         var fy = financialYear.Trim();
+        ledgerTotalService.Invalidate(clientId, fy);
         var masters = masterRepository.Get(clientId, fy, includeArchived: false);
         var groupParents = BuildGroupParentMap(masters);
         var snapshots = ledgerTotalService.GetAll(clientId, fy)
@@ -100,7 +102,9 @@ public sealed class AccountingPartyLedgerBookSource(
                 TallyClosingBalance = tallyClose,
                 LastStatementClosingBalance = prev?.StatementClosingBalance,
                 UnexplainedDifference = prev?.UnexplainedDifference,
-                LastStatementFile = prev?.Statement.FileName ?? string.Empty,
+                LastStatementFile = !string.IsNullOrWhiteSpace(prev?.Statement?.FilePath)
+                    ? prev!.Statement.FilePath
+                    : (prev?.Statement?.FileName ?? string.Empty),
                 LastVerifiedUtc = prev?.VerifiedUtc,
                 StatusBadge = badge
             });
@@ -119,6 +123,7 @@ public sealed class AccountingPartyLedgerBookSource(
         string partyLedgerName)
     {
         var fy = (financialYear ?? string.Empty).Trim();
+        ledgerTotalService.Invalidate(clientId, fy);
         var partyName = (partyLedgerName ?? string.Empty).Trim();
         var partyKey = TallyMasterIdentity.Key(partyName);
         var (fromDate, toDate) = ResolveFyBounds(fy);
@@ -133,6 +138,41 @@ public sealed class AccountingPartyLedgerBookSource(
         var aahMovements = ledgerTotalService.GetMovements(clientId, fy, partyName, fromDate, toDate);
         var link = tallyRepository.GetLinkForClient(clientId);
 
+        DateTime? tallyLastSyncUtc = link is null
+            ? null
+            : link.LastMasterSyncUtc > DateTime.MinValue
+                ? link.LastMasterSyncUtc
+                : link.LastSeenUtc > DateTime.MinValue
+                    ? link.LastSeenUtc
+                    : null;
+
+        var liveStatus = liveTallyStatusProvider?.Invoke(clientId);
+        var isTallyLiveConnected = liveStatus?.IsLive ?? false;
+        var hasLink = link is not null && !string.IsNullOrWhiteSpace(link.CompanyKey);
+        string tallyLiveStatusSummary;
+        if (liveStatus is { StatusText: var rawStatus } && !string.IsNullOrWhiteSpace(rawStatus))
+        {
+            tallyLiveStatusSummary = rawStatus.Trim();
+        }
+        else if (isTallyLiveConnected)
+        {
+            tallyLiveStatusSummary = hasLink
+                ? $"Tally live connected ({link!.CompanyName})"
+                : "Tally live connected";
+        }
+        else if (!hasLink)
+        {
+            tallyLiveStatusSummary = "No Tally company linked — offline";
+        }
+        else if (tallyLastSyncUtc.HasValue)
+        {
+            tallyLiveStatusSummary = $"Tally offline — cached snapshot (last sync {tallyLastSyncUtc.Value.ToLocalTime():dd-MMM-yyyy HH:mm})";
+        }
+        else
+        {
+            tallyLiveStatusSummary = $"Tally offline — cached snapshot ({link!.CompanyName})";
+        }
+
         var snapshot = new PartyBookLedgerSnapshot
         {
             ClientId = clientId,
@@ -141,6 +181,9 @@ public sealed class AccountingPartyLedgerBookSource(
             PartyGroup = partyMaster?.Parent?.Trim() ?? string.Empty,
             PartyGstin = partyMaster?.Gstin?.Trim() ?? string.Empty,
             LinkedTallyCompany = link?.CompanyName ?? string.Empty,
+            TallyLastSyncUtc = tallyLastSyncUtc,
+            IsTallyLiveConnected = isTallyLiveConnected,
+            TallyLiveStatusSummary = tallyLiveStatusSummary,
             AahOpeningBalance = aahSummary?.OpeningBalance ?? partyMaster?.OpeningBalance ?? 0m,
             AahClosingBalance = aahSummary?.ClosingBalance ?? partyMaster?.OpeningBalance ?? 0m,
             TallyOpeningBalance = partyMaster?.OpeningBalance ?? 0m

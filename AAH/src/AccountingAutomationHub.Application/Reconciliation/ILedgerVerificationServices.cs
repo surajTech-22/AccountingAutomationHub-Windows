@@ -63,6 +63,13 @@ public interface IPartyLedgerVerificationService
         StatementPerspective? perspectiveOverride = null,
         CancellationToken cancellationToken = default);
 
+    Task<ParsedPartyStatement> ParseStatementAsync(
+        long clientId,
+        string statementFilePath,
+        PartyStatementFormatProfile? profileOverride = null,
+        StatementPerspective? perspectiveOverride = null,
+        CancellationToken cancellationToken = default);
+
     LedgerVerificationResult Reconcile(
         ParsedPartyStatement statement,
         PartyBookLedgerSnapshot books);

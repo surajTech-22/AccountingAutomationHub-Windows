@@ -83,6 +83,18 @@
                         <TextBlock Text="TALLY LIVE / SYNC CLOSING" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
                         <TextBlock Text="{Binding TallyClosingText}" FontSize="18" FontWeight="Bold" Margin="0,4,0,2" />
                         <TextBlock Text="{Binding TallyVsAahStatusText}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding TallyLiveStatusText}" ToolTip="{Binding TallyLiveStatusText}" FontSize="10.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsTallyLiveConnected}" Value="True">
+                                            <Setter Property="Foreground" Value="#15803D" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,0,8,0">
@@ -484,7 +496,14 @@
 
             <!-- Row 4: Live Footer -->
             <Border Grid.Row="4" Style="{StaticResource CardBorderStyle}" Padding="10,7" Margin="0,10,0,0">
-                <TextBlock Text="{Binding StatusMessage}" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding StatusMessage}" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                    <TextBlock Grid.Column="1" Text="{Binding LastLiveRefreshText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="12,0,0,0" />
+                </Grid>
             </Border>
         </Grid>
 
@@ -549,7 +568,7 @@
                                 </StackPanel>
                                 <StackPanel Grid.Column="6">
                                     <TextBlock Text="Amount (INR)" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,3" />
-                                    <TextBox Text="{Binding ActionAmount, UpdateSourceTrigger=PropertyChanged}" Padding="7,6" />
+                                    <TextBox Text="{Binding ActionAmount, UpdateSourceTrigger=LostFocus, StringFormat={}{0:0.##}}" Padding="7,6" />
                                 </StackPanel>
                             </Grid>
 

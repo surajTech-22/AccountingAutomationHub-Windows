@@ -253,6 +253,9 @@ public sealed class PartyBookLedgerSnapshot
     public decimal TallyClosingBalance { get; set; }
     public decimal SecurityDepositAssetBalance { get; set; }
     public string SecurityDepositAssetLedgerName { get; set; } = string.Empty;
+    public DateTime? TallyLastSyncUtc { get; set; }
+    public bool IsTallyLiveConnected { get; set; }
+    public string TallyLiveStatusSummary { get; set; } = string.Empty;
     public List<PartyLedgerBookEntry> AahEntries { get; set; } = [];
     public List<PartyLedgerBookEntry> TallyEntries { get; set; } = [];
     public List<CrossLedgerCandidateEntry> OtherLedgerPaymentsAndReceipts { get; set; } = [];
@@ -396,6 +399,9 @@ public sealed class LedgerVerificationResult
     public decimal StatementClosingBalance { get; set; }
     public decimal SecurityDepositBooksBalance { get; set; }
     public string SecurityDepositBooksLedger { get; set; } = string.Empty;
+    public DateTime? TallyLastSyncUtc { get; set; }
+    public bool IsTallyLiveConnected { get; set; }
+    public string TallyLiveStatusSummary { get; set; } = string.Empty;
     public decimal ExplainedBridgeTotal { get; set; }
     public decimal UnexplainedDifference { get; set; }
     public int Matched3WayCount { get; set; }
