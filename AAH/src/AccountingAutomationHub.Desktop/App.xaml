@@ -385,6 +385,10 @@
                 <views:LedgerVerificationView />
             </DataTemplate>
 
+            <DataTemplate DataType="{x:Type viewModels:BranchDivisionsViewModel}">
+                <views:BranchDivisionsView />
+            </DataTemplate>
+
             <DataTemplate DataType="{x:Type viewModels:PortalLoginsViewModel}">
                 <views:PortalLoginsView />
             </DataTemplate>

@@ -392,6 +392,7 @@ internal static class Program
         TallyConsolidatedNativeIndexFallbackTests.Run();
         TallyNativeAlterIdCheckpointTests.Run();
         LedgerVerificationEngineTests.Run();
+        BranchDivisionEngineTests.Run();
         Console.WriteLine($"PASS: {_passed}/{_passed} production Tally inventory regressions.");
     }
 }

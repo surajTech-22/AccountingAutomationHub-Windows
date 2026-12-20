@@ -1,0 +1,281 @@
+using AccountingAutomationHub.Domain.Banking;
+using AccountingAutomationHub.Domain.Branches;
+using AccountingAutomationHub.Domain.Clients;
+using AccountingAutomationHub.Domain.Journals;
+using AccountingAutomationHub.Domain.Masters;
+using AccountingAutomationHub.Domain.Reconciliation;
+using AccountingAutomationHub.Infrastructure.Banking;
+using AccountingAutomationHub.Infrastructure.Branches;
+using AccountingAutomationHub.Infrastructure.Clients;
+using AccountingAutomationHub.Infrastructure.Journals;
+using AccountingAutomationHub.Infrastructure.Masters;
+using Microsoft.Data.Sqlite;
+
+internal static class BranchDivisionEngineTests
+{
+    private static void Check(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException("BranchDivisionEngineTests FAIL: " + message);
+    }
+
+    public static void Run()
+    {
+        var tempDb = Path.Combine(Path.GetTempPath(), "aah-branch-engine-" + Guid.NewGuid().ToString("N") + ".db");
+        var previousBeing = VoucherBeingPolicyRuntime.Current;
+        try
+        {
+            VoucherBeingPolicyRuntime.Update(new VoucherBeingSettings { Journal = false });
+            var cs = new SqliteConnectionStringBuilder
+            {
+                DataSource = tempDb,
+                Mode = SqliteOpenMode.ReadWriteCreate,
+                Cache = SqliteCacheMode.Private
+            }.ToString();
+
+            var clients = new SqliteClientRepository(tempDb);
+            var branchAccounts = new SqliteInternalBranchAccountRepository(tempDb);
+            var masters = new SqliteMasterRepository(cs);
+            var banking = new SqliteBankingRepository(cs);
+            var journals = new SqliteJournalRepository(cs);
+            var branchLinks = new SqliteBranchDivisionRepository(tempDb);
+            clients.Initialize();
+            branchAccounts.Initialize();
+            masters.Initialize();
+            banking.Initialize();
+            journals.Initialize();
+            branchLinks.Initialize();
+
+            // Standalone non-branch client must NOT show Branch / Divisions
+            var standalone = clients.Save(new ClientProfile
+            {
+                ClientCode = "CLSOLO",
+                ClientName = "Solo Traders",
+                LegalName = "Solo Traders",
+                Gstin = "29ABCDE1234F1Z5",
+                Pan = "ABCDE1234F",
+                State = "Karnataka",
+                FinancialYear = "2025-26"
+            });
+
+            // 3-branch parent (Karnataka, Gujarat, Maharashtra)
+            var parent = clients.Save(new ClientProfile
+            {
+                ClientCode = "CLMULTI",
+                ClientName = "Mitansh Test Pvt Ltd",
+                LegalName = "Mitansh Test Pvt Ltd",
+                Gstin = "29AAQCM7513B1ZC",
+                Pan = "AAQCM7513B",
+                State = "Karnataka",
+                FinancialYear = "2025-26",
+                AdditionalGstins = ["24AAQCM7513B1ZM", "27AAQCM7513B1ZG"]
+            });
+
+            var ka = branchAccounts.GetOrCreate(parent.Id, "B-KA", "Karnataka", "29AAQCM7513B1ZC");
+            var gj = branchAccounts.GetOrCreate(parent.Id, "B-GJ", "Gujarat", "24AAQCM7513B1ZM");
+            var mh = branchAccounts.GetOrCreate(parent.Id, "B-MH", "Maharashtra", "27AAQCM7513B1ZG");
+
+            // Seed a pre-existing Tally-synced alias in MH ("Gujarat Division") to verify reuse without duplication.
+            masters.Upsert(mh.Id, "2025-26",
+            [
+                new MasterRecord { ClientId = mh.Id, FinancialYear = "2025-26", Name = BranchDivisionDefaults.GroupName, Parent = "Primary", Type = "Group", Source = "Live Tally", TallyMasterId = "7" },
+                new MasterRecord { ClientId = mh.Id, FinancialYear = "2025-26", Name = "Gujarat Division", Parent = BranchDivisionDefaults.GroupName, Type = "Ledger", Source = "Live Tally", TallyMasterId = "900" }
+            ]);
+            // Seed target party ledgers in Gujarat
+            masters.Upsert(gj.Id, "2025-26",
+            [
+                new MasterRecord { ClientId = gj.Id, FinancialYear = "2025-26", Name = "Tatvam Healthcare Private Limited", Parent = "Sundry Creditors", Type = "Ledger", Source = "Purchase sync" },
+                new MasterRecord { ClientId = gj.Id, FinancialYear = "2025-26", Name = "Amazon Seller Services Pvt Ltd", Parent = "Sundry Creditors", Type = "Ledger", Source = "Purchase sync" }
+            ]);
+
+            var invalidated = new List<(long ClientId, string Fy)>();
+            var engine = new BranchDivisionEngine(branchAccounts, clients, masters, banking, journals, branchLinks, (cid, fy) => invalidated.Add((cid, fy)));
+
+            // Rule 2: Conditional visibility
+            Check(!engine.HasBranches(standalone.Id), "Standalone client must not have branches.");
+            Check(engine.HasBranches(parent.Id), "Consolidated parent must have branches.");
+            Check(engine.HasBranches(ka.Id) && engine.HasBranches(gj.Id) && engine.HasBranches(mh.Id), "Each sibling branch must report HasBranches=true.");
+
+            // Rule 1: Auto-create corresponding sibling branch ledgers (idempotent + reuse alias)
+            var sync1 = engine.DetectAndSyncInterBranchTransactions(ka.Id);
+            Check(sync1.HasBranches, "Sync should detect branches.");
+            Check(sync1.CreatedBranchLedgers == 5, $"Expected 5 created sibling ledgers (6 minus MH's reused 'Gujarat Division'), got {sync1.CreatedBranchLedgers}.");
+            var kaLedgers = masters.Get(ka.Id, "2025-26", false).Where(m => m.Type == "Ledger").Select(m => m.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Check(kaLedgers.Contains("Gujarat Branch") && kaLedgers.Contains("Maharashtra Branch"), "KA missing sibling branch ledgers.");
+            var gjLedgers = masters.Get(gj.Id, "2025-26", false).Where(m => m.Type == "Ledger").Select(m => m.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Check(gjLedgers.Contains("Karnataka Branch") && gjLedgers.Contains("Maharashtra Branch"), "GJ missing sibling branch ledgers.");
+            var mhLedgers = masters.Get(mh.Id, "2025-26", false).Where(m => m.Type == "Ledger").Select(m => m.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Check(mhLedgers.Contains("Karnataka Branch") && mhLedgers.Contains("Gujarat Division") && !mhLedgers.Contains("Gujarat Branch"),
+                "MH should reuse existing 'Gujarat Division' rather than creating a duplicate 'Gujarat Branch'.");
+
+            var syncIdempotent = engine.DetectAndSyncInterBranchTransactions(gj.Id);
+            Check(syncIdempotent.CreatedGroups == 0 && syncIdempotent.CreatedBranchLedgers == 0, "EnsureSiblingBranchLedgers must be idempotent.");
+
+            // Seed bank accounts (distinct account numbers for transfer; plus same account number trap in MH)
+            var kaAcc = banking.UpsertAccount(new BankAccountRecord { ClientId = ka.Id, FinancialYear = "2025-26", BankName = "HDFC Bank", AccountNumber = "50200110437141", LedgerName = "HDFC Bank KA" });
+            var gjAcc = banking.UpsertAccount(new BankAccountRecord { ClientId = gj.Id, FinancialYear = "2025-26", BankName = "ICICI Bank", AccountNumber = "000105009999", LedgerName = "ICICI Bank GJ" });
+            var mhSameAcc = banking.UpsertAccount(new BankAccountRecord { ClientId = mh.Id, FinancialYear = "2025-26", BankName = "HDFC Bank", AccountNumber = "50200110437141", LedgerName = "HDFC Bank Dup" });
+
+            var kaStmt = banking.SaveStatement(new BankStatementRecord { ClientId = ka.Id, FinancialYear = "2025-26", BankAccountId = kaAcc.Id, SourceFile = "ka.xlsx", FileHash = "H-KA", ImportedUtc = DateTime.UtcNow });
+            var gjStmt = banking.SaveStatement(new BankStatementRecord { ClientId = gj.Id, FinancialYear = "2025-26", BankAccountId = gjAcc.Id, SourceFile = "gj.xlsx", FileHash = "H-GJ", ImportedUtc = DateTime.UtcNow });
+            var mhStmt = banking.SaveStatement(new BankStatementRecord { ClientId = mh.Id, FinancialYear = "2025-26", BankAccountId = mhSameAcc.Id, SourceFile = "mh.xlsx", FileHash = "H-MH", ImportedUtc = DateTime.UtcNow });
+
+            banking.InsertTransactions(
+            [
+                // Rule 3a: Inter-branch bank transfer KA -> GJ with T+1 lag & shared UTR
+                new BankTransactionRecord
+                {
+                    ClientId = ka.Id, FinancialYear = "2025-26", StatementId = kaStmt, BankAccountId = kaAcc.Id,
+                    TransactionDate = new DateTime(2025, 11, 10), Debit = 25000m, Credit = 0m,
+                    ReferenceNumber = "UTR9988776655", Narration = "NEFT-UTR9988776655-MITANSH GUJARAT TRANSFER",
+                    Mode = "Payment", MappingStatus = "Mapping Required", LedgerName = "",
+                    TransactionId = "T-KA-TRF", Fingerprint = "F-KA-TRF", ImportedUtc = DateTime.UtcNow
+                },
+                // Rule 3a duplicate-account trap: same account number in MH must NOT auto-match!
+                new BankTransactionRecord
+                {
+                    ClientId = ka.Id, FinancialYear = "2025-26", StatementId = kaStmt, BankAccountId = kaAcc.Id,
+                    TransactionDate = new DateTime(2025, 11, 15), Debit = 12345m, Credit = 0m,
+                    ReferenceNumber = "UTR1112223334", Narration = "NEFT-UTR1112223334-DUP ACCOUNT TRAP",
+                    Mode = "Payment", MappingStatus = "Mapping Required", LedgerName = "",
+                    TransactionId = "T-KA-TRAP", Fingerprint = "F-KA-TRAP", ImportedUtc = DateTime.UtcNow
+                },
+                // Rule 3b + 4: Bank Payment mapped to Gujarat Branch (Tatvam)
+                new BankTransactionRecord
+                {
+                    ClientId = ka.Id, FinancialYear = "2025-26", StatementId = kaStmt, BankAccountId = kaAcc.Id,
+                    TransactionDate = new DateTime(2025, 11, 6), Debit = 50000m, Credit = 0m,
+                    ReferenceNumber = "0000531017358017", Narration = "IMPS-531017358017-TATVAM HEALTHCARE PRIVATE LIMITED",
+                    Mode = "Payment", MappingStatus = "Mapped", LedgerName = "Gujarat Branch",
+                    TransactionId = "T-KA-TATVAM", Fingerprint = "F-KA-TATVAM", ImportedUtc = DateTime.UtcNow
+                },
+                // Rule 3b + 4: Bank Receipt mapped to Gujarat Branch (Amazon)
+                new BankTransactionRecord
+                {
+                    ClientId = ka.Id, FinancialYear = "2025-26", StatementId = kaStmt, BankAccountId = kaAcc.Id,
+                    TransactionDate = new DateTime(2026, 1, 21), Debit = 0m, Credit = 213.69m,
+                    ReferenceNumber = "0000602117146898", Narration = "IMPS-602117146898-AMAZON SELLER SERVICES PVT LTD",
+                    Mode = "Receipt", MappingStatus = "Mapped", LedgerName = "Gujarat Branch",
+                    TransactionId = "T-KA-AMZ", Fingerprint = "F-KA-AMZ", ImportedUtc = DateTime.UtcNow
+                },
+                // GJ side of bank transfer (T+1 clearing lag)
+                new BankTransactionRecord
+                {
+                    ClientId = gj.Id, FinancialYear = "2025-26", StatementId = gjStmt, BankAccountId = gjAcc.Id,
+                    TransactionDate = new DateTime(2025, 11, 11), Debit = 0m, Credit = 25000m,
+                    ReferenceNumber = "UTR9988776655", Narration = "NEFT CR-UTR9988776655-MITANSH KARNATAKA TRANSFER",
+                    Mode = "Receipt", MappingStatus = "Mapping Required", LedgerName = "",
+                    TransactionId = "T-GJ-TRF", Fingerprint = "F-GJ-TRF", ImportedUtc = DateTime.UtcNow
+                },
+                // MH same-account-number trap credit
+                new BankTransactionRecord
+                {
+                    ClientId = mh.Id, FinancialYear = "2025-26", StatementId = mhStmt, BankAccountId = mhSameAcc.Id,
+                    TransactionDate = new DateTime(2025, 11, 15), Debit = 0m, Credit = 12345m,
+                    ReferenceNumber = "UTR1112223334", Narration = "NEFT CR-UTR1112223334-DUP ACCOUNT TRAP",
+                    Mode = "Receipt", MappingStatus = "Mapping Required", LedgerName = "",
+                    TransactionId = "T-MH-TRAP", Fingerprint = "F-MH-TRAP", ImportedUtc = DateTime.UtcNow
+                }
+            ]);
+
+            // Add a Cash Payment in KA -> Gujarat Branch and a Manual Journal in KA -> Maharashtra Branch
+            banking.SaveCashEntry(new CashEntryRecord
+            {
+                ClientId = ka.Id, FinancialYear = "2025-26", EntryDate = new DateTime(2025, 12, 1),
+                EntryLedger = "Gujarat Branch", MappedMasterLedger = "Gujarat Branch",
+                CommonLedger = "Cash", Debit = 4500m, Credit = 0m,
+                VoucherType = "Payment", Status = "Ready", EntryId = "CSH-IB-1",
+                Narration = "Cash paid to Gujarat courier"
+            });
+            journals.SaveVoucher(new JournalVoucher
+            {
+                ClientId = ka.Id, FinancialYear = "2025-26", PeriodKey = "2025-12", PeriodLabel = "Dec 2025",
+                VoucherDate = new DateTime(2025, 12, 5), VoucherNumber = "KA-JRN-1", VoucherType = "Journal",
+                Narration = "Shared software allocation to MH", WorkflowStatus = "Ready",
+                Lines =
+                [
+                    new JournalLine { LineNumber = 1, LedgerName = "Maharashtra Branch", DrCr = "Dr", Amount = 8000m },
+                    new JournalLine { LineNumber = 2, LedgerName = "Software Expenses", DrCr = "Cr", Amount = 8000m }
+                ]
+            });
+
+            var sync2 = engine.DetectAndSyncInterBranchTransactions(parent.Id, runBankTransferAutoMatch: true);
+            Check(sync2.AutoMatchedBankTransfers == 1, $"Expected exactly 1 inter-branch bank transfer auto-match (same-account trap ignored), got {sync2.AutoMatchedBankTransfers}.");
+            Check(sync2.PendingCounterparts == 4, $"Expected 4 pending counterparts (Tatvam, Amazon, Cash, Journal), got {sync2.PendingCounterparts}.");
+
+            var kaTransferTx = banking.GetTransactions(ka.Id, "2025-26").Single(t => t.TransactionId == "T-KA-TRF");
+            var gjTransferTx = banking.GetTransactions(gj.Id, "2025-26").Single(t => t.TransactionId == "T-GJ-TRF");
+            Check(kaTransferTx.LedgerName == "Gujarat Branch" && kaTransferTx.Mode == "Contra" && kaTransferTx.MatchId.StartsWith("IBTRF-", StringComparison.Ordinal),
+                "KA side of matched inter-branch bank transfer was not updated to Gujarat Branch Contra.");
+            Check(gjTransferTx.LedgerName == "Karnataka Branch" && gjTransferTx.Mode == "Contra" && gjTransferTx.MatchId == kaTransferTx.MatchId,
+                "GJ side of matched inter-branch bank transfer was not updated to Karnataka Branch Contra.");
+
+            // Rule 4: Counterpart Journals with auto-filled opposite branch side
+            var tatvamLink = sync2.Transactions.Single(t => t.SourceDocumentKey == "T-KA-TATVAM");
+            Check(tatvamLink.SourceDrCr == "Dr" && tatvamLink.TargetMirrorDrCr == "Cr" && tatvamLink.TargetMirrorBranchLedgerName == "Karnataka Branch",
+                "Tatvam payment should auto-fill GJ journal with Cr Karnataka Branch.");
+
+            // Reject self-posting to Karnataka Branch
+            var rejectedSelf = false;
+            try
+            {
+                engine.CreateOrUpdateCounterpartJournal(new InterBranchCounterpartRequest(tatvamLink.Id, "Karnataka Branch"));
+            }
+            catch (InvalidOperationException) { rejectedSelf = true; }
+            Check(rejectedSelf, "Counterpart Journal must reject posting to the mirror branch ledger itself.");
+
+            // Create Tatvam counterpart Journal (verbatim narration, Being OFF)
+            var tatvamResult = engine.CreateOrUpdateCounterpartJournal(new InterBranchCounterpartRequest(tatvamLink.Id, "Tatvam Healthcare Private Limited"));
+            Check(tatvamResult.JournalVoucher.VoucherType == "Journal", "Counterpart voucher must be Journal.");
+            Check(tatvamResult.JournalVoucher.Narration == "IMPS-531017358017-TATVAM HEALTHCARE PRIVATE LIMITED", "Narration must remain verbatim when Add Being is OFF.");
+            Check(tatvamResult.JournalVoucher.Lines.Single(l => l.LedgerName == "Tatvam Healthcare Private Limited").DrCr == "Dr", "Tatvam must be Dr in GJ.");
+            Check(tatvamResult.JournalVoucher.Lines.Single(l => l.LedgerName == "Karnataka Branch").DrCr == "Cr", "Karnataka Branch must be auto-filled Cr in GJ.");
+
+            // Create Amazon counterpart Journal (receipt -> Dr Karnataka Branch / Cr Amazon)
+            var amzLink = sync2.Transactions.Single(t => t.SourceDocumentKey == "T-KA-AMZ");
+            var amzResult = engine.CreateOrUpdateCounterpartJournal(new InterBranchCounterpartRequest(amzLink.Id, "Amazon Seller Services Pvt Ltd"));
+            Check(amzResult.JournalVoucher.Lines.Single(l => l.LedgerName == "Karnataka Branch").DrCr == "Dr", "Karnataka Branch must be auto-filled Dr for receipt.");
+            Check(amzResult.JournalVoucher.Lines.Single(l => l.LedgerName == "Amazon Seller Services Pvt Ltd").DrCr == "Cr", "Amazon must be Cr for receipt.");
+
+            // Cash counterpart using inline "+ Create New Ledger" with Being ON
+            VoucherBeingPolicyRuntime.Update(new VoucherBeingSettings { Journal = true });
+            var cashLink = sync2.Transactions.Single(t => t.SourceModule == InterBranchSourceModule.Cash);
+            var cashResult = engine.CreateOrUpdateCounterpartJournal(new InterBranchCounterpartRequest(
+                cashLink.Id, "Courier Expenses", CreateLedgerIfMissing: true, NewLedgerParentGroup: "Indirect Expenses"));
+            Check(cashResult.CreatedNewLedger, "Expected new ledger to be created in GJ.");
+            Check(cashResult.JournalVoucher.Narration.StartsWith("Being ", StringComparison.Ordinal), "Being policy should prefix when enabled.");
+            VoucherBeingPolicyRuntime.Update(new VoucherBeingSettings { Journal = false });
+
+            // Re-sync idempotency & exact zero mirror variance between KA and GJ
+            var sync3 = engine.DetectAndSyncInterBranchTransactions(gj.Id, runBankTransferAutoMatch: true);
+            Check(sync3.CounterpartJournalsCreated == 3 && sync3.PendingCounterparts == 1 && sync3.AutoMatchedBankTransfers == 1,
+                $"Expected 3 journals / 1 pending (MH) / 1 matched transfer after re-sync, got {sync3.CounterpartJournalsCreated}/{sync3.PendingCounterparts}/{sync3.AutoMatchedBankTransfers}.");
+            Check(journals.GetVouchers(gj.Id, "2025-26").Count == 3, "Re-sync must never create duplicate counterpart journals or ping-pong them.");
+            var kaToGj = sync3.Summaries.Single(s => s.BranchClientId == ka.Id && s.SiblingClientId == gj.Id);
+            var gjToKa = sync3.Summaries.Single(s => s.BranchClientId == gj.Id && s.SiblingClientId == ka.Id);
+            Check(Math.Abs(kaToGj.NetBalance + gjToKa.NetBalance) < 0.01m,
+                $"KA↔GJ mirror variance must be 0.00! KA={kaToGj.NetBalance}, GJ={gjToKa.NetBalance}");
+
+            // Unlink & delete counterpart journal cleanly
+            var unlinked = engine.UnlinkCounterpartJournal(cashLink.Id, deleteJournal: true);
+            Check(unlinked.Status == InterBranchMatchStatus.PendingCounterpart && journals.GetVouchers(gj.Id, "2025-26").Count == 2,
+                "Unlink should delete engine-created journal and reset status to PendingCounterpart.");
+
+            // Detect external manual deletion of counterpart journal on re-sync
+            journals.DeleteVoucher(amzResult.JournalVoucher.PersistentId);
+            var sync4 = engine.DetectAndSyncInterBranchTransactions(ka.Id, runBankTransferAutoMatch: false);
+            Check(sync4.Transactions.Single(t => t.SourceDocumentKey == "T-KA-AMZ").Status == InterBranchMatchStatus.PendingCounterpart,
+                "Manually deleted counterpart journal must revert link back to PendingCounterpart.");
+
+            Console.WriteLine("PASS: BranchDivisionEngineTests (all 4 rules, 3-branch family, transfer auto-match, counterpart journals, inline ledger create, unlink, deletion recovery & zero mirror variance).");
+        }
+        finally
+        {
+            VoucherBeingPolicyRuntime.Update(previousBeing);
+            SqliteConnection.ClearAllPools();
+            try { if (File.Exists(tempDb)) File.Delete(tempDb); } catch { }
+            try { if (File.Exists(tempDb + "-wal")) File.Delete(tempDb + "-wal"); } catch { }
+            try { if (File.Exists(tempDb + "-shm")) File.Delete(tempDb + "-shm"); } catch { }
+        }
+    }
+}

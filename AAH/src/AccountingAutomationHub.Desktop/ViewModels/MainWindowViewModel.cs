@@ -18,6 +18,7 @@ using AccountingAutomationHub.Domain.Imports;
 using AccountingAutomationHub.Domain.Governance;
 using AccountingAutomationHub.Infrastructure.Accounting;
 using AccountingAutomationHub.Infrastructure.Banking;
+using AccountingAutomationHub.Infrastructure.Branches;
 using AccountingAutomationHub.Infrastructure.Clients;
 using AccountingAutomationHub.Infrastructure.Imports;
 using AccountingAutomationHub.Infrastructure.Gst;
@@ -118,6 +119,8 @@ public sealed class MainWindowViewModel :
     private readonly PortalLoginsViewModel _portalLoginsViewModel;
     private readonly TaxCreditReconciliationViewModel _taxCreditViewModel;
     private readonly LedgerVerificationViewModel _ledgerVerificationViewModel;
+    private readonly BranchDivisionEngine _branchDivisionEngine;
+    private readonly BranchDivisionsViewModel _branchDivisionsViewModel;
     private readonly TallyClientViewModel _tallyClientViewModel;
     private readonly MobileLinkViewModel _mobileLinkViewModel;
     private readonly AccountingStatementViewModel _balanceSheetViewModel;
@@ -144,6 +147,8 @@ public sealed class MainWindowViewModel :
     private readonly NavigationItem _portalLoginsNavigationItem;
     private readonly NavigationItem _taxCreditNavigationItem;
     private readonly NavigationItem _ledgerVerificationNavigationItem;
+    private readonly NavigationItem _branchDivisionsNavigationItem;
+    private string _ensuredSiblingBranchScope = string.Empty;
     private readonly NavigationItem _tallyNavigationItem;
     private readonly NavigationItem _mobileLinkNavigationItem;
     private readonly NavigationItem _nilReturnsNavigationItem;
@@ -777,6 +782,17 @@ public sealed class MainWindowViewModel :
         _profitAndLossViewModel.AttachTallyCoordinator(_tallyCoordinator);
         _ledgerVerificationViewModel.AttachTallyCoordinator(_tallyCoordinator);
 
+        _branchDivisionEngine = new BranchDivisionEngine(
+            ApplicationDataPaths.DatabasePath,
+            (changedClientId, changedFy) => _ledgerTotalService.Invalidate(changedClientId, changedFy));
+        _branchDivisionsViewModel = new BranchDivisionsViewModel(
+            _clientContext,
+            _branchDivisionEngine,
+            _liveChangeHub,
+            () => !NetworkClientRuntime.IsNetworkClient &&
+                  (DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.EditAccounting) ||
+                   DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.JournalCreate)));
+
         _clientsViewModel =
             new ClientManagementViewModel(
                 _clientRepository,
@@ -959,6 +975,13 @@ public sealed class MainWindowViewModel :
                 "LV",
                 "3-Way Party Statement, AAH Books & Tally XML matching, monthly closing & voucher creation",
                 () => _ledgerVerificationViewModel);
+
+        _branchDivisionsNavigationItem =
+            new NavigationItem(
+                "Branch / Divisions",
+                "BD",
+                "Auto-created sibling branch ledgers, inter-branch bank transfer matching & counterpart Journals",
+                () => { _branchDivisionsViewModel.PrepareForDisplay(); return _branchDivisionsViewModel; });
 
         _tallyClientViewModel = new TallyClientViewModel(
             _clientContext, _tallyRepository, _tallyCoordinator, _governanceRepository);
@@ -1471,6 +1494,9 @@ public sealed class MainWindowViewModel :
                     _masterRepository.Upsert(privateClient.Id, privateClient.FinancialYear,
                         MasterSynchronizationService.StandardStructure(
                             string.IsNullOrWhiteSpace(parent.LegalName) ? parent.ClientName : parent.LegalName));
+                var familyForNewBranch = _branchDivisionEngine.GetBranchFamily(privateClient.Id);
+                if (familyForNewBranch is not null)
+                    _branchDivisionEngine.EnsureSiblingBranchLedgers(familyForNewBranch);
                 // The existing Purchase/Sales/Banking/Journal repositories are
                 // keyed by ClientId + FY. A private saved ClientId isolates the
                 // branch without duplicating the Client Directory entry.
@@ -1508,6 +1534,29 @@ public sealed class MainWindowViewModel :
                     throw new InvalidOperationException("The private branch parent was not found.");
                 _privateBranchParentClientId = parent.Id;
                 _branchParentDisplayName = parent.ClientName;
+                var existingBranchCount = _privateBranchAccounts.FindByParent(parent.Id).Count;
+                if (existingBranchCount >= 2)
+                {
+                    var ensureKey = $"{parent.Id}|{parent.FinancialYear}|{existingBranchCount}";
+                    if (!_ensuredSiblingBranchScope.Equals(ensureKey, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _ensuredSiblingBranchScope = ensureKey;
+                        var ensureParentId = parent.Id;
+                        _ = Task.Run(() =>
+                        {
+                            try
+                            {
+                                var fam = _branchDivisionEngine.GetBranchFamily(ensureParentId);
+                                if (fam is not null)
+                                    _branchDivisionEngine.EnsureSiblingBranchLedgers(fam);
+                            }
+                            catch
+                            {
+                                // Non-fatal background ledger sync; opening Branch / Divisions retries directly.
+                            }
+                        });
+                    }
+                }
                 var separateBooksEnabled = BranchAccountingModePreference.IsEnabled(
                     _applicationPreferences.Get(BranchAccountingModePreference.Key(parent.Id)));
                 var configuredBranches = ClientBranchCatalog.Resolve(parent,
@@ -3718,6 +3767,8 @@ public sealed class MainWindowViewModel :
                 choices.Add(new NavigationItem("Tally Import", "T",
                     "Consolidated · existing Dashboard Tally link and export design",
                     () => _consolidatedTallyImportPage!));
+                if (CanViewModule(GovernancePermissions.ReadData))
+                    choices.Add(_branchDivisionsNavigationItem);
                 // The normal Client/FY already has a distinct Tally connection
                 // and deleted-voucher recovery module. Reuse that SAME page
                 // for the consolidated parent as well; it remains separate
@@ -3774,6 +3825,8 @@ public sealed class MainWindowViewModel :
                             ? "Fixed Assets"
                         : SelectedNavigationItem is null && CurrentPage is JournalViewModel
                             ? "Journal"
+                            : SelectedNavigationItem is null && CurrentPage is BranchDivisionsViewModel
+                                ? "Branch / Divisions"
                             : SelectedNavigationItem is null && ReferenceEquals(CurrentPage, _balanceSheetViewModel)
                                 ? "Balance Sheet"
                                 : SelectedNavigationItem is null && ReferenceEquals(CurrentPage, _profitAndLossViewModel)
@@ -3902,6 +3955,9 @@ public sealed class MainWindowViewModel :
         if (!NetworkClientRuntime.IsNetworkClient && CanViewModule(GovernancePermissions.ReadData)) available.Add(_portalLoginsNavigationItem);
         if (CanViewModule(GovernancePermissions.ReadData)) available.Add(_taxCreditNavigationItem);
         if (CanViewModule(GovernancePermissions.ReadData)) available.Add(_ledgerVerificationNavigationItem);
+        if (!NetworkClientRuntime.IsNetworkClient && CanViewModule(GovernancePermissions.ReadData) &&
+            _branchDivisionEngine.HasBranches(client.Id))
+            available.Add(_branchDivisionsNavigationItem);
         if (!NetworkClientRuntime.IsNetworkClient && CanViewModule(GovernancePermissions.TallyView)) available.Add(_tallyNavigationItem);
         // R42 Mobile Link is a Client/FY module on the Main Server Windows app. Android
         // authentication and access checks remain enforced by SecureLanServerService.
@@ -5467,6 +5523,30 @@ public sealed class MainWindowViewModel :
                         if (ReferenceEquals(CurrentPage, consolidated) &&
                             _clientContext.CurrentClient?.Id == openClient.Id)
                             consolidated.RefreshAfterCommittedAccountingChange();
+                    }), DispatcherPriority.Background);
+            }
+        }
+
+        if ((change.Area is AccountingLiveArea.Banking or AccountingLiveArea.Cash or
+             AccountingLiveArea.Journal or AccountingLiveArea.Masters) &&
+            CurrentPage is BranchDivisionsViewModel branchDivisions &&
+            openClient is not null &&
+            openClient.FinancialYear.Equals(change.FinancialYear, StringComparison.OrdinalIgnoreCase))
+        {
+            var openFamily = _branchDivisionEngine.GetBranchFamily(openClient.Id);
+            if (openFamily is not null &&
+                (change.ClientId == openFamily.ParentClientId ||
+                 openFamily.Branches.Any(b => b.ClientId == change.ClientId)))
+            {
+                var dispatcher = System.Windows.Application.Current?.Dispatcher;
+                if (dispatcher is not null)
+                    _ = dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (ReferenceEquals(CurrentPage, branchDivisions) &&
+                            _clientContext.CurrentClient?.Id == openClient.Id &&
+                            !branchDivisions.IsCounterpartModalOpen &&
+                            !branchDivisions.IsBusy)
+                            branchDivisions.PrepareForDisplay();
                     }), DispatcherPriority.Background);
             }
         }

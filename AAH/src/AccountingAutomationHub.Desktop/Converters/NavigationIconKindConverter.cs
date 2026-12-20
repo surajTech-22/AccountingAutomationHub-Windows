@@ -31,6 +31,7 @@ public sealed class NavigationIconKindConverter : IValueConverter
             "Portal Logins" => PackIconMaterialKind.ShieldKeyOutline,
             "26AS" => PackIconMaterialKind.FileDocumentCheckOutline,
             "Ledger Verification" => PackIconMaterialKind.FileDocumentCheckOutline,
+            "Branch / Divisions" => PackIconMaterialKind.SourceBranch,
             "Tally" => PackIconMaterialKind.SyncCircle,
             "Tally Import" => PackIconMaterialKind.DatabaseImportOutline,
             "Mobile Link" => PackIconMaterialKind.CellphoneLink,

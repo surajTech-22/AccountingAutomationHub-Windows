@@ -1458,6 +1458,10 @@ public partial class MainWindow : Window
                 Execute(ledgerVerification.RefreshPartiesCommand);
                 break;
 
+            case BranchDivisionsViewModel branchDivisions:
+                Execute(branchDivisions.RefreshCommand);
+                break;
+
             case SettingsViewModel settings:
                 if (NetworkClientRuntime.IsNetworkClient) Execute(settings.CheckNetworkUpdateCommand);
                 else Execute(settings.RefreshFoldersCommand);
@@ -1481,6 +1485,10 @@ public partial class MainWindow : Window
             case LedgerVerificationViewModel lv when lv.IsActionModalOpen:
                 Execute(lv.CloseActionModalCommand);
                 break;
+
+            case BranchDivisionsViewModel bd when bd.IsCounterpartModalOpen:
+                Execute(bd.CloseModalCommand);
+                break;
         }
     }
 
@@ -1503,6 +1511,13 @@ public partial class MainWindow : Window
         {
             var ledgerView = FindVisibleVisualChild<LedgerVerificationView>(root);
             if (ledgerView is not null && ledgerView.FocusSearchBox(searchText))
+                return true;
+        }
+
+        if (ViewModel?.CurrentPage is BranchDivisionsViewModel)
+        {
+            var branchView = FindVisibleVisualChild<BranchDivisionsView>(root);
+            if (branchView is not null && branchView.FocusSearchBox(searchText))
                 return true;
         }
 

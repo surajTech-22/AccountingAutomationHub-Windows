@@ -10,6 +10,12 @@ public sealed class SqliteJournalRepository : IJournalRepository
 {
     private readonly string _connectionString;
 
+    public SqliteJournalRepository(string connectionString)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        _connectionString = connectionString;
+    }
+
     public SqliteJournalRepository()
     {
         ApplicationDataPaths.EnsureFolders();
