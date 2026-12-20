@@ -6784,14 +6784,21 @@ public sealed class BankingViewModel : PageViewModel
                 string.IsNullOrWhiteSpace(client.ClientName) ? client.ClientCode : client.ClientName);
             var path = Path.Combine(folder, $"{clientName}.xlsx");
 
+            var branchEngine = new AccountingAutomationHub.Infrastructure.Branches.BranchDivisionEngine(
+                AccountingAutomationHub.Infrastructure.Persistence.ApplicationDataPaths.DatabasePath,
+                (changedClientId, changedFy) => _ledgerTotalService.Invalidate(changedClientId, changedFy));
+            var interBranchOptions = BankSuspenseWorkbookService.BuildInterBranchExportOptions(
+                client.Id, client.FinancialYear, branchEngine, _masterRepository);
             var masterLedgerNames = _masterRepository.Get(client.Id, client.FinancialYear, includeArchived: false, string.Empty)
                 .Where(m => m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !m.IsArchived)
                 .Select(m => m.Name);
 
-            WriteSuspenseWorkbook(path, client, rows, Accounts, masterLedgerNames);
+            WriteSuspenseWorkbook(path, client, rows, Accounts, masterLedgerNames, interBranchOptions);
             StatusText =
                 $"Exported {rows.Length:N0} Suspense / empty-ledger Bank Statement row(s) automatically: {path}. " +
-                "Fill the yellow Ledger column (dropdown or new name) and save; Auto Import recognizes this AAH Suspense workbook directly.";
+                (interBranchOptions is not null
+                    ? "Fill Ledger (and optionally Branch Counterpart Ledger for inter-branch rows) and save; Auto Import creates the branch counterpart Journal too."
+                    : "Fill the yellow Ledger column (dropdown or new name) and save; Auto Import recognizes this AAH Suspense workbook directly.");
             Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
         }
         catch (Exception exception)
@@ -6818,13 +6825,26 @@ public sealed class BankingViewModel : PageViewModel
 
         try
         {
+            var branchEngine = new AccountingAutomationHub.Infrastructure.Branches.BranchDivisionEngine(
+                AccountingAutomationHub.Infrastructure.Persistence.ApplicationDataPaths.DatabasePath,
+                (changedClientId, changedFy) => _ledgerTotalService.Invalidate(changedClientId, changedFy));
             var service = new BankSuspenseWorkbookService(
                 _repository,
                 _masterRepository,
                 _mappingService,
                 _governanceRepository,
-                _partyLedgerMappingRepository);
+                _partyLedgerMappingRepository,
+                branchEngine);
             var result = service.Import(dialog.FileName, client.Id, client.FinancialYear, syncLedgerMasterSheetInWorkbook: true);
+
+            if (result.InterBranchJournalsCreated > 0)
+            {
+                foreach (var targetClientId in result.InterBranchTargetClients)
+                {
+                    _ledgerTotalService.Invalidate(targetClientId, client.FinancialYear);
+                    _liveChangeHub.Publish(targetClientId, client.FinancialYear, AccountingLiveArea.Journal, "Suspense inter-branch counterpart Journal created");
+                }
+            }
 
             if (result.CreatedMasters > 0)
             {
@@ -6837,7 +6857,7 @@ public sealed class BankingViewModel : PageViewModel
                 _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Masters, "Suspense Ledger Master created");
             }
 
-            if (result.Updated > 0 || result.CreatedMasters > 0 || result.RoutedToLedgerMapping > 0)
+            if (result.Updated > 0 || result.CreatedMasters > 0 || result.RoutedToLedgerMapping > 0 || result.InterBranchJournalsCreated > 0)
             {
                 LedgerMappings.ReplaceRange(_repository.GetLedgerMappings(client.Id, client.FinancialYear));
                 _ledgerMappingsLoaded = true;
@@ -6911,7 +6931,8 @@ public sealed class BankingViewModel : PageViewModel
         AccountingAutomationHub.Domain.Clients.ClientProfile client,
         IReadOnlyList<BankTransactionRecord> rows,
         IEnumerable<BankAccountRecord> accounts,
-        IEnumerable<string>? masterLedgerNames = null)
+        IEnumerable<string>? masterLedgerNames = null,
+        BankSuspenseInterBranchExportOptions? interBranch = null)
     {
         BankSuspenseWorkbookWriter.WriteExportWorkbook(
             path,
@@ -6921,7 +6942,8 @@ public sealed class BankingViewModel : PageViewModel
             client.FinancialYear,
             rows,
             accounts,
-            masterLedgerNames);
+            masterLedgerNames,
+            interBranch);
     }
 
     private void ExportCashExcelFormat()

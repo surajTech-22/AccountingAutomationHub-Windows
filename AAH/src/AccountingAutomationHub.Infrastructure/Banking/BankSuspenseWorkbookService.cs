@@ -2,8 +2,10 @@ using System.Globalization;
 using AccountingAutomationHub.Application.Banking;
 using AccountingAutomationHub.Application.Masters;
 using AccountingAutomationHub.Domain.Banking;
+using AccountingAutomationHub.Domain.Branches;
 using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Masters;
+using AccountingAutomationHub.Infrastructure.Branches;
 using AccountingAutomationHub.Infrastructure.Governance;
 using AccountingAutomationHub.Infrastructure.Masters;
 using AccountingAutomationHub.Infrastructure.Spreadsheets;
@@ -23,6 +25,7 @@ public sealed class BankSuspenseWorkbookService
     public const string LedgerMasterSheetName = "Ledger Master";
     public const string MetaSheetName = "__AAH_SUSPENSE_META";
     public const string LedgerListSheetName = "__AAH_LEDGER_LIST";
+    public const string BranchLedgerListSheetName = "__AAH_BRANCH_LEDGER_LIST";
     public const string GroupListSheetName = "__AAH_GROUP_LIST";
     public const string WorkbookKind = "Accounting Automation Hub Bank Suspense Mapping";
     public const string SuspenseAliasKeyPrefix = "SUSPENSE_ALIAS:";
@@ -32,19 +35,66 @@ public sealed class BankSuspenseWorkbookService
     private readonly BankLedgerMappingService _mappingService;
     private readonly SqliteGovernanceRepository? _governanceRepository;
     private readonly IPartyLedgerMappingRepository? _partyLedgerMappingRepository;
+    private readonly BranchDivisionEngine? _branchEngine;
 
     public BankSuspenseWorkbookService(
         IBankingRepository repository,
         IMasterRepository masterRepository,
         BankLedgerMappingService mappingService,
         SqliteGovernanceRepository? governanceRepository = null,
-        IPartyLedgerMappingRepository? partyLedgerMappingRepository = null)
+        IPartyLedgerMappingRepository? partyLedgerMappingRepository = null,
+        BranchDivisionEngine? branchEngine = null)
     {
         _repository = repository;
         _masterRepository = masterRepository;
         _mappingService = mappingService;
         _governanceRepository = governanceRepository;
         _partyLedgerMappingRepository = partyLedgerMappingRepository;
+        _branchEngine = branchEngine;
+    }
+
+    public static BankSuspenseInterBranchExportOptions? BuildInterBranchExportOptions(
+        long clientId,
+        string financialYear,
+        BranchDivisionEngine? branchEngine,
+        IMasterRepository masterRepository)
+    {
+        if (branchEngine is null || clientId <= 0 || string.IsNullOrWhiteSpace(financialYear))
+            return null;
+        var family = branchEngine.GetBranchFamily(clientId);
+        if (family is null || !family.HasBranches) return null;
+
+        var ensured = branchEngine.EnsureSiblingBranchLedgers(family);
+        if (!ensured.LedgerMap.TryGetValue(clientId, out var mySiblingLedgers) || mySiblingLedgers.Count == 0)
+            return null;
+
+        var siblingBranchNames = mySiblingLedgers.Values
+            .Where(v => !string.IsNullOrWhiteSpace(v))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(v => v, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        var counterpartLedgers = new List<string>();
+        foreach (var sibling in family.Branches)
+        {
+            if (sibling.ClientId == clientId) continue;
+            var mirrorToExclude = ensured.LedgerMap.TryGetValue(sibling.ClientId, out var sibMap) &&
+                                  sibMap.TryGetValue(clientId, out var m)
+                ? m
+                : string.Empty;
+            counterpartLedgers.AddRange(
+                masterRepository.Get(sibling.ClientId, family.FinancialYear, includeArchived: false, string.Empty)
+                    .Where(master => master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !master.IsArchived)
+                    .Select(master => master.Name.Trim())
+                    .Where(name => name.Length > 0 && !name.Equals(mirrorToExclude, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        return new BankSuspenseInterBranchExportOptions(
+            siblingBranchNames,
+            counterpartLedgers
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToArray());
     }
 
     public static bool IsSuspenseWorkbook(string path)
@@ -103,8 +153,29 @@ public sealed class BankSuspenseWorkbookService
             : headers.ContainsKey("New Ledger")
                 ? "New Ledger"
                 : string.Empty;
+        var branchCounterpartColumn = headers.ContainsKey("Branch Counterpart Ledger")
+            ? "Branch Counterpart Ledger"
+            : headers.ContainsKey("Counterpart Ledger")
+                ? "Counterpart Ledger"
+                : headers.ContainsKey("Inter-Branch Ledger")
+                    ? "Inter-Branch Ledger"
+                    : string.Empty;
         if (!headers.ContainsKey("Transaction DB ID") || ledgerColumn.Length == 0)
             throw new InvalidOperationException("Required Transaction DB ID / Ledger columns are missing.");
+
+        var branchFamily = _branchEngine?.GetBranchFamily(clientId);
+        var siblingBranchLedgerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var branchExportOptions = (BankSuspenseInterBranchExportOptions?)null;
+        if (branchFamily is not null && branchFamily.HasBranches && _branchEngine is not null)
+        {
+            var ensured = _branchEngine.EnsureSiblingBranchLedgers(branchFamily);
+            if (ensured.LedgerMap.TryGetValue(clientId, out var mySibs))
+            {
+                foreach (var name in mySibs.Values)
+                    siblingBranchLedgerNames.Add(name.Trim());
+            }
+            branchExportOptions = BuildInterBranchExportOptions(clientId, financialYear, _branchEngine, _masterRepository);
+        }
 
         var currentTransactionsList = _repository.GetTransactions(clientId, financialYear, includeArchived: false)
             .Where(row => row.Id > 0)
@@ -156,11 +227,16 @@ public sealed class BankSuspenseWorkbookService
 
         var unknownByTransactionId = new Dictionary<long, string>();
         var unknownStats = new Dictionary<string, UnknownLedgerTracker>(StringComparer.OrdinalIgnoreCase);
+        var interBranchCounterparts = new List<(long TxId, string CounterpartLedger, int RowNumber)>();
+        var touchedInterBranch = false;
 
         for (var rowNumber = 2; rowNumber <= sheet.MaxRow; rowNumber++)
         {
             var idText = Cell(rowNumber, "Transaction DB ID");
             var requested = AccountingText.DisplayName(Cell(rowNumber, ledgerColumn));
+            var branchCounterpart = branchCounterpartColumn.Length > 0
+                ? AccountingText.DisplayName(Cell(rowNumber, branchCounterpartColumn))
+                : string.Empty;
             if (idText.Length == 0 && requested.Length == 0) continue;
             if (requested.Length == 0) { unchanged++; continue; }
 
@@ -215,7 +291,15 @@ public sealed class BankSuspenseWorkbookService
             if (!IsEmptyLedgerForExport(transaction))
             {
                 var compareName = resolvedMaster?.Name ?? requested;
-                if (TallyMasterIdentity.Equivalent(transaction.LedgerName, compareName)) unchanged++;
+                if (TallyMasterIdentity.Equivalent(transaction.LedgerName, compareName))
+                {
+                    unchanged++;
+                    if (branchCounterpart.Length > 0 && siblingBranchLedgerNames.Contains(transaction.LedgerName.Trim()))
+                    {
+                        interBranchCounterparts.Add((transaction.Id, branchCounterpart, rowNumber));
+                        touchedInterBranch = true;
+                    }
+                }
                 else conflicts++;
                 continue;
             }
@@ -259,6 +343,47 @@ public sealed class BankSuspenseWorkbookService
             transaction.MappingStatus = "Mapped";
             _repository.SaveTransaction(transaction);
             updated++;
+            if (siblingBranchLedgerNames.Contains(canonical))
+            {
+                touchedInterBranch = true;
+                if (branchCounterpart.Length > 0)
+                    interBranchCounterparts.Add((transaction.Id, branchCounterpart, rowNumber));
+            }
+        }
+
+        var interBranchSynced = 0;
+        var interBranchJournalsCreated = 0;
+        var interBranchTargetClients = new HashSet<long>();
+        if (_branchEngine is not null && branchFamily is not null && branchFamily.HasBranches &&
+            (touchedInterBranch || interBranchCounterparts.Count > 0))
+        {
+            var ibSync = _branchEngine.DetectAndSyncInterBranchTransactions(clientId, runBankTransferAutoMatch: true);
+            interBranchSynced = ibSync.TotalTransactions;
+            foreach (var (txId, counterpartName, rowNo) in interBranchCounterparts)
+            {
+                var link = ibSync.Transactions.FirstOrDefault(t =>
+                    t.SourceClientId == clientId &&
+                    t.SourceModule == InterBranchSourceModule.Bank &&
+                    t.SourceRecordId == txId);
+                if (link is null)
+                {
+                    errors.Add($"row {rowNo}: Inter-branch link not found for counterpart '{counterpartName}'.");
+                    continue;
+                }
+                if (link.Status == InterBranchMatchStatus.AutoMatchedBankTransfer)
+                    continue;
+
+                try
+                {
+                    _branchEngine.CreateOrUpdateCounterpartJournal(new InterBranchCounterpartRequest(link.Id, counterpartName));
+                    interBranchJournalsCreated++;
+                    interBranchTargetClients.Add(link.TargetClientId);
+                }
+                catch (Exception ex)
+                {
+                    errors.Add($"row {rowNo}: Mapped to {link.SourceLedgerName}, but counterpart Journal in {link.TargetBranchName} ('{counterpartName}') was not created: {ex.Message}");
+                }
+            }
         }
 
         var routedToLedgerMapping = 0;
@@ -300,7 +425,8 @@ public sealed class BankSuspenseWorkbookService
                 workbook,
                 entries,
                 ledgerNames,
-                groupNames);
+                groupNames,
+                branchExportOptions?.CounterpartLedgerNames);
         }
 
         return new BankSuspenseImportResult(
@@ -312,7 +438,10 @@ public sealed class BankSuspenseWorkbookService
             aliasesLearned,
             routedToLedgerMapping,
             unknownSummaries,
-            workbookUpdatedWithLedgerMaster);
+            workbookUpdatedWithLedgerMaster,
+            interBranchSynced,
+            interBranchJournalsCreated,
+            interBranchTargetClients.ToArray());
     }
 
     private void ProcessLedgerMasterSheet(
@@ -964,9 +1093,13 @@ public sealed record BankSuspenseImportResult(
     int AliasesLearned = 0,
     int RoutedToLedgerMapping = 0,
     IReadOnlyList<string>? UnknownLedgers = null,
-    bool WorkbookUpdatedWithLedgerMaster = false)
+    bool WorkbookUpdatedWithLedgerMaster = false,
+    int InterBranchSynced = 0,
+    int InterBranchJournalsCreated = 0,
+    IReadOnlyList<long>? InterBranchTargetClientIds = null)
 {
     public IReadOnlyList<string> UnknownLedgerList => UnknownLedgers ?? [];
+    public IReadOnlyList<long> InterBranchTargetClients => InterBranchTargetClientIds ?? [];
     public bool HasReview => Conflicts > 0 || Errors.Count > 0 || UnknownLedgerList.Count > 0;
 
     public string Summary
@@ -976,6 +1109,7 @@ public sealed record BankSuspenseImportResult(
             var extras = new List<string>();
             if (CreatedMasters > 0) extras.Add($"created {CreatedMasters:N0} master(s)");
             if (AliasesLearned > 0) extras.Add($"learned {AliasesLearned:N0} alias(es)");
+            if (InterBranchJournalsCreated > 0) extras.Add($"created {InterBranchJournalsCreated:N0} inter-branch Journal(s)");
             if (UnknownLedgerList.Count > 0) extras.Add($"routed {UnknownLedgerList.Count:N0} unknown ledger(s) to Ledger Mapping");
             var extraText = extras.Count > 0 ? ", " + string.Join(", ", extras) : string.Empty;
             return $"Suspense import • mapped {Updated:N0}, unchanged {Unchanged:N0}, conflicts {Conflicts:N0}, errors {Errors.Count:N0}{extraText}.";

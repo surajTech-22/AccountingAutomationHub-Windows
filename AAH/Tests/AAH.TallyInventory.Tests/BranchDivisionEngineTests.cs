@@ -267,7 +267,99 @@ internal static class BranchDivisionEngineTests
             Check(sync4.Transactions.Single(t => t.SourceDocumentKey == "T-KA-AMZ").Status == InterBranchMatchStatus.PendingCounterpart,
                 "Manually deleted counterpart journal must revert link back to PendingCounterpart.");
 
-            Console.WriteLine("PASS: BranchDivisionEngineTests (all 4 rules, 3-branch family, transfer auto-match, counterpart journals, inline ledger create, unlink, deletion recovery & zero mirror variance).");
+            // Inter-branch Suspense Workbook Export + Import round-trip test
+            var suspensePath = Path.Combine(Path.GetTempPath(), "aah-ib-suspense-" + Guid.NewGuid().ToString("N") + ".xlsx");
+            try
+            {
+                var ibPending = new BankTransactionRecord
+                {
+                    ClientId = ka.Id, FinancialYear = "2025-26", StatementId = kaStmt, BankAccountId = kaAcc.Id,
+                    TransactionDate = new DateTime(2026, 2, 12), Debit = 9999m, Credit = 0m,
+                    ReferenceNumber = "REF-IB-SUSP-1", Narration = "IMPS-TATVAM-FROM-SUSPENSE",
+                    Mode = "Payment", MappingStatus = "Mapping Required", LedgerName = "",
+                    TransactionId = "T-KA-IB-SUSP", Fingerprint = "F-KA-IB-SUSP", ImportedUtc = DateTime.UtcNow
+                };
+                var ibPendingOnly = new BankTransactionRecord
+                {
+                    ClientId = ka.Id, FinancialYear = "2025-26", StatementId = kaStmt, BankAccountId = kaAcc.Id,
+                    TransactionDate = new DateTime(2026, 2, 13), Debit = 0m, Credit = 1111m,
+                    ReferenceNumber = "REF-IB-SUSP-2", Narration = "IMPS-AMAZON-TWO-STEP",
+                    Mode = "Receipt", MappingStatus = "Mapping Required", LedgerName = "",
+                    TransactionId = "T-KA-IB-SUSP-2", Fingerprint = "F-KA-IB-SUSP-2", ImportedUtc = DateTime.UtcNow
+                };
+                banking.InsertTransactions([ibPending, ibPendingOnly]);
+                var seededIbRows = banking.GetTransactions(ka.Id, "2025-26")
+                    .Where(t => t.TransactionId is "T-KA-IB-SUSP" or "T-KA-IB-SUSP-2")
+                    .OrderBy(t => t.TransactionDate).ToArray();
+                var ibOptions = BankSuspenseWorkbookService.BuildInterBranchExportOptions(ka.Id, "2025-26", engine, masters);
+                Check(ibOptions is not null &&
+                      ibOptions.SiblingBranchLedgerNames.Contains("Gujarat Branch", StringComparer.OrdinalIgnoreCase) &&
+                      ibOptions.CounterpartLedgerNames.Contains("Tatvam Healthcare Private Limited", StringComparer.OrdinalIgnoreCase),
+                    "BuildInterBranchExportOptions must include sibling branch ledgers and target branch counterparts.");
+
+                BankSuspenseWorkbookWriter.WriteExportWorkbook(
+                    suspensePath, ka.Id, ka.ClientCode, ka.ClientName, "2025-26",
+                    seededIbRows, [kaAcc], kaLedgers, ibOptions);
+
+                // Populate via XML edits (row 2: Gujarat Branch + Tatvam Healthcare Private Limited; row 3: Gujarat Branch only)
+                using (var zip = System.IO.Compression.ZipFile.Open(suspensePath, System.IO.Compression.ZipArchiveMode.Update))
+                {
+                    var sEntry = zip.GetEntry("xl/worksheets/sheet1.xml")!;
+                    string xml;
+                    using (var sr = new StreamReader(sEntry.Open())) xml = sr.ReadToEnd();
+                    Check(xml.Contains("Branch Counterpart Ledger", StringComparison.Ordinal) &&
+                          xml.Contains(BankSuspenseWorkbookService.BranchLedgerListSheetName, StringComparison.Ordinal),
+                        "Inter-branch Suspense export missing Branch Counterpart Ledger column or validation list.");
+                    xml = xml
+                        .Replace("<c r=\"F2\" t=\"inlineStr\" s=\"2\"><is><t xml:space=\"preserve\"></t></is></c>",
+                                 "<c r=\"F2\" t=\"inlineStr\" s=\"2\"><is><t xml:space=\"preserve\">Gujarat Branch</t></is></c>")
+                        .Replace("<c r=\"G2\" t=\"inlineStr\" s=\"2\"><is><t xml:space=\"preserve\"></t></is></c>",
+                                 "<c r=\"G2\" t=\"inlineStr\" s=\"2\"><is><t xml:space=\"preserve\">Tatvam Healthcare Private Limited</t></is></c>")
+                        .Replace("<c r=\"F3\" t=\"inlineStr\" s=\"2\"><is><t xml:space=\"preserve\"></t></is></c>",
+                                 "<c r=\"F3\" t=\"inlineStr\" s=\"2\"><is><t xml:space=\"preserve\">Gujarat Branch</t></is></c>");
+                    sEntry.Delete();
+                    var newEntry = zip.CreateEntry("xl/worksheets/sheet1.xml");
+                    using var sw = new StreamWriter(newEntry.Open());
+                    sw.Write(xml);
+                }
+
+                var mappingService = new BankLedgerMappingService(banking, masters);
+                var suspenseService = new BankSuspenseWorkbookService(banking, masters, mappingService, branchEngine: engine);
+                var suspRes = suspenseService.Import(suspensePath, ka.Id, "2025-26", syncLedgerMasterSheetInWorkbook: false);
+                Check(suspRes.Updated == 2 && suspRes.Errors.Count == 0 && suspRes.InterBranchJournalsCreated == 1,
+                    $"Expected 2 mapped, 0 errors, 1 counterpart journal created; got Updated={suspRes.Updated}, Errors={suspRes.Errors.Count}, IbJrn={suspRes.InterBranchJournalsCreated} ({string.Join("; ", suspRes.Errors)})");
+
+                var ibAfter = engine.DetectAndSyncInterBranchTransactions(ka.Id, runBankTransferAutoMatch: false);
+                var link1 = ibAfter.Transactions.Single(t => t.SourceDocumentKey == "T-KA-IB-SUSP");
+                var link2 = ibAfter.Transactions.Single(t => t.SourceDocumentKey == "T-KA-IB-SUSP-2");
+                Check(link1.Status == InterBranchMatchStatus.CounterpartJournalCreated && link1.CounterpartLedgerName == "Tatvam Healthcare Private Limited",
+                    "Suspense import should auto-create GJ counterpart Journal for row 2.");
+                Check(link2.Status == InterBranchMatchStatus.PendingCounterpart,
+                    "Suspense import without Branch Counterpart Ledger should leave row 3 as PendingCounterpart.");
+
+                // Re-import row 3 after user fills Branch Counterpart Ledger -> should NOT conflict, should create GJ Journal!
+                using (var zip = System.IO.Compression.ZipFile.Open(suspensePath, System.IO.Compression.ZipArchiveMode.Update))
+                {
+                    var sEntry = zip.GetEntry("xl/worksheets/sheet1.xml")!;
+                    string xml;
+                    using (var sr = new StreamReader(sEntry.Open())) xml = sr.ReadToEnd();
+                    xml = xml.Replace("<c r=\"G3\" t=\"inlineStr\" s=\"2\"><is><t xml:space=\"preserve\"></t></is></c>",
+                                      "<c r=\"G3\" t=\"inlineStr\" s=\"2\"><is><t xml:space=\"preserve\">Amazon Seller Services Pvt Ltd</t></is></c>");
+                    sEntry.Delete();
+                    var newEntry = zip.CreateEntry("xl/worksheets/sheet1.xml");
+                    using var sw = new StreamWriter(newEntry.Open());
+                    sw.Write(xml);
+                }
+                var suspRes2 = suspenseService.Import(suspensePath, ka.Id, "2025-26", syncLedgerMasterSheetInWorkbook: false);
+                Check(suspRes2.Errors.Count == 0 && suspRes2.Conflicts == 0 && suspRes2.InterBranchJournalsCreated == 2,
+                    $"Re-import with newly filled Branch Counterpart Ledger failed: {suspRes2.Summary} | {string.Join("; ", suspRes2.Errors)}");
+            }
+            finally
+            {
+                try { if (File.Exists(suspensePath)) File.Delete(suspensePath); } catch { }
+            }
+
+            Console.WriteLine("PASS: BranchDivisionEngineTests (all 4 rules, 3-branch family, transfer auto-match, counterpart journals, inline ledger create, unlink, deletion recovery, inter-branch Suspense round-trip & zero mirror variance).");
         }
         finally
         {

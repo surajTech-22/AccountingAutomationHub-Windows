@@ -15,6 +15,10 @@ public sealed record BankSuspenseLedgerMasterEntry(
     string RenameToAahLedger = "",
     string NewLedgerGroup = "");
 
+public sealed record BankSuspenseInterBranchExportOptions(
+    IReadOnlyList<string> SiblingBranchLedgerNames,
+    IReadOnlyList<string> CounterpartLedgerNames);
+
 /// <summary>
 /// Pure OpenXML (.xlsx) writer for Bank Suspense workbooks, supporting both initial export
 /// with active Master Ledger dropdowns and Auto Import / Manual Import round-trip injection
@@ -52,19 +56,34 @@ public static class BankSuspenseWorkbookWriter
         string financialYear,
         IReadOnlyList<BankTransactionRecord> rows,
         IEnumerable<BankAccountRecord> accounts,
-        IEnumerable<string>? masterLedgerNames = null)
+        IEnumerable<string>? masterLedgerNames = null,
+        BankSuspenseInterBranchExportOptions? interBranch = null)
     {
         var accountNames = accounts.ToDictionary(account => account.Id, account => account.AuthorityName);
-        var cleanLedgers = NormalizeDropdownItems(masterLedgerNames);
-        var headers = new[] { "Date", "Narration", "Debit", "Credit", "Mode", "Ledger", "Bank", "Reference", "Remarks", "Transaction ID", "Transaction DB ID" };
+        var hasInterBranch = interBranch is not null && interBranch.SiblingBranchLedgerNames.Count > 0;
+        var mergedLedgers = hasInterBranch
+            ? (masterLedgerNames ?? []).Concat(interBranch!.SiblingBranchLedgerNames)
+            : masterLedgerNames;
+        var cleanLedgers = NormalizeDropdownItems(mergedLedgers);
+        var cleanBranchCounterparts = hasInterBranch
+            ? NormalizeDropdownItems(interBranch!.CounterpartLedgerNames)
+            : [];
+        var headers = hasInterBranch
+            ? new[] { "Date", "Narration", "Debit", "Credit", "Mode", "Ledger", "Branch Counterpart Ledger", "Bank", "Reference", "Remarks", "Transaction ID", "Transaction DB ID" }
+            : new[] { "Date", "Narration", "Debit", "Credit", "Mode", "Ledger", "Bank", "Reference", "Remarks", "Transaction ID", "Transaction DB ID" };
+        var lastCol = ColumnName(headers.Length);
+        var visibleLastCol = hasInterBranch ? "J" : "I";
         var lastRow = Math.Max(1, rows.Count + 1);
 
         var sb = new StringBuilder();
         sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>");
-        sb.Append($"<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><dimension ref=\"A1:K{lastRow}\"/>");
+        sb.Append($"<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><dimension ref=\"A1:{lastCol}{lastRow}\"/>");
         sb.Append("<sheetViews><sheetView workbookViewId=\"0\"><pane ySplit=\"1\" topLeftCell=\"A2\" activePane=\"bottomLeft\" state=\"frozen\"/></sheetView></sheetViews>");
         sb.Append("<sheetFormatPr defaultRowHeight=\"15\"/>");
-        sb.Append("<cols><col min=\"1\" max=\"1\" width=\"13\" customWidth=\"1\"/><col min=\"2\" max=\"2\" width=\"60\" customWidth=\"1\"/><col min=\"3\" max=\"4\" width=\"15\" customWidth=\"1\"/><col min=\"5\" max=\"5\" width=\"12\" customWidth=\"1\"/><col min=\"6\" max=\"6\" width=\"34\" customWidth=\"1\"/><col min=\"7\" max=\"7\" width=\"34\" customWidth=\"1\"/><col min=\"8\" max=\"8\" width=\"24\" customWidth=\"1\"/><col min=\"9\" max=\"9\" width=\"30\" customWidth=\"1\"/><col min=\"10\" max=\"10\" width=\"2\" hidden=\"1\" customWidth=\"1\"/><col min=\"11\" max=\"11\" width=\"2\" hidden=\"1\" customWidth=\"1\"/></cols>");
+        if (hasInterBranch)
+            sb.Append("<cols><col min=\"1\" max=\"1\" width=\"13\" customWidth=\"1\"/><col min=\"2\" max=\"2\" width=\"60\" customWidth=\"1\"/><col min=\"3\" max=\"4\" width=\"15\" customWidth=\"1\"/><col min=\"5\" max=\"5\" width=\"12\" customWidth=\"1\"/><col min=\"6\" max=\"6\" width=\"30\" customWidth=\"1\"/><col min=\"7\" max=\"7\" width=\"36\" customWidth=\"1\"/><col min=\"8\" max=\"8\" width=\"30\" customWidth=\"1\"/><col min=\"9\" max=\"9\" width=\"24\" customWidth=\"1\"/><col min=\"10\" max=\"10\" width=\"34\" customWidth=\"1\"/><col min=\"11\" max=\"12\" width=\"2\" hidden=\"1\" customWidth=\"1\"/></cols>");
+        else
+            sb.Append("<cols><col min=\"1\" max=\"1\" width=\"13\" customWidth=\"1\"/><col min=\"2\" max=\"2\" width=\"60\" customWidth=\"1\"/><col min=\"3\" max=\"4\" width=\"15\" customWidth=\"1\"/><col min=\"5\" max=\"5\" width=\"12\" customWidth=\"1\"/><col min=\"6\" max=\"6\" width=\"34\" customWidth=\"1\"/><col min=\"7\" max=\"7\" width=\"34\" customWidth=\"1\"/><col min=\"8\" max=\"8\" width=\"24\" customWidth=\"1\"/><col min=\"9\" max=\"9\" width=\"30\" customWidth=\"1\"/><col min=\"10\" max=\"10\" width=\"2\" hidden=\"1\" customWidth=\"1\"/><col min=\"11\" max=\"11\" width=\"2\" hidden=\"1\" customWidth=\"1\"/></cols>");
         sb.Append("<sheetData>");
         sb.Append("<row r=\"1\" ht=\"24\" customHeight=\"1\">");
         for (var c = 0; c < headers.Length; c++)
@@ -83,38 +102,67 @@ public static class BankSuspenseWorkbookWriter
             sb.Append(transaction.Credit > 0m ? DecimalCell(4, r, transaction.Credit, 4) : BlankCell(4, r, 4));
             sb.Append(TextCell(5, r, transaction.Mode, 0));
             sb.Append(TextCell(6, r, string.Empty, 2));
-            sb.Append(TextCell(7, r, bank, 0));
-            sb.Append(TextCell(8, r, transaction.ReferenceNumber, 0));
-            sb.Append(TextCell(9, r, string.Empty, 0));
-            sb.Append(TextCell(10, r, transaction.TransactionId, 0));
-            sb.Append(TextCell(11, r, transaction.Id.ToString(CultureInfo.InvariantCulture), 0));
+            if (hasInterBranch)
+            {
+                sb.Append(TextCell(7, r, string.Empty, 2));
+                sb.Append(TextCell(8, r, bank, 0));
+                sb.Append(TextCell(9, r, transaction.ReferenceNumber, 0));
+                sb.Append(TextCell(10, r, string.Empty, 0));
+                sb.Append(TextCell(11, r, transaction.TransactionId, 0));
+                sb.Append(TextCell(12, r, transaction.Id.ToString(CultureInfo.InvariantCulture), 0));
+            }
+            else
+            {
+                sb.Append(TextCell(7, r, bank, 0));
+                sb.Append(TextCell(8, r, transaction.ReferenceNumber, 0));
+                sb.Append(TextCell(9, r, string.Empty, 0));
+                sb.Append(TextCell(10, r, transaction.TransactionId, 0));
+                sb.Append(TextCell(11, r, transaction.Id.ToString(CultureInfo.InvariantCulture), 0));
+            }
             sb.Append("</row>");
         }
-        sb.Append($"</sheetData><autoFilter ref=\"A1:I{lastRow}\"/>");
-        if (cleanLedgers.Length > 0)
+        sb.Append($"</sheetData><autoFilter ref=\"A1:{visibleLastCol}{lastRow}\"/>");
+        var validationCount = (cleanLedgers.Length > 0 ? 1 : 0) + (cleanBranchCounterparts.Length > 0 ? 1 : 0);
+        if (validationCount > 0)
         {
-            var ledgerEndRow = cleanLedgers.Length + 1;
-            var sqref = $"F2:F{Math.Max(2, lastRow)}";
-            sb.Append("<dataValidations count=\"1\">");
-            sb.Append($"<dataValidation type=\"list\" allowBlank=\"1\" errorStyle=\"information\" showInputMessage=\"0\" showErrorMessage=\"0\" sqref=\"{sqref}\">");
-            sb.Append($"<formula1>'{XmlText(BankSuspenseWorkbookService.LedgerListSheetName)}'!$A$2:$A${ledgerEndRow}</formula1>");
-            sb.Append("</dataValidation></dataValidations>");
+            sb.Append($"<dataValidations count=\"{validationCount}\">");
+            if (cleanLedgers.Length > 0)
+            {
+                var ledgerEndRow = cleanLedgers.Length + 1;
+                var sqref = $"F2:F{Math.Max(2, lastRow)}";
+                sb.Append($"<dataValidation type=\"list\" allowBlank=\"1\" errorStyle=\"information\" showInputMessage=\"0\" showErrorMessage=\"0\" sqref=\"{sqref}\">");
+                sb.Append($"<formula1>'{XmlText(BankSuspenseWorkbookService.LedgerListSheetName)}'!$A$2:$A${ledgerEndRow}</formula1>");
+                sb.Append("</dataValidation>");
+            }
+            if (cleanBranchCounterparts.Length > 0)
+            {
+                var branchEndRow = cleanBranchCounterparts.Length + 1;
+                var sqref = $"G2:G{Math.Max(2, lastRow)}";
+                sb.Append($"<dataValidation type=\"list\" allowBlank=\"1\" errorStyle=\"information\" showInputMessage=\"0\" showErrorMessage=\"0\" sqref=\"{sqref}\">");
+                sb.Append($"<formula1>'{XmlText(BankSuspenseWorkbookService.BranchLedgerListSheetName)}'!$A$2:$A${branchEndRow}</formula1>");
+                sb.Append("</dataValidation>");
+            }
+            sb.Append("</dataValidations>");
         }
         sb.Append("</worksheet>");
 
-        var meta = new[]
+        var meta = new List<(string Key, string Value)>
         {
             ("Kind", BankSuspenseWorkbookService.WorkbookKind),
-            ("SchemaVersion", "2"),
+            ("SchemaVersion", hasInterBranch ? "3" : "2"),
             ("ClientId", clientId.ToString(CultureInfo.InvariantCulture)),
             ("ClientCode", clientCode ?? string.Empty),
             ("ClientName", clientName ?? string.Empty),
             ("FinancialYear", financialYear ?? string.Empty),
             ("ExportedRows", rows.Count.ToString(CultureInfo.InvariantCulture)),
             ("ExportedUtc", DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture)),
-            ("EditRule", "Fill only the yellow Ledger column. Unknown ledgers go to the Ledger Master sheet & Banking -> Ledger Mapping."),
+            ("EditRule", hasInterBranch
+                ? "Fill the yellow Ledger column (and optionally Branch Counterpart Ledger when Ledger is a sibling branch like Gujarat Branch)."
+                : "Fill only the yellow Ledger column. Unknown ledgers go to the Ledger Master sheet & Banking -> Ledger Mapping."),
             ("IdentityRule", "Transaction ID and Transaction DB ID are hidden authority columns and must not be edited.")
         };
+        if (hasInterBranch)
+            meta.Add(("InterBranchSupport", "True"));
 
         var sheets = new List<SheetSpec>
         {
@@ -123,6 +171,8 @@ public static class BankSuspenseWorkbookWriter
         };
         if (cleanLedgers.Length > 0)
             sheets.Add(new(BankSuspenseWorkbookService.LedgerListSheetName, "hidden", BuildSingleListWorksheetXml("AAH Ledger", cleanLedgers)));
+        if (cleanBranchCounterparts.Length > 0)
+            sheets.Add(new(BankSuspenseWorkbookService.BranchLedgerListSheetName, "hidden", BuildSingleListWorksheetXml("Branch Counterpart Ledger", cleanBranchCounterparts)));
 
         WriteWorkbookArchiveAtomic(path, sheets);
     }
@@ -132,18 +182,21 @@ public static class BankSuspenseWorkbookWriter
         OpenXmlWorkbookData sourceWorkbook,
         IReadOnlyList<BankSuspenseLedgerMasterEntry> ledgerMasterRows,
         IReadOnlyList<string> activeMasterLedgerNames,
-        IReadOnlyList<string> validMasterGroupNames)
+        IReadOnlyList<string> validMasterGroupNames,
+        IReadOnlyList<string>? branchCounterpartLedgerNames = null)
     {
         if (!sourceWorkbook.TryGetWorksheet(BankSuspenseWorkbookService.MappingSheetName, out var mappingSheet))
             return false;
 
         var cleanLedgers = NormalizeDropdownItems(activeMasterLedgerNames);
         var cleanGroups = NormalizeDropdownItems(validMasterGroupNames);
+        var cleanBranchCounterparts = NormalizeDropdownItems(branchCounterpartLedgerNames);
 
         var mappingXml = BuildPreservedMappingWorksheetXml(
             mappingSheet,
             sourceWorkbook.Uses1904DateSystem,
-            cleanLedgers.Length);
+            cleanLedgers.Length,
+            cleanBranchCounterparts.Length);
 
         var ledgerMasterXml = BuildLedgerMasterWorksheetXml(
             ledgerMasterRows,
@@ -163,6 +216,8 @@ public static class BankSuspenseWorkbookWriter
             sheets.Add(new(BankSuspenseWorkbookService.LedgerListSheetName, "hidden", BuildSingleListWorksheetXml("AAH Ledger", cleanLedgers)));
         if (cleanGroups.Length > 0)
             sheets.Add(new(BankSuspenseWorkbookService.GroupListSheetName, "hidden", BuildSingleListWorksheetXml("Tally Group", cleanGroups)));
+        if (cleanBranchCounterparts.Length > 0)
+            sheets.Add(new(BankSuspenseWorkbookService.BranchLedgerListSheetName, "hidden", BuildSingleListWorksheetXml("Branch Counterpart Ledger", cleanBranchCounterparts)));
 
         return TryWriteWorkbookArchiveAtomic(path, sheets);
     }
@@ -170,7 +225,8 @@ public static class BankSuspenseWorkbookWriter
     private static string BuildPreservedMappingWorksheetXml(
         OpenXmlWorksheetData mappingSheet,
         bool uses1904DateSystem,
-        int ledgerDropdownCount)
+        int ledgerDropdownCount,
+        int branchCounterpartDropdownCount = 0)
     {
         var maxRow = Math.Max(1, mappingSheet.MaxRow);
         var maxCol = 11;
@@ -185,6 +241,7 @@ public static class BankSuspenseWorkbookWriter
         }
 
         var ledgerCol = 6;
+        var branchCounterpartCol = 0;
         var remarksCol = 9;
         var idCols = new HashSet<int>();
         foreach (var kv in headers)
@@ -193,6 +250,12 @@ public static class BankSuspenseWorkbookWriter
                 kv.Value.Equals("New Ledger", StringComparison.OrdinalIgnoreCase))
             {
                 ledgerCol = kv.Key;
+            }
+            else if (kv.Value.Equals("Branch Counterpart Ledger", StringComparison.OrdinalIgnoreCase) ||
+                     kv.Value.Equals("Counterpart Ledger", StringComparison.OrdinalIgnoreCase) ||
+                     kv.Value.Equals("Inter-Branch Ledger", StringComparison.OrdinalIgnoreCase))
+            {
+                branchCounterpartCol = kv.Key;
             }
             else if (kv.Value.Equals("Remarks", StringComparison.OrdinalIgnoreCase))
             {
@@ -271,15 +334,29 @@ public static class BankSuspenseWorkbookWriter
         }
 
         sb.Append($"</sheetData><autoFilter ref=\"A1:{visibleLastColName}{maxRow}\"/>");
-        if (ledgerDropdownCount > 0)
+        var validationCount = (ledgerDropdownCount > 0 ? 1 : 0) + (branchCounterpartDropdownCount > 0 && branchCounterpartCol > 0 ? 1 : 0);
+        if (validationCount > 0)
         {
-            var ledgerEndRow = ledgerDropdownCount + 1;
-            var colLetter = ColumnName(ledgerCol);
-            var sqref = $"{colLetter}2:{colLetter}{Math.Max(2, maxRow)}";
-            sb.Append("<dataValidations count=\"1\">");
-            sb.Append($"<dataValidation type=\"list\" allowBlank=\"1\" errorStyle=\"information\" showInputMessage=\"0\" showErrorMessage=\"0\" sqref=\"{sqref}\">");
-            sb.Append($"<formula1>'{XmlText(BankSuspenseWorkbookService.LedgerListSheetName)}'!$A$2:$A${ledgerEndRow}</formula1>");
-            sb.Append("</dataValidation></dataValidations>");
+            sb.Append($"<dataValidations count=\"{validationCount}\">");
+            if (ledgerDropdownCount > 0)
+            {
+                var ledgerEndRow = ledgerDropdownCount + 1;
+                var colLetter = ColumnName(ledgerCol);
+                var sqref = $"{colLetter}2:{colLetter}{Math.Max(2, maxRow)}";
+                sb.Append($"<dataValidation type=\"list\" allowBlank=\"1\" errorStyle=\"information\" showInputMessage=\"0\" showErrorMessage=\"0\" sqref=\"{sqref}\">");
+                sb.Append($"<formula1>'{XmlText(BankSuspenseWorkbookService.LedgerListSheetName)}'!$A$2:$A${ledgerEndRow}</formula1>");
+                sb.Append("</dataValidation>");
+            }
+            if (branchCounterpartDropdownCount > 0 && branchCounterpartCol > 0)
+            {
+                var endRow = branchCounterpartDropdownCount + 1;
+                var colLetter = ColumnName(branchCounterpartCol);
+                var sqref = $"{colLetter}2:{colLetter}{Math.Max(2, maxRow)}";
+                sb.Append($"<dataValidation type=\"list\" allowBlank=\"1\" errorStyle=\"information\" showInputMessage=\"0\" showErrorMessage=\"0\" sqref=\"{sqref}\">");
+                sb.Append($"<formula1>'{XmlText(BankSuspenseWorkbookService.BranchLedgerListSheetName)}'!$A$2:$A${endRow}</formula1>");
+                sb.Append("</dataValidation>");
+            }
+            sb.Append("</dataValidations>");
         }
         sb.Append("</worksheet>");
         return sb.ToString();
@@ -324,7 +401,10 @@ public static class BankSuspenseWorkbookWriter
             return trimmed.Length > 0 ? TextCell(col, row, raw ?? string.Empty, 5) : BlankCell(col, row, 5);
 
         if (header.Equals("Ledger", StringComparison.OrdinalIgnoreCase) ||
-            header.Equals("New Ledger", StringComparison.OrdinalIgnoreCase))
+            header.Equals("New Ledger", StringComparison.OrdinalIgnoreCase) ||
+            header.Equals("Branch Counterpart Ledger", StringComparison.OrdinalIgnoreCase) ||
+            header.Equals("Counterpart Ledger", StringComparison.OrdinalIgnoreCase) ||
+            header.Equals("Inter-Branch Ledger", StringComparison.OrdinalIgnoreCase))
             return trimmed.Length > 0 ? TextCell(col, row, raw ?? string.Empty, 2) : BlankCell(col, row, 2);
 
         return trimmed.Length > 0 ? TextCell(col, row, raw ?? string.Empty, 0) : BlankCell(col, row, 0);

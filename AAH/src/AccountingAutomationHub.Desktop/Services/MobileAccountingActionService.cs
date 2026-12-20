@@ -148,10 +148,14 @@ public sealed class MobileAccountingActionService
                 return (fileName, File.ReadAllBytes(temp), "application/pdf");
             }
 
+            var branchEngine = new AccountingAutomationHub.Infrastructure.Branches.BranchDivisionEngine(
+                AccountingAutomationHub.Infrastructure.Persistence.ApplicationDataPaths.DatabasePath);
+            var interBranchOptions = AccountingAutomationHub.Infrastructure.Banking.BankSuspenseWorkbookService.BuildInterBranchExportOptions(
+                client.Id, client.FinancialYear, branchEngine, _masters);
             var masterLedgerNames = _masters.Get(client.Id, client.FinancialYear, includeArchived: false, string.Empty)
                 .Where(m => m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !m.IsArchived)
                 .Select(m => m.Name);
-            BankingViewModel.WriteSuspenseWorkbook(temp, client, rows, accounts, masterLedgerNames);
+            BankingViewModel.WriteSuspenseWorkbook(temp, client, rows, accounts, masterLedgerNames, interBranchOptions);
             return (fileName, File.ReadAllBytes(temp), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
         }
         finally { try { if (File.Exists(temp)) File.Delete(temp); } catch { } }

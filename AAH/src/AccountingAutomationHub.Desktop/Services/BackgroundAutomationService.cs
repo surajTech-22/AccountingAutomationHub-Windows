@@ -234,7 +234,8 @@ public sealed class BackgroundAutomationService : IDisposable
             _masterRepository,
             new BankLedgerMappingService(_bankingRepository, _masterRepository, _governanceRepository),
             _governanceRepository,
-            _partyLedgerMappingRepository);
+            _partyLedgerMappingRepository,
+            new AccountingAutomationHub.Infrastructure.Branches.BranchDivisionEngine(ApplicationDataPaths.DatabasePath));
         AutomationDiagnosticLog.Write("SERVICE", "Background Automation Service constructed and repositories initialized.");
     }
 
@@ -7081,8 +7082,8 @@ public sealed class BackgroundAutomationService : IDisposable
                 if (result.CreatedMasters > 0)
                     RaiseAccountingDataChanged(folder, "Masters", result.CreatedMasters, path);
 
-                if (result.Updated > 0 || result.CreatedMasters > 0 || result.RoutedToLedgerMapping > 0)
-                    RaiseAccountingDataChanged(folder, "Banking", Math.Max(1, result.Updated + result.RoutedToLedgerMapping), path);
+                if (result.Updated > 0 || result.CreatedMasters > 0 || result.RoutedToLedgerMapping > 0 || result.InterBranchJournalsCreated > 0)
+                    RaiseAccountingDataChanged(folder, "Banking", Math.Max(1, result.Updated + result.RoutedToLedgerMapping + result.InterBranchJournalsCreated), path);
 
                 // Conflicts/errors are normal mapping review unless the workbook itself
                 // was invalid. They remain visible in Auto Import history rather than
