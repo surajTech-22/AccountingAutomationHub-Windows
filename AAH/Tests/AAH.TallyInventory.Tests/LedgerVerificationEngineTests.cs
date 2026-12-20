@@ -10,6 +10,7 @@ using AccountingAutomationHub.Application.Purchases;
 using AccountingAutomationHub.Application.Sales;
 using AccountingAutomationHub.Domain.Banking;
 using AccountingAutomationHub.Domain.Clients;
+using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Journals;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
@@ -47,6 +48,9 @@ internal static class LedgerVerificationEngineTests
 
         TestDocNoTdsTransferFixesAndWholePeriodBatch();
         Console.WriteLine("PASS: DocNo strong-key, strict TDS/PCC/SD matching, 0.05 rounding, MissingInTally, verbatim narration, whole-period batch & TO preservation verified.");
+
+        TestAuditFixesEngineBooksActionsAndExport();
+        Console.WriteLine("PASS: Full audit fixes (TRF_TO_SSD, TDS priority, honest OB variance, multi-cluster/Dr-Cr bridge split, counter-ledger sort, Cash remap isolation, SyncToTally, repo deletes, duplicate narration collapse) verified.");
 
         TestUploadedCl017RealPdfsIfPresent();
     }
@@ -123,6 +127,9 @@ internal static class LedgerVerificationEngineTests
         public List<BankAccountRecord> Accounts { get; } = [];
         public List<BankTransactionRecord> Transactions { get; } = [];
         public List<CashEntryRecord> CashEntries { get; } = [];
+        public CashEntrySettings? CashSettings { get; set; }
+        public int ApplyLedgerMappingCalls { get; private set; }
+        public BankLedgerMapping? LastBankMapping { get; private set; }
 
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
@@ -130,14 +137,26 @@ internal static class LedgerVerificationEngineTests
             if (name == nameof(IBankingRepository.GetAccounts)) return Accounts.ToArray();
             if (name == nameof(IBankingRepository.GetTransactions)) return Transactions.Where(t => !t.RecordStatus.Equals("Deleted", StringComparison.OrdinalIgnoreCase)).ToArray();
             if (name == nameof(IBankingRepository.GetCashEntries)) return CashEntries.ToArray();
+            if (name == nameof(IBankingRepository.GetCashSettings)) return CashSettings ?? new CashEntrySettings();
             if (name == nameof(IBankingRepository.SaveCashEntry) && args is [CashEntryRecord c])
             {
-                if (c.Id == 0) c.Id = CashEntries.Count + 1;
-                CashEntries.Add(c);
+                if (c.Id == 0)
+                {
+                    c.Id = CashEntries.Count == 0 ? 1 : CashEntries.Max(x => x.Id) + 1;
+                    CashEntries.Add(c);
+                }
+                else
+                {
+                    var idx = CashEntries.FindIndex(x => x.Id == c.Id);
+                    if (idx >= 0) CashEntries[idx] = c;
+                    else CashEntries.Add(c);
+                }
                 return null;
             }
             if (name == nameof(IBankingRepository.ApplyLedgerMapping) && args is [long, string, BankLedgerMapping mapping])
             {
+                ApplyLedgerMappingCalls++;
+                LastBankMapping = mapping;
                 var updated = 0;
                 foreach (var tx in Transactions.Where(t => mapping.TransactionIds.Contains(t.Id)))
                 {
@@ -176,12 +195,14 @@ internal static class LedgerVerificationEngineTests
     private class PurchaseFake : DispatchProxy
     {
         public List<PurchaseImportRecord> Records { get; } = [];
+        public PurchaseManualImportResult? LastManualResult { get; private set; }
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             var name = targetMethod?.Name ?? string.Empty;
             if (name == nameof(IPurchaseRecordRepository.GetRecords)) return Records.ToArray();
             if (name == nameof(IPurchaseRecordRepository.SaveManualImport) && args is [long, string, PurchaseManualImportResult res, ..])
             {
+                LastManualResult = res;
                 Records.AddRange(res.Records);
                 return res.Records.Count;
             }
@@ -192,12 +213,14 @@ internal static class LedgerVerificationEngineTests
     private class SalesFake : DispatchProxy
     {
         public List<SalesImportRecord> Records { get; } = [];
+        public SalesManualImportResult? LastManualResult { get; private set; }
         protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
         {
             var name = targetMethod?.Name ?? string.Empty;
             if (name == nameof(ISalesRecordRepository.GetRecords)) return Records.ToArray();
             if (name == nameof(ISalesRecordRepository.SaveManualImport) && args is [long, string, SalesManualImportResult res, ..])
             {
+                LastManualResult = res;
                 Records.AddRange(res.Records);
                 return res.Records.Count;
             }
@@ -929,8 +952,9 @@ internal static class LedgerVerificationEngineTests
             // (d) MissingInTally + ActionRequiredCount across all 5 open statuses
             var missingTallyRow = result.LineMatches.Single(m => m.RowKey == "STMT-6");
             Check(missingTallyRow.Status == LedgerMatchStatus.MissingInTally &&
+                  missingTallyRow.SuggestedAction == DirectVoucherActionKind.SyncToTally &&
                   missingTallyRow.AahEntries.Count == 1 && missingTallyRow.TallyEntries.Count == 0,
-                $"Expected MissingInTally for AAH-only matched entry when Tally linked, got {missingTallyRow.Status}");
+                $"Expected MissingInTally with SuggestedAction=SyncToTally for AAH-only matched entry when Tally linked, got Status={missingTallyRow.Status}, Action={missingTallyRow.SuggestedAction}");
             Check(result.LineMatches.Any(m => m.Status == LedgerMatchStatus.MissingInBooks) &&
                   result.LineMatches.Any(m => m.Status == LedgerMatchStatus.CrossLedgerAlert) &&
                   result.LineMatches.Any(m => m.Status == LedgerMatchStatus.MissingInStatement) &&
@@ -968,14 +992,18 @@ internal static class LedgerVerificationEngineTests
             var batchBookSource = new AccountingPartyLedgerBookSource(
                 batchEnv.LedgerTotals, batchEnv.Masters, batchEnv.Banking, batchEnv.Tally, batchEnv.VerificationRepo);
             DirectVoucherActionKind? capturedSyncKind = null;
+            DateTime? capturedFrom = null;
+            DateTime? capturedTo = null;
             var syncCalls = 0;
             var actionService = new AccountingPartyVoucherActionService(
                 batchBookSource, batchEnv.VerificationRepo, batchEnv.Journals, batchEnv.Banking,
                 batchEnv.Purchases, batchEnv.Sales, batchEnv.Masters, batchEnv.LedgerTotals,
-                (_, _, actionKind, _) =>
+                (_, _, actionKind, fromDate, toDate, _) =>
                 {
                     syncCalls++;
                     capturedSyncKind = actionKind;
+                    capturedFrom = fromDate;
+                    capturedTo = toDate;
                     return Task.FromResult(2);
                 });
 
@@ -1046,8 +1074,9 @@ internal static class LedgerVerificationEngineTests
 
                 Check(batchExec.Success && batchExec.CreatedVoucherCount == 2 && batchExec.ExportedOrQueuedToTallyCount == 2,
                     $"Expected 2 vouchers created & synced in whole-period batch (skipping 5 matched/resolved), got Created={batchExec.CreatedVoucherCount}, Synced={batchExec.ExportedOrQueuedToTallyCount}");
-                Check(syncCalls == 1 && capturedSyncKind == DirectVoucherActionKind.JournalVoucher,
-                    $"Expected syncNewVouchersToTallyAsync called once with DirectVoucherActionKind.JournalVoucher, got calls={syncCalls}, kind={capturedSyncKind}");
+                Check(syncCalls == 1 && capturedSyncKind == DirectVoucherActionKind.JournalVoucher &&
+                      capturedFrom == new DateTime(2025, 4, 15) && capturedTo == new DateTime(2025, 5, 15),
+                    $"Expected syncNewVouchersToTallyAsync called once with DirectVoucherActionKind.JournalVoucher and scoped range [2025-04-15..2025-05-15], got calls={syncCalls}, kind={capturedSyncKind}, range=[{capturedFrom:yyyy-MM-dd}..{capturedTo:yyyy-MM-dd}]");
                 Check(batchEnv.JournalState.Vouchers.Count == 2 &&
                       batchEnv.JournalState.Vouchers.Select(v => v.ReferenceNumber).OrderBy(x => x).SequenceEqual(["BATCH-1", "BATCH-2"]),
                     "Whole-period batch must create vouchers only for unmatched target lines BATCH-1 and BATCH-2.");
@@ -1101,6 +1130,754 @@ internal static class LedgerVerificationEngineTests
         finally
         {
             try { if (File.Exists(pdfPath)) File.Delete(pdfPath); } catch { }
+        }
+    }
+
+    private static void TestAuditFixesEngineBooksActionsAndExport()
+    {
+        TestTrfToSsdAndSingleDepositAssetMaster();
+        TestTdsBeforeSdInterestAndShreeDepositClustering();
+        TestHonestOpeningBalanceVarianceMonthlyDriftAndWorkbook();
+        TestMultiClusterBridgeDirectionSplitRoundingAndCustomerClassification();
+        TestCounterLedgerSortMultiLevelGroupHierarchyAndBankOd();
+        TestCashCrossLedgerRemapIsolationAndContraExclusion();
+        TestSyncToTallyDuplicateGuardVoucherDestinationsAndTallyXml();
+        TestDeleteProfileRuleAndLearnedRuleGstinFallback();
+        TestDuplicateNarrationTokenCollapse();
+    }
+
+    // (a) TRF_TO_SSD + JSW truncated Trf.t TRANSFER -> SecurityDepositTransfer + single SecurityDepositAssetLedgerName
+    private static void TestTrfToSsdAndSingleDepositAssetMaster()
+    {
+        using var env = new RepoBundle();
+        const long cid = 17;
+        const string fy = "2025-26";
+        const string party = "JSW Cement Ltd";
+
+        env.Masters.Upsert(cid, fy,
+        [
+            new MasterRecord { Name = "Sundry Creditors", Parent = "Current Liabilities", Type = "Group" },
+            new MasterRecord { Name = "Deposits (Asset)", Parent = "Current Assets", Type = "Group" },
+            new MasterRecord { Name = "Indirect Expenses", Parent = "Primary", Type = "Group" },
+            new MasterRecord { Name = "Purchase Accounts", Parent = "Primary", Type = "Group" },
+            new MasterRecord { Name = party, Parent = "Sundry Creditors", Type = "Ledger", OpeningBalance = 0m },
+            new MasterRecord { Name = "JSW Security Deposit", Parent = "Deposits (Asset)", Type = "Ledger", OpeningBalance = 50000m },
+            new MasterRecord { Name = "JSW Extra Deposit", Parent = "Deposits (Asset)", Type = "Ledger", OpeningBalance = 25000m },
+            // Non-asset trap ledger must NOT match as Security Deposit asset!
+            new MasterRecord { Name = "JSW Security Services Expense", Parent = "Indirect Expenses", Type = "Ledger", OpeningBalance = 12000m },
+            new MasterRecord { Name = "Purchase @18%", Parent = "Purchase Accounts", Type = "Ledger" }
+        ], markUserEdited: false);
+
+        // Unrelated Purchase of 1,660 Cr on same day must NOT fuzzy-match TRF_TO_SSD
+        env.PurchaseState.Records.Add(new PurchaseImportRecord
+        {
+            PersistentId = 10, SupplierName = party, DocumentType = "Invoice",
+            DocumentNumber = "PUR-1660", DocumentDate = new DateTime(2026, 3, 31), GstDate = new DateTime(2026, 3, 31),
+            TaxableValue = 1660m, DocumentValue = 1660m, PurchaseLedger = "Purchase @18%",
+            Destination = "Purchase", ReconciliationStatus = "Matched"
+        });
+
+        var bookSource = new AccountingPartyLedgerBookSource(env.LedgerTotals, env.Masters, env.Banking, env.Tally, env.VerificationRepo);
+        var snap = bookSource.LoadPartyBookSnapshot(cid, fy, party);
+
+        Check(snap.SecurityDepositAssetLedgerName == "JSW Security Deposit" && !snap.SecurityDepositAssetLedgerName.Contains(','),
+            $"Expected single best SecurityDepositAssetLedgerName 'JSW Security Deposit' (never comma-joined), got '{snap.SecurityDepositAssetLedgerName}'.");
+        Check(snap.SecurityDepositAssetBalance == 75000m,
+            $"Expected summed asset deposit balance 75,000 (excluding Indirect Expense), got {snap.SecurityDepositAssetBalance}.");
+
+        var stmt = new ParsedPartyStatement
+        {
+            FileName = "JSW_SD.pdf",
+            PartyName = party,
+            OpeningBalanceSigned = 0m,
+            ClosingBalanceSigned = -2510m,
+            Lines =
+            [
+                new ParsedStatementLine { LineNumber = 1, Date = new DateTime(2026, 3, 31), StatementType = "DN", DocNo = "1001436012", Particulars = "QD-KA-Mar-26-TRF TO SSD", BookCredit = 1660m, StatementDebit = 1660m },
+                new ParsedStatementLine { LineNumber = 2, Date = new DateTime(2025, 12, 31), StatementType = "DN", DocNo = "1001436013", RefTag = "TRANSFER", Particulars = "PD-KA-Dec-25(01-21)-Trf.t TRANSFER", BookCredit = 850m, StatementDebit = 850m }
+            ]
+        };
+
+        var engine = new LedgerVerificationEngine(new PartyStatementFormatAnalyzer(repository: env.VerificationRepo), bookSource, env.VerificationRepo);
+        var res = engine.Reconcile(stmt, snap);
+
+        foreach (var rowKey in new[] { "STMT-1", "STMT-2" })
+        {
+            var m = res.LineMatches.Single(x => x.RowKey == rowKey);
+            Check(m.Status == LedgerMatchStatus.MissingInBooks &&
+                  m.NormalizedClusterKey.Contains("TRF_TO_SSD", StringComparison.OrdinalIgnoreCase) &&
+                  m.Bucket == DiscrepancyBucketKind.SecurityDepositTransfer &&
+                  m.SuggestedContraLedger == "JSW Security Deposit",
+                $"Row {rowKey} must route TRF_TO_SSD to SecurityDepositTransfer + 'JSW Security Deposit' (never Discount Received or fuzzy Purchase), got Status={m.Status}, Key='{m.NormalizedClusterKey}', Bucket={m.Bucket}, Contra='{m.SuggestedContraLedger}'.");
+        }
+    }
+
+    // (b) "TDS ON SD INT" classifies as TDS_ON_SD (before SD_INTEREST), Shree "AMT TRF TO SECURITY" stays SD_TRF_TO_DEPOSIT
+    private static void TestTdsBeforeSdInterestAndShreeDepositClustering()
+    {
+        var tdsSdKey = PartyStatementClusterHelper.BuildClusterKey("TDS ON SD INT - FY 25-26", "dn", "");
+        Check(tdsSdKey == "DN|TDS_ON_SD",
+            $"Expected 'TDS ON SD INT - FY 25-26' to classify as 'DN|TDS_ON_SD' before SD_INTEREST, got '{tdsSdKey}'.");
+
+        var sdIntKey = PartyStatementClusterHelper.BuildClusterKey("SD INT. - FY 25-26", "cn", "");
+        Check(sdIntKey == "CN|SD_INTEREST",
+            $"Expected 'SD INT. - FY 25-26' to classify as 'CN|SD_INTEREST', got '{sdIntKey}'.");
+
+        var shreeTrfKey = PartyStatementClusterHelper.BuildClusterKey("AMT TRF TO SECURITY", "jv", "");
+        Check(shreeTrfKey == "JV|SD_TRF_TO_DEPOSIT",
+            $"Shree 'AMT TRF TO SECURITY' must remain 'JV|SD_TRF_TO_DEPOSIT', got '{shreeTrfKey}'.");
+
+        var adjSpelledKey = PartyStatementClusterHelper.BuildClusterKey("SECURITY DEPOSIT ADJUSTED", "jv", "");
+        Check(adjSpelledKey == "JV|SD_ADJUST_OR_TRF_OUT",
+            $"Expected 'SECURITY DEPOSIT ADJUSTED' to classify as 'JV|SD_ADJUST_OR_TRF_OUT', got '{adjSpelledKey}'.");
+
+        var jswTruncatedKey = PartyStatementClusterHelper.BuildClusterKey("PD-KA-Feb-26(01-20)-Trf.t TRANSFER", "DN", "TRANSFER");
+        Check(jswTruncatedKey == "DN|TRF_TO_SSD",
+            $"Expected JSW truncated 'Trf.t TRANSFER' to classify as 'DN|TRF_TO_SSD', got '{jswTruncatedKey}'.");
+    }
+
+    // (c) Honest Opening Balance variance (never concealed as 0.00) + Monthly Tally drift + Workbook export en-IN & XML sanitization
+    private static void TestHonestOpeningBalanceVarianceAndMonthlyDrift(RepoBundle env)
+    {
+        const long cid = 17;
+        const string fy = "2025-26";
+        const string party = "OB Variance Supplier";
+
+        env.Masters.Upsert(cid, fy,
+        [
+            new MasterRecord { Name = "Sundry Creditors", Parent = "Current Liabilities", Type = "Group" },
+            new MasterRecord { Name = party, Parent = "Sundry Creditors", Type = "Ledger", OpeningBalance = -10000m, Source = "Live Tally" }
+        ], markUserEdited: false);
+
+        var company = new TallyCompanyInfo { CompanyKey = "CO-OB", Name = "OB Demo Co", FinancialYear = fy };
+        env.Tally.ConfirmLink(cid, company);
+
+        env.JournalState.Vouchers.Add(new JournalVoucher
+        {
+            PersistentId = 501, ClientId = cid, FinancialYear = fy, VoucherType = "Journal",
+            VoucherNumber = "JV-APR1", ReferenceNumber = "DOC-APR1",
+            VoucherDate = new DateTime(2025, 4, 15), Narration = "Matched Apr Entry",
+            Lines =
+            [
+                new JournalLine { LineNumber = 1, LedgerName = party, DrCr = "Dr", Amount = 2000m },
+                new JournalLine { LineNumber = 2, LedgerName = "Discount Received", DrCr = "Cr", Amount = 2000m }
+            ]
+        });
+        // Note: Tally has NO entry in April -> AAH vs Tally drifts by 2,000 in Apr 2025!
+
+        var bookSource = new AccountingPartyLedgerBookSource(env.LedgerTotals, env.Masters, env.Banking, env.Tally, env.VerificationRepo);
+        var snap = bookSource.LoadPartyBookSnapshot(cid, fy, party);
+        var stmt = new ParsedPartyStatement
+        {
+            FileName = "OB_Mismatch.pdf",
+            PartyName = party,
+            OpeningBalanceSigned = -15000m, // Differs from AAH -10,000 by +5,000!
+            ClosingBalanceSigned = -13000m, // -15000 + 2000
+            Lines =
+            [
+                new ParsedStatementLine { LineNumber = 1, Date = new DateTime(2025, 4, 15), StatementType = "CN", DocNo = "DOC-APR1", Particulars = "Matched Apr\u000B Entry", BookDebit = 2000m, StatementCredit = 2000m }
+            ]
+        };
+
+        var engine = new LedgerVerificationEngine(new PartyStatementFormatAnalyzer(repository: env.VerificationRepo), bookSource, env.VerificationRepo);
+        var result = engine.Reconcile(stmt, snap);
+
+        Check(Math.Abs(result.UnexplainedDifference - 5000m) < 0.01m,
+            $"Opening Balance variance (+5,000) must be reported honestly in UnexplainedDifference, got {result.UnexplainedDifference}.");
+        Check(result.DailyRows.Count > 0 && result.DailyRows[0].Note == "Opening Balance Variance (Stmt vs AAH)",
+            $"Daily OB row must report 'Opening Balance Variance (Stmt vs AAH)', got '{result.DailyRows.FirstOrDefault()?.Note}'.");
+        Check(result.MonthlyRows.Count == 1 && !result.MonthlyRows[0].StatusBadge.Contains("Month Matched (Green)", StringComparison.OrdinalIgnoreCase),
+            $"Month with Tally drift must NEVER be labeled 'Month Matched (Green)', got '{result.MonthlyRows.FirstOrDefault()?.StatusBadge}'.");
+
+        // Verify en-IN balance formatter
+        Check(LedgerBalanceTextFormatter.FormatSigned(123456.78m) == "1,23,456.78 Dr",
+            $"Expected en-IN formatting '1,23,456.78 Dr', got '{LedgerBalanceTextFormatter.FormatSigned(123456.78m)}'.");
+
+        // Export workbook and verify XML control-char stripping, Opening Balance Variance note, MissingInTally amber style, and unreconciled red proof style
+        var outPath = Path.Combine(Path.GetTempPath(), $"AAH-OBExport-{Guid.NewGuid():N}.xlsx");
+        try
+        {
+            new PartyReconciliationWorkbookExporter().ExportWorkbook(outPath, result);
+            var wb = new FlexibleWorkbookReader().Read(outPath, CancellationToken.None);
+            Check(wb.Worksheets.Count == 5, $"Expected 5 valid sheets after control-char sanitization, got {wb.Worksheets.Count}.");
+
+            using var zip = ZipFile.OpenRead(outPath);
+            using var bridgeReader = new StreamReader(zip.GetEntry("xl/worksheets/sheet1.xml")!.Open());
+            var bridgeXml = bridgeReader.ReadToEnd();
+            Check(bridgeXml.Contains("Opening Balance Variance", StringComparison.OrdinalIgnoreCase) &&
+                  bridgeXml.Contains("CHECK VARIANCE", StringComparison.OrdinalIgnoreCase) &&
+                  bridgeXml.Contains("s=\"5\"", StringComparison.Ordinal),
+                "Bridge Summary sheet must show Opening Balance Variance row and Red (style 5) unreconciled proof.");
+
+            using var lineReader = new StreamReader(zip.GetEntry("xl/worksheets/sheet2.xml")!.Open());
+            var lineXml = lineReader.ReadToEnd();
+            Check(lineXml.Contains("MissingInTally", StringComparison.Ordinal) && lineXml.Contains("s=\"4\"", StringComparison.Ordinal),
+                "Line-Wise sheet must style MissingInTally as Amber (style 4).");
+        }
+        finally
+        {
+            try { if (File.Exists(outPath)) File.Delete(outPath); } catch { }
+        }
+    }
+
+    private static void TestHonestOpeningBalanceVarianceMonthlyDriftAndWorkbook()
+    {
+        using var env = new RepoBundle();
+        TestHonestOpeningBalanceVarianceAndMonthlyDrift(env);
+    }
+
+    // (d) Multi-cluster Bridge Bucket NormalizedClusterKey == "", Dr/Cr direction split, Rounding Off, BOOKS_ONLY, Sundry Debtors customer classification, TallyAahMismatch clusters, Tally-only rounding drift, CrossLedger single-use
+    private static void TestMultiClusterBridgeDirectionSplitRoundingAndCustomerClassification()
+    {
+        using var env = new RepoBundle();
+        const long cid = 17;
+        const string fy = "2025-26";
+        const string supplier = "Multi Cluster Supplier";
+        const string customer = "Alpha Builders";
+
+        env.Masters.Upsert(cid, fy,
+        [
+            new MasterRecord { Name = "Sundry Creditors", Parent = "Current Liabilities", Type = "Group" },
+            new MasterRecord { Name = "Sundry Debtors", Parent = "Current Assets", Type = "Group" },
+            new MasterRecord { Name = "Purchase Accounts", Parent = "Primary", Type = "Group" },
+            new MasterRecord { Name = "Bank Accounts", Parent = "Current Assets", Type = "Group" },
+            new MasterRecord { Name = "Capital Account", Parent = "Primary", Type = "Group" },
+            new MasterRecord { Name = supplier, Parent = "Sundry Creditors", Type = "Ledger", OpeningBalance = 0m },
+            new MasterRecord { Name = customer, Parent = "Sundry Debtors", Type = "Ledger", OpeningBalance = 0m },
+            new MasterRecord { Name = "Purchase @18%", Parent = "Purchase Accounts", Type = "Ledger" },
+            new MasterRecord { Name = "HDFC Bank", Parent = "Bank Accounts", Type = "Ledger" },
+            new MasterRecord { Name = "Drawings", Parent = "Capital Account", Type = "Ledger" }
+        ], markUserEdited: false);
+
+        var company = new TallyCompanyInfo { CompanyKey = "CO-MC", Name = "MC Co", FinancialYear = fy };
+        env.Tally.ConfirmLink(cid, company);
+
+        // Single Drawings payment (1,500) to verify CrossLedger single-use (cannot match two identical 1,500 lines!)
+        env.BankingState.Accounts.Add(new BankAccountRecord { Id = 1, ClientId = cid, FinancialYear = fy, BankName = "HDFC Bank", LedgerName = "HDFC Bank" });
+        env.BankingState.Transactions.Add(new BankTransactionRecord
+        {
+            Id = 701, ClientId = cid, FinancialYear = fy, BankAccountId = 1,
+            Mode = "Payment", LedgerName = "Drawings", MappingStatus = "Mapped",
+            TransactionDate = new DateTime(2025, 6, 10), ReferenceNumber = "UTR-DUP1",
+            Narration = "MULTI CLUSTER PAID", Debit = 1500m, RecordStatus = "Active"
+        });
+
+        // AAH Purchase for rounding test (1000 vs Stmt 1001 -> InvoiceRounding) + AAH Purchase for Tally-only drift (2000 vs Stmt 2000 vs Tally 2001) + AAH-only Purchase (4000 -> MissingInStatement)
+        env.PurchaseState.Records.AddRange(
+        [
+            new PurchaseImportRecord
+            {
+                PersistentId = 1, SupplierName = supplier, DocumentType = "Invoice", DocumentNumber = "INV-R1",
+                DocumentDate = new DateTime(2025, 5, 1), GstDate = new DateTime(2025, 5, 1),
+                TaxableValue = 1000m, DocumentValue = 1000m, PurchaseLedger = "Purchase @18%", Destination = "Purchase"
+            },
+            new PurchaseImportRecord
+            {
+                PersistentId = 2, SupplierName = supplier, DocumentType = "Invoice", DocumentNumber = "INV-TD1",
+                DocumentDate = new DateTime(2025, 5, 2), GstDate = new DateTime(2025, 5, 2),
+                TaxableValue = 2000m, DocumentValue = 2000m, PurchaseLedger = "Purchase @18%", Destination = "Purchase"
+            },
+            new PurchaseImportRecord
+            {
+                PersistentId = 3, SupplierName = supplier, DocumentType = "Invoice", DocumentNumber = "INV-ONLY-AAH",
+                DocumentDate = new DateTime(2025, 5, 3), GstDate = new DateTime(2025, 5, 3),
+                TaxableValue = 4000m, DocumentValue = 4000m, PurchaseLedger = "Purchase @18%", Destination = "Purchase"
+            }
+        ]);
+
+        // Tally has INV-R1 (1000), INV-TD1 (2001 -> Tally-only +1 rounding drift!), and Tally-only Purchase INV-TONLY (3000)
+        var xmlR1 = $"<VOUCHER><VOUCHERNUMBER>INV-R1</VOUCHERNUMBER><VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME><ALLLEDGERENTRIES.LIST><LEDGERNAME>{supplier}</LEDGERNAME><AMOUNT>1000.00</AMOUNT></ALLLEDGERENTRIES.LIST><ALLLEDGERENTRIES.LIST><LEDGERNAME>Purchase @18%</LEDGERNAME><AMOUNT>-1000.00</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>";
+        var xmlTd1 = $"<VOUCHER><VOUCHERNUMBER>INV-TD1</VOUCHERNUMBER><VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME><ALLLEDGERENTRIES.LIST><LEDGERNAME>{supplier}</LEDGERNAME><AMOUNT>2001.00</AMOUNT></ALLLEDGERENTRIES.LIST><ALLLEDGERENTRIES.LIST><LEDGERNAME>Purchase @18%</LEDGERNAME><AMOUNT>-2001.00</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>";
+        var xmlTOnly = $"<VOUCHER><VOUCHERNUMBER>INV-TONLY</VOUCHERNUMBER><VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME><ALLLEDGERENTRIES.LIST><LEDGERNAME>{supplier}</LEDGERNAME><AMOUNT>3000.00</AMOUNT></ALLLEDGERENTRIES.LIST><ALLLEDGERENTRIES.LIST><LEDGERNAME>Purchase @18%</LEDGERNAME><AMOUNT>-3000.00</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>";
+        env.Tally.UpsertVoucherIndexRecords(company.CompanyKey, fy,
+        [
+            new TallyVoucherIndexRecord { CompanyKey = company.CompanyKey, FinancialYear = fy, MasterId = "M1", Guid = "G1", VoucherDate = new DateTime(2025, 5, 1), VoucherType = "Purchase", VoucherNumber = "INV-R1", Reference = "INV-R1", PartyLedger = supplier, Amount = 1000m },
+            new TallyVoucherIndexRecord { CompanyKey = company.CompanyKey, FinancialYear = fy, MasterId = "M2", Guid = "G2", VoucherDate = new DateTime(2025, 5, 2), VoucherType = "Purchase", VoucherNumber = "INV-TD1", Reference = "INV-TD1", PartyLedger = supplier, Amount = 2001m },
+            new TallyVoucherIndexRecord { CompanyKey = company.CompanyKey, FinancialYear = fy, MasterId = "M3", Guid = "G3", VoucherDate = new DateTime(2025, 5, 4), VoucherType = "Purchase", VoucherNumber = "INV-TONLY", Reference = "INV-TONLY", PartyLedger = supplier, Amount = 3000m }
+        ]);
+        env.Tally.UpsertVoucherXmlAuthority(company.CompanyKey, fy,
+        [
+            new TallyVoucherXmlSnapshot("M1", "G1", "Purchase", new DateTime(2025, 5, 1), xmlR1),
+            new TallyVoucherXmlSnapshot("M2", "G2", "Purchase", new DateTime(2025, 5, 2), xmlTd1),
+            new TallyVoucherXmlSnapshot("M3", "G3", "Purchase", new DateTime(2025, 5, 4), xmlTOnly)
+        ]);
+
+        var bookSource = new AccountingPartyLedgerBookSource(env.LedgerTotals, env.Masters, env.Banking, env.Tally, env.VerificationRepo);
+        var snap = bookSource.LoadPartyBookSnapshot(cid, fy, supplier);
+
+        var stmt = new ParsedPartyStatement
+        {
+            FileName = "MC.pdf",
+            PartyName = supplier,
+            OpeningBalanceSigned = 0m,
+            // -1001 -2000 -3000 +1200 +800 -2000 +1500 +1500 = -3001
+            ClosingBalanceSigned = -3001m,
+            Lines =
+            [
+                new ParsedStatementLine { LineNumber = 1, Date = new DateTime(2025, 5, 1), StatementType = "INV", OdnOrTaxDocNo = "INV-R1", Particulars = "Inv R1", BookCredit = 1001m },
+                new ParsedStatementLine { LineNumber = 2, Date = new DateTime(2025, 5, 2), StatementType = "INV", OdnOrTaxDocNo = "INV-TD1", Particulars = "Inv TD1", BookCredit = 2000m },
+                new ParsedStatementLine { LineNumber = 3, Date = new DateTime(2025, 5, 4), StatementType = "INV", OdnOrTaxDocNo = "INV-TONLY", Particulars = "Inv Tally Only", BookCredit = 3000m },
+                // Multi-cluster DR NonGstCommercialDiscount (+1200 + +800 = +2000)
+                new ParsedStatementLine { LineNumber = 4, Date = new DateTime(2025, 5, 10), StatementType = "CN", DocNo = "D1", RefTag = "PCC", Particulars = "Quantity Disc May", BookDebit = 1200m },
+                new ParsedStatementLine { LineNumber = 5, Date = new DateTime(2025, 5, 11), StatementType = "CN", DocNo = "D2", RefTag = "PCC", Particulars = "Rate Diff Post Sales May", BookDebit = 800m },
+                // Opposite-sign CR NonGstCommercialDiscount (-2000) -> MUST NOT cancel out DR bucket!
+                new ParsedStatementLine { LineNumber = 6, Date = new DateTime(2025, 5, 12), StatementType = "DN", DocNo = "D3", RefTag = "PCC", Particulars = "MOU Disc Reversal May", BookCredit = 2000m },
+                // Two identical 1,500 lines on same date: only ONE may consume Drawings Id=701!
+                new ParsedStatementLine { LineNumber = 7, Date = new DateTime(2025, 6, 10), StatementType = "BR", PaymentRef = "UTR-DUP1", Particulars = "RTGS Paid 1", BookDebit = 1500m },
+                new ParsedStatementLine { LineNumber = 8, Date = new DateTime(2025, 6, 10), StatementType = "BR", PaymentRef = "UTR-DUP1", Particulars = "RTGS Paid 2", BookDebit = 1500m }
+            ]
+        };
+
+        var engine = new LedgerVerificationEngine(new PartyStatementFormatAnalyzer(repository: env.VerificationRepo), bookSource, env.VerificationRepo);
+        var res = engine.Reconcile(stmt, snap);
+
+        // 1. Multi-cluster DR bucket has NormalizedClusterKey == "" and opposite CR bucket is separate (not cancelled to 0!)
+        var discBuckets = res.BridgeBuckets.Where(b => b.Bucket == DiscrepancyBucketKind.NonGstCommercialDiscount).ToArray();
+        Check(discBuckets.Length == 2, $"Expected 2 direction-split NonGstCommercialDiscount buckets (DR & CR), got {discBuckets.Length}.");
+        var drDisc = discBuckets.Single(b => b.SignedAdjustmentDelta > 0m);
+        var crDisc = discBuckets.Single(b => b.SignedAdjustmentDelta < 0m);
+        Check(drDisc.SignedAdjustmentDelta == 2000m && drDisc.NormalizedClusterKey == string.Empty && drDisc.EntryCount == 2,
+            $"Multi-cluster DR bucket must keep both clusters with NormalizedClusterKey == '', got Delta={drDisc.SignedAdjustmentDelta}, Key='{drDisc.NormalizedClusterKey}', Count={drDisc.EntryCount}.");
+        Check(crDisc.SignedAdjustmentDelta == -2000m && crDisc.NormalizedClusterKey.Contains("MOU_DISC", StringComparison.OrdinalIgnoreCase),
+            $"Single-cluster CR bucket must stay separate at -2000 with MOU_DISC key, got Delta={crDisc.SignedAdjustmentDelta}, Key='{crDisc.NormalizedClusterKey}'.");
+
+        // 2. InvoiceRounding suggests "Rounding Off"
+        var rndBucket = res.BridgeBuckets.Single(b => b.Bucket == DiscrepancyBucketKind.InvoiceRounding);
+        Check(rndBucket.SuggestedContraLedger == "Rounding Off",
+            $"InvoiceRounding bucket must suggest 'Rounding Off', got '{rndBucket.SuggestedContraLedger}'.");
+
+        // 3. MissingInStatement separated into BOOKS_ONLY with non-zero GrossCredit (4,000)
+        var booksOnlyBucket = res.BridgeBuckets.Single(b => b.BucketKey.Contains("BOOKS_ONLY", StringComparison.OrdinalIgnoreCase));
+        Check(booksOnlyBucket.SignedAdjustmentDelta == 4000m && booksOnlyBucket.GrossCredit == 4000m,
+            $"MissingInStatement bucket must be BOOKS_ONLY with GrossCredit=4000, got Key='{booksOnlyBucket.BucketKey}', Delta={booksOnlyBucket.SignedAdjustmentDelta}, GrossCr={booksOnlyBucket.GrossCredit}.");
+
+        // 4. Tally-only rounding drift (INV-TD1) is NOT Matched3Way
+        var tdRow = res.LineMatches.Single(m => m.RowKey == "STMT-2");
+        Check(tdRow.Status == LedgerMatchStatus.TallyAahMismatch,
+            $"Tally-only ±1 rounding drift must not be Marked Matched3Way, got {tdRow.Status}.");
+
+        // 5. Tally-only Purchase (INV-TONLY) infers PurchaseOrDebitNote AND appears in SimilarClusters
+        var tOnlyRow = res.LineMatches.Single(m => m.RowKey == "STMT-3");
+        Check(tOnlyRow.Status == LedgerMatchStatus.TallyAahMismatch && tOnlyRow.SuggestedAction == DirectVoucherActionKind.PurchaseOrDebitNote,
+            $"Tally-only Purchase must infer PurchaseOrDebitNote, got Status={tOnlyRow.Status}, Action={tOnlyRow.SuggestedAction}.");
+        Check(res.SimilarClusters.Any(c => c.RowKeys.Contains("STMT-3")),
+            "TallyAahMismatch with StatementLine != null must be included in SimilarClusters.");
+
+        // 6. Cross-ledger single-use: only 1 of STMT-7 / STMT-8 can be CrossLedgerAlert
+        Check(res.CrossLedgerAlertCount == 1,
+            $"One bank transaction must never match multiple statement lines; expected CrossLedgerAlertCount=1, got {res.CrossLedgerAlertCount}.");
+
+        // 7. Bridge reconciles to 0.00
+        Check(res.UnexplainedDifference == 0m,
+            $"Expected UnexplainedDifference == 0.00m, got {res.UnexplainedDifference}.");
+
+        // 8. Sundry Debtors customer classification -> SalesOrCreditNote / "Sales Accounts"
+        var custSnap = bookSource.LoadPartyBookSnapshot(cid, fy, customer);
+        var custStmt = new ParsedPartyStatement
+        {
+            FileName = "Cust.pdf",
+            PartyName = customer,
+            OpeningBalanceSigned = 0m,
+            ClosingBalanceSigned = 5000m,
+            Lines = [new ParsedStatementLine { LineNumber = 1, Date = new DateTime(2025, 6, 1), StatementType = "INV", OdnOrTaxDocNo = "S-101", Particulars = "Sales Supply", BookDebit = 5000m }]
+        };
+        var custRes = engine.Reconcile(custStmt, custSnap);
+        var custRow = custRes.LineMatches.Single(m => m.RowKey == "STMT-1");
+        Check(custRow.SuggestedAction == DirectVoucherActionKind.SalesOrCreditNote && custRow.SuggestedContraLedger == "Sales Accounts",
+            $"Sundry Debtors INV must suggest SalesOrCreditNote + 'Sales Accounts', got Action={custRow.SuggestedAction}, Contra='{custRow.SuggestedContraLedger}'.");
+    }
+
+    // (e) Counter-ledger sorting (Deposits/Expenses BEFORE Sundry Debtors) + multi-level custom Tally groups + Bank OD/OCC precedence
+    private static void TestCounterLedgerSortMultiLevelGroupHierarchyAndBankOd()
+    {
+        using var env = new RepoBundle();
+        const long cid = 17;
+        const string fy = "2025-26";
+
+        env.Masters.Upsert(cid, fy,
+        [
+            new MasterRecord { Name = "Current Assets", Parent = "Primary", Type = "Group" },
+            new MasterRecord { Name = "Deposits (Asset)", Parent = "Current Assets", Type = "Group" },
+            new MasterRecord { Name = "Cement Deposits", Parent = "Deposits (Asset)", Type = "Group" },
+            new MasterRecord { Name = "Sundry Debtors", Parent = "Current Assets", Type = "Group" },
+            new MasterRecord { Name = "Indirect Expenses", Parent = "Primary", Type = "Group" },
+            new MasterRecord { Name = "Loans (Liability)", Parent = "Primary", Type = "Group" },
+            new MasterRecord { Name = "Bank OD A/c", Parent = "Loans (Liability)", Type = "Group" },
+            new MasterRecord { Name = "Working Capital OD", Parent = "Bank OD A/c", Type = "Group" },
+            new MasterRecord { Name = "A S Construction", Parent = "Sundry Debtors", Type = "Ledger" },
+            new MasterRecord { Name = "JSW Security Deposit", Parent = "Cement Deposits", Type = "Ledger" },
+            new MasterRecord { Name = "Zebra Indirect Expense", Parent = "Indirect Expenses", Type = "Ledger" },
+            new MasterRecord { Name = "SBI Overdraft", Parent = "Working Capital OD", Type = "Ledger" }
+        ], markUserEdited: false);
+
+        // Bank OD / OCC precedence over generic "BANK"
+        Check(AccountingPartyLedgerBookSource.ClassifyNaturalSide("Bank OD A/c") == LedgerNaturalSide.LiabilitiesOrIncomes &&
+              AccountingPartyLedgerBookSource.ClassifyNaturalSide("Bank OCC A/c") == LedgerNaturalSide.LiabilitiesOrIncomes &&
+              AccountingPartyLedgerBookSource.ClassifyNaturalSide("Overdraft Facility") == LedgerNaturalSide.LiabilitiesOrIncomes,
+            "Bank OD / OCC / Overdraft must classify as LiabilitiesOrIncomes (never ExpensesOrAssets).");
+
+        var bookSource = new AccountingPartyLedgerBookSource(env.LedgerTotals, env.Masters, env.Banking, env.Tally, env.VerificationRepo);
+        var catalog = bookSource.GetMasterLedgerCatalog(cid, fy);
+        var odItem = catalog.Single(x => x.Name == "SBI Overdraft");
+        var depItem = catalog.Single(x => x.Name == "JSW Security Deposit");
+        Check(odItem.NaturalSide == LedgerNaturalSide.LiabilitiesOrIncomes && odItem.RootCategory == "Liability",
+            $"Multi-level custom group 'Working Capital OD' -> 'Bank OD A/c' must resolve to Liability, got Side={odItem.NaturalSide}, Root={odItem.RootCategory}.");
+        Check(depItem.NaturalSide == LedgerNaturalSide.ExpensesOrAssets && depItem.RootCategory == "Asset",
+            $"Multi-level custom group 'Cement Deposits' -> 'Deposits (Asset)' must resolve to Asset, got Side={depItem.NaturalSide}, Root={depItem.RootCategory}.");
+
+        var actionService = new AccountingPartyVoucherActionService(
+            bookSource, env.VerificationRepo, env.Journals, env.Banking, env.Purchases, env.Sales, env.Masters, env.LedgerTotals);
+        var drLedgers = actionService.GetFilteredCounterLedgers(cid, fy, counterIsDebit: true, includeCrossSide: false);
+        var idxDep = Array.FindIndex(drLedgers.ToArray(), l => l.Name == "JSW Security Deposit");
+        var idxExp = Array.FindIndex(drLedgers.ToArray(), l => l.Name == "Zebra Indirect Expense");
+        var idxDebtor = Array.FindIndex(drLedgers.ToArray(), l => l.Name == "A S Construction");
+        Check(idxDep >= 0 && idxExp >= 0 && idxDebtor >= 0 && idxDep < idxDebtor && idxExp < idxDebtor,
+            $"Deposits (Asset) and Indirect Expenses must sort BEFORE Sundry Debtors ('A S Construction'), got indices Dep={idxDep}, Exp={idxExp}, Debtor={idxDebtor}.");
+        Check(!drLedgers.Any(l => l.Name == "SBI Overdraft"),
+            "Bank OD liability must be excluded from natural Dr counter ledgers.");
+    }
+
+    // (f) Cash cross-ledger hit NEVER sent to bankingRepository.ApplyLedgerMapping + Bank remap populates real keys + Contra excluded
+    private static void TestCashCrossLedgerRemapIsolationAndContraExclusion()
+    {
+        using var env = new RepoBundle();
+        const long cid = 17;
+        const string fy = "2025-26";
+        const string party = "Shree Cement Ltd";
+
+        env.Masters.Upsert(cid, fy,
+        [
+            new MasterRecord { Name = "Sundry Creditors", Parent = "Current Liabilities", Type = "Group" },
+            new MasterRecord { Name = "Bank Accounts", Parent = "Current Assets", Type = "Group" },
+            new MasterRecord { Name = "Capital Account", Parent = "Primary", Type = "Group" },
+            new MasterRecord { Name = party, Parent = "Sundry Creditors", Type = "Ledger" },
+            new MasterRecord { Name = "HDFC Bank", Parent = "Bank Accounts", Type = "Ledger" },
+            new MasterRecord { Name = "Drawings", Parent = "Capital Account", Type = "Ledger" }
+        ], markUserEdited: false);
+
+        env.BankingState.Accounts.Add(new BankAccountRecord { Id = 1, ClientId = cid, FinancialYear = fy, BankName = "HDFC Bank", LedgerName = "HDFC Bank" });
+        env.BankingState.Transactions.AddRange(
+        [
+            new BankTransactionRecord { Id = 88, ClientId = cid, FinancialYear = fy, BankAccountId = 1, Mode = "Payment", LedgerName = "Drawings", TransactionDate = new DateTime(2025, 7, 10), Narration = "NEFT SHREE CEMENT", Debit = 4200m, RecordStatus = "Active" },
+            new BankTransactionRecord { Id = 89, ClientId = cid, FinancialYear = fy, BankAccountId = 1, Mode = "Contra", LedgerName = "Cash", TransactionDate = new DateTime(2025, 7, 11), Narration = "CASH DEPOSIT SHREE", Debit = 1000m, RecordStatus = "Active" }
+        ]);
+        env.BankingState.CashEntries.AddRange(
+        [
+            new CashEntryRecord { Id = 77, ClientId = cid, FinancialYear = fy, EntryDate = new DateTime(2025, 7, 12), EntryLedger = "Drawings", MappedMasterLedger = "Drawings", CommonLedger = "Cash", VoucherType = "Payment", Debit = 3500m, Narration = "SHREE CASH PAID", Status = "Ready" },
+            new CashEntryRecord { Id = 78, ClientId = cid, FinancialYear = fy, EntryDate = new DateTime(2025, 7, 13), EntryLedger = "Drawings", MappedMasterLedger = "Drawings", CommonLedger = "Cash", VoucherType = "Payment", Debit = 1500m, Narration = "SHREE DRAFT CASH", Status = "Draft" }
+        ]);
+
+        var bookSource = new AccountingPartyLedgerBookSource(env.LedgerTotals, env.Masters, env.Banking, env.Tally, env.VerificationRepo);
+        var snap = bookSource.LoadPartyBookSnapshot(cid, fy, party);
+
+        Check(snap.OtherLedgerPaymentsAndReceipts.Any(x => x.SourceModule == "Cash" && x.RecordId == 77) &&
+              !snap.OtherLedgerPaymentsAndReceipts.Any(x => x.RecordId == 78) &&
+              !snap.OtherLedgerPaymentsAndReceipts.Any(x => x.RecordId == 89),
+            "Cross-ledger candidates must include Ready Cash (77) and exclude Draft Cash (78) and Bank Contra (89).");
+
+        var actionService = new AccountingPartyVoucherActionService(
+            bookSource, env.VerificationRepo, env.Journals, env.Banking, env.Purchases, env.Sales, env.Masters, env.LedgerTotals);
+
+        // 1. Remap Cash hit -> NEVER calls ApplyLedgerMapping (Bank table)!
+        var cashRemap = actionService.ExecuteAsync(new DirectVoucherDraftRequest
+        {
+            ClientId = cid,
+            FinancialYear = fy,
+            PartyLedgerName = party,
+            ActionKind = DirectVoucherActionKind.BankLedgerRemap,
+            BankRemapTarget = new CrossLedgerCandidateEntry { SourceModule = "Cash", RecordId = 77, MappedLedgerName = "Drawings", Debit = 3500m, Date = new DateTime(2025, 7, 12) }
+        }).GetAwaiter().GetResult();
+
+        Check(cashRemap.Success && cashRemap.RemappedBankCount == 1 && env.BankingState.ApplyLedgerMappingCalls == 0,
+            $"Cash cross-ledger remap must NEVER call bankingRepository.ApplyLedgerMapping (calls={env.BankingState.ApplyLedgerMappingCalls}).");
+        var updatedCash = env.BankingState.CashEntries.Single(c => c.Id == 77);
+        Check(updatedCash.EntryLedger == party && updatedCash.MappedMasterLedger == party,
+            $"Cash entry 77 must be updated to '{party}', got EntryLedger='{updatedCash.EntryLedger}', Mapped='{updatedCash.MappedMasterLedger}'.");
+
+        // 2. Remap Bank hit -> populates real non-blank BankLedgerMapping keys
+        var bankRemap = actionService.ExecuteAsync(new DirectVoucherDraftRequest
+        {
+            ClientId = cid,
+            FinancialYear = fy,
+            PartyLedgerName = party,
+            ActionKind = DirectVoucherActionKind.BankLedgerRemap,
+            BankRemapTarget = new CrossLedgerCandidateEntry { SourceModule = "Banking", RecordId = 88, MappedLedgerName = "Drawings", Debit = 4200m, Date = new DateTime(2025, 7, 10) }
+        }).GetAwaiter().GetResult();
+
+        Check(bankRemap.Success && env.BankingState.ApplyLedgerMappingCalls == 1 &&
+              env.BankingState.LastBankMapping is { } m &&
+              !string.IsNullOrWhiteSpace(m.BankFilter) &&
+              !string.IsNullOrWhiteSpace(m.VoucherType) &&
+              !string.IsNullOrWhiteSpace(m.SummaryName) &&
+              !string.IsNullOrWhiteSpace(m.NarrationPattern) &&
+              m.SourceLedgerName == "Drawings",
+            "Bank remap must populate real non-blank BankFilter/VoucherType/SummaryName/NarrationPattern/SourceLedgerName keys.");
+    }
+
+    // (g) SyncToTally (no duplicate AAH journals, scoped dates), duplicate LV journal guard, singular destinations, and Tally XML 2x/cancelled/ISDEEMEDPOSITIVE hardening
+    private static void TestSyncToTallyDuplicateGuardVoucherDestinationsAndTallyXml()
+    {
+        using var env = new RepoBundle();
+        const long cid = 17;
+        const string fy = "2025-26";
+        const string party = "Sync Guard Party";
+
+        env.Masters.Upsert(cid, fy,
+        [
+            new MasterRecord { Name = "Sundry Creditors", Parent = "Current Liabilities", Type = "Group" },
+            new MasterRecord { Name = "Indirect Incomes", Parent = "Primary", Type = "Group" },
+            new MasterRecord { Name = "Purchase Accounts", Parent = "Primary", Type = "Group" },
+            new MasterRecord { Name = "Sales Accounts", Parent = "Primary", Type = "Group" },
+            new MasterRecord { Name = party, Parent = "Sundry Creditors", Type = "Ledger", OpeningBalance = -5000m, Source = "Live Tally" },
+            new MasterRecord { Name = "Discount Received", Parent = "Indirect Incomes", Type = "Ledger" },
+            new MasterRecord { Name = "Purchase @18%", Parent = "Purchase Accounts", Type = "Ledger" },
+            new MasterRecord { Name = "Sales @18%", Parent = "Sales Accounts", Type = "Ledger" }
+        ], markUserEdited: false);
+
+        var bookSource = new AccountingPartyLedgerBookSource(env.LedgerTotals, env.Masters, env.Banking, env.Tally, env.VerificationRepo);
+
+        // Unlinked client must report 0.00 Tally Opening & Closing
+        var unlinkedSnap = bookSource.LoadPartyBookSnapshot(cid, fy, party);
+        Check(unlinkedSnap.TallyOpeningBalance == 0m && unlinkedSnap.TallyClosingBalance == 0m,
+            $"Unlinked client must have TallyOpening=0 and TallyClosing=0, got Open={unlinkedSnap.TallyOpeningBalance}, Close={unlinkedSnap.TallyClosingBalance}.");
+
+        // 1. SyncToTally: zero new AAH journals, zero narration rules, scoped (minDate, maxDate)
+        DirectVoucherActionKind? syncKind = null;
+        DateTime? syncMin = null;
+        DateTime? syncMax = null;
+        var syncReturn = 2;
+        var actionService = new AccountingPartyVoucherActionService(
+            bookSource, env.VerificationRepo, env.Journals, env.Banking, env.Purchases, env.Sales, env.Masters, env.LedgerTotals,
+            (_, _, k, f, t, _) => { syncKind = k; syncMin = f; syncMax = t; return Task.FromResult(syncReturn); });
+
+        var syncRes = actionService.ExecuteAsync(new DirectVoucherDraftRequest
+        {
+            ClientId = cid,
+            FinancialYear = fy,
+            PartyLedgerName = party,
+            VendorGstinOrKey = party,
+            ActionKind = DirectVoucherActionKind.SyncToTally,
+            NormalizedClusterKey = "CN|CASH_DISC",
+            LearnNarrationRule = true,
+            TargetLines =
+            [
+                new LedgerVerificationLineMatch { RowKey = "T1", Date = new DateTime(2025, 7, 10), AahEntries = [new PartyLedgerBookEntry { SourceModule = "JOURNAL|MANUAL|1", Date = new DateTime(2025, 7, 10), VoucherType = "Journal", Debit = 500m }] },
+                new LedgerVerificationLineMatch { RowKey = "T2", Date = new DateTime(2025, 8, 20), AahEntries = [new PartyLedgerBookEntry { SourceModule = "JOURNAL|MANUAL|2", Date = new DateTime(2025, 8, 20), VoucherType = "Journal", Debit = 700m }] }
+            ]
+        }).GetAwaiter().GetResult();
+
+        Check(syncRes.Success && syncRes.CreatedVoucherCount == 0 && syncRes.ExportedOrQueuedToTallyCount == 2 &&
+              env.JournalState.Vouchers.Count == 0 && env.VerificationRepo.GetNarrationRules().Count == 0 &&
+              syncKind == DirectVoucherActionKind.JournalVoucher &&
+              syncMin == new DateTime(2025, 7, 10) && syncMax == new DateTime(2025, 8, 20) &&
+              syncRes.Message == "Synced 2 voucher(s) to Tally.",
+            $"SyncToTally contract failed: Success={syncRes.Success}, Created={syncRes.CreatedVoucherCount}, Kind={syncKind}, Range=[{syncMin:yyyy-MM-dd}..{syncMax:yyyy-MM-dd}], Msg='{syncRes.Message}'.");
+
+        syncReturn = 0;
+        var offlineSyncRes = actionService.ExecuteAsync(new DirectVoucherDraftRequest
+        {
+            ClientId = cid, FinancialYear = fy, PartyLedgerName = party, ActionKind = DirectVoucherActionKind.SyncToTally,
+            VoucherDate = new DateTime(2025, 9, 1)
+        }).GetAwaiter().GetResult();
+        Check(!offlineSyncRes.Success && offlineSyncRes.Message.Contains("Tally is offline", StringComparison.OrdinalIgnoreCase),
+            $"Offline SyncToTally must return Success=false with explicit offline message, got Success={offlineSyncRes.Success}, Msg='{offlineSyncRes.Message}'.");
+
+        // 2. Duplicate LV Journal prevention + offline saved-in-AAH message
+        var jvReq = new DirectVoucherDraftRequest
+        {
+            ClientId = cid, FinancialYear = fy, PartyLedgerName = party, VendorGstinOrKey = party,
+            ActionKind = DirectVoucherActionKind.JournalVoucher, VoucherType = "Journal",
+            VoucherDate = new DateTime(2025, 6, 15), CounterLedgerName = "Discount Received", CounterIsDebit = false,
+            Amount = 950m, ReferenceNumber = "DUP-REF-1", Narration = "Dup Guard Test", QueueOrExportToTally = true
+        };
+        var firstJv = actionService.ExecuteAsync(jvReq).GetAwaiter().GetResult();
+        var secondJv = actionService.ExecuteAsync(jvReq).GetAwaiter().GetResult();
+        Check(firstJv.Success && firstJv.CreatedVoucherCount == 1 && firstJv.Message.Contains("queued for export", StringComparison.OrdinalIgnoreCase),
+            $"First LV Journal should succeed with offline queued note, got Success={firstJv.Success}, Msg='{firstJv.Message}'.");
+        Check(!secondJv.Success && secondJv.CreatedVoucherCount == 0 && env.JournalState.Vouchers.Count == 1,
+            $"Duplicate LV Journal must be prevented (Success=false, Count=1), got Success={secondJv.Success}, Total={env.JournalState.Vouchers.Count}.");
+
+        // 3. Self-posting & empty counter ledger (even with PreviewLines populated) must throw
+        var selfThrew = false;
+        try
+        {
+            actionService.ExecuteAsync(new DirectVoucherDraftRequest
+            {
+                ClientId = cid, FinancialYear = fy, PartyLedgerName = party,
+                ActionKind = DirectVoucherActionKind.JournalVoucher, CounterLedgerName = party, Amount = 100m, VoucherDate = DateTime.Today
+            }).GetAwaiter().GetResult();
+        }
+        catch (InvalidOperationException) { selfThrew = true; }
+        Check(selfThrew, "Self-posting (CounterLedgerName == PartyLedgerName) must be rejected.");
+
+        var emptyCounterThrew = false;
+        try
+        {
+            actionService.ExecuteAsync(new DirectVoucherDraftRequest
+            {
+                ClientId = cid, FinancialYear = fy, PartyLedgerName = party,
+                ActionKind = DirectVoucherActionKind.JournalVoucher, CounterLedgerName = "", Amount = 100m, VoucherDate = DateTime.Today,
+                PreviewLines = [new DirectVoucherLineDraft { DrCr = "Dr", LedgerName = party, Amount = 100m, IsAnchorParty = true }]
+            }).GetAwaiter().GetResult();
+        }
+        catch (InvalidOperationException) { emptyCounterThrew = true; }
+        Check(emptyCounterThrew, "Empty CounterLedgerName must be rejected even when PreviewLines is non-empty.");
+
+        // 4. PurchaseOrDebitNote & SalesOrCreditNote: strict ActionKind dispatch + singular destinations + ImportMode="Manual Import"
+        var dnRes = actionService.ExecuteAsync(new DirectVoucherDraftRequest
+        {
+            ClientId = cid, FinancialYear = fy, PartyLedgerName = party,
+            ActionKind = DirectVoucherActionKind.PurchaseOrDebitNote,
+            VoucherType = "Journal", // Default VoucherType must NOT hijack PurchaseOrDebitNote!
+            VoucherDate = new DateTime(2025, 7, 1), CounterLedgerName = "Purchase @18%", CounterIsDebit = false, // Party Dr -> Debit Note
+            Amount = 1100m, ReferenceNumber = "DN-01", Narration = "Supplier Return", CrossSideConfirmed = true, QueueOrExportToTally = false
+        }).GetAwaiter().GetResult();
+        Check(dnRes.Success && env.PurchaseState.Records.Count == 1 &&
+              env.PurchaseState.Records[0].Destination == PurchaseTreatmentPolicy.DebitNoteDestination &&
+              env.PurchaseState.Records[0].ImportMode == "Manual Import" &&
+              env.PurchaseState.LastManualResult?.DebitNoteRows == 1,
+            $"PurchaseOrDebitNote must dispatch strictly by ActionKind and use singular 'Debit Note' + ImportMode='Manual Import', got Dest='{env.PurchaseState.Records.FirstOrDefault()?.Destination}', Mode='{env.PurchaseState.Records.FirstOrDefault()?.ImportMode}'.");
+
+        var cnRes = actionService.ExecuteAsync(new DirectVoucherDraftRequest
+        {
+            ClientId = cid, FinancialYear = fy, PartyLedgerName = party,
+            ActionKind = DirectVoucherActionKind.SalesOrCreditNote,
+            VoucherType = "Credit Note",
+            VoucherDate = new DateTime(2025, 7, 2), CounterLedgerName = "Sales @18%", CounterIsDebit = true, // Party Cr -> Credit Note
+            Amount = 800m, ReferenceNumber = "CN-01", Narration = "Customer Return", CrossSideConfirmed = true, QueueOrExportToTally = false
+        }).GetAwaiter().GetResult();
+        Check(cnRes.Success && env.SalesState.Records.Count == 1 &&
+              env.SalesState.Records[0].Destination == "Credit Note" &&
+              env.SalesState.LastManualResult?.CreditNoteRows == 1,
+            $"SalesOrCreditNote must use singular 'Credit Note' and populate CreditNoteRows=1, got Dest='{env.SalesState.Records.FirstOrDefault()?.Destination}', CreditNoteRows={env.SalesState.LastManualResult?.CreditNoteRows}.");
+
+        // 5. Tally XML: ALLLEDGERENTRIES.LIST + LEDGERENTRIES.LIST no 2x double count, ISDEEMEDPOSITIVE respected, cancelled/optional skipped
+        var partyKey = TallyMasterIdentity.Key(party);
+        var dualListXml =
+            $"<VOUCHER><ALLLEDGERENTRIES.LIST><LEDGERNAME>{party}</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>2500.00</AMOUNT></ALLLEDGERENTRIES.LIST>" +
+            $"<LEDGERENTRIES.LIST><LEDGERNAME>{party}</LEDGERNAME><ISDEEMEDPOSITIVE>Yes</ISDEEMEDPOSITIVE><AMOUNT>2500.00</AMOUNT></LEDGERENTRIES.LIST></VOUCHER>";
+        Check(AccountingPartyLedgerBookSource.TryExtractLedgerAmountsFromTallyXml(dualListXml, partyKey, out var dr1, out var cr1, out _) &&
+              dr1 == 2500m && cr1 == 0m,
+            $"Tally XML with both ALLLEDGERENTRIES.LIST and LEDGERENTRIES.LIST + ISDEEMEDPOSITIVE=Yes must extract 1x Dr 2500 (not 5000), got Dr={dr1}, Cr={cr1}.");
+
+        var cancelledXml =
+            $"<VOUCHER><ISCANCELLED>Yes</ISCANCELLED><ALLLEDGERENTRIES.LIST><LEDGERNAME>{party}</LEDGERNAME><AMOUNT>-9000.00</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>";
+        Check(!AccountingPartyLedgerBookSource.TryExtractLedgerAmountsFromTallyXml(cancelledXml, partyKey, out var dr2, out var cr2, out _) &&
+              dr2 == 0m && cr2 == 0m,
+            "Cancelled Tally XML voucher must be skipped completely.");
+    }
+
+    // (h) DeleteFormatProfile & DeleteNarrationRule + Learned rule lookup across BOTH PartyGstin & VendorNameKey (GSTIN prioritized)
+    private static void TestDeleteProfileRuleAndLearnedRuleGstinFallback()
+    {
+        using var env = new RepoBundle();
+        const long cid = 17;
+        const string fy = "2025-26";
+        const string party = "Rule Lookup Supplier";
+        const string gstin = "29AABCR1234F1Z5";
+
+        // 1. DeleteFormatProfile & DeleteNarrationRule
+        env.VerificationRepo.SaveFormatProfile(new PartyStatementFormatProfile
+        {
+            LayoutSignature = "SIG-DEL-TEST",
+            VendorNameKey = "RULE_LOOKUP_SUPPLIER",
+            VendorGstin = gstin,
+            DisplayName = "Delete Test Profile",
+            Perspective = StatementPerspective.VendorMirror
+        });
+        var savedProfile = env.VerificationRepo.GetFormatProfiles().Single(p => p.LayoutSignature == "SIG-DEL-TEST");
+        Check(env.VerificationRepo.DeleteFormatProfile(savedProfile.PersistentId), "DeleteFormatProfile must return true when deleting existing row.");
+        Check(!env.VerificationRepo.DeleteFormatProfile(savedProfile.PersistentId), "Second DeleteFormatProfile must return false.");
+        Check(!env.VerificationRepo.GetFormatProfiles().Any(p => p.PersistentId == savedProfile.PersistentId), "Deleted format profile must no longer exist.");
+
+        env.VerificationRepo.SaveNarrationRule(new PartyStatementNarrationRule
+        {
+            VendorGstinOrKey = "RULE_LOOKUP_SUPPLIER",
+            NormalizedPattern = "CN|CUSTOM_SCHEME",
+            StatementVoucherType = "CN",
+            Bucket = DiscrepancyBucketKind.NonGstCommercialDiscount,
+            ActionKind = DirectVoucherActionKind.JournalVoucher,
+            TargetLedger = "Vendor Name Rule Ledger",
+            IsUserConfirmed = true
+        });
+        var savedRule = env.VerificationRepo.GetNarrationRules("RULE_LOOKUP_SUPPLIER").Single(r => r.NormalizedPattern == "CN|CUSTOM_SCHEME");
+
+        // 2. Engine finds rule saved under VendorNameKey even when books.PartyGstin is populated
+        env.Masters.Upsert(cid, fy,
+        [
+            new MasterRecord { Name = "Sundry Creditors", Parent = "Current Liabilities", Type = "Group" },
+            new MasterRecord { Name = party, Parent = "Sundry Creditors", Type = "Ledger", Gstin = gstin }
+        ], markUserEdited: false);
+
+        var bookSource = new AccountingPartyLedgerBookSource(env.LedgerTotals, env.Masters, env.Banking, env.Tally, env.VerificationRepo);
+        var snap = bookSource.LoadPartyBookSnapshot(cid, fy, party);
+        var engine = new LedgerVerificationEngine(new PartyStatementFormatAnalyzer(repository: env.VerificationRepo), bookSource, env.VerificationRepo);
+
+        var stmt = new ParsedPartyStatement
+        {
+            FileName = "Rule.pdf",
+            PartyName = party,
+            OpeningBalanceSigned = 0m,
+            ClosingBalanceSigned = 500m,
+            FormatProfile = new PartyStatementFormatProfile { VendorNameKey = "RULE_LOOKUP_SUPPLIER" },
+            Lines = [new ParsedStatementLine { LineNumber = 1, Date = new DateTime(2025, 8, 1), StatementType = "CN", NormalizedClusterKey = "CN|CUSTOM_SCHEME", Particulars = "Custom Scheme", BookDebit = 500m }]
+        };
+
+        var r1 = engine.Reconcile(stmt, snap);
+        Check(r1.LineMatches[0].SuggestedContraLedger == "Vendor Name Rule Ledger",
+            $"Learned rule saved under VendorNameKey must not be orphaned when PartyGstin is set, got '{r1.LineMatches[0].SuggestedContraLedger}'.");
+
+        // 3. Adding a GSTIN-scoped rule takes priority over VendorNameKey rule
+        env.VerificationRepo.SaveNarrationRule(new PartyStatementNarrationRule
+        {
+            VendorGstinOrKey = gstin,
+            NormalizedPattern = "CN|CUSTOM_SCHEME",
+            StatementVoucherType = "CN",
+            Bucket = DiscrepancyBucketKind.NonGstCommercialDiscount,
+            ActionKind = DirectVoucherActionKind.JournalVoucher,
+            TargetLedger = "GSTIN Priority Ledger",
+            IsUserConfirmed = true
+        });
+        var r2 = engine.Reconcile(stmt, snap);
+        Check(r2.LineMatches[0].SuggestedContraLedger == "GSTIN Priority Ledger",
+            $"GSTIN-matched narration rule must take priority over VendorNameKey rule, got '{r2.LineMatches[0].SuggestedContraLedger}'.");
+
+        // 4. DeleteNarrationRule removes the rule cleanly
+        Check(env.VerificationRepo.DeleteNarrationRule(savedRule.PersistentId), "DeleteNarrationRule must return true for existing rule.");
+        Check(!env.VerificationRepo.DeleteNarrationRule(savedRule.PersistentId), "Second DeleteNarrationRule must return false.");
+    }
+
+    // (i) Duplicate narration tokens collapse cleanly
+    private static void TestDuplicateNarrationTokenCollapse()
+    {
+        var csvPath = Path.Combine(Path.GetTempPath(), $"AAH-DupNarration-{Guid.NewGuid():N}.csv");
+        try
+        {
+            File.WriteAllText(csvPath,
+                "Date,Type,DocNo,Particulars,Debit,Credit,Balance\n" +
+                "31.03.2026,CN,1001,SD INT. - FY 25-26 SD INT. - FY 25-26,0.00,1094.00,1094.00\n" +
+                "31.03.2026,DN,1002,TDS ON SD-FY 25-26 TDS ON SD-FY 25-26,109.00,0.00,985.00\n" +
+                "10.05.2025,BR,1003,pay_QoAbq7E2G9Piz8 - pay_ pay_QoAbq7E2G9Piz8,0.00,5000.00,5985.00\n" +
+                "12.05.2025,BR,1004,IDFB535456850530 - IDFB53 IDFB535456850530,0.00,3000.00,8985.00\n",
+                Encoding.UTF8);
+
+            var parsed = new PartyStatementFormatAnalyzer()
+                .ParseAsync(csvPath, perspectiveOverride: StatementPerspective.DirectBooks)
+                .GetAwaiter().GetResult();
+
+            Check(parsed.Lines.Count == 4, $"Expected 4 lines in duplicate-narration CSV, got {parsed.Lines.Count}.");
+            Check(parsed.Lines[0].Particulars == "SD INT. - FY 25-26",
+                $"Expected collapsed 'SD INT. - FY 25-26', got '{parsed.Lines[0].Particulars}'.");
+            Check(parsed.Lines[1].Particulars == "TDS ON SD-FY 25-26",
+                $"Expected collapsed 'TDS ON SD-FY 25-26', got '{parsed.Lines[1].Particulars}'.");
+            Check(parsed.Lines[2].Particulars == "pay_QoAbq7E2G9Piz8",
+                $"Expected collapsed 'pay_QoAbq7E2G9Piz8', got '{parsed.Lines[2].Particulars}'.");
+            Check(parsed.Lines[3].Particulars == "IDFB535456850530",
+                $"Expected collapsed 'IDFB535456850530', got '{parsed.Lines[3].Particulars}'.");
+        }
+        finally
+        {
+            try { if (File.Exists(csvPath)) File.Delete(csvPath); } catch { }
         }
     }
 

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
@@ -9,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using AccountingAutomationHub.Application.Reconciliation;
+using AccountingAutomationHub.Desktop.Collections;
 using AccountingAutomationHub.Desktop.Commands;
 using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Domain.Clients;
@@ -40,9 +40,23 @@ public sealed record ActionKindChoice(DirectVoucherActionKind Value, string Labe
     public override string ToString() => Label;
 }
 
+public sealed class BatchPreviewEntryRow
+{
+    public string DateText { get; init; } = string.Empty;
+    public string RefText { get; init; } = string.Empty;
+    public string DrCr { get; init; } = string.Empty;
+    public string AmountText { get; init; } = string.Empty;
+    public string Narration { get; init; } = string.Empty;
+}
+
 public sealed class LedgerLineMatchDisplayRow
 {
+    private static readonly CultureInfo IndianCulture = CultureInfo.GetCultureInfo("en-IN");
+
     public required LedgerVerificationLineMatch Model { get; init; }
+    public DateTime SortDate => Model.Date;
+    public decimal StatementBookDebit => Model.StatementLine?.BookDebit ?? 0m;
+    public decimal StatementBookCredit => Model.StatementLine?.BookCredit ?? 0m;
     public string DateText => Model.Date == default ? "-" : Model.Date.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture);
     public string StatementRefText => Model.StatementLine is { } s
         ? (!string.IsNullOrWhiteSpace(s.OdnOrTaxDocNo) ? s.OdnOrTaxDocNo
@@ -51,27 +65,31 @@ public sealed class LedgerLineMatchDisplayRow
             : s.StatementType)
         : "-";
     public string StatementTypeText => Model.StatementLine?.StatementType ?? "-";
-    public string StatementParticulars => Model.StatementLine?.Particulars ?? (Model.OriginalNarration.Length > 0 ? Model.OriginalNarration : Model.Note);
-    public string StatementBookDrText => Model.StatementLine is { BookDebit: > 0m } s ? s.BookDebit.ToString("N2", CultureInfo.InvariantCulture) : "";
-    public string StatementBookCrText => Model.StatementLine is { BookCredit: > 0m } s ? s.BookCredit.ToString("N2", CultureInfo.InvariantCulture) : "";
+    public string StatementParticulars => Model.StatementLine is null
+        ? "— (Not on Statement)"
+        : (!string.IsNullOrWhiteSpace(Model.StatementLine.Particulars)
+            ? Model.StatementLine.Particulars
+            : (Model.OriginalNarration.Length > 0 ? Model.OriginalNarration : Model.Note));
+    public string StatementBookDrText => Model.StatementLine is { BookDebit: > 0m } s ? s.BookDebit.ToString("N2", IndianCulture) : "";
+    public string StatementBookCrText => Model.StatementLine is { BookCredit: > 0m } s ? s.BookCredit.ToString("N2", IndianCulture) : "";
     public string AahVoucherText => Model.AahEntries.Count > 0
         ? string.Join(" + ", Model.AahEntries.Select(e => e.DisplayDoc))
         : "-";
-    public string AahDrText => Model.AahDebitTotal > 0m ? Model.AahDebitTotal.ToString("N2", CultureInfo.InvariantCulture) : "";
-    public string AahCrText => Model.AahCreditTotal > 0m ? Model.AahCreditTotal.ToString("N2", CultureInfo.InvariantCulture) : "";
+    public string AahDrText => Model.AahDebitTotal > 0m ? Model.AahDebitTotal.ToString("N2", IndianCulture) : "";
+    public string AahCrText => Model.AahCreditTotal > 0m ? Model.AahCreditTotal.ToString("N2", IndianCulture) : "";
     public string TallyVoucherText => Model.TallyEntries.Count > 0
         ? string.Join(" + ", Model.TallyEntries.Select(e => e.DisplayDoc))
         : "-";
-    public string TallyDrText => Model.TallyDebitTotal > 0m ? Model.TallyDebitTotal.ToString("N2", CultureInfo.InvariantCulture) : "";
-    public string TallyCrText => Model.TallyCreditTotal > 0m ? Model.TallyCreditTotal.ToString("N2", CultureInfo.InvariantCulture) : "";
+    public string TallyDrText => Model.TallyDebitTotal > 0m ? Model.TallyDebitTotal.ToString("N2", IndianCulture) : "";
+    public string TallyCrText => Model.TallyCreditTotal > 0m ? Model.TallyCreditTotal.ToString("N2", IndianCulture) : "";
     public string SignedDiffText => Math.Abs(Model.SignedDifference) < 0.005m ? "0.00" : LedgerBalanceTextFormatter.FormatSigned(Model.SignedDifference);
     public string StatusBadge => Model.Status switch
     {
         LedgerMatchStatus.Matched3Way => "MATCHED (GREEN)",
-        LedgerMatchStatus.MatchedRounding => $"MATCHED +-RND ({Model.RoundingDelta:0.00})",
+        LedgerMatchStatus.MatchedRounding => $"MATCHED ±RND ({Model.RoundingDelta.ToString("0.00", IndianCulture)})",
         LedgerMatchStatus.ContraLoop => "CONTRA LOOP",
         LedgerMatchStatus.CrossLedgerAlert => "CROSS-LEDGER ALERT",
-        LedgerMatchStatus.TallyAahMismatch => "AAH <-> TALLY DRIFT",
+        LedgerMatchStatus.TallyAahMismatch => "AAH ↔ TALLY DRIFT",
         LedgerMatchStatus.MissingInBooks => "MISSING IN BOOKS",
         LedgerMatchStatus.MissingInTally => "MISSING IN TALLY",
         LedgerMatchStatus.MissingInStatement => "EXTRA IN BOOKS",
@@ -88,10 +106,27 @@ public sealed class LedgerLineMatchDisplayRow
     public string ClusterLabel => Model.ClusterLabel;
     public string MatchRule => Model.MatchRule;
     public string Note => Model.Note;
+    public string RowToolTip
+    {
+        get
+        {
+            var parts = new List<string>(4);
+            if (!string.IsNullOrWhiteSpace(StatementParticulars))
+                parts.Add(StatementParticulars);
+            if (!string.IsNullOrWhiteSpace(MatchRule))
+                parts.Add($"Rule: {MatchRule}");
+            if (!string.IsNullOrWhiteSpace(Note))
+                parts.Add($"Note: {Note}");
+            if (Model.CrossLedgerHit is { } hit && !string.IsNullOrWhiteSpace(hit.MappedLedgerName))
+                parts.Add($"Cross-Ledger Hit: {hit.MappedLedgerName} ({hit.SourceModule})");
+            return string.Join(Environment.NewLine, parts);
+        }
+    }
     public bool CanTakeAction => Model.Status is not (LedgerMatchStatus.Matched3Way or LedgerMatchStatus.MatchedRounding or LedgerMatchStatus.ContraLoop);
     public string ActionButtonLabel => Model.Status switch
     {
         LedgerMatchStatus.CrossLedgerAlert => "Re-Map",
+        LedgerMatchStatus.MissingInTally => "Sync to Tally",
         LedgerMatchStatus.TallyAahMismatch => "Inspect / Sync",
         LedgerMatchStatus.MissingInBooks => "Create Voucher",
         _ => "Fix / Voucher"
@@ -100,28 +135,39 @@ public sealed class LedgerLineMatchDisplayRow
 
 public sealed class DailyBalanceDisplayRow
 {
+    private static readonly CultureInfo IndianCulture = CultureInfo.GetCultureInfo("en-IN");
+
     public required DailyBalanceComparisonRow Model { get; init; }
     public string DateText => Model.Date.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture);
-    public string StatementMovementText => $"Dr {Model.StatementDebit:N2} / Cr {Model.StatementCredit:N2}";
+    public bool IsOpeningRow =>
+        Model.StatementDebit == 0m && Model.StatementCredit == 0m &&
+        Model.AahDebit == 0m && Model.AahCredit == 0m &&
+        Model.TallyDebit == 0m && Model.TallyCredit == 0m &&
+        Model.Note.Contains("Opening", StringComparison.OrdinalIgnoreCase);
+    public string StatementMovementText => IsOpeningRow
+        ? "Opening B/F"
+        : $"Dr {Model.StatementDebit.ToString("N2", IndianCulture)} / Cr {Model.StatementCredit.ToString("N2", IndianCulture)}";
     public string StatementBalanceText => LedgerBalanceTextFormatter.FormatSigned(Model.StatementRunningBalance);
     public string AahBalanceText => LedgerBalanceTextFormatter.FormatSigned(Model.AahRunningBalance);
     public string TallyBalanceText => LedgerBalanceTextFormatter.FormatSigned(Model.TallyRunningBalance);
     public string DiffVsStmtText => Math.Abs(Model.DifferenceVsStatement) < 0.01m ? "0.00" : LedgerBalanceTextFormatter.FormatSigned(Model.DifferenceVsStatement);
     public string AahVsTallyText => Math.Abs(Model.AahVsTallyDifference) < 0.01m ? "0.00" : LedgerBalanceTextFormatter.FormatSigned(Model.AahVsTallyDifference);
-    public string StatusCategory => Math.Abs(Model.DifferenceVsStatement) < 0.50m && Math.Abs(Model.AahVsTallyDifference) < 0.50m ? "Green" : "Red";
+    public string StatusCategory => Math.Abs(Model.DifferenceVsStatement) < 0.05m && Math.Abs(Model.AahVsTallyDifference) < 0.05m ? "Green" : "Red";
     public string StatusBadge => StatusCategory == "Green" ? "DAILY MATCHED" : "VARIANCE";
     public string Note => Model.Note;
 }
 
 public sealed class MonthlyClosingDisplayRow
 {
+    private static readonly CultureInfo IndianCulture = CultureInfo.GetCultureInfo("en-IN");
+
     public required MonthlyClosingVerificationRow Model { get; init; }
     public string MonthLabel => Model.MonthLabel;
     public string StatementOpeningText => LedgerBalanceTextFormatter.FormatSigned(Model.StatementOpening);
-    public string StatementMovementText => $"Dr {Model.StatementDebit:N2} / Cr {Model.StatementCredit:N2}";
+    public string StatementMovementText => $"Dr {Model.StatementDebit.ToString("N2", IndianCulture)} / Cr {Model.StatementCredit.ToString("N2", IndianCulture)}";
     public string StatementClosingText => LedgerBalanceTextFormatter.FormatSigned(Model.StatementClosing);
     public string AahOpeningText => LedgerBalanceTextFormatter.FormatSigned(Model.AahOpening);
-    public string AahMovementText => $"Dr {Model.AahDebit:N2} / Cr {Model.AahCredit:N2}";
+    public string AahMovementText => $"Dr {Model.AahDebit.ToString("N2", IndianCulture)} / Cr {Model.AahCredit.ToString("N2", IndianCulture)}";
     public string AahClosingText => LedgerBalanceTextFormatter.FormatSigned(Model.AahClosing);
     public string TallyClosingText => LedgerBalanceTextFormatter.FormatSigned(Model.TallyClosing);
     public string StatusBadge => Model.StatusBadge;
@@ -133,23 +179,28 @@ public sealed class MonthlyClosingDisplayRow
 
 public sealed class BridgeBucketDisplayRow
 {
+    private static readonly CultureInfo IndianCulture = CultureInfo.GetCultureInfo("en-IN");
+
     public required ReconciliationBridgeBucket Model { get; init; }
     public string Title => Model.Title;
     public string BucketName => Model.Bucket.ToString();
     public int EntryCount => Model.EntryCount;
-    public string GrossDrCrText => $"Dr {Model.GrossDebit:N2} / Cr {Model.GrossCredit:N2}";
+    public string GrossDrCrText => $"Dr {Model.GrossDebit.ToString("N2", IndianCulture)} / Cr {Model.GrossCredit.ToString("N2", IndianCulture)}";
     public string SignedDeltaText => LedgerBalanceTextFormatter.FormatSigned(Model.SignedAdjustmentDelta);
     public string SuggestedActionText => Model.SuggestedAction.ToString();
     public string SuggestedContraLedger => string.IsNullOrWhiteSpace(Model.SuggestedContraLedger) ? "(Select Counter Ledger)" : Model.SuggestedContraLedger;
     public string StatusText => Model.IsResolved ? "Resolved" : "Pending";
+    public bool CanResolve => !Model.IsResolved;
 }
 
 public sealed class PeriodClusterDisplayRow
 {
+    private static readonly CultureInfo IndianCulture = CultureInfo.GetCultureInfo("en-IN");
+
     public required PeriodEntryCluster Model { get; init; }
     public string DisplayName => Model.DisplayName;
     public int EntryCount => Model.EntryCount;
-    public string TotalDrCrText => $"Dr {Model.TotalBookDebit:N2} / Cr {Model.TotalBookCredit:N2}";
+    public string TotalDrCrText => $"Dr {Model.TotalBookDebit.ToString("N2", IndianCulture)} / Cr {Model.TotalBookCredit.ToString("N2", IndianCulture)}";
     public string NetSignedText => LedgerBalanceTextFormatter.FormatSigned(Model.NetSignedAmount);
     public string SuggestedContraLedger => string.IsNullOrWhiteSpace(Model.SuggestedContraLedger) ? "(Select Counter Ledger)" : Model.SuggestedContraLedger;
     public string SampleNarration => Model.SampleNarration;
@@ -157,6 +208,8 @@ public sealed class PeriodClusterDisplayRow
 
 public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
 {
+    private static readonly CultureInfo IndianCulture = CultureInfo.GetCultureInfo("en-IN");
+
     private readonly ActiveClientContext _clientContext;
     private readonly IPartyLedgerVerificationService _verificationService;
     private readonly IPartyLedgerBookSource _bookSource;
@@ -165,12 +218,14 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
     private readonly IPartyReconciliationWorkbookExporter _workbookExporter;
     private readonly AccountingLiveChangeHub _liveChangeHub;
     private readonly Func<long, string, IReadOnlyDictionary<string, string>>? _partyGstinLookupProvider;
+    private readonly Func<bool> _canWriteProvider;
 
     private TallyLiveConnectionCoordinator? _tallyCoordinator;
     private PartyVerificationOverviewRow? _selectedParty;
     private string _selectedPartyName = string.Empty;
     private string _partySearchText = string.Empty;
     private string _statementFilePath = string.Empty;
+    private bool _statementFileExists;
     private StatementPerspectiveChoice _selectedPerspective;
     private LedgerVerificationResult? _currentResult;
     private bool _isBusy;
@@ -184,6 +239,15 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
     private int _liveReconcileVersion;
     private string _lastTallyAuthoritySignature = string.Empty;
     private bool _suppressPartySelectionReload;
+    private bool _suppressPerspectiveReload;
+    private bool _syncingVoucherTypeSide;
+    private bool _isPageActive;
+    private bool _isDirty = true;
+    private bool _pendingLiveRefreshAfterModal;
+    private long _preparedClientId;
+    private string _preparedFinancialYear = string.Empty;
+    private string? _pendingOpenPartyName;
+    private string? _pendingOpenStatementPath;
     private volatile bool _isInternalPublish;
     private CancellationTokenSource? _liveDebounceCts;
 
@@ -191,10 +255,11 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
     private bool _isActionModalOpen;
     private string _actionTitle = string.Empty;
     private string _actionSubtitle = string.Empty;
-    private ActionKindChoice _selectedActionKind;
+    private ActionKindChoice? _selectedActionKind;
     private string _selectedVoucherType = "Journal";
     private DateTime _actionDate = DateTime.Today;
     private decimal _actionAmount;
+    private decimal _batchNetTotalAmount;
     private bool _counterIsDebit = true;
     private bool _allowCrossSideLedgers;
     private string _counterLedgerSearchText = string.Empty;
@@ -207,6 +272,10 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
     private bool _queueOrExportToTally = true;
     private bool _isCrossSideConfirmationVisible;
     private string _crossSideWarningText = string.Empty;
+    private string _actionErrorMessage = string.Empty;
+    private string _counterLedgerSelectionHint = string.Empty;
+    private string _previewTotalDebitText = "0.00";
+    private string _previewTotalCreditText = "0.00";
     private DiscrepancyBucketKind _actionBucket = DiscrepancyBucketKind.OtherDifference;
     private string _actionClusterKey = string.Empty;
     private string _actionSampleRemarks = string.Empty;
@@ -226,8 +295,9 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         IPartyVoucherActionService actionService,
         IPartyReconciliationWorkbookExporter workbookExporter,
         AccountingLiveChangeHub liveChangeHub,
-        Func<long, string, IReadOnlyDictionary<string, string>>? partyGstinLookupProvider = null)
-        : base("Ledger Verification", "3-Way Statement <-> AAH Books <-> Tally XML Verification, Whole-Period Mapping & Direct Voucher Creator")
+        Func<long, string, IReadOnlyDictionary<string, string>>? partyGstinLookupProvider = null,
+        Func<bool>? canWriteProvider = null)
+        : base("Ledger Verification", "3-Way Statement ↔ AAH Books ↔ Tally XML Verification, Whole-Period Mapping & Direct Voucher Creator")
     {
         _clientContext = clientContext;
         _verificationService = verificationService;
@@ -237,6 +307,7 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         _workbookExporter = workbookExporter;
         _liveChangeHub = liveChangeHub;
         _partyGstinLookupProvider = partyGstinLookupProvider;
+        _canWriteProvider = canWriteProvider ?? (() => !NetworkClientRuntime.IsNetworkClient);
 
         PerspectiveOptions =
         [
@@ -246,22 +317,26 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         ];
         _selectedPerspective = PerspectiveOptions[0];
 
-        ActionKindOptions =
+        ActionKindOptions.ReplaceRange(
         [
-            new ActionKindChoice(DirectVoucherActionKind.BankLedgerRemap, "Re-Map Existing Bank / Cash Entry"),
             new ActionKindChoice(DirectVoucherActionKind.JournalVoucher, "Create Journal Voucher"),
             new ActionKindChoice(DirectVoucherActionKind.CashOrPaymentReceipt, "Create Cash Payment / Receipt"),
             new ActionKindChoice(DirectVoucherActionKind.PurchaseOrDebitNote, "Create Purchase / Debit Note"),
             new ActionKindChoice(DirectVoucherActionKind.SalesOrCreditNote, "Create Sales / Credit Note")
-        ];
-        _selectedActionKind = ActionKindOptions[1];
-
-        VoucherTypeOptions = ["Journal", "Payment", "Receipt", "Purchase", "Debit Note", "Sales", "Credit Note"];
+        ]);
+        _selectedActionKind = ActionKindOptions[0];
+        VoucherTypeOptions.ReplaceRange(["Journal"]);
 
         RefreshPartiesCommand = new AsyncRelayCommand(RefreshLiveAsync, () => !IsBusy);
-        BrowseAndVerifyCommand = new AsyncRelayCommand(BrowseAndVerifyAsync, () => !IsBusy && _clientContext.CurrentClient is not null && (SelectedParty is not null || _allPartyCatalog.Count > 0));
-        ReVerifyCommand = new AsyncRelayCommand(ReVerifyCurrentAsync, () => !IsBusy && SelectedParty is not null && File.Exists(StatementFilePath));
-        ExportWorkbookCommand = new RelayCommand(ExportWorkbook, () => _currentResult is not null);
+        BrowseAndVerifyCommand = new AsyncRelayCommand(
+            BrowseAndVerifyAsync,
+            () => !IsBusy && CanWriteData && _clientContext.CurrentClient is not null && (SelectedParty is not null || _allPartyCatalog.Count > 0));
+        ReVerifyCommand = new AsyncRelayCommand(
+            ReVerifyCurrentAsync,
+            () => !IsBusy && CanWriteData && SelectedParty is not null && _statementFileExists);
+        ExportWorkbookCommand = new AsyncRelayCommand(
+            ExportWorkbookAsync,
+            () => !IsBusy && _currentResult is not null);
 
         SetLineFilterCommand = new ObjectActionCommand(param =>
         {
@@ -271,46 +346,74 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             }
         });
 
-        OpenActionForLineCommand = new ObjectActionCommand(param =>
-        {
-            if (param is LedgerLineMatchDisplayRow row)
-                OpenDirectActionForLines([row.Model], null);
-        });
-
-        OpenActionForBucketCommand = new ObjectActionCommand(param =>
-        {
-            if (param is BridgeBucketDisplayRow bucket && _currentResult is not null)
+        OpenActionForLineCommand = new ObjectActionCommand(
+            param =>
             {
-                var matchedLines = _currentResult.LineMatches
-                    .Where(l => bucket.Model.RowKeys.Contains(l.RowKey, StringComparer.OrdinalIgnoreCase))
-                    .ToList();
-                OpenDirectActionForLines(matchedLines, bucket.Model);
-            }
-        });
+                if (param is LedgerLineMatchDisplayRow row)
+                    OpenDirectActionForLines([row.Model], null);
+            },
+            param => !IsBusy && CanWriteData && param is LedgerLineMatchDisplayRow row && row.CanTakeAction);
 
-        OpenActionForClusterCommand = new ObjectActionCommand(param =>
-        {
-            if (param is PeriodClusterDisplayRow cluster && _currentResult is not null)
+        OpenActionForBucketCommand = new ObjectActionCommand(
+            param =>
             {
-                var matchedLines = _currentResult.LineMatches
-                    .Where(l => cluster.Model.RowKeys.Contains(l.RowKey, StringComparer.OrdinalIgnoreCase))
-                    .ToList();
-                OpenDirectActionForLines(matchedLines, null, cluster.Model);
-            }
-        });
+                if (param is BridgeBucketDisplayRow bucket && !bucket.Model.IsResolved && _currentResult is not null)
+                {
+                    var matchedLines = _currentResult.LineMatches
+                        .Where(l => bucket.Model.RowKeys.Contains(l.RowKey, StringComparer.OrdinalIgnoreCase))
+                        .ToList();
+                    OpenDirectActionForLines(matchedLines, bucket.Model);
+                }
+            },
+            param => !IsBusy && CanWriteData && param is BridgeBucketDisplayRow bucket && !bucket.Model.IsResolved && _currentResult is not null);
 
-        SelectOverviewPartyCommand = new ObjectActionCommand(param =>
-        {
-            if (param is PartyVerificationOverviewRow row)
+        OpenActionForClusterCommand = new ObjectActionCommand(
+            param =>
             {
-                SelectedParty = row;
-                SelectedTabIndex = 0;
-            }
-        });
+                if (param is PeriodClusterDisplayRow cluster && _currentResult is not null)
+                {
+                    var matchedLines = _currentResult.LineMatches
+                        .Where(l => cluster.Model.RowKeys.Contains(l.RowKey, StringComparer.OrdinalIgnoreCase))
+                        .ToList();
+                    OpenDirectActionForLines(matchedLines, null, cluster.Model);
+                }
+            },
+            param => !IsBusy && CanWriteData && param is PeriodClusterDisplayRow && _currentResult is not null);
 
-        CloseActionModalCommand = new RelayCommand(CloseActionModal);
-        ApplyDirectActionCommand = new AsyncRelayCommand(() => ExecuteDirectActionAsync(confirmCrossSide: false), () => !IsBusy && IsActionModalOpen);
-        ConfirmCrossSideAndApplyCommand = new AsyncRelayCommand(() => ExecuteDirectActionAsync(confirmCrossSide: true), () => !IsBusy && IsActionModalOpen);
+        DeleteFormatProfileCommand = new ObjectActionCommand(
+            param =>
+            {
+                if (param is PartyStatementFormatProfile profile)
+                    _ = DeleteFormatProfileAsync(profile);
+            },
+            param => CanWriteData && !IsBusy && param is PartyStatementFormatProfile { PersistentId: > 0 });
+
+        DeleteNarrationRuleCommand = new ObjectActionCommand(
+            param =>
+            {
+                if (param is PartyStatementNarrationRule rule)
+                    _ = DeleteNarrationRuleAsync(rule);
+            },
+            param => CanWriteData && !IsBusy && param is PartyStatementNarrationRule { PersistentId: > 0 });
+
+        SelectOverviewPartyCommand = new ObjectActionCommand(
+            param =>
+            {
+                if (param is PartyVerificationOverviewRow row)
+                {
+                    SelectedParty = row;
+                    SelectedTabIndex = 0;
+                }
+            },
+            param => !IsBusy && param is PartyVerificationOverviewRow);
+
+        CloseActionModalCommand = new RelayCommand(() => CloseActionModal());
+        ApplyDirectActionCommand = new AsyncRelayCommand(
+            () => ExecuteDirectActionAsync(confirmCrossSide: false),
+            CanExecuteApplyDirectAction);
+        ConfirmCrossSideAndApplyCommand = new AsyncRelayCommand(
+            () => ExecuteDirectActionAsync(confirmCrossSide: true),
+            CanExecuteConfirmCrossSide);
         CancelCrossSideConfirmationCommand = new RelayCommand(() =>
         {
             IsCrossSideConfirmationVisible = false;
@@ -319,36 +422,43 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
 
         _liveChangeHub.Changed += OnLiveChange;
         _clientContext.PropertyChanged += OnClientContextPropertyChanged;
+        VoucherBeingPolicyRuntime.Changed += OnVoucherBeingPolicyChanged;
     }
 
     public IReadOnlyList<StatementPerspectiveChoice> PerspectiveOptions { get; }
-    public IReadOnlyList<ActionKindChoice> ActionKindOptions { get; }
-    public IReadOnlyList<string> VoucherTypeOptions { get; }
+    public BulkObservableCollection<ActionKindChoice> ActionKindOptions { get; } = [];
+    public BulkObservableCollection<string> VoucherTypeOptions { get; } = [];
 
-    public ObservableCollection<PartyVerificationOverviewRow> PartyCatalog { get; } = [];
-    public ObservableCollection<LedgerLineMatchDisplayRow> FilteredLineMatches { get; } = [];
-    public ObservableCollection<DailyBalanceDisplayRow> DailyRows { get; } = [];
-    public ObservableCollection<MonthlyClosingDisplayRow> MonthlyRows { get; } = [];
-    public ObservableCollection<BridgeBucketDisplayRow> BridgeBuckets { get; } = [];
-    public ObservableCollection<PeriodClusterDisplayRow> PeriodClusters { get; } = [];
-    public ObservableCollection<PartyStatementFormatProfile> SavedFormatProfiles { get; } = [];
-    public ObservableCollection<PartyStatementNarrationRule> SavedNarrationRules { get; } = [];
-    public ObservableCollection<LedgerMasterSummaryItem> CounterLedgerOptions { get; } = [];
-    public ObservableCollection<DirectVoucherLineDraft> LiveDrCrPreview { get; } = [];
+    public BulkObservableCollection<PartyVerificationOverviewRow> PartyCatalog { get; } = [];
+    public BulkObservableCollection<LedgerLineMatchDisplayRow> FilteredLineMatches { get; } = [];
+    public BulkObservableCollection<DailyBalanceDisplayRow> DailyRows { get; } = [];
+    public BulkObservableCollection<MonthlyClosingDisplayRow> MonthlyRows { get; } = [];
+    public BulkObservableCollection<BridgeBucketDisplayRow> BridgeBuckets { get; } = [];
+    public BulkObservableCollection<PeriodClusterDisplayRow> PeriodClusters { get; } = [];
+    public BulkObservableCollection<PartyStatementFormatProfile> SavedFormatProfiles { get; } = [];
+    public BulkObservableCollection<PartyStatementNarrationRule> SavedNarrationRules { get; } = [];
+    public BulkObservableCollection<LedgerMasterSummaryItem> CounterLedgerOptions { get; } = [];
+    public BulkObservableCollection<DirectVoucherLineDraft> LiveDrCrPreview { get; } = [];
+    public BulkObservableCollection<BatchPreviewEntryRow> BatchEntriesPreview { get; } = [];
 
     public AsyncRelayCommand RefreshPartiesCommand { get; }
     public AsyncRelayCommand BrowseAndVerifyCommand { get; }
     public AsyncRelayCommand ReVerifyCommand { get; }
-    public RelayCommand ExportWorkbookCommand { get; }
-    public ICommand SetLineFilterCommand { get; }
-    public ICommand OpenActionForLineCommand { get; }
-    public ICommand OpenActionForBucketCommand { get; }
-    public ICommand OpenActionForClusterCommand { get; }
-    public ICommand SelectOverviewPartyCommand { get; }
+    public AsyncRelayCommand ExportWorkbookCommand { get; }
+    public ObjectActionCommand SetLineFilterCommand { get; }
+    public ObjectActionCommand OpenActionForLineCommand { get; }
+    public ObjectActionCommand OpenActionForBucketCommand { get; }
+    public ObjectActionCommand OpenActionForClusterCommand { get; }
+    public ObjectActionCommand DeleteFormatProfileCommand { get; }
+    public ObjectActionCommand DeleteNarrationRuleCommand { get; }
+    public ObjectActionCommand SelectOverviewPartyCommand { get; }
     public ICommand CloseActionModalCommand { get; }
     public AsyncRelayCommand ApplyDirectActionCommand { get; }
     public AsyncRelayCommand ConfirmCrossSideAndApplyCommand { get; }
     public ICommand CancelCrossSideConfirmationCommand { get; }
+
+    public bool CanWriteData => _canWriteProvider();
+    public bool IsNotBusy => !IsBusy;
 
     public void AttachTallyCoordinator(TallyLiveConnectionCoordinator coordinator)
     {
@@ -375,6 +485,17 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
                 OnPropertyChanged(nameof(SelectedPartyName));
                 if (!_suppressPartySelectionReload)
                 {
+                    _suppressPerspectiveReload = true;
+                    try
+                    {
+                        _selectedPerspective = PerspectiveOptions[0];
+                        OnPropertyChanged(nameof(SelectedPerspective));
+                    }
+                    finally
+                    {
+                        _suppressPerspectiveReload = false;
+                    }
+
                     if (value is not null && !string.IsNullOrWhiteSpace(value.LastStatementFile) && File.Exists(value.LastStatementFile))
                     {
                         StatementFilePath = value.LastStatementFile;
@@ -383,9 +504,11 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
                     {
                         StatementFilePath = string.Empty;
                     }
-                    LoadSavedSnapshotForSelectedParty();
+
                     if (value is not null)
-                        _ = ReconcileCurrentLiveAsync();
+                        _ = LoadSavedSnapshotAndReconcileAsync(value.PartyLedgerName);
+                    else
+                        ClearCurrentResult();
                 }
                 BrowseAndVerifyCommand.RaiseCanExecuteChanged();
                 ReVerifyCommand.RaiseCanExecuteChanged();
@@ -412,8 +535,10 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         get => _statementFilePath;
         set
         {
-            if (SetProperty(ref _statementFilePath, value))
+            var normalized = value ?? string.Empty;
+            if (SetProperty(ref _statementFilePath, normalized))
             {
+                _statementFileExists = !string.IsNullOrWhiteSpace(normalized) && File.Exists(normalized);
                 OnPropertyChanged(nameof(StatementFileName));
                 ReVerifyCommand.RaiseCanExecuteChanged();
             }
@@ -427,7 +552,20 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
     public StatementPerspectiveChoice SelectedPerspective
     {
         get => _selectedPerspective;
-        set => SetProperty(ref _selectedPerspective, value);
+        set
+        {
+            if (SetProperty(ref _selectedPerspective, value) && value is not null && !_suppressPerspectiveReload)
+            {
+                if (_isPageActive && !IsBusy && CanWriteData && SelectedParty is not null && _statementFileExists)
+                {
+                    _ = ReVerifyCurrentAsync();
+                }
+                else if (SelectedParty is not null && _currentResult is not null)
+                {
+                    StatusMessage = $"Perspective changed to '{value.Label}'. Click 'Re-Verify' or upload the statement file to re-parse.";
+                }
+            }
+        }
     }
 
     public bool IsBusy
@@ -437,11 +575,8 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         {
             if (SetProperty(ref _isBusy, value))
             {
-                RefreshPartiesCommand.RaiseCanExecuteChanged();
-                BrowseAndVerifyCommand.RaiseCanExecuteChanged();
-                ReVerifyCommand.RaiseCanExecuteChanged();
-                ApplyDirectActionCommand.RaiseCanExecuteChanged();
-                ConfirmCrossSideAndApplyCommand.RaiseCanExecuteChanged();
+                OnPropertyChanged(nameof(IsNotBusy));
+                RaiseAllCommandCanExecuteChanged();
             }
         }
     }
@@ -501,12 +636,13 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
     }
 
     public bool HasActiveResult => _currentResult is not null;
+
     public string CompanyCaption => _clientContext.CurrentClient is { } c
         ? $"{(string.IsNullOrWhiteSpace(c.LegalName) ? c.ClientName : c.LegalName)}  •  FY {c.FinancialYear}"
         : "No Client Selected";
 
     public string DetectedFormatSummary => _currentResult?.Statement is { } s
-        ? $"{s.SourceFormat} ({s.FormatProfile.DisplayName})  •  {s.Perspective}  •  {s.Lines.Count} line(s)  •  Confidence {s.FormatProfile.LastConfidence:P0}"
+        ? $"{s.SourceFormat} ({s.FormatProfile.DisplayName})  •  {s.Perspective}  •  {s.Lines.Count.ToString("N0", IndianCulture)} line(s)  •  Confidence {s.FormatProfile.LastConfidence:P0}"
         : "Awaiting PDF / Excel / CSV / Scan";
 
     public string StatementClosingText => _currentResult is not null
@@ -528,7 +664,7 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             if (_currentResult is null) return "-";
             var drift = _currentResult.TallyClosingBalance - _currentResult.AahClosingBalance;
             return Math.Abs(drift) < 0.01m
-                ? "Tally <-> AAH Exact Match (0.00)"
+                ? "Tally ↔ AAH Exact Match (0.00)"
                 : $"Tally Drift: {LedgerBalanceTextFormatter.FormatSigned(drift)}";
         }
     }
@@ -539,15 +675,15 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             : LedgerBalanceTextFormatter.FormatSigned(_currentResult.UnexplainedDifference))
         : "0.00";
 
-    public bool IsZeroUnexplained => _currentResult is not null && Math.Abs(_currentResult.UnexplainedDifference) < 0.05m;
+    public bool IsZeroUnexplained => _currentResult is not null && Math.Abs(_currentResult.UnexplainedDifference) < 0.01m;
 
     public string MatchedCountText => _currentResult is null
         ? "0"
-        : (_currentResult.Matched3WayCount + _currentResult.MatchedRoundingCount).ToString(CultureInfo.InvariantCulture);
+        : (_currentResult.Matched3WayCount + _currentResult.MatchedRoundingCount).ToString("N0", IndianCulture);
 
-    public string ContraLoopCountText => _currentResult is null ? "0" : _currentResult.ContraLoopCount.ToString(CultureInfo.InvariantCulture);
-    public string CrossLedgerCountText => _currentResult is null ? "0" : _currentResult.CrossLedgerAlertCount.ToString(CultureInfo.InvariantCulture);
-    public string ActionRequiredCountText => _currentResult is null ? "0" : _currentResult.ActionRequiredCount.ToString(CultureInfo.InvariantCulture);
+    public string ContraLoopCountText => _currentResult is null ? "0" : _currentResult.ContraLoopCount.ToString("N0", IndianCulture);
+    public string CrossLedgerCountText => _currentResult is null ? "0" : _currentResult.CrossLedgerAlertCount.ToString("N0", IndianCulture);
+    public string ActionRequiredCountText => _currentResult is null ? "0" : _currentResult.ActionRequiredCount.ToString("N0", IndianCulture);
 
     public string SecurityDepositCompareText
     {
@@ -557,13 +693,55 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             var stmtSd = _currentResult.Statement.SecurityDepositAmount;
             if (!stmtSd.HasValue && _currentResult.SecurityDepositBooksBalance == 0m)
                 return "No SPL Security Deposit detected";
-            return $"Stmt SD: {(stmtSd?.ToString("N2", CultureInfo.InvariantCulture) ?? "0.00")}  |  Books ({_currentResult.SecurityDepositBooksLedger}): {LedgerBalanceTextFormatter.FormatSigned(_currentResult.SecurityDepositBooksBalance)}";
+            return $"Stmt SD: {(stmtSd?.ToString("N2", IndianCulture) ?? "0.00")}  |  Books ({_currentResult.SecurityDepositBooksLedger}): {LedgerBalanceTextFormatter.FormatSigned(_currentResult.SecurityDepositBooksBalance)}";
         }
     }
 
     // =========================================================================
     // Direct Action Modal Properties
     // =========================================================================
+
+    private List<LedgerVerificationLineMatch> ActiveBatchLines =>
+        PropagateToRelatedEntries && _relatedClusterLines.Count > 0
+            ? _relatedClusterLines
+            : _actionTargetLines;
+
+    public int ActiveBatchLineCount => ActiveBatchLines.Count;
+
+    public bool IsVoucherFieldsVisible =>
+        SelectedActionKind?.Value is not (DirectVoucherActionKind.BankLedgerRemap or DirectVoucherActionKind.SyncToTally);
+
+    public bool IsMultiVoucherIndividualMode =>
+        IsVoucherFieldsVisible && ActiveBatchLineCount > 1 && !ConsolidateBatch;
+
+    public bool IsAmountEditable => !IsMultiVoucherIndividualMode;
+
+    public string AmountFieldLabel => IsMultiVoucherIndividualMode
+        ? "This Entry Amount (INR)"
+        : (ConsolidateBatch && ActiveBatchLineCount > 1 ? "Consolidated Total (INR)" : "Amount (INR)");
+
+    public bool CanPropagateBatch => IsVoucherFieldsVisible && _relatedClusterLines.Count > 1;
+    public bool CanConsolidateBatch => IsVoucherFieldsVisible && ActiveBatchLineCount > 1;
+    public bool IsBatchEntriesPreviewVisible => IsMultiVoucherIndividualMode && BatchEntriesPreview.Count > 0;
+    public bool ShowQueueToTallyOption => SelectedActionKind?.Value != DirectVoucherActionKind.SyncToTally;
+    public bool ShowPreviewTotalsBar => IsVoucherFieldsVisible && LiveDrCrPreview.Count > 0;
+    public bool HasLiveDrCrPreview => LiveDrCrPreview.Count > 0;
+
+    public string LivePreviewHeaderText => SelectedActionKind?.Value switch
+    {
+        DirectVoucherActionKind.SyncToTally => "Existing AAH Voucher(s) Queued for Tally Sync",
+        DirectVoucherActionKind.BankLedgerRemap => "Bank / Cash Ledger Re-Mapping Effect",
+        _ when IsMultiVoucherIndividualMode => $"Sample Voucher Accounting Effect (1st of {ActiveBatchLineCount} Entries — Verify Before Posting)",
+        _ => "Live Accounting Effect Preview (Verify Before Posting)"
+    };
+
+    public string ApplyButtonLabel => SelectedActionKind?.Value switch
+    {
+        DirectVoucherActionKind.SyncToTally => "Sync to Tally",
+        DirectVoucherActionKind.BankLedgerRemap => "Re-Map Entry",
+        _ when IsMultiVoucherIndividualMode => $"Create {ActiveBatchLineCount} Vouchers",
+        _ => "Apply & Process"
+    };
 
     public bool IsActionModalOpen
     {
@@ -581,22 +759,43 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
     public string ActionTitle { get => _actionTitle; private set => SetProperty(ref _actionTitle, value); }
     public string ActionSubtitle { get => _actionSubtitle; private set => SetProperty(ref _actionSubtitle, value); }
 
-    public ActionKindChoice SelectedActionKind
+    public ActionKindChoice? SelectedActionKind
     {
         get => _selectedActionKind;
         set
         {
             if (SetProperty(ref _selectedActionKind, value) && value is not null)
             {
-                SelectedVoucherType = value.Value switch
+                UpdateVoucherTypeOptionsForActionKind(value.Value);
+                IsCrossSideConfirmationVisible = false;
+                CrossSideWarningText = string.Empty;
+                ActionErrorMessage = string.Empty;
+
+                if (IsActionModalOpen)
                 {
-                    DirectVoucherActionKind.BankLedgerRemap => "Payment",
-                    DirectVoucherActionKind.CashOrPaymentReceipt => CounterIsDebit ? "Receipt" : "Payment",
-                    DirectVoucherActionKind.PurchaseOrDebitNote => "Debit Note",
-                    DirectVoucherActionKind.SalesOrCreditNote => "Credit Note",
-                    _ => "Journal"
-                };
+                    if (IsVoucherFieldsVisible)
+                    {
+                        if (CounterLedgerOptions.Count == 0)
+                            ReloadCounterLedgerOptions();
+                        if (_selectedCounterLedger is null)
+                        {
+                            var fy = _clientContext.CurrentClient?.FinancialYear ?? string.Empty;
+                            var bestMatch = FindBestMatchingCounterLedger(_actionSuggestedContraLedger, _actionBucket, fy);
+                            if (bestMatch is not null)
+                            {
+                                _selectedCounterLedger = bestMatch;
+                                OnPropertyChanged(nameof(SelectedCounterLedger));
+                            }
+                        }
+                    }
+                    RebuildBatchEntriesPreview();
+                }
+
+                UpdateCounterLedgerSelectionHint();
                 RebuildLiveDrCrPreview();
+                NotifyModalLayoutProperties();
+                ApplyDirectActionCommand.RaiseCanExecuteChanged();
+                ConfirmCrossSideAndApplyCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -608,7 +807,37 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         {
             if (SetProperty(ref _selectedVoucherType, value))
             {
+                if (!_syncingVoucherTypeSide && SelectedActionKind is not null)
+                {
+                    bool? expectedCounterIsDebit = SelectedActionKind.Value switch
+                    {
+                        DirectVoucherActionKind.CashOrPaymentReceipt => value.Equals("Receipt", StringComparison.OrdinalIgnoreCase)
+                            ? true
+                            : value.Equals("Payment", StringComparison.OrdinalIgnoreCase) ? false : null,
+                        DirectVoucherActionKind.PurchaseOrDebitNote => value.Equals("Purchase", StringComparison.OrdinalIgnoreCase)
+                            ? true
+                            : value.Equals("Debit Note", StringComparison.OrdinalIgnoreCase) ? false : null,
+                        DirectVoucherActionKind.SalesOrCreditNote => value.Equals("Credit Note", StringComparison.OrdinalIgnoreCase)
+                            ? true
+                            : value.Equals("Sales", StringComparison.OrdinalIgnoreCase) ? false : null,
+                        _ => null
+                    };
+                    if (expectedCounterIsDebit.HasValue && _counterIsDebit != expectedCounterIsDebit.Value)
+                    {
+                        _syncingVoucherTypeSide = true;
+                        try
+                        {
+                            CounterIsDebit = expectedCounterIsDebit.Value;
+                        }
+                        finally
+                        {
+                            _syncingVoucherTypeSide = false;
+                        }
+                    }
+                }
+
                 OnPropertyChanged(nameof(EffectiveNarrationPreview));
+                OnPropertyChanged(nameof(HasEffectiveNarrationPreview));
                 OnPropertyChanged(nameof(BeingPolicyHint));
                 RebuildLiveDrCrPreview();
             }
@@ -628,8 +857,11 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         {
             if (SetProperty(ref _actionAmount, value))
             {
+                ActionErrorMessage = string.Empty;
                 OnPropertyChanged(nameof(BatchTargetSummary));
                 RebuildLiveDrCrPreview();
+                ApplyDirectActionCommand.RaiseCanExecuteChanged();
+                ConfirmCrossSideAndApplyCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -643,8 +875,27 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             {
                 OnPropertyChanged(nameof(CounterIsCredit));
                 OnPropertyChanged(nameof(DrCrSideBanner));
+                IsCrossSideConfirmationVisible = false;
+                CrossSideWarningText = string.Empty;
+                ActionErrorMessage = string.Empty;
+
+                if (!_syncingVoucherTypeSide && SelectedActionKind is not null)
+                {
+                    _syncingVoucherTypeSide = true;
+                    try
+                    {
+                        SyncVoucherTypeForCurrentSide(SelectedActionKind.Value);
+                    }
+                    finally
+                    {
+                        _syncingVoucherTypeSide = false;
+                    }
+                }
+
                 ReloadCounterLedgerOptions();
                 RebuildLiveDrCrPreview();
+                ApplyDirectActionCommand.RaiseCanExecuteChanged();
+                ConfirmCrossSideAndApplyCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -666,6 +917,10 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         {
             if (SetProperty(ref _allowCrossSideLedgers, value))
             {
+                OnPropertyChanged(nameof(DrCrSideBanner));
+                IsCrossSideConfirmationVisible = false;
+                CrossSideWarningText = string.Empty;
+                ActionErrorMessage = string.Empty;
                 ReloadCounterLedgerOptions();
             }
         }
@@ -698,8 +953,13 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         {
             if (SetProperty(ref _selectedCounterLedger, value))
             {
-                RebuildLiveDrCrPreview();
                 IsCrossSideConfirmationVisible = false;
+                CrossSideWarningText = string.Empty;
+                ActionErrorMessage = string.Empty;
+                UpdateCounterLedgerSelectionHint();
+                RebuildLiveDrCrPreview();
+                ApplyDirectActionCommand.RaiseCanExecuteChanged();
+                ConfirmCrossSideAndApplyCommand.RaiseCanExecuteChanged();
             }
         }
     }
@@ -714,15 +974,17 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             if (SetProperty(ref _rawNarration, value))
             {
                 OnPropertyChanged(nameof(EffectiveNarrationPreview));
+                OnPropertyChanged(nameof(HasEffectiveNarrationPreview));
             }
         }
     }
 
     public string EffectiveNarrationPreview => VoucherBeingPolicyRuntime.ApplyForNewOrUnbound(RawNarration, SelectedVoucherType);
+    public bool HasEffectiveNarrationPreview => !string.IsNullOrWhiteSpace(EffectiveNarrationPreview);
 
     public string BeingPolicyHint => VoucherBeingPolicyRuntime.Current.IsEnabledForVoucherType(SelectedVoucherType)
-        ? $"Settings 'Add Being' is ON for {SelectedVoucherType} -> will post with 'Being ' prefix automatically."
-        : $"Settings 'Add Being' is OFF for {SelectedVoucherType} -> original statement narration pastes verbatim.";
+        ? $"Settings 'Add Being' is ON for {SelectedVoucherType} → will post with 'Being ' prefix automatically."
+        : $"Settings 'Add Being' is OFF for {SelectedVoucherType} → original statement narration pastes verbatim.";
 
     public bool PropagateToRelatedEntries
     {
@@ -755,28 +1017,41 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
     {
         get
         {
-            if (PropagateToRelatedEntries && _relatedClusterLines.Count > 1)
+            if (SelectedActionKind?.Value == DirectVoucherActionKind.SyncToTally)
             {
-                return ConsolidateBatch
-                    ? $"Consolidated Batch: 1 combined voucher across {_relatedClusterLines.Count} entries in FY ({ActionAmount:N2})"
-                    : $"Whole-Period Map: Will apply across all {_relatedClusterLines.Count} similar entries in FY ({ActionAmount:N2})";
+                return $"Will sync {Math.Max(1, ActiveBatchLineCount)} existing AAH voucher(s) to Tally without creating duplicate AAH entries.";
             }
 
-            if (_actionTargetLines.Count > 1)
+            if (SelectedActionKind?.Value == DirectVoucherActionKind.BankLedgerRemap)
             {
-                return ConsolidateBatch
-                    ? $"Consolidated Selection: 1 voucher across {_actionTargetLines.Count} selected item(s) ({ActionAmount:N2})"
-                    : $"Selected Batch: {_actionTargetLines.Count} selected item(s) ({ActionAmount:N2})";
+                return $"Will re-map {Math.Max(1, ActiveBatchLineCount)} existing bank/cash entry(ies) from '{_bankRemapTarget?.MappedLedgerName ?? "Other Ledger"}' to '{SelectedPartyName}'.";
             }
 
-            return $"Single Target: {_actionTargetLines.Count} selected item(s) ({ActionAmount:N2})";
+            if (IsMultiVoucherIndividualMode)
+            {
+                return $"Will create {ActiveBatchLineCount} separate vouchers across FY (each with its own date, ref, narration & amount) · Total = ₹{_batchNetTotalAmount.ToString("N2", IndianCulture)}";
+            }
+
+            if (ConsolidateBatch && ActiveBatchLineCount > 1)
+            {
+                return $"Consolidated Batch: 1 combined voucher across {ActiveBatchLineCount} entries in FY · Total = ₹{ActionAmount.ToString("N2", IndianCulture)}";
+            }
+
+            return $"Single Voucher: {Math.Max(1, ActiveBatchLineCount)} entry · Amount = ₹{ActionAmount.ToString("N2", IndianCulture)}";
         }
     }
 
     public bool IsCrossSideConfirmationVisible
     {
         get => _isCrossSideConfirmationVisible;
-        private set => SetProperty(ref _isCrossSideConfirmationVisible, value);
+        private set
+        {
+            if (SetProperty(ref _isCrossSideConfirmationVisible, value))
+            {
+                ApplyDirectActionCommand.RaiseCanExecuteChanged();
+                ConfirmCrossSideAndApplyCommand.RaiseCanExecuteChanged();
+            }
+        }
     }
 
     public string CrossSideWarningText
@@ -785,52 +1060,234 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         private set => SetProperty(ref _crossSideWarningText, value);
     }
 
+    public string ActionErrorMessage
+    {
+        get => _actionErrorMessage;
+        private set
+        {
+            if (SetProperty(ref _actionErrorMessage, value))
+                OnPropertyChanged(nameof(HasActionErrorMessage));
+        }
+    }
+
+    public bool HasActionErrorMessage => !string.IsNullOrWhiteSpace(_actionErrorMessage);
+
+    public string CounterLedgerSelectionHint
+    {
+        get => _counterLedgerSelectionHint;
+        private set
+        {
+            if (SetProperty(ref _counterLedgerSelectionHint, value))
+                OnPropertyChanged(nameof(HasCounterLedgerSelectionHint));
+        }
+    }
+
+    public bool HasCounterLedgerSelectionHint => !string.IsNullOrWhiteSpace(_counterLedgerSelectionHint);
+
+    public string PreviewTotalDebitText
+    {
+        get => _previewTotalDebitText;
+        private set => SetProperty(ref _previewTotalDebitText, value);
+    }
+
+    public string PreviewTotalCreditText
+    {
+        get => _previewTotalCreditText;
+        private set => SetProperty(ref _previewTotalCreditText, value);
+    }
+
     // =========================================================================
-    // Public Entry Points
+    // Public Entry Points & Lifecycle
     // =========================================================================
 
     public void PrepareForDisplay()
     {
+        if (_disposed) return;
+
+        _isPageActive = true;
         OnPropertyChanged(nameof(CompanyCaption));
+        OnPropertyChanged(nameof(CanWriteData));
+        RaiseAllCommandCanExecuteChanged();
         UpdateTallyStatusFromCoordinator();
         _lastTallyAuthoritySignature = BuildTallyAuthoritySignature();
 
-        var versionBefore = Volatile.Read(ref _liveReconcileVersion);
-        RefreshCatalog();
-        RefreshLearnedLists();
-
-        if (SelectedParty is null)
-            return;
-
-        // If RefreshCatalog() performed the initial selection, SelectedParty setter
-        // already loaded the saved snapshot and started ReconcileCurrentLiveAsync().
-        if (Volatile.Read(ref _liveReconcileVersion) != versionBefore)
-            return;
-
-        var activeClient = _clientContext.CurrentClient;
-        if (_currentResult is null ||
-            activeClient is null ||
-            _currentResult.ClientId != activeClient.Id ||
-            !_currentResult.FinancialYear.Equals(activeClient.FinancialYear, StringComparison.OrdinalIgnoreCase) ||
-            !_currentResult.PartyLedgerName.Equals(SelectedParty.PartyLedgerName, StringComparison.OrdinalIgnoreCase))
+        var client = _clientContext.CurrentClient;
+        if (client is null)
         {
-            LoadSavedSnapshotForSelectedParty();
+            _isDirty = false;
+            _preparedClientId = 0;
+            _preparedFinancialYear = string.Empty;
+            ClearCatalogForNullClient();
+            return;
         }
 
-        _ = ReconcileCurrentLiveAsync();
+        var clientChanged = _preparedClientId != client.Id ||
+                            !_preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase);
+
+        if (!_isDirty && !clientChanged && _allPartyCatalog.Count > 0)
+        {
+            ApplyPendingOpenPartyIfAny();
+            return;
+        }
+
+        _isDirty = false;
+        _preparedClientId = client.Id;
+        _preparedFinancialYear = client.FinancialYear;
+        _ = PrepareCatalogAndReconcileAsync(client.Id, client.FinancialYear);
+    }
+
+    public void ReleaseForNavigation()
+    {
+        _isPageActive = false;
+        CancelLiveDebounce();
+        Interlocked.Increment(ref _liveReconcileVersion);
     }
 
     public void OpenParty(string partyLedgerName, string? statementFilePath = null)
     {
+        if (!string.IsNullOrWhiteSpace(partyLedgerName))
+        {
+            _pendingOpenPartyName = partyLedgerName;
+            _pendingOpenStatementPath = statementFilePath;
+        }
+
         PrepareForDisplay();
+
+        if (!string.IsNullOrWhiteSpace(_pendingOpenPartyName) && _allPartyCatalog.Count > 0)
+        {
+            var client = _clientContext.CurrentClient;
+            if (client is not null &&
+                _preparedClientId == client.Id &&
+                _preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase))
+            {
+                ApplyPendingOpenPartyIfAny();
+            }
+        }
+    }
+
+    public void RefreshCatalog()
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null)
+        {
+            ClearCatalogForNullClient();
+            return;
+        }
+        _ = PrepareCatalogAndReconcileAsync(client.Id, client.FinancialYear);
+    }
+
+    private void ClearCatalogForNullClient()
+    {
+        _suppressPartySelectionReload = true;
+        try
+        {
+            _allPartyCatalog = [];
+            PartyCatalog.ReplaceRange([]);
+            _selectedParty = null;
+            _selectedPartyName = string.Empty;
+            OnPropertyChanged(nameof(SelectedParty));
+            OnPropertyChanged(nameof(SelectedPartyName));
+            StatementFilePath = string.Empty;
+        }
+        finally
+        {
+            _suppressPartySelectionReload = false;
+        }
+        ClearCurrentResult();
+        RaiseAllCommandCanExecuteChanged();
+    }
+
+    private async Task PrepareCatalogAndReconcileAsync(long clientId, string fy)
+    {
+        if (_disposed) return;
+
+        var version = Interlocked.Increment(ref _liveReconcileVersion);
+        try
+        {
+            var (catalog, profiles, rules) = await Task.Run(() =>
+            {
+                var cat = _bookSource.ListPartyLedgers(clientId, fy).ToList();
+                var profs = _verificationRepository.GetFormatProfiles().ToList();
+                var nRules = _verificationRepository.GetNarrationRules().ToList();
+                return (cat, profs, nRules);
+            });
+
+            if (_disposed) return;
+            if (!_isPageActive)
+            {
+                _isDirty = true;
+                return;
+            }
+            if (version != Volatile.Read(ref _liveReconcileVersion))
+                return;
+
+            var activeClient = _clientContext.CurrentClient;
+            if (activeClient is null || activeClient.Id != clientId ||
+                !activeClient.FinancialYear.Equals(fy, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            SavedFormatProfiles.ReplaceRange(profiles);
+            SavedNarrationRules.ReplaceRange(rules);
+
+            var versionBeforeSelection = Volatile.Read(ref _liveReconcileVersion);
+            var hasPendingOpen = !string.IsNullOrWhiteSpace(_pendingOpenPartyName);
+            ApplyPartyCatalogSnapshot(catalog, allowInitialSelection: !hasPendingOpen);
+
+            if (hasPendingOpen)
+            {
+                ApplyPendingOpenPartyIfAny();
+                return;
+            }
+
+            if (SelectedParty is null)
+                return;
+
+            // If ApplyPartyCatalogSnapshot triggered initial selection, its async load/reconcile already started.
+            if (Volatile.Read(ref _liveReconcileVersion) != versionBeforeSelection)
+                return;
+
+            if (_currentResult is null ||
+                _currentResult.ClientId != clientId ||
+                !_currentResult.FinancialYear.Equals(fy, StringComparison.OrdinalIgnoreCase) ||
+                !_currentResult.PartyLedgerName.Equals(SelectedParty.PartyLedgerName, StringComparison.OrdinalIgnoreCase))
+            {
+                await LoadSavedSnapshotAndReconcileAsync(SelectedParty.PartyLedgerName);
+            }
+            else
+            {
+                await ReconcileCurrentLiveAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed && _isPageActive)
+                StatusMessage = $"Could not load party catalog: {ex.Message}";
+        }
+    }
+
+    private void ApplyPendingOpenPartyIfAny()
+    {
+        var partyLedgerName = _pendingOpenPartyName;
+        var statementFilePath = _pendingOpenStatementPath;
         if (string.IsNullOrWhiteSpace(partyLedgerName))
             return;
+
+        _pendingOpenPartyName = null;
+        _pendingOpenStatementPath = null;
 
         var key = TallyMasterIdentity.Key(partyLedgerName);
         var match = _allPartyCatalog.FirstOrDefault(p =>
             TallyMasterIdentity.Key(p.PartyLedgerName).Equals(key, StringComparison.OrdinalIgnoreCase))
             ?? _allPartyCatalog.FirstOrDefault(p =>
                 p.PartyLedgerName.Contains(partyLedgerName, StringComparison.OrdinalIgnoreCase));
+
+        if (!string.IsNullOrWhiteSpace(PartySearchText) &&
+            (match is null || !PartyCatalog.Any(p => p.PartyLedgerName.Equals(match.PartyLedgerName, StringComparison.OrdinalIgnoreCase))))
+        {
+            _partySearchText = string.Empty;
+            OnPropertyChanged(nameof(PartySearchText));
+            ApplyPartyCatalogFilter();
+        }
 
         if (match is not null)
         {
@@ -840,15 +1297,7 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         {
             var fallback = new PartyVerificationOverviewRow { PartyLedgerName = partyLedgerName };
             _allPartyCatalog.Insert(0, fallback);
-            _suppressPartySelectionReload = true;
-            try
-            {
-                ApplyPartyCatalogFilter();
-            }
-            finally
-            {
-                _suppressPartySelectionReload = false;
-            }
+            ApplyPartyCatalogFilter();
             SelectedParty = fallback;
         }
 
@@ -857,34 +1306,6 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             StatementFilePath = statementFilePath;
             _ = ReVerifyCurrentAsync();
         }
-    }
-
-    public void RefreshCatalog()
-    {
-        var client = _clientContext.CurrentClient;
-        if (client is null)
-        {
-            _suppressPartySelectionReload = true;
-            try
-            {
-                _allPartyCatalog = [];
-                PartyCatalog.Clear();
-                _selectedParty = null;
-                _selectedPartyName = string.Empty;
-                OnPropertyChanged(nameof(SelectedParty));
-                OnPropertyChanged(nameof(SelectedPartyName));
-            }
-            finally
-            {
-                _suppressPartySelectionReload = false;
-            }
-            BrowseAndVerifyCommand.RaiseCanExecuteChanged();
-            ReVerifyCommand.RaiseCanExecuteChanged();
-            return;
-        }
-
-        var catalog = _bookSource.ListPartyLedgers(client.Id, client.FinancialYear).ToList();
-        ApplyPartyCatalogSnapshot(catalog, allowInitialSelection: true);
     }
 
     private void ApplyPartyCatalogSnapshot(List<PartyVerificationOverviewRow> catalog, bool allowInitialSelection)
@@ -942,7 +1363,7 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         var client = _clientContext.CurrentClient;
         if (client is null)
         {
-            RefreshCatalog();
+            ClearCatalogForNullClient();
             UpdateTallyStatusFromCoordinator();
             StatusMessage = "Open a client workspace before refreshing Ledger Verification.";
             return;
@@ -973,7 +1394,7 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
 
                 UpdateTallyStatusFromCoordinator();
                 _lastTallyAuthoritySignature = BuildTallyAuthoritySignature();
-                _liveDebounceCts?.Cancel();
+                CancelLiveDebounce();
 
                 if (tallyNotice is null && !IsTallyLiveConnected)
                     tallyNotice = $"{TallyLiveStatusText}; refreshed live AAH Books";
@@ -983,7 +1404,13 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
                 return;
 
             StatusMessage = $"Refreshing live party balances for {client.ClientCode}...";
-            var catalog = await Task.Run(() => _bookSource.ListPartyLedgers(client.Id, client.FinancialYear).ToList());
+            var (catalog, profiles, rules) = await Task.Run(() =>
+            {
+                var cat = _bookSource.ListPartyLedgers(client.Id, client.FinancialYear).ToList();
+                var profs = _verificationRepository.GetFormatProfiles().ToList();
+                var nRules = _verificationRepository.GetNarrationRules().ToList();
+                return (cat, profs, nRules);
+            });
             if (_disposed || version != Volatile.Read(ref _liveReconcileVersion))
                 return;
 
@@ -991,6 +1418,12 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             if (current is null || current.Id != client.Id ||
                 !current.FinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase))
                 return;
+
+            SavedFormatProfiles.ReplaceRange(profiles);
+            SavedNarrationRules.ReplaceRange(rules);
+            _preparedClientId = client.Id;
+            _preparedFinancialYear = client.FinancialYear;
+            _isDirty = false;
 
             var hadSelectedBefore = SelectedParty is not null;
             ApplyPartyCatalogSnapshot(catalog, allowInitialSelection: false);
@@ -1008,10 +1441,14 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
                 }
                 if (!string.IsNullOrWhiteSpace(initial.LastStatementFile) && File.Exists(initial.LastStatementFile))
                     StatementFilePath = initial.LastStatementFile;
-                LoadSavedSnapshotForSelectedParty();
-            }
 
-            RefreshLearnedLists();
+                var saved = await Task.Run(() =>
+                    _verificationRepository.GetLatestVerificationSnapshot(client.Id, client.FinancialYear, initial.PartyLedgerName));
+                if (_disposed || version != Volatile.Read(ref _liveReconcileVersion))
+                    return;
+                if (saved is not null)
+                    ApplyVerificationResult(saved);
+            }
 
             var party = SelectedParty;
             var filePath = !string.IsNullOrWhiteSpace(_currentResult?.Statement.FilePath) && File.Exists(_currentResult.Statement.FilePath)
@@ -1051,13 +1488,14 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
                 var liveResult = await Task.Run(() =>
                 {
                     var books = _bookSource.LoadPartyBookSnapshot(client.Id, client.FinancialYear, partyName);
-                    return _verificationService.Reconcile(currentStatement, books);
+                    var reconciled = _verificationService.Reconcile(currentStatement, books);
+                    try { _verificationRepository.SaveVerificationSnapshot(reconciled); } catch { /* best-effort snapshot cache */ }
+                    return reconciled;
                 });
 
                 if (_disposed || version != Volatile.Read(ref _liveReconcileVersion))
                     return;
 
-                try { _verificationRepository.SaveVerificationSnapshot(liveResult); } catch { /* best-effort snapshot cache */ }
                 ApplyVerificationResult(liveResult);
                 UpdateCatalogRowFromResult(liveResult);
                 LastLiveRefreshText = $"Live reconciled {DateTime.Now:dd-MMM HH:mm:ss}";
@@ -1082,11 +1520,60 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         }
     }
 
+    private async Task LoadSavedSnapshotAndReconcileAsync(string partyName)
+    {
+        var client = _clientContext.CurrentClient;
+        if (_disposed || client is null || string.IsNullOrWhiteSpace(partyName))
+            return;
+
+        var clientId = client.Id;
+        var fy = client.FinancialYear;
+        var version = Interlocked.Increment(ref _liveReconcileVersion);
+
+        try
+        {
+            var saved = await Task.Run(() =>
+                _verificationRepository.GetLatestVerificationSnapshot(clientId, fy, partyName));
+
+            if (_disposed || version != Volatile.Read(ref _liveReconcileVersion))
+                return;
+
+            var activeClient = _clientContext.CurrentClient;
+            if (activeClient is null || activeClient.Id != clientId ||
+                !activeClient.FinancialYear.Equals(fy, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(SelectedParty?.PartyLedgerName, partyName, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            if (saved is not null)
+            {
+                ApplyVerificationResult(saved);
+                if (!string.IsNullOrWhiteSpace(saved.Statement.FilePath))
+                    StatementFilePath = saved.Statement.FilePath;
+                LastLiveRefreshText = $"Saved snapshot ({AppTime.ToLocal(saved.VerifiedUtc):dd-MMM HH:mm}) • syncing live…";
+                StatusMessage = $"Loaded saved verification snapshot for {partyName} ({AppTime.ToLocal(saved.VerifiedUtc):dd-MMM HH:mm}) — checking live AAH & Tally…";
+            }
+            else
+            {
+                ClearCurrentResult();
+                LastLiveRefreshText = "Awaiting statement / live sync";
+                StatusMessage = $"Ready for {partyName} — upload PDF / Excel / CSV / Scan statement to verify.";
+            }
+
+            if (_isPageActive)
+                await ReconcileCurrentLiveAsync();
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed && version == Volatile.Read(ref _liveReconcileVersion))
+                StatusMessage = $"Could not load saved snapshot for {partyName}: {ex.Message}";
+        }
+    }
+
     private async Task ReconcileCurrentLiveAsync()
     {
         var client = _clientContext.CurrentClient;
         var party = SelectedParty;
-        if (_disposed || client is null || party is null)
+        if (_disposed || !_isPageActive || client is null || party is null)
             return;
 
         var clientId = client.Id;
@@ -1103,9 +1590,7 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         var hasStatementLines = existingResult?.Statement is { Lines.Count: > 0 };
         var filePath = !string.IsNullOrWhiteSpace(existingResult?.Statement.FilePath) && File.Exists(existingResult.Statement.FilePath)
             ? existingResult.Statement.FilePath
-            : (!string.IsNullOrWhiteSpace(StatementFilePath) && File.Exists(StatementFilePath)
-                ? StatementFilePath
-                : string.Empty);
+            : (_statementFileExists ? StatementFilePath : string.Empty);
 
         if (!hasStatementLines && string.IsNullOrWhiteSpace(filePath))
         {
@@ -1123,7 +1608,9 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
                 liveResult = await Task.Run(() =>
                 {
                     var books = _bookSource.LoadPartyBookSnapshot(clientId, fy, partyName);
-                    return _verificationService.Reconcile(stmt, books);
+                    var reconciled = _verificationService.Reconcile(stmt, books);
+                    try { _verificationRepository.SaveVerificationSnapshot(reconciled); } catch { /* best-effort snapshot cache */ }
+                    return reconciled;
                 });
             }
             else
@@ -1139,7 +1626,7 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
                         CancellationToken.None));
             }
 
-            if (_disposed || version != Volatile.Read(ref _liveReconcileVersion))
+            if (_disposed || !_isPageActive || version != Volatile.Read(ref _liveReconcileVersion))
                 return;
 
             var activeClient = _clientContext.CurrentClient;
@@ -1147,8 +1634,6 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
                 !activeClient.FinancialYear.Equals(fy, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(SelectedParty?.PartyLedgerName, partyName, StringComparison.OrdinalIgnoreCase))
                 return;
-
-            try { _verificationRepository.SaveVerificationSnapshot(liveResult); } catch { /* best-effort snapshot cache */ }
 
             ApplyVerificationResult(liveResult);
             if (!string.IsNullOrWhiteSpace(liveResult.Statement.FilePath))
@@ -1159,7 +1644,7 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         }
         catch (Exception ex)
         {
-            if (!_disposed && version == Volatile.Read(ref _liveReconcileVersion))
+            if (!_disposed && _isPageActive && version == Volatile.Read(ref _liveReconcileVersion))
                 StatusMessage = $"Live reconciliation warning for {partyName}: {ex.Message}";
         }
     }
@@ -1171,7 +1656,7 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
     private async Task BrowseAndVerifyAsync()
     {
         var client = _clientContext.CurrentClient;
-        if (client is null || (SelectedParty is null && _allPartyCatalog.Count == 0))
+        if (!CanWriteData || client is null || (SelectedParty is null && _allPartyCatalog.Count == 0))
             return;
 
         var dialogTitleParty = SelectedParty?.PartyLedgerName ?? "Party";
@@ -1189,7 +1674,7 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
 
         IsBusy = true;
         var version = Interlocked.Increment(ref _liveReconcileVersion);
-        StatusMessage = $"Inspecting statement ({Path.GetFileName(filePath)})...";
+        StatusMessage = $"Parsing statement ({Path.GetFileName(filePath)})...";
         try
         {
             var parsed = await Task.Run(() =>
@@ -1203,23 +1688,17 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             if (_disposed || version != Volatile.Read(ref _liveReconcileVersion))
                 return;
 
+            string? autoSwitchNotice = null;
             var matchedParty = FindMatchingPartyInCatalog(parsed, client);
             if (matchedParty is not null &&
                 !string.Equals(matchedParty.PartyLedgerName, SelectedParty?.PartyLedgerName, StringComparison.OrdinalIgnoreCase))
             {
+                var previousParty = SelectedParty?.PartyLedgerName;
                 if (!PartyCatalog.Any(p => p.PartyLedgerName.Equals(matchedParty.PartyLedgerName, StringComparison.OrdinalIgnoreCase)))
                 {
                     _partySearchText = string.Empty;
                     OnPropertyChanged(nameof(PartySearchText));
-                    _suppressPartySelectionReload = true;
-                    try
-                    {
-                        ApplyPartyCatalogFilter();
-                    }
-                    finally
-                    {
-                        _suppressPartySelectionReload = false;
-                    }
+                    ApplyPartyCatalogFilter();
                 }
 
                 _suppressPartySelectionReload = true;
@@ -1231,6 +1710,10 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
                 {
                     _suppressPartySelectionReload = false;
                 }
+
+                autoSwitchNotice = !string.IsNullOrWhiteSpace(previousParty)
+                    ? $"Auto-switched party from '{previousParty}' to '{matchedParty.PartyLedgerName}' (matched statement)."
+                    : $"Auto-selected party '{matchedParty.PartyLedgerName}' from statement.";
             }
 
             if (SelectedParty is null)
@@ -1241,26 +1724,31 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
 
             StatementFilePath = filePath;
             var partyName = SelectedParty.PartyLedgerName;
-            StatusMessage = $"Parsing & running 3-Way Verification for {partyName}...";
+            StatusMessage = $"Running 3-Way Verification for {partyName}...";
 
-            var result = await Task.Run(() =>
-                _verificationService.VerifyAsync(
-                    client.Id,
-                    client.FinancialYear,
-                    partyName,
-                    filePath,
-                    profileOverride: null,
-                    perspectiveOverride: perspectiveOverride,
-                    CancellationToken.None));
+            // Reuse the already-parsed statement instead of parsing/OCR-ing the file a second time!
+            var (result, catalog, profiles, rules) = await Task.Run(() =>
+            {
+                var books = _bookSource.LoadPartyBookSnapshot(client.Id, client.FinancialYear, partyName);
+                var reconciled = _verificationService.Reconcile(parsed, books);
+                try { _verificationRepository.SaveVerificationSnapshot(reconciled); } catch { /* best-effort snapshot cache */ }
+                var cat = _bookSource.ListPartyLedgers(client.Id, client.FinancialYear).ToList();
+                var profs = _verificationRepository.GetFormatProfiles().ToList();
+                var nRules = _verificationRepository.GetNarrationRules().ToList();
+                return (reconciled, cat, profs, nRules);
+            });
 
             if (_disposed || version != Volatile.Read(ref _liveReconcileVersion))
                 return;
 
             ApplyVerificationResult(result);
-            RefreshCatalog();
-            RefreshLearnedLists();
+            ApplyPartyCatalogSnapshot(catalog, allowInitialSelection: false);
+            UpdateCatalogRowFromResult(result);
+            SavedFormatProfiles.ReplaceRange(profiles);
+            SavedNarrationRules.ReplaceRange(rules);
             LastLiveRefreshText = $"Live verified {DateTime.Now:dd-MMM HH:mm:ss}";
-            StatusMessage = $"Verified {partyName}: {result.Matched3WayCount + result.MatchedRoundingCount} matched, {result.ContraLoopCount} contra loop(s), {result.ActionRequiredCount} action item(s). Unexplained Diff = {UnexplainedDifferenceText}.";
+            var summary = $"Verified {partyName}: {result.Matched3WayCount + result.MatchedRoundingCount} matched, {result.ContraLoopCount} contra loop(s), {result.ActionRequiredCount} action item(s). Unexplained Diff = {UnexplainedDifferenceText}.";
+            StatusMessage = !string.IsNullOrWhiteSpace(autoSwitchNotice) ? $"{autoSwitchNotice} {summary}" : summary;
         }
         catch (Exception ex)
         {
@@ -1275,7 +1763,7 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
     private async Task ReVerifyCurrentAsync()
     {
         var client = _clientContext.CurrentClient;
-        if (client is null || SelectedParty is null || string.IsNullOrWhiteSpace(StatementFilePath) || !File.Exists(StatementFilePath))
+        if (!CanWriteData || client is null || SelectedParty is null || !_statementFileExists || !File.Exists(StatementFilePath))
             return;
 
         IsBusy = true;
@@ -1287,22 +1775,30 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             var filePath = StatementFilePath;
             var perspective = SelectedPerspective.Value;
 
-            var result = await Task.Run(() =>
-                _verificationService.VerifyAsync(
+            var (result, catalog, profiles, rules) = await Task.Run(async () =>
+            {
+                var verified = await _verificationService.VerifyAsync(
                     client.Id,
                     client.FinancialYear,
                     partyName,
                     filePath,
                     profileOverride: null,
                     perspectiveOverride: perspective == StatementPerspective.Auto ? null : perspective,
-                    CancellationToken.None));
+                    CancellationToken.None).ConfigureAwait(false);
+                var cat = _bookSource.ListPartyLedgers(client.Id, client.FinancialYear).ToList();
+                var profs = _verificationRepository.GetFormatProfiles().ToList();
+                var nRules = _verificationRepository.GetNarrationRules().ToList();
+                return (verified, cat, profs, nRules);
+            });
 
             if (_disposed || version != Volatile.Read(ref _liveReconcileVersion))
                 return;
 
             ApplyVerificationResult(result);
-            RefreshCatalog();
-            RefreshLearnedLists();
+            ApplyPartyCatalogSnapshot(catalog, allowInitialSelection: false);
+            UpdateCatalogRowFromResult(result);
+            SavedFormatProfiles.ReplaceRange(profiles);
+            SavedNarrationRules.ReplaceRange(rules);
             LastLiveRefreshText = $"Live verified {DateTime.Now:dd-MMM HH:mm:ss}";
             StatusMessage = $"Verified {partyName}: {result.Matched3WayCount + result.MatchedRoundingCount} matched, {result.ContraLoopCount} contra loop(s), {result.ActionRequiredCount} action item(s). Unexplained Diff = {UnexplainedDifferenceText}.";
         }
@@ -1316,43 +1812,13 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         }
     }
 
-    private void LoadSavedSnapshotForSelectedParty()
-    {
-        var client = _clientContext.CurrentClient;
-        if (client is null || SelectedParty is null)
-            return;
-
-        var saved = _verificationRepository.GetLatestVerificationSnapshot(client.Id, client.FinancialYear, SelectedParty.PartyLedgerName);
-        if (saved is not null)
-        {
-            ApplyVerificationResult(saved);
-            if (!string.IsNullOrWhiteSpace(saved.Statement.FilePath))
-                StatementFilePath = saved.Statement.FilePath;
-            LastLiveRefreshText = $"Saved snapshot ({AppTime.ToLocal(saved.VerifiedUtc):dd-MMM HH:mm}) • syncing live…";
-            StatusMessage = $"Loaded saved verification snapshot for {SelectedParty.PartyLedgerName} ({AppTime.ToLocal(saved.VerifiedUtc):dd-MMM HH:mm}) — checking live AAH & Tally…";
-        }
-        else
-        {
-            ClearCurrentResult();
-            LastLiveRefreshText = "Awaiting statement / live sync";
-            StatusMessage = $"Ready for {SelectedParty.PartyLedgerName} — upload PDF / Excel / CSV / Scan statement to verify.";
-        }
-    }
-
     private void ApplyVerificationResult(LedgerVerificationResult result)
     {
         _currentResult = result;
-        DailyRows.Clear();
-        foreach (var d in result.DailyRows) DailyRows.Add(new DailyBalanceDisplayRow { Model = d });
-
-        MonthlyRows.Clear();
-        foreach (var m in result.MonthlyRows) MonthlyRows.Add(new MonthlyClosingDisplayRow { Model = m });
-
-        BridgeBuckets.Clear();
-        foreach (var b in result.BridgeBuckets) BridgeBuckets.Add(new BridgeBucketDisplayRow { Model = b });
-
-        PeriodClusters.Clear();
-        foreach (var c in result.SimilarClusters) PeriodClusters.Add(new PeriodClusterDisplayRow { Model = c });
+        DailyRows.ReplaceRange(result.DailyRows.Select(d => new DailyBalanceDisplayRow { Model = d }));
+        MonthlyRows.ReplaceRange(result.MonthlyRows.Select(m => new MonthlyClosingDisplayRow { Model = m }));
+        BridgeBuckets.ReplaceRange(result.BridgeBuckets.Select(b => new BridgeBucketDisplayRow { Model = b }));
+        PeriodClusters.ReplaceRange(result.SimilarClusters.Select(c => new PeriodClusterDisplayRow { Model = c }));
 
         ApplyLineMatchFilter();
         NotifyResultSummaryProperties();
@@ -1368,19 +1834,19 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         {
             UpdateTallyStatusFromCoordinator();
         }
-        ExportWorkbookCommand.RaiseCanExecuteChanged();
+        RaiseAllCommandCanExecuteChanged();
     }
 
     private void ClearCurrentResult()
     {
         _currentResult = null;
-        FilteredLineMatches.Clear();
-        DailyRows.Clear();
-        MonthlyRows.Clear();
-        BridgeBuckets.Clear();
-        PeriodClusters.Clear();
+        FilteredLineMatches.ReplaceRange([]);
+        DailyRows.ReplaceRange([]);
+        MonthlyRows.ReplaceRange([]);
+        BridgeBuckets.ReplaceRange([]);
+        PeriodClusters.ReplaceRange([]);
         NotifyResultSummaryProperties();
-        ExportWorkbookCommand.RaiseCanExecuteChanged();
+        RaiseAllCommandCanExecuteChanged();
     }
 
     private void NotifyResultSummaryProperties()
@@ -1402,82 +1868,207 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
 
     private void ApplyPartyCatalogFilter()
     {
-        PartyCatalog.Clear();
-        var q = (PartySearchText ?? string.Empty).Trim();
-        var items = q.Length == 0
-            ? _allPartyCatalog
-            : _allPartyCatalog.Where(p =>
-                p.PartyLedgerName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                p.ParentGroup.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                p.StatusBadge.Contains(q, StringComparison.OrdinalIgnoreCase));
-        foreach (var item in items)
-            PartyCatalog.Add(item);
+        var savedSelected = _selectedParty;
+        var prevSuppress = _suppressPartySelectionReload;
+        _suppressPartySelectionReload = true;
+        try
+        {
+            var q = (PartySearchText ?? string.Empty).Trim();
+            var items = q.Length == 0
+                ? _allPartyCatalog.ToList()
+                : _allPartyCatalog.Where(p =>
+                    p.PartyLedgerName.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    p.ParentGroup.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    p.StatusBadge.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
+
+            PartyCatalog.ReplaceRange(items);
+
+            if (savedSelected is not null && !ReferenceEquals(_selectedParty, savedSelected))
+            {
+                _selectedParty = savedSelected;
+                _selectedPartyName = savedSelected.PartyLedgerName;
+                OnPropertyChanged(nameof(SelectedParty));
+                OnPropertyChanged(nameof(SelectedPartyName));
+            }
+        }
+        finally
+        {
+            _suppressPartySelectionReload = prevSuppress;
+        }
     }
 
     private void ApplyLineMatchFilter()
     {
-        FilteredLineMatches.Clear();
-        if (_currentResult is null) return;
+        if (_currentResult is null)
+        {
+            FilteredLineMatches.ReplaceRange([]);
+            return;
+        }
 
         var q = (LineSearchText ?? string.Empty).Trim();
-        var filtered = _currentResult.LineMatches.Where(l =>
+        var filtered = _currentResult.LineMatches
+            .Where(l => MatchesLineFilterMode(l, LineFilterMode) && MatchesLineSearch(l, q))
+            .Select(l => new LedgerLineMatchDisplayRow { Model = l })
+            .ToList();
+
+        FilteredLineMatches.ReplaceRange(filtered);
+    }
+
+    private static bool MatchesLineFilterMode(LedgerVerificationLineMatch l, string mode) => mode switch
+    {
+        "Matched" => l.Status is LedgerMatchStatus.Matched3Way or LedgerMatchStatus.MatchedRounding,
+        "ActionRequired" => l.Status is LedgerMatchStatus.MissingInBooks or LedgerMatchStatus.MissingInTally or LedgerMatchStatus.MissingInStatement or LedgerMatchStatus.CrossLedgerAlert or LedgerMatchStatus.TallyAahMismatch,
+        "TallyDiff" => l.Status is LedgerMatchStatus.TallyAahMismatch or LedgerMatchStatus.MissingInTally,
+        "Contra" => l.Status == LedgerMatchStatus.ContraLoop,
+        "CrossLedger" => l.Status == LedgerMatchStatus.CrossLedgerAlert,
+        _ => true
+    };
+
+    private static bool MatchesLineSearch(LedgerVerificationLineMatch l, string q)
+    {
+        if (q.Length == 0) return true;
+
+        if ((l.StatementLine?.Particulars?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (l.StatementLine?.OdnOrTaxDocNo?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (l.StatementLine?.DocNo?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (l.StatementLine?.PaymentRef?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (l.StatementLine?.RefTag?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (l.StatementLine?.StatementType?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+            || l.AahEntries.Any(a =>
+                a.VoucherNumber.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                a.ReferenceNumber.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                a.DocumentKey.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                a.Narration.Contains(q, StringComparison.OrdinalIgnoreCase))
+            || l.TallyEntries.Any(t =>
+                t.VoucherNumber.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                t.ReferenceNumber.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                t.DocumentKey.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                t.Narration.Contains(q, StringComparison.OrdinalIgnoreCase))
+            || l.ClusterLabel.Contains(q, StringComparison.OrdinalIgnoreCase)
+            || l.MatchRule.Contains(q, StringComparison.OrdinalIgnoreCase)
+            || l.Note.Contains(q, StringComparison.OrdinalIgnoreCase)
+            || l.OriginalNarration.Contains(q, StringComparison.OrdinalIgnoreCase)
+            || (l.CrossLedgerHit?.MappedLedgerName?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (l.CrossLedgerHit?.ReferenceNumber?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false))
         {
-            var modeOk = LineFilterMode switch
+            return true;
+        }
+
+        if (q.Any(char.IsDigit))
+        {
+            var normalizedQ = q.Replace(",", string.Empty, StringComparison.Ordinal);
+            decimal[] amounts =
+            [
+                l.StatementLine?.BookDebit ?? 0m,
+                l.StatementLine?.BookCredit ?? 0m,
+                l.AahDebitTotal,
+                l.AahCreditTotal,
+                l.TallyDebitTotal,
+                l.TallyCreditTotal,
+                Math.Abs(l.SignedDifference)
+            ];
+            foreach (var amt in amounts)
             {
-                "Matched" => l.Status is LedgerMatchStatus.Matched3Way or LedgerMatchStatus.MatchedRounding,
-                "ActionRequired" => l.Status is LedgerMatchStatus.MissingInBooks or LedgerMatchStatus.MissingInTally or LedgerMatchStatus.MissingInStatement or LedgerMatchStatus.CrossLedgerAlert or LedgerMatchStatus.TallyAahMismatch,
-                "TallyDiff" => l.Status is LedgerMatchStatus.TallyAahMismatch or LedgerMatchStatus.MissingInTally,
-                "Contra" => l.Status == LedgerMatchStatus.ContraLoop,
-                "CrossLedger" => l.Status == LedgerMatchStatus.CrossLedgerAlert,
-                _ => true
-            };
-            if (!modeOk) return false;
-            if (q.Length == 0) return true;
+                if (amt <= 0m) continue;
+                if (amt.ToString("N2", IndianCulture).Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    amt.ToString("0.00", CultureInfo.InvariantCulture).Contains(normalizedQ, StringComparison.OrdinalIgnoreCase) ||
+                    amt.ToString("0.##", CultureInfo.InvariantCulture).Contains(normalizedQ, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+        }
 
-            return (l.StatementLine?.Particulars?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
-                || (l.StatementLine?.OdnOrTaxDocNo?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
-                || (l.StatementLine?.DocNo?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
-                || (l.StatementLine?.PaymentRef?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
-                || l.AahEntries.Any(a => a.VoucherNumber.Contains(q, StringComparison.OrdinalIgnoreCase) || a.Narration.Contains(q, StringComparison.OrdinalIgnoreCase))
-                || l.TallyEntries.Any(t => t.VoucherNumber.Contains(q, StringComparison.OrdinalIgnoreCase) || t.Narration.Contains(q, StringComparison.OrdinalIgnoreCase))
-                || l.ClusterLabel.Contains(q, StringComparison.OrdinalIgnoreCase);
-        });
-
-        foreach (var l in filtered)
-            FilteredLineMatches.Add(new LedgerLineMatchDisplayRow { Model = l });
+        return false;
     }
 
-    private void RefreshLearnedLists()
+    private async Task RefreshLearnedListsAsync()
     {
-        SavedFormatProfiles.Clear();
-        foreach (var p in _verificationRepository.GetFormatProfiles())
-            SavedFormatProfiles.Add(p);
-
-        SavedNarrationRules.Clear();
-        foreach (var r in _verificationRepository.GetNarrationRules())
-            SavedNarrationRules.Add(r);
+        var (profiles, rules) = await Task.Run(() =>
+            (_verificationRepository.GetFormatProfiles().ToList(),
+             _verificationRepository.GetNarrationRules().ToList()));
+        if (_disposed) return;
+        SavedFormatProfiles.ReplaceRange(profiles);
+        SavedNarrationRules.ReplaceRange(rules);
     }
 
-    private void ExportWorkbook()
+    private async Task DeleteFormatProfileAsync(PartyStatementFormatProfile profile)
     {
-        if (_currentResult is null) return;
+        if (!CanWriteData || IsBusy || profile.PersistentId <= 0)
+            return;
+
+        IsBusy = true;
+        try
+        {
+            var deleted = await Task.Run(() => _verificationRepository.DeleteFormatProfile(profile.PersistentId));
+            await RefreshLearnedListsAsync();
+            StatusMessage = deleted
+                ? $"Deleted learned format profile '{profile.DisplayName}'."
+                : $"Format profile '{profile.DisplayName}' was already removed.";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Could not delete format profile: {ex.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task DeleteNarrationRuleAsync(PartyStatementNarrationRule rule)
+    {
+        if (!CanWriteData || IsBusy || rule.PersistentId <= 0)
+            return;
+
+        IsBusy = true;
+        try
+        {
+            var deleted = await Task.Run(() => _verificationRepository.DeleteNarrationRule(rule.PersistentId));
+            await RefreshLearnedListsAsync();
+            StatusMessage = deleted
+                ? $"Deleted learned narration rule '{rule.NormalizedPattern}'."
+                : $"Narration rule '{rule.NormalizedPattern}' was already removed.";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage = $"Could not delete narration rule: {ex.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
+        }
+    }
+
+    private async Task ExportWorkbookAsync()
+    {
+        var result = _currentResult;
+        if (result is null || IsBusy) return;
+
         var dlg = new SaveFileDialog
         {
             Title = "Export Ledger Verification Workbook",
             Filter = "Excel Workbook (*.xlsx)|*.xlsx",
-            FileName = $"LedgerVerification_{SanitizeFileName(_currentResult.PartyLedgerName)}_{_currentResult.FinancialYear}.xlsx"
+            FileName = $"LedgerVerification_{SanitizeFileName(result.PartyLedgerName)}_{result.FinancialYear}.xlsx"
         };
         if (dlg.ShowDialog() != true || string.IsNullOrWhiteSpace(dlg.FileName))
             return;
 
+        var destPath = dlg.FileName;
+        IsBusy = true;
+        StatusMessage = $"Exporting 5-sheet verification workbook for {result.PartyLedgerName}...";
         try
         {
-            _workbookExporter.ExportWorkbook(dlg.FileName, _currentResult);
-            StatusMessage = $"Exported 5-sheet verification workbook -> {dlg.FileName}";
+            await Task.Run(() => _workbookExporter.ExportWorkbook(destPath, result));
+            StatusMessage = $"Exported 5-sheet verification workbook → {destPath}";
         }
         catch (Exception ex)
         {
             StatusMessage = $"Export failed: {ex.Message}";
+        }
+        finally
+        {
+            IsBusy = false;
         }
     }
 
@@ -1490,9 +2081,23 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         ReconciliationBridgeBucket? bucket = null,
         PeriodEntryCluster? cluster = null)
     {
+        if (IsBusy || !CanWriteData) return;
+        if (bucket is { IsResolved: true }) return;
         if (targetLines.Count == 0 && bucket is null) return;
 
-        _actionTargetLines = targetLines;
+        // Always reset transient modal state cleanly before opening.
+        _counterLedgerSearchText = string.Empty;
+        OnPropertyChanged(nameof(CounterLedgerSearchText));
+        _selectedCounterLedger = null;
+        OnPropertyChanged(nameof(SelectedCounterLedger));
+        ActionErrorMessage = string.Empty;
+        CounterLedgerSelectionHint = string.Empty;
+        IsCrossSideConfirmationVisible = false;
+        CrossSideWarningText = string.Empty;
+        _allowCrossSideLedgers = false;
+        OnPropertyChanged(nameof(AllowCrossSideLedgers));
+
+        _actionTargetLines = targetLines.ToList();
         _actionSourceBucket = bucket;
         var first = targetLines.FirstOrDefault();
         var clusterKey = cluster?.NormalizedKey
@@ -1500,30 +2105,45 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             ?? first?.NormalizedClusterKey
             ?? string.Empty;
 
-        if (bucket is not null && targetLines.Count > 1 && string.IsNullOrWhiteSpace(bucket.NormalizedClusterKey))
+        // Preserve ALL targetLines when opening from a BridgeBucket (never shrink below targetLines).
+        if (bucket is not null && targetLines.Count > 0)
         {
-            _relatedClusterLines = targetLines;
+            var merged = new List<LedgerVerificationLineMatch>(targetLines);
+            if (_currentResult is not null && !string.IsNullOrWhiteSpace(bucket.NormalizedClusterKey))
+            {
+                var seenKeys = new HashSet<string>(targetLines.Select(l => l.RowKey), StringComparer.OrdinalIgnoreCase);
+                foreach (var extra in _currentResult.LineMatches.Where(l =>
+                    !l.IsResolved &&
+                    l.Status is not (LedgerMatchStatus.Matched3Way or LedgerMatchStatus.MatchedRounding or LedgerMatchStatus.ContraLoop) &&
+                    l.NormalizedClusterKey.Equals(bucket.NormalizedClusterKey, StringComparison.OrdinalIgnoreCase) &&
+                    seenKeys.Add(l.RowKey)))
+                {
+                    merged.Add(extra);
+                }
+            }
+            _relatedClusterLines = merged;
         }
         else
         {
-            _relatedClusterLines = _currentResult is not null && !string.IsNullOrWhiteSpace(clusterKey)
+            var related = _currentResult is not null && !string.IsNullOrWhiteSpace(clusterKey)
                 ? _currentResult.LineMatches
                     .Where(l => !l.IsResolved
                         && l.Status is not (LedgerMatchStatus.Matched3Way or LedgerMatchStatus.MatchedRounding or LedgerMatchStatus.ContraLoop)
                         && l.NormalizedClusterKey.Equals(clusterKey, StringComparison.OrdinalIgnoreCase))
                     .ToList()
-                : targetLines;
+                : new List<LedgerVerificationLineMatch>();
+
+            if (targetLines.Count > 0)
+            {
+                var seenKeys = new HashSet<string>(related.Select(l => l.RowKey), StringComparer.OrdinalIgnoreCase);
+                foreach (var t in targetLines)
+                {
+                    if (seenKeys.Add(t.RowKey))
+                        related.Add(t);
+                }
+            }
+            _relatedClusterLines = related.Count > 0 ? related : targetLines.ToList();
         }
-
-        if (_relatedClusterLines.Count == 0)
-            _relatedClusterLines = targetLines;
-
-        var desiredKind = bucket?.SuggestedAction
-            ?? cluster?.SuggestedAction
-            ?? first?.SuggestedAction
-            ?? DirectVoucherActionKind.JournalVoucher;
-        if (desiredKind is DirectVoucherActionKind.None or DirectVoucherActionKind.InspectTallyVoucher)
-            desiredKind = DirectVoucherActionKind.JournalVoucher;
 
         _actionBucket = bucket?.Bucket ?? cluster?.Bucket ?? first?.Bucket ?? DiscrepancyBucketKind.OtherDifference;
         _actionClusterKey = clusterKey;
@@ -1538,20 +2158,47 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             ?? first?.SuggestedContraLedger
             ?? string.Empty;
 
-        ActionTitle = desiredKind == DirectVoucherActionKind.BankLedgerRemap
-            ? $"Re-Map Cross-Ledger Entry ({_bankRemapTarget?.MappedLedgerName ?? "Other Ledger"})"
-            : $"Create / Map Voucher -> {SelectedPartyName}";
+        var allMissingInTally = targetLines.Count > 0 && targetLines.All(l => l.Status == LedgerMatchStatus.MissingInTally);
+        var anyMissingInTally = targetLines.Any(l => l.Status == LedgerMatchStatus.MissingInTally);
+
+        var desiredKind = allMissingInTally
+            ? DirectVoucherActionKind.SyncToTally
+            : (bucket?.SuggestedAction
+                ?? cluster?.SuggestedAction
+                ?? first?.SuggestedAction
+                ?? DirectVoucherActionKind.JournalVoucher);
+        if (desiredKind is DirectVoucherActionKind.None or DirectVoucherActionKind.InspectTallyVoucher)
+            desiredKind = DirectVoucherActionKind.JournalVoucher;
+        if (desiredKind == DirectVoucherActionKind.BankLedgerRemap && _bankRemapTarget is null)
+            desiredKind = DirectVoucherActionKind.JournalVoucher;
+
+        var actionChoices = new List<ActionKindChoice>(6);
+        if (_bankRemapTarget is not null)
+            actionChoices.Add(new ActionKindChoice(DirectVoucherActionKind.BankLedgerRemap, "Re-Map Existing Bank / Cash Entry"));
+        if (desiredKind == DirectVoucherActionKind.SyncToTally || anyMissingInTally)
+            actionChoices.Add(new ActionKindChoice(DirectVoucherActionKind.SyncToTally, "Sync Existing AAH Voucher to Tally"));
+        actionChoices.Add(new ActionKindChoice(DirectVoucherActionKind.JournalVoucher, "Create Journal Voucher"));
+        actionChoices.Add(new ActionKindChoice(DirectVoucherActionKind.CashOrPaymentReceipt, "Create Cash Payment / Receipt"));
+        actionChoices.Add(new ActionKindChoice(DirectVoucherActionKind.PurchaseOrDebitNote, "Create Purchase / Debit Note"));
+        actionChoices.Add(new ActionKindChoice(DirectVoucherActionKind.SalesOrCreditNote, "Create Sales / Credit Note"));
+        ActionKindOptions.ReplaceRange(actionChoices);
+
+        ActionTitle = desiredKind switch
+        {
+            DirectVoucherActionKind.BankLedgerRemap => $"Re-Map Cross-Ledger Entry ({_bankRemapTarget?.MappedLedgerName ?? "Other Ledger"})",
+            DirectVoucherActionKind.SyncToTally => $"Sync Existing AAH Voucher to Tally → {SelectedPartyName}",
+            _ => $"Create / Map Voucher → {SelectedPartyName}"
+        };
         ActionSubtitle = bucket?.Title ?? cluster?.DisplayName ?? first?.ClusterLabel ?? "Direct Ledger Resolution";
 
-        SelectedActionKind = ActionKindOptions.FirstOrDefault(o => o.Value == desiredKind) ?? ActionKindOptions[1];
-        ActionDate = bucket?.RepresentativeDate != default
-            ? bucket!.RepresentativeDate
-            : (first?.Date != default ? first!.Date : DateTime.Today);
+        ActionDate = bucket is { RepresentativeDate: var bd } && bd != default
+            ? bd
+            : (first is { Date: var fd } && fd != default ? fd : DateTime.Today);
 
-        _allowCrossSideLedgers = false;
-        OnPropertyChanged(nameof(AllowCrossSideLedgers));
-
-        ActionReference = first?.StatementLine?.BestDocumentKey ?? string.Empty;
+        ActionReference = first?.StatementLine?.BestDocumentKey
+            ?? first?.PrimaryTallyEntry?.VoucherNumber
+            ?? first?.PrimaryAahEntry?.VoucherNumber
+            ?? string.Empty;
         // Paste original statement narration verbatim by default — never add "Being " unless Settings specifies it.
         RawNarration = !string.IsNullOrWhiteSpace(first?.OriginalNarration)
             ? first.OriginalNarration
@@ -1562,22 +2209,92 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         OnPropertyChanged(nameof(PropagateToRelatedEntries));
         OnPropertyChanged(nameof(ConsolidateBatch));
 
-        LearnRuleOnApply = true;
-        QueueOrExportToTally = !(targetLines.Count > 0 && targetLines.All(l => l.Status == LedgerMatchStatus.TallyAahMismatch));
-        IsCrossSideConfirmationVisible = false;
-        CrossSideWarningText = string.Empty;
+        LearnRuleOnApply = desiredKind is not (DirectVoucherActionKind.BankLedgerRemap or DirectVoucherActionKind.SyncToTally);
+        QueueOrExportToTally = desiredKind == DirectVoucherActionKind.SyncToTally ||
+                               !(targetLines.Count > 0 && targetLines.All(l => l.Status == LedgerMatchStatus.TallyAahMismatch));
+
+        var chosenKind = ActionKindOptions.FirstOrDefault(o => o.Value == desiredKind)
+            ?? ActionKindOptions.First(o => o.Value == DirectVoucherActionKind.JournalVoucher);
+        _selectedActionKind = chosenKind;
+        OnPropertyChanged(nameof(SelectedActionKind));
+        UpdateVoucherTypeOptionsForActionKind(chosenKind.Value);
 
         RecalculateDirectActionBatchState(forceSuggestedCounterSelection: true);
 
+        OnPropertyChanged(nameof(DrCrSideBanner));
         OnPropertyChanged(nameof(BeingPolicyHint));
+        OnPropertyChanged(nameof(EffectiveNarrationPreview));
+        OnPropertyChanged(nameof(HasEffectiveNarrationPreview));
         IsActionModalOpen = true;
+    }
+
+    private void UpdateVoucherTypeOptionsForActionKind(DirectVoucherActionKind kind)
+    {
+        string[] types = kind switch
+        {
+            DirectVoucherActionKind.JournalVoucher => ["Journal"],
+            DirectVoucherActionKind.CashOrPaymentReceipt => ["Payment", "Receipt"],
+            DirectVoucherActionKind.PurchaseOrDebitNote => ["Purchase", "Debit Note"],
+            DirectVoucherActionKind.SalesOrCreditNote => ["Sales", "Credit Note"],
+            DirectVoucherActionKind.BankLedgerRemap => ["Payment", "Receipt"],
+            DirectVoucherActionKind.SyncToTally => ["Sync Existing"],
+            _ => ["Journal"]
+        };
+
+        VoucherTypeOptions.ReplaceRange(types);
+        _syncingVoucherTypeSide = true;
+        try
+        {
+            SyncVoucherTypeForCurrentSide(kind);
+        }
+        finally
+        {
+            _syncingVoucherTypeSide = false;
+        }
+    }
+
+    private void SyncVoucherTypeForCurrentSide(DirectVoucherActionKind kind)
+    {
+        var nextType = kind switch
+        {
+            DirectVoucherActionKind.JournalVoucher => "Journal",
+            DirectVoucherActionKind.CashOrPaymentReceipt => _counterIsDebit ? "Receipt" : "Payment",
+            DirectVoucherActionKind.PurchaseOrDebitNote => _counterIsDebit ? "Purchase" : "Debit Note",
+            DirectVoucherActionKind.SalesOrCreditNote => _counterIsDebit ? "Credit Note" : "Sales",
+            DirectVoucherActionKind.BankLedgerRemap => _counterIsDebit ? "Receipt" : "Payment",
+            DirectVoucherActionKind.SyncToTally => "Sync Existing",
+            _ => "Journal"
+        };
+        if (_selectedVoucherType != nextType)
+        {
+            _selectedVoucherType = nextType;
+            OnPropertyChanged(nameof(SelectedVoucherType));
+            OnPropertyChanged(nameof(EffectiveNarrationPreview));
+            OnPropertyChanged(nameof(HasEffectiveNarrationPreview));
+            OnPropertyChanged(nameof(BeingPolicyHint));
+        }
+    }
+
+    private void NotifyModalLayoutProperties()
+    {
+        OnPropertyChanged(nameof(ActiveBatchLineCount));
+        OnPropertyChanged(nameof(IsVoucherFieldsVisible));
+        OnPropertyChanged(nameof(IsMultiVoucherIndividualMode));
+        OnPropertyChanged(nameof(IsAmountEditable));
+        OnPropertyChanged(nameof(AmountFieldLabel));
+        OnPropertyChanged(nameof(CanPropagateBatch));
+        OnPropertyChanged(nameof(CanConsolidateBatch));
+        OnPropertyChanged(nameof(IsBatchEntriesPreviewVisible));
+        OnPropertyChanged(nameof(ShowQueueToTallyOption));
+        OnPropertyChanged(nameof(ShowPreviewTotalsBar));
+        OnPropertyChanged(nameof(LivePreviewHeaderText));
+        OnPropertyChanged(nameof(ApplyButtonLabel));
+        OnPropertyChanged(nameof(BatchTargetSummary));
     }
 
     private void RecalculateDirectActionBatchState(bool forceSuggestedCounterSelection = false)
     {
-        var activeLines = PropagateToRelatedEntries && _relatedClusterLines.Count > 0
-            ? _relatedClusterLines
-            : _actionTargetLines;
+        var activeLines = ActiveBatchLines;
 
         var signedDelta = activeLines.Count > 0
             ? activeLines.Sum(ComputeLineSignedDelta)
@@ -1587,9 +2304,16 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         var grossSum = activeLines.Count > 0
             ? activeLines.Sum(ComputeLineGrossAmount)
             : absDelta;
-        var computedAmount = ConsolidateBatch || activeLines.Count <= 1
-            ? Math.Round(absDelta > 0.005m ? absDelta : grossSum, 2, MidpointRounding.AwayFromZero)
-            : Math.Round(grossSum > 0.005m ? grossSum : absDelta, 2, MidpointRounding.AwayFromZero);
+        _batchNetTotalAmount = Math.Round(absDelta > 0.005m ? absDelta : grossSum, 2, MidpointRounding.AwayFromZero);
+
+        var primaryLine = _actionTargetLines.FirstOrDefault() ?? activeLines.FirstOrDefault();
+        var primaryAbs = primaryLine is not null ? Math.Abs(ComputeLineSignedDelta(primaryLine)) : 0m;
+        var primaryGross = primaryLine is not null ? ComputeLineGrossAmount(primaryLine) : 0m;
+        var primaryAmount = Math.Round(primaryAbs > 0.005m ? primaryAbs : primaryGross, 2, MidpointRounding.AwayFromZero);
+
+        var computedAmount = IsMultiVoucherIndividualMode
+            ? (primaryAmount > 0.005m ? primaryAmount : _batchNetTotalAmount)
+            : _batchNetTotalAmount;
 
         // Positive delta -> books need Debit to Party -> Counter ledger is Cr.
         // Negative delta -> books need Credit to Party -> Counter ledger is Dr.
@@ -1601,25 +2325,320 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             OnPropertyChanged(nameof(CounterIsDebit));
             OnPropertyChanged(nameof(CounterIsCredit));
             OnPropertyChanged(nameof(DrCrSideBanner));
-            if (SelectedActionKind.Value == DirectVoucherActionKind.CashOrPaymentReceipt)
-                SelectedVoucherType = _counterIsDebit ? "Receipt" : "Payment";
+
+            if (SelectedActionKind is not null)
+            {
+                _syncingVoucherTypeSide = true;
+                try
+                {
+                    SyncVoucherTypeForCurrentSide(SelectedActionKind.Value);
+                }
+                finally
+                {
+                    _syncingVoucherTypeSide = false;
+                }
+            }
 
             ReloadCounterLedgerOptions();
 
-            if (!string.IsNullOrWhiteSpace(_actionSuggestedContraLedger))
+            if (IsVoucherFieldsVisible)
             {
-                var matched = CounterLedgerOptions.FirstOrDefault(l =>
-                    l.Name.Equals(_actionSuggestedContraLedger, StringComparison.OrdinalIgnoreCase));
-                if (matched is not null)
-                    SelectedCounterLedger = matched;
+                var fy = _clientContext.CurrentClient?.FinancialYear ?? string.Empty;
+                var bestMatch = FindBestMatchingCounterLedger(_actionSuggestedContraLedger, _actionBucket, fy);
+                if (!ReferenceEquals(_selectedCounterLedger, bestMatch))
+                {
+                    _selectedCounterLedger = bestMatch;
+                    OnPropertyChanged(nameof(SelectedCounterLedger));
+                }
             }
-            SelectedCounterLedger ??= CounterLedgerOptions.FirstOrDefault();
+            UpdateCounterLedgerSelectionHint();
         }
 
         _actionAmount = computedAmount;
         OnPropertyChanged(nameof(ActionAmount));
-        OnPropertyChanged(nameof(BatchTargetSummary));
+
+        RebuildBatchEntriesPreview();
         RebuildLiveDrCrPreview();
+        NotifyModalLayoutProperties();
+        ApplyDirectActionCommand.RaiseCanExecuteChanged();
+        ConfirmCrossSideAndApplyCommand.RaiseCanExecuteChanged();
+    }
+
+    private void RebuildBatchEntriesPreview()
+    {
+        if (!IsMultiVoucherIndividualMode)
+        {
+            BatchEntriesPreview.ReplaceRange([]);
+            return;
+        }
+
+        var previewRows = ActiveBatchLines.Select(line =>
+        {
+            var lineDelta = ComputeLineSignedDelta(line);
+            var lineAmt = Math.Round(
+                Math.Abs(lineDelta) > 0.005m ? Math.Abs(lineDelta) : ComputeLineGrossAmount(line),
+                2,
+                MidpointRounding.AwayFromZero);
+            var refText = !string.IsNullOrWhiteSpace(line.StatementLine?.BestDocumentKey)
+                ? line.StatementLine.BestDocumentKey
+                : (!string.IsNullOrWhiteSpace(line.PrimaryTallyEntry?.VoucherNumber)
+                    ? line.PrimaryTallyEntry.VoucherNumber
+                    : (!string.IsNullOrWhiteSpace(line.PrimaryAahEntry?.VoucherNumber)
+                        ? line.PrimaryAahEntry.VoucherNumber
+                        : "-"));
+            var narration = !string.IsNullOrWhiteSpace(line.OriginalNarration)
+                ? line.OriginalNarration
+                : (!string.IsNullOrWhiteSpace(line.StatementLine?.Particulars)
+                    ? line.StatementLine.Particulars
+                    : line.Note);
+            return new BatchPreviewEntryRow
+            {
+                DateText = line.Date == default ? "-" : line.Date.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture),
+                RefText = refText,
+                DrCr = lineDelta >= 0m ? "Party Dr" : "Party Cr",
+                AmountText = lineAmt.ToString("N2", IndianCulture),
+                Narration = narration
+            };
+        }).ToList();
+        BatchEntriesPreview.ReplaceRange(previewRows);
+    }
+
+    private LedgerMasterSummaryItem? FindBestMatchingCounterLedger(
+        string suggestedName,
+        DiscrepancyBucketKind bucket,
+        string fy)
+    {
+        if (CounterLedgerOptions.Count == 0)
+            return null;
+
+        var cleanSuggested = (suggestedName ?? string.Empty).Trim();
+        if (cleanSuggested.Length > 0)
+        {
+            // (1) Exact name / identity key match in CounterLedgerOptions
+            var exact = CounterLedgerOptions.FirstOrDefault(l =>
+                l.Name.Equals(cleanSuggested, StringComparison.OrdinalIgnoreCase));
+            if (exact is not null)
+                return exact;
+
+            var suggestedKey = TallyMasterIdentity.Key(cleanSuggested);
+            if (suggestedKey.Length > 0)
+            {
+                var keyMatch = CounterLedgerOptions.FirstOrDefault(l =>
+                    TallyMasterIdentity.Key(l.Name).Equals(suggestedKey, StringComparison.OrdinalIgnoreCase));
+                if (keyMatch is not null)
+                    return keyMatch;
+            }
+        }
+
+        // (2) Smart semantic match against client's actual non-party masters
+        var nonPartyCandidates = CounterLedgerOptions
+            .Where(l => !IsPartyLedgerGroup(l.ParentGroup))
+            .ToList();
+        if (nonPartyCandidates.Count == 0)
+            return null;
+
+        var partyTokens = ExtractPartyMatchTokens(SelectedPartyName);
+
+        switch (bucket)
+        {
+            case DiscrepancyBucketKind.SecurityDepositTransfer:
+            {
+                var deposits = nonPartyCandidates.Where(l =>
+                    l.Name.Contains("Deposit", StringComparison.OrdinalIgnoreCase) ||
+                    l.ParentGroup.Contains("Deposit", StringComparison.OrdinalIgnoreCase) ||
+                    ContainsStandaloneToken(l.Name, "SD") ||
+                    ContainsStandaloneToken(l.Name, "SSD")).ToList();
+
+                if (deposits.Count > 0)
+                {
+                    if (partyTokens.Length > 0)
+                    {
+                        var partyDeposit = deposits
+                            .OrderByDescending(l => partyTokens.Count(tok => l.Name.Contains(tok, StringComparison.OrdinalIgnoreCase)))
+                            .ThenByDescending(l => l.Name.Contains("Security", StringComparison.OrdinalIgnoreCase))
+                            .FirstOrDefault(l => partyTokens.Any(tok => l.Name.Contains(tok, StringComparison.OrdinalIgnoreCase)));
+                        if (partyDeposit is not null)
+                            return partyDeposit;
+                    }
+
+                    return deposits
+                        .OrderByDescending(l => l.Name.Contains("Security", StringComparison.OrdinalIgnoreCase))
+                        .ThenByDescending(l => l.ParentGroup.Contains("Deposit", StringComparison.OrdinalIgnoreCase))
+                        .First();
+                }
+                break;
+            }
+
+            case DiscrepancyBucketKind.TdsDeduction:
+            {
+                var tdsLedgers = nonPartyCandidates
+                    .Where(l => l.Name.Contains("TDS", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                if (tdsLedgers.Count > 0)
+                {
+                    var fyVariants = BuildFinancialYearVariants(fy);
+                    if (fyVariants.Count > 0)
+                    {
+                        var fyMatch = tdsLedgers
+                            .Where(l => fyVariants.Any(v => l.Name.Contains(v, StringComparison.OrdinalIgnoreCase)))
+                            .OrderByDescending(l => l.Name.Contains("Receivable", StringComparison.OrdinalIgnoreCase) || l.Name.Contains("Fy", StringComparison.OrdinalIgnoreCase))
+                            .ThenBy(l => l.Name.Contains("Payable", StringComparison.OrdinalIgnoreCase))
+                            .FirstOrDefault();
+                        if (fyMatch is not null)
+                            return fyMatch;
+                    }
+
+                    var receivable = tdsLedgers.FirstOrDefault(l =>
+                        l.Name.Contains("Receivable", StringComparison.OrdinalIgnoreCase));
+                    if (receivable is not null)
+                        return receivable;
+
+                    var nonPayable = tdsLedgers.FirstOrDefault(l =>
+                        !l.Name.Contains("Payable", StringComparison.OrdinalIgnoreCase));
+                    if (nonPayable is not null)
+                        return nonPayable;
+
+                    return tdsLedgers[0];
+                }
+                break;
+            }
+
+            case DiscrepancyBucketKind.SecurityDepositInterest:
+            {
+                var sdInterest = nonPartyCandidates.Where(l =>
+                    (l.Name.Contains("Interest", StringComparison.OrdinalIgnoreCase) ||
+                     l.Name.Contains("Interset", StringComparison.OrdinalIgnoreCase)) &&
+                    (l.Name.Contains("Deposit", StringComparison.OrdinalIgnoreCase) ||
+                     l.Name.Contains("Security", StringComparison.OrdinalIgnoreCase) ||
+                     ContainsStandaloneToken(l.Name, "SD") ||
+                     ContainsStandaloneToken(l.Name, "SSD"))).ToList();
+
+                if (sdInterest.Count > 0)
+                {
+                    if (partyTokens.Length > 0)
+                    {
+                        var partyMatch = sdInterest.FirstOrDefault(l =>
+                            partyTokens.Any(tok => l.Name.Contains(tok, StringComparison.OrdinalIgnoreCase)));
+                        if (partyMatch is not null)
+                            return partyMatch;
+                    }
+                    return sdInterest[0];
+                }
+
+                var generalInterest = nonPartyCandidates.FirstOrDefault(l =>
+                    (l.Name.Contains("Interest Received", StringComparison.OrdinalIgnoreCase) ||
+                     l.Name.Contains("Interset Received", StringComparison.OrdinalIgnoreCase) ||
+                     l.Name.Contains("Interest Income", StringComparison.OrdinalIgnoreCase)));
+                if (generalInterest is not null)
+                    return generalInterest;
+                break;
+            }
+
+            case DiscrepancyBucketKind.NonGstCommercialDiscount:
+            case DiscrepancyBucketKind.ParkedGstHoldCarryover:
+            {
+                var preferred = CounterIsDebit ? "Discount Allowed" : "Discount Received";
+                var match = nonPartyCandidates.FirstOrDefault(l =>
+                        l.Name.Contains(preferred, StringComparison.OrdinalIgnoreCase))
+                    ?? nonPartyCandidates.FirstOrDefault(l =>
+                        l.Name.Contains("Discount Received", StringComparison.OrdinalIgnoreCase))
+                    ?? nonPartyCandidates.FirstOrDefault(l =>
+                        l.Name.Contains("Discount", StringComparison.OrdinalIgnoreCase) ||
+                        l.Name.Contains("Rebate", StringComparison.OrdinalIgnoreCase));
+                if (match is not null)
+                    return match;
+                break;
+            }
+
+            case DiscrepancyBucketKind.InvoiceRounding:
+            {
+                var round = nonPartyCandidates.FirstOrDefault(l =>
+                    l.Name.Contains("Round", StringComparison.OrdinalIgnoreCase));
+                if (round is not null)
+                    return round;
+                break;
+            }
+
+            case DiscrepancyBucketKind.MissingPurchaseOrSale:
+            {
+                if (cleanSuggested.Contains("Sales", StringComparison.OrdinalIgnoreCase))
+                {
+                    return nonPartyCandidates.FirstOrDefault(l =>
+                        l.ParentGroup.Contains("Sales", StringComparison.OrdinalIgnoreCase) ||
+                        l.Name.Contains("Sales", StringComparison.OrdinalIgnoreCase));
+                }
+                if (cleanSuggested.Contains("Purchase", StringComparison.OrdinalIgnoreCase))
+                {
+                    return nonPartyCandidates.FirstOrDefault(l =>
+                        l.ParentGroup.Contains("Purchase", StringComparison.OrdinalIgnoreCase) ||
+                        l.Name.Contains("Purchase", StringComparison.OrdinalIgnoreCase));
+                }
+                break;
+            }
+
+            case DiscrepancyBucketKind.MissingPaymentOrReceipt:
+            {
+                if (cleanSuggested.Equals("Cash", StringComparison.OrdinalIgnoreCase))
+                {
+                    return nonPartyCandidates.FirstOrDefault(l =>
+                        l.Name.Equals("Cash", StringComparison.OrdinalIgnoreCase) ||
+                        l.ParentGroup.Contains("Cash", StringComparison.OrdinalIgnoreCase));
+                }
+                break;
+            }
+        }
+
+        // (3) No confident semantic match — NEVER auto-pick an arbitrary customer/ledger.
+        return null;
+    }
+
+    private static bool IsPartyLedgerGroup(string? parentGroup)
+    {
+        if (string.IsNullOrWhiteSpace(parentGroup)) return false;
+        return parentGroup.Contains("Sundry Debtor", StringComparison.OrdinalIgnoreCase) ||
+               parentGroup.Contains("Sundry Creditor", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool ContainsStandaloneToken(string text, string token)
+    {
+        if (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(token))
+            return false;
+        var tokens = text.Split([' ', '-', '_', '.', ',', '/', '(', ')', '&'], StringSplitOptions.RemoveEmptyEntries);
+        return tokens.Any(t => t.Equals(token, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static List<string> BuildFinancialYearVariants(string fy)
+    {
+        var list = new List<string>(4);
+        var clean = (fy ?? string.Empty).Trim();
+        if (clean.Length == 0) return list;
+
+        list.Add(clean);
+        var parts = clean.Split('-', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Length == 2 && parts[0].Length == 4)
+        {
+            var y1Short = parts[0][^2..];
+            var y2Short = parts[1].Length >= 2 ? parts[1][^2..] : parts[1];
+            var y2Full = parts[1].Length == 2 ? parts[0][..2] + parts[1] : parts[1];
+            list.Add($"{y1Short}-{y2Short}");
+            list.Add($"{parts[0]}-{y2Full}");
+            list.Add($"{y1Short}/{y2Short}");
+        }
+        return list.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private void UpdateCounterLedgerSelectionHint()
+    {
+        if (!IsVoucherFieldsVisible || SelectedCounterLedger is not null)
+        {
+            CounterLedgerSelectionHint = string.Empty;
+            return;
+        }
+
+        CounterLedgerSelectionHint = !string.IsNullOrWhiteSpace(_actionSuggestedContraLedger)
+            ? $"No exact ledger match for '{_actionSuggestedContraLedger}' — select a counter ledger before applying."
+            : "Select a counter ledger before applying.";
     }
 
     private static decimal ComputeLineSignedDelta(LedgerVerificationLineMatch line)
@@ -1653,8 +2672,17 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
     private void ReloadCounterLedgerOptions()
     {
         var client = _clientContext.CurrentClient;
-        CounterLedgerOptions.Clear();
-        if (client is null) return;
+        if (client is null)
+        {
+            CounterLedgerOptions.ReplaceRange([]);
+            if (_selectedCounterLedger is not null)
+            {
+                _selectedCounterLedger = null;
+                OnPropertyChanged(nameof(SelectedCounterLedger));
+            }
+            UpdateCounterLedgerSelectionHint();
+            return;
+        }
 
         var items = _actionService.GetFilteredCounterLedgers(
             client.Id,
@@ -1662,88 +2690,159 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             CounterIsDebit,
             AllowCrossSideLedgers);
 
+        var partyKey = TallyMasterIdentity.Key(SelectedPartyName);
         var q = (CounterLedgerSearchText ?? string.Empty).Trim();
-        var filtered = q.Length == 0
-            ? items
-            : items.Where(i => i.Name.Contains(q, StringComparison.OrdinalIgnoreCase)
-                || i.ParentGroup.Contains(q, StringComparison.OrdinalIgnoreCase));
+        var filtered = items.Where(i =>
+            (partyKey.Length == 0 || !TallyMasterIdentity.Key(i.Name).Equals(partyKey, StringComparison.OrdinalIgnoreCase)) &&
+            (q.Length == 0 ||
+             i.Name.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+             i.ParentGroup.Contains(q, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
 
-        var prevName = SelectedCounterLedger?.Name;
-        foreach (var item in filtered)
-            CounterLedgerOptions.Add(item);
+        var prevName = _selectedCounterLedger?.Name;
+        CounterLedgerOptions.ReplaceRange(filtered);
 
         if (!string.IsNullOrWhiteSpace(prevName))
-            SelectedCounterLedger = CounterLedgerOptions.FirstOrDefault(c => c.Name.Equals(prevName, StringComparison.OrdinalIgnoreCase))
-                ?? CounterLedgerOptions.FirstOrDefault();
+        {
+            var preserved = CounterLedgerOptions.FirstOrDefault(c =>
+                c.Name.Equals(prevName, StringComparison.OrdinalIgnoreCase));
+            if (!ReferenceEquals(_selectedCounterLedger, preserved))
+            {
+                _selectedCounterLedger = preserved;
+                OnPropertyChanged(nameof(SelectedCounterLedger));
+            }
+        }
+
+        UpdateCounterLedgerSelectionHint();
+        ApplyDirectActionCommand.RaiseCanExecuteChanged();
+        ConfirmCrossSideAndApplyCommand.RaiseCanExecuteChanged();
     }
 
     private void RebuildLiveDrCrPreview()
     {
-        LiveDrCrPreview.Clear();
-        if (string.IsNullOrWhiteSpace(SelectedPartyName) || ActionAmount <= 0m)
-            return;
+        var preview = new List<DirectVoucherLineDraft>(4);
 
-        if (SelectedActionKind.Value == DirectVoucherActionKind.BankLedgerRemap)
+        if (SelectedActionKind?.Value == DirectVoucherActionKind.SyncToTally)
         {
-            LiveDrCrPreview.Add(new DirectVoucherLineDraft
+            foreach (var aah in ActiveBatchLines.SelectMany(l => l.AahEntries).Take(8))
+            {
+                var isDr = aah.Debit >= aah.Credit;
+                var amt = isDr ? aah.Debit : aah.Credit;
+                if (amt <= 0m) continue;
+                preview.Add(new DirectVoucherLineDraft
+                {
+                    DrCr = isDr ? "Dr" : "Cr",
+                    LedgerName = $"{SelectedPartyName} ({aah.DisplayDoc})",
+                    ParentGroup = aah.SourceModule,
+                    Amount = amt,
+                    LedgerNaturalSide = LedgerNaturalSide.PartyOrNeutral,
+                    IsAnchorParty = true
+                });
+            }
+        }
+        else if (SelectedActionKind?.Value == DirectVoucherActionKind.BankLedgerRemap)
+        {
+            if (!string.IsNullOrWhiteSpace(SelectedPartyName) && ActionAmount > 0m)
+            {
+                preview.Add(new DirectVoucherLineDraft
+                {
+                    DrCr = CounterIsDebit ? "Cr" : "Dr",
+                    LedgerName = SelectedPartyName,
+                    ParentGroup = $"Re-Mapped from {_bankRemapTarget?.MappedLedgerName ?? "Other Ledger"}",
+                    Amount = ActionAmount,
+                    LedgerNaturalSide = LedgerNaturalSide.PartyOrNeutral,
+                    IsAnchorParty = true
+                });
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(SelectedPartyName) && ActionAmount > 0m)
+        {
+            var counter = SelectedCounterLedger;
+            var counterLine = new DirectVoucherLineDraft
+            {
+                DrCr = CounterIsDebit ? "Dr" : "Cr",
+                LedgerName = counter?.Name ?? "-- Select Counter Ledger --",
+                ParentGroup = counter?.ParentGroup ?? string.Empty,
+                Amount = ActionAmount,
+                LedgerNaturalSide = counter?.NaturalSide ?? LedgerNaturalSide.Unknown,
+                IsAnchorParty = false
+            };
+            var partyLine = new DirectVoucherLineDraft
             {
                 DrCr = CounterIsDebit ? "Cr" : "Dr",
                 LedgerName = SelectedPartyName,
-                ParentGroup = "Re-Mapped Party",
+                ParentGroup = _currentResult?.PartyGroup ?? "Party Ledger",
                 Amount = ActionAmount,
                 LedgerNaturalSide = LedgerNaturalSide.PartyOrNeutral,
                 IsAnchorParty = true
-            });
-            return;
+            };
+
+            if (CounterIsDebit)
+            {
+                preview.Add(counterLine);
+                preview.Add(partyLine);
+            }
+            else
+            {
+                preview.Add(partyLine);
+                preview.Add(counterLine);
+            }
         }
 
-        var counter = SelectedCounterLedger;
-        var counterLine = new DirectVoucherLineDraft
-        {
-            DrCr = CounterIsDebit ? "Dr" : "Cr",
-            LedgerName = counter?.Name ?? "(Select Counter Ledger)",
-            ParentGroup = counter?.ParentGroup ?? string.Empty,
-            Amount = ActionAmount,
-            LedgerNaturalSide = counter?.NaturalSide ?? LedgerNaturalSide.Unknown,
-            IsAnchorParty = false
-        };
-        var partyLine = new DirectVoucherLineDraft
-        {
-            DrCr = CounterIsDebit ? "Cr" : "Dr",
-            LedgerName = SelectedPartyName,
-            ParentGroup = _currentResult?.PartyGroup ?? "Party Ledger",
-            Amount = ActionAmount,
-            LedgerNaturalSide = LedgerNaturalSide.PartyOrNeutral,
-            IsAnchorParty = true
-        };
-
-        if (CounterIsDebit)
-        {
-            LiveDrCrPreview.Add(counterLine);
-            LiveDrCrPreview.Add(partyLine);
-        }
-        else
-        {
-            LiveDrCrPreview.Add(partyLine);
-            LiveDrCrPreview.Add(counterLine);
-        }
+        LiveDrCrPreview.ReplaceRange(preview);
+        PreviewTotalDebitText = preview.Sum(x => x.DebitAmount).ToString("N2", IndianCulture);
+        PreviewTotalCreditText = preview.Sum(x => x.CreditAmount).ToString("N2", IndianCulture);
+        OnPropertyChanged(nameof(HasLiveDrCrPreview));
+        OnPropertyChanged(nameof(ShowPreviewTotalsBar));
     }
+
+    private bool CanExecuteApplyDirectAction() =>
+        !IsBusy &&
+        IsActionModalOpen &&
+        !IsCrossSideConfirmationVisible &&
+        CanWriteData &&
+        (SelectedActionKind?.Value is DirectVoucherActionKind.BankLedgerRemap or DirectVoucherActionKind.SyncToTally ||
+         (SelectedCounterLedger is not null && ActionAmount > 0.005m));
+
+    private bool CanExecuteConfirmCrossSide() =>
+        !IsBusy &&
+        IsActionModalOpen &&
+        IsCrossSideConfirmationVisible &&
+        CanWriteData &&
+        SelectedCounterLedger is not null &&
+        ActionAmount > 0.005m;
 
     private async Task ExecuteDirectActionAsync(bool confirmCrossSide)
     {
         var client = _clientContext.CurrentClient;
-        if (client is null || string.IsNullOrWhiteSpace(SelectedPartyName))
-            return;
-
-        if (SelectedActionKind.Value != DirectVoucherActionKind.BankLedgerRemap && SelectedCounterLedger is null)
+        if (!CanWriteData)
         {
-            StatusMessage = "Select a Counter Ledger before applying.";
+            ActionErrorMessage = "Write permission is required to post or sync vouchers.";
             return;
         }
+        if (client is null || string.IsNullOrWhiteSpace(SelectedPartyName) || SelectedActionKind is null)
+            return;
 
-        var targetBatch = PropagateToRelatedEntries && _relatedClusterLines.Count > 0
-            ? _relatedClusterLines
-            : _actionTargetLines;
+        var actionKind = SelectedActionKind.Value;
+        if (actionKind is not (DirectVoucherActionKind.BankLedgerRemap or DirectVoucherActionKind.SyncToTally))
+        {
+            if (SelectedCounterLedger is null)
+            {
+                ActionErrorMessage = "Select a Counter Ledger before applying.";
+                StatusMessage = ActionErrorMessage;
+                return;
+            }
+            if (ActionAmount <= 0.005m)
+            {
+                ActionErrorMessage = "Voucher amount must be greater than ₹0.00.";
+                StatusMessage = ActionErrorMessage;
+                return;
+            }
+        }
+
+        ActionErrorMessage = string.Empty;
+        var targetBatch = ActiveBatchLines;
+        var effectivePropagate = PropagateToRelatedEntries || (!ConsolidateBatch && targetBatch.Count > 1);
 
         var request = new DirectVoucherDraftRequest
         {
@@ -1754,7 +2853,7 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             VendorGstinOrKey = !string.IsNullOrWhiteSpace(_currentResult?.Statement.PartyGstin)
                 ? _currentResult.Statement.PartyGstin
                 : (_currentResult?.Statement.FormatProfile.VendorNameKey ?? SelectedPartyName),
-            ActionKind = SelectedActionKind.Value,
+            ActionKind = actionKind,
             VoucherType = SelectedVoucherType,
             VoucherDate = ActionDate,
             CounterLedgerName = SelectedCounterLedger?.Name ?? string.Empty,
@@ -1763,21 +2862,21 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             ReferenceNumber = ActionReference,
             Narration = RawNarration,
             ConsolidateBatch = ConsolidateBatch,
-            PropagateToRelatedEntries = PropagateToRelatedEntries,
+            PropagateToRelatedEntries = effectivePropagate,
             NormalizedClusterKey = _actionClusterKey,
             SampleRemarks = _actionSampleRemarks,
-            LearnNarrationRule = LearnRuleOnApply,
+            LearnNarrationRule = LearnRuleOnApply && actionKind is not (DirectVoucherActionKind.BankLedgerRemap or DirectVoucherActionKind.SyncToTally),
             CrossSideConfirmed = confirmCrossSide,
-            QueueOrExportToTally = QueueOrExportToTally,
+            QueueOrExportToTally = QueueOrExportToTally || actionKind == DirectVoucherActionKind.SyncToTally,
             Bucket = _actionBucket,
             BankRemapTarget = _bankRemapTarget,
             TargetLines = targetBatch.ToList(),
             PreviewLines = LiveDrCrPreview.ToList()
         };
 
-        if (!confirmCrossSide)
+        if (!confirmCrossSide && actionKind is not (DirectVoucherActionKind.BankLedgerRemap or DirectVoucherActionKind.SyncToTally))
         {
-            var warning = _actionService.ValidateCrossSide(client.Id, client.FinancialYear, request);
+            var warning = await Task.Run(() => _actionService.ValidateCrossSide(client.Id, client.FinancialYear, request));
             if (!string.IsNullOrWhiteSpace(warning))
             {
                 CrossSideWarningText = warning;
@@ -1789,7 +2888,7 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         IsBusy = true;
         try
         {
-            var exec = await _actionService.ExecuteAsync(request, CancellationToken.None);
+            var exec = await Task.Run(() => _actionService.ExecuteAsync(request, CancellationToken.None));
             if (exec.RequiresCrossSideConfirmation)
             {
                 CrossSideWarningText = exec.CrossSideWarningMessage;
@@ -1799,55 +2898,73 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
 
             if (!exec.Success)
             {
+                ActionErrorMessage = exec.Message;
                 StatusMessage = exec.Message;
                 return;
             }
 
-            IsActionModalOpen = false;
-            IsCrossSideConfirmationVisible = false;
+            CloseActionModal(skipPendingRefresh: true);
 
             var version = Interlocked.Increment(ref _liveReconcileVersion);
-            var liveArea = request.ActionKind switch
+            if (exec.CreatedVoucherCount > 0 || exec.RemappedBankCount > 0 || exec.ExportedOrQueuedToTallyCount > 0)
             {
-                DirectVoucherActionKind.BankLedgerRemap or DirectVoucherActionKind.CashOrPaymentReceipt => AccountingLiveArea.Banking,
-                DirectVoucherActionKind.PurchaseOrDebitNote => AccountingLiveArea.Purchase,
-                DirectVoucherActionKind.SalesOrCreditNote => AccountingLiveArea.Sales,
-                _ => AccountingLiveArea.Journal
-            };
-            _isInternalPublish = true;
-            try
-            {
-                _liveChangeHub.Publish(client.Id, client.FinancialYear, liveArea, $"Ledger Verification: {exec.Message}");
-                _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Statements, $"Ledger Verification updated '{SelectedPartyName}'.");
-            }
-            finally
-            {
-                _isInternalPublish = false;
-            }
-
-            if (_currentResult?.Statement is { Lines.Count: > 0 } stmt)
-            {
-                var activeParty = SelectedPartyName;
-                var updated = await Task.Run(() =>
+                var liveArea = request.ActionKind switch
                 {
-                    var refreshedBooks = _bookSource.LoadPartyBookSnapshot(client.Id, client.FinancialYear, activeParty);
-                    return _verificationService.Reconcile(stmt, refreshedBooks);
-                });
-                if (!_disposed && version == Volatile.Read(ref _liveReconcileVersion))
+                    DirectVoucherActionKind.BankLedgerRemap or DirectVoucherActionKind.CashOrPaymentReceipt => AccountingLiveArea.Banking,
+                    DirectVoucherActionKind.PurchaseOrDebitNote => AccountingLiveArea.Purchase,
+                    DirectVoucherActionKind.SalesOrCreditNote => AccountingLiveArea.Sales,
+                    _ => AccountingLiveArea.Journal
+                };
+                _isInternalPublish = true;
+                try
                 {
-                    try { _verificationRepository.SaveVerificationSnapshot(updated); } catch { /* best-effort snapshot cache */ }
-                    ApplyVerificationResult(updated);
-                    LastLiveRefreshText = $"Live reconciled {DateTime.Now:dd-MMM HH:mm:ss}";
+                    _liveChangeHub.Publish(client.Id, client.FinancialYear, liveArea, $"Ledger Verification: {exec.Message}");
+                    _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Statements, $"Ledger Verification updated '{SelectedPartyName}'.");
+                }
+                finally
+                {
+                    _isInternalPublish = false;
                 }
             }
 
-            RefreshCatalog();
-            RefreshLearnedLists();
+            var currentStmt = _currentResult?.Statement is { Lines.Count: > 0 } s ? s : null;
+            var activeParty = SelectedPartyName;
+
+            var (updated, catalog, profiles, rules) = await Task.Run(() =>
+            {
+                LedgerVerificationResult? rec = null;
+                if (currentStmt is not null)
+                {
+                    var refreshedBooks = _bookSource.LoadPartyBookSnapshot(client.Id, client.FinancialYear, activeParty);
+                    rec = _verificationService.Reconcile(currentStmt, refreshedBooks);
+                    try { _verificationRepository.SaveVerificationSnapshot(rec); } catch { /* best-effort snapshot cache */ }
+                }
+                var cat = _bookSource.ListPartyLedgers(client.Id, client.FinancialYear).ToList();
+                var profs = _verificationRepository.GetFormatProfiles().ToList();
+                var nRules = _verificationRepository.GetNarrationRules().ToList();
+                return (rec, cat, profs, nRules);
+            });
+
+            if (!_disposed && version == Volatile.Read(ref _liveReconcileVersion))
+            {
+                if (updated is not null)
+                {
+                    ApplyVerificationResult(updated);
+                    LastLiveRefreshText = $"Live reconciled {DateTime.Now:dd-MMM HH:mm:ss}";
+                }
+                ApplyPartyCatalogSnapshot(catalog, allowInitialSelection: false);
+                if (updated is not null)
+                    UpdateCatalogRowFromResult(updated);
+                SavedFormatProfiles.ReplaceRange(profiles);
+                SavedNarrationRules.ReplaceRange(rules);
+            }
+
             StatusMessage = exec.Message;
         }
         catch (Exception ex)
         {
-            StatusMessage = $"Direct voucher action failed: {ex.Message}";
+            ActionErrorMessage = $"Direct voucher action failed: {ex.Message}";
+            StatusMessage = ActionErrorMessage;
         }
         finally
         {
@@ -1855,28 +2972,101 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         }
     }
 
-    private void CloseActionModal()
+    private void CloseActionModal(bool skipPendingRefresh = false)
     {
         IsActionModalOpen = false;
         IsCrossSideConfirmationVisible = false;
         CrossSideWarningText = string.Empty;
+        ActionErrorMessage = string.Empty;
+        CounterLedgerSelectionHint = string.Empty;
+        _counterLedgerSearchText = string.Empty;
+        OnPropertyChanged(nameof(CounterLedgerSearchText));
+        _selectedCounterLedger = null;
+        OnPropertyChanged(nameof(SelectedCounterLedger));
         _actionSourceBucket = null;
+        BatchEntriesPreview.ReplaceRange([]);
+        LiveDrCrPreview.ReplaceRange([]);
+        PreviewTotalDebitText = "0.00";
+        PreviewTotalCreditText = "0.00";
+        OnPropertyChanged(nameof(HasLiveDrCrPreview));
+        OnPropertyChanged(nameof(ShowPreviewTotalsBar));
+        OnPropertyChanged(nameof(IsBatchEntriesPreviewVisible));
+
+        if (!skipPendingRefresh && _pendingLiveRefreshAfterModal && _isPageActive && !_disposed)
+        {
+            _pendingLiveRefreshAfterModal = false;
+            ScheduleDebouncedLiveRefresh(delayMs: 150);
+        }
+        else if (skipPendingRefresh)
+        {
+            _pendingLiveRefreshAfterModal = false;
+        }
+    }
+
+    private void OnVoucherBeingPolicyChanged(object? sender, EventArgs e)
+    {
+        if (_disposed) return;
+
+        void RefreshBeing()
+        {
+            if (_disposed) return;
+            OnPropertyChanged(nameof(EffectiveNarrationPreview));
+            OnPropertyChanged(nameof(HasEffectiveNarrationPreview));
+            OnPropertyChanged(nameof(BeingPolicyHint));
+        }
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+            _ = dispatcher.BeginInvoke(new Action(RefreshBeing));
+        else
+            RefreshBeing();
     }
 
     private void OnClientContextPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName != nameof(ActiveClientContext.CurrentClient))
+        if (_disposed || e.PropertyName != nameof(ActiveClientContext.CurrentClient))
             return;
 
-        _liveDebounceCts?.Cancel();
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+        {
+            _ = dispatcher.BeginInvoke(new Action(HandleClientChangedOnUi));
+            return;
+        }
+
+        HandleClientChangedOnUi();
+    }
+
+    private void HandleClientChangedOnUi()
+    {
+        if (_disposed) return;
+
+        CancelLiveDebounce();
         Interlocked.Increment(ref _liveReconcileVersion);
         _lastTallyAuthoritySignature = string.Empty;
+        _isDirty = true;
+        _pendingLiveRefreshAfterModal = false;
+        _preparedClientId = 0;
+        _preparedFinancialYear = string.Empty;
+
+        if (IsActionModalOpen)
+            CloseActionModal(skipPendingRefresh: true);
 
         _suppressPartySelectionReload = true;
+        _suppressPerspectiveReload = true;
         try
         {
+            _partySearchText = string.Empty;
+            OnPropertyChanged(nameof(PartySearchText));
+            _lineSearchText = string.Empty;
+            OnPropertyChanged(nameof(LineSearchText));
+            _lineFilterMode = "All";
+            OnPropertyChanged(nameof(LineFilterMode));
+            _selectedPerspective = PerspectiveOptions[0];
+            OnPropertyChanged(nameof(SelectedPerspective));
+
             _allPartyCatalog = [];
-            PartyCatalog.Clear();
+            PartyCatalog.ReplaceRange([]);
             _selectedParty = null;
             _selectedPartyName = string.Empty;
             OnPropertyChanged(nameof(SelectedParty));
@@ -1885,15 +3075,19 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         }
         finally
         {
+            _suppressPerspectiveReload = false;
             _suppressPartySelectionReload = false;
         }
 
         ClearCurrentResult();
         LastLiveRefreshText = "Awaiting live sync";
         OnPropertyChanged(nameof(CompanyCaption));
+        OnPropertyChanged(nameof(CanWriteData));
         UpdateTallyStatusFromCoordinator();
-        BrowseAndVerifyCommand.RaiseCanExecuteChanged();
-        ReVerifyCommand.RaiseCanExecuteChanged();
+        RaiseAllCommandCanExecuteChanged();
+
+        if (_isPageActive && _clientContext.CurrentClient is not null)
+            PrepareForDisplay();
     }
 
     private void OnTallyCoordinatorChanged(object? sender, EventArgs e)
@@ -1908,15 +3102,30 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             return;
         }
 
-        UpdateTallyStatusFromCoordinator();
-
         var nextSignature = BuildTallyAuthoritySignature();
         if (string.Equals(nextSignature, _lastTallyAuthoritySignature, StringComparison.Ordinal))
+        {
+            if (_isPageActive)
+                UpdateTallyStatusFromCoordinator();
             return;
+        }
 
         _lastTallyAuthoritySignature = nextSignature;
+        if (!_isPageActive)
+        {
+            _isDirty = true;
+            return;
+        }
+
+        UpdateTallyStatusFromCoordinator();
         if (_tallyCoordinator is { IsBusy: true })
             return;
+
+        if (IsActionModalOpen)
+        {
+            _pendingLiveRefreshAfterModal = true;
+            return;
+        }
 
         if (_allPartyCatalog.Count > 0 || _currentResult is not null || SelectedParty is not null)
             ScheduleDebouncedLiveRefresh(delayMs: 800);
@@ -1955,6 +3164,7 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         if (change.Area is AccountingLiveArea.Settings)
         {
             OnPropertyChanged(nameof(EffectiveNarrationPreview));
+            OnPropertyChanged(nameof(HasEffectiveNarrationPreview));
             OnPropertyChanged(nameof(BeingPolicyHint));
             return;
         }
@@ -1964,18 +3174,43 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
             AccountingLiveArea.Journal or AccountingLiveArea.Masters or
             AccountingLiveArea.Statements or AccountingLiveArea.Gst)
         {
+            if (!_isPageActive)
+            {
+                _isDirty = true;
+                return;
+            }
+
+            if (IsActionModalOpen)
+            {
+                _pendingLiveRefreshAfterModal = true;
+                return;
+            }
+
             if (_allPartyCatalog.Count > 0 || _currentResult is not null || SelectedParty is not null)
                 ScheduleDebouncedLiveRefresh(delayMs: 450);
         }
     }
 
+    private void CancelLiveDebounce()
+    {
+        var previous = Interlocked.Exchange(ref _liveDebounceCts, null);
+        if (previous is not null)
+        {
+            try { previous.Cancel(); } catch { }
+            try { previous.Dispose(); } catch { }
+        }
+    }
+
     private void ScheduleDebouncedLiveRefresh(int delayMs)
     {
-        _liveDebounceCts?.Cancel();
-        _liveDebounceCts?.Dispose();
-        var cts = new CancellationTokenSource();
-        _liveDebounceCts = cts;
-        _ = RunDebouncedLiveRefreshAsync(delayMs, cts.Token);
+        var next = new CancellationTokenSource();
+        var previous = Interlocked.Exchange(ref _liveDebounceCts, next);
+        if (previous is not null)
+        {
+            try { previous.Cancel(); } catch { }
+            try { previous.Dispose(); } catch { }
+        }
+        _ = RunDebouncedLiveRefreshAsync(delayMs, next.Token);
     }
 
     private async Task RunDebouncedLiveRefreshAsync(int delayMs, CancellationToken ct)
@@ -1983,16 +3218,47 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         try
         {
             await Task.Delay(delayMs, ct);
-            if (ct.IsCancellationRequested || _disposed || IsBusy || IsActionModalOpen)
+            if (ct.IsCancellationRequested || _disposed || IsBusy)
                 return;
+
+            if (!_isPageActive)
+            {
+                _isDirty = true;
+                return;
+            }
+
+            if (IsActionModalOpen)
+            {
+                _pendingLiveRefreshAfterModal = true;
+                return;
+            }
 
             var client = _clientContext.CurrentClient;
             if (client is null)
                 return;
 
-            var catalog = await Task.Run(() => _bookSource.ListPartyLedgers(client.Id, client.FinancialYear).ToList(), ct);
-            if (ct.IsCancellationRequested || _disposed || IsBusy || IsActionModalOpen)
+            var (catalog, profiles, rules) = await Task.Run(() =>
+            {
+                var cat = _bookSource.ListPartyLedgers(client.Id, client.FinancialYear).ToList();
+                var profs = _verificationRepository.GetFormatProfiles().ToList();
+                var nRules = _verificationRepository.GetNarrationRules().ToList();
+                return (cat, profs, nRules);
+            }, ct);
+
+            if (ct.IsCancellationRequested || _disposed || IsBusy)
                 return;
+
+            if (!_isPageActive)
+            {
+                _isDirty = true;
+                return;
+            }
+
+            if (IsActionModalOpen)
+            {
+                _pendingLiveRefreshAfterModal = true;
+                return;
+            }
 
             var current = _clientContext.CurrentClient;
             if (current is null || current.Id != client.Id ||
@@ -2000,7 +3266,8 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
                 return;
 
             ApplyPartyCatalogSnapshot(catalog, allowInitialSelection: false);
-            RefreshLearnedLists();
+            SavedFormatProfiles.ReplaceRange(profiles);
+            SavedNarrationRules.ReplaceRange(rules);
 
             if (SelectedParty is not null)
             {
@@ -2013,13 +3280,29 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         }
         catch (OperationCanceledException)
         {
-            // Coalesced by newer change notification or disposal.
+            // Coalesced by newer change notification or navigation/disposal.
         }
         catch (Exception ex)
         {
-            if (!_disposed)
+            if (!_disposed && _isPageActive)
                 StatusMessage = $"Live refresh warning: {ex.Message}";
         }
+    }
+
+    private void RaiseAllCommandCanExecuteChanged()
+    {
+        RefreshPartiesCommand.RaiseCanExecuteChanged();
+        BrowseAndVerifyCommand.RaiseCanExecuteChanged();
+        ReVerifyCommand.RaiseCanExecuteChanged();
+        ExportWorkbookCommand.RaiseCanExecuteChanged();
+        OpenActionForLineCommand.RaiseCanExecuteChanged();
+        OpenActionForBucketCommand.RaiseCanExecuteChanged();
+        OpenActionForClusterCommand.RaiseCanExecuteChanged();
+        DeleteFormatProfileCommand.RaiseCanExecuteChanged();
+        DeleteNarrationRuleCommand.RaiseCanExecuteChanged();
+        SelectOverviewPartyCommand.RaiseCanExecuteChanged();
+        ApplyDirectActionCommand.RaiseCanExecuteChanged();
+        ConfirmCrossSideAndApplyCommand.RaiseCanExecuteChanged();
     }
 
     private void UpdateTallyStatusFromCoordinator()
@@ -2150,9 +3433,9 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
         row.LastVerifiedUtc = result.VerifiedUtc;
         if (!string.IsNullOrWhiteSpace(result.Statement.FilePath))
             row.LastStatementFile = result.Statement.FilePath;
-        row.StatusBadge = Math.Abs(result.UnexplainedDifference) < 0.05m && result.ActionRequiredCount == 0
+        row.StatusBadge = Math.Abs(result.UnexplainedDifference) < 0.01m && result.ActionRequiredCount == 0
             ? "Verified Green"
-            : Math.Abs(result.UnexplainedDifference) < 0.05m
+            : Math.Abs(result.UnexplainedDifference) < 0.01m
                 ? $"Bridge Proven ({result.ActionRequiredCount} Action)"
                 : $"Diff {LedgerBalanceTextFormatter.FormatSigned(result.UnexplainedDifference)}";
     }
@@ -2282,11 +3565,11 @@ public sealed class LedgerVerificationViewModel : PageViewModel, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _liveDebounceCts?.Cancel();
-        _liveDebounceCts?.Dispose();
-        _liveDebounceCts = null;
+        _isPageActive = false;
+        CancelLiveDebounce();
         _liveChangeHub.Changed -= OnLiveChange;
         _clientContext.PropertyChanged -= OnClientContextPropertyChanged;
+        VoucherBeingPolicyRuntime.Changed -= OnVoucherBeingPolicyChanged;
         if (_tallyCoordinator is not null)
             _tallyCoordinator.Changed -= OnTallyCoordinatorChanged;
     }

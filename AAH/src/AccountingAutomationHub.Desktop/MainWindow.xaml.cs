@@ -1477,6 +1477,10 @@ public partial class MainWindow : Window
             case SalesImportViewModel sales:
                 Execute(sales.CancelCommand);
                 break;
+
+            case LedgerVerificationViewModel lv when lv.IsActionModalOpen:
+                Execute(lv.CloseActionModalCommand);
+                break;
         }
     }
 
@@ -1493,6 +1497,13 @@ public partial class MainWindow : Window
             if (dashboard is null) return false;
             dashboard.FocusAllSearchBox(searchText);
             return true;
+        }
+
+        if (ViewModel?.CurrentPage is LedgerVerificationViewModel)
+        {
+            var ledgerView = FindVisibleVisualChild<LedgerVerificationView>(root);
+            if (ledgerView is not null && ledgerView.FocusSearchBox(searchText))
+                return true;
         }
 
         return FocusSearchInside(root, searchText);
@@ -1643,6 +1654,11 @@ public partial class MainWindow : Window
 
         if (focused is TextBox box && box.IsVisible && box.IsEnabled && !box.IsReadOnly && ModuleSearchTextBoxScore(box) > 0)
         {
+            if (ViewModel?.CurrentPage is LedgerVerificationViewModel { IsActionModalOpen: true } &&
+                string.IsNullOrEmpty(box.Text))
+            {
+                return false;
+            }
             box.Clear();
             box.Focus();
             return true;

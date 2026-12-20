@@ -1,7 +1,28 @@
 <UserControl x:Class="AccountingAutomationHub.Desktop.Views.LedgerVerificationView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:behaviors="clr-namespace:AccountingAutomationHub.Desktop.Behaviors"
              Background="{DynamicResource AppBackgroundBrush}">
+    <UserControl.Resources>
+        <Style x:Key="RightAlignedGridCellTextStyle" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+            <Setter Property="TextAlignment" Value="Right" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+
+        <Style x:Key="EllipsisGridCellTextStyle" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+
+        <Style x:Key="LineFilterChipButtonStyle" TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="Margin" Value="0,0,6,6" />
+            <Setter Property="MinHeight" Value="30" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="Medium" />
+        </Style>
+    </UserControl.Resources>
+
     <Grid>
         <Grid Margin="20">
             <Grid.RowDefinitions>
@@ -12,84 +33,132 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <!-- Row 0: Header & Statement Controls -->
-            <Grid Grid.Row="0" Margin="0,0,0,12">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-                <StackPanel>
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="Ledger Verification" FontSize="24" FontWeight="SemiBold" />
-                        <Border Background="{DynamicResource InfoSoftBrush}" CornerRadius="6" Padding="8,3" Margin="10,4,0,0" VerticalAlignment="Center">
+            <!-- Row 0: Header (Row 0a) & Full-Width Statement Toolbar (Row 0b) -->
+            <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                <!-- Row 0a: Title, 3-Way Badge & Context Captions -->
+                <Grid Margin="0,0,0,8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+                    <WrapPanel Grid.Row="0" VerticalAlignment="Center">
+                        <TextBlock Text="Ledger Verification" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center" />
+                        <Border Background="{DynamicResource InfoSoftBrush}" CornerRadius="6" Padding="8,3" Margin="10,2,0,2" VerticalAlignment="Center">
                             <TextBlock Text="3-Way: Statement ↔ AAH Books ↔ Tally XML" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" />
                         </Border>
-                    </StackPanel>
-                    <TextBlock Text="{Binding CompanyCaption}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" Margin="0,2,0,0" />
-                    <TextBlock Text="{Binding DetectedFormatSummary}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11" Margin="0,2,0,0" />
-                </StackPanel>
+                    </WrapPanel>
+                    <TextBlock Grid.Row="1"
+                               Text="{Binding CompanyCaption}"
+                               ToolTip="{Binding CompanyCaption}"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               FontSize="12"
+                               TextTrimming="CharacterEllipsis"
+                               Margin="0,3,0,0" />
+                    <TextBlock Grid.Row="2"
+                               Text="{Binding DetectedFormatSummary}"
+                               ToolTip="{Binding DetectedFormatSummary}"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               FontSize="11"
+                               TextTrimming="CharacterEllipsis"
+                               Margin="0,2,0,0" />
+                </Grid>
 
-                <WrapPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
-                    <TextBox Width="150" Text="{Binding PartySearchText, UpdateSourceTrigger=PropertyChanged}"
-                             ToolTip="Filter parties by name, group or status"
-                             VerticalContentAlignment="Center" Padding="8,6" Margin="0,0,8,6" />
+                <!-- Row 0b: Full-Width Statement & Party Controls -->
+                <WrapPanel VerticalAlignment="Center" IsEnabled="{Binding IsNotBusy}">
+                    <Grid Width="175" Margin="0,0,8,6">
+                        <TextBox x:Name="PartySearchBox"
+                                 Height="32"
+                                 Text="{Binding PartySearchText, UpdateSourceTrigger=PropertyChanged}"
+                                 ToolTip="Filter parties by name, group or status"
+                                 VerticalContentAlignment="Center"
+                                 Padding="8,4" />
+                        <TextBlock Text="Search party..."
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   Opacity="0.65"
+                                   FontSize="12"
+                                   Margin="10,0,8,0"
+                                   VerticalAlignment="Center"
+                                   IsHitTestVisible="False">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Collapsed" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding Text, ElementName=PartySearchBox}" Value="">
+                                            <Setter Property="Visibility" Value="Visible" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                    </Grid>
                     <ComboBox Width="250"
+                              Height="32"
                               ItemsSource="{Binding PartyCatalog}"
                               SelectedItem="{Binding SelectedParty}"
                               DisplayMemberPath="PartyLedgerName"
-                              Margin="0,0,8,6" Padding="6" />
-                    <ComboBox Width="220"
+                              VerticalContentAlignment="Center"
+                              Margin="0,0,8,6"
+                              Padding="6,4" />
+                    <ComboBox Width="260"
+                              Height="32"
                               ItemsSource="{Binding PerspectiveOptions}"
                               SelectedItem="{Binding SelectedPerspective}"
                               DisplayMemberPath="Label"
-                              Margin="0,0,8,6" Padding="6" />
+                              VerticalContentAlignment="Center"
+                              Margin="0,0,8,6"
+                              Padding="6,4" />
                     <Button Content="Upload Statement &amp; Verify"
+                            Height="32"
                             Command="{Binding BrowseAndVerifyCommand}"
                             Style="{StaticResource PrimaryButtonStyle}"
                             Margin="0,0,8,6" />
                     <Button Content="Re-Verify"
+                            Height="32"
                             Command="{Binding ReVerifyCommand}"
                             Style="{StaticResource SecondaryButtonStyle}"
                             Margin="0,0,8,6" />
                     <Button Content="Export 5-Sheet Excel"
+                            Height="32"
                             Command="{Binding ExportWorkbookCommand}"
                             Style="{StaticResource SecondaryButtonStyle}"
                             Margin="0,0,8,6" />
                     <Button Content="Refresh"
+                            Height="32"
                             Command="{Binding RefreshPartiesCommand}"
                             Style="{StaticResource SecondaryButtonStyle}"
                             Margin="0,0,0,6" />
                 </WrapPanel>
-            </Grid>
+            </StackPanel>
 
             <!-- Row 1: KPI Cards -->
             <UniformGrid Grid.Row="1" Columns="5" Margin="0,0,0,10">
                 <Border Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,0,8,0">
                     <StackPanel>
-                        <TextBlock Text="PARTY STATEMENT CLOSING" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
-                        <TextBlock Text="{Binding StatementClosingText}" FontSize="18" FontWeight="Bold" Margin="0,4,0,2" />
-                        <TextBlock Text="{Binding StatementFileName}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="PARTY STATEMENT CLOSING" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" ToolTip="Party Statement Closing Balance" />
+                        <TextBlock Text="{Binding StatementClosingText}" ToolTip="{Binding StatementClosingText}" FontSize="18" FontWeight="Bold" TextTrimming="CharacterEllipsis" Margin="0,4,0,2" />
+                        <TextBlock Text="{Binding StatementFileName}" ToolTip="{Binding StatementFilePath}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,0,8,0">
                     <StackPanel>
-                        <TextBlock Text="AAH BOOKS CLOSING" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
-                        <TextBlock Text="{Binding AahClosingText}" FontSize="18" FontWeight="Bold" Margin="0,4,0,2" />
-                        <TextBlock Text="{Binding SecurityDepositCompareText}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="AAH BOOKS CLOSING" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" ToolTip="AAH Books Closing Balance" />
+                        <TextBlock Text="{Binding AahClosingText}" ToolTip="{Binding AahClosingText}" FontSize="18" FontWeight="Bold" TextTrimming="CharacterEllipsis" Margin="0,4,0,2" />
+                        <TextBlock Text="{Binding SecurityDepositCompareText}" ToolTip="{Binding SecurityDepositCompareText}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,0,8,0">
                     <StackPanel>
-                        <TextBlock Text="TALLY LIVE / SYNC CLOSING" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
-                        <TextBlock Text="{Binding TallyClosingText}" FontSize="18" FontWeight="Bold" Margin="0,4,0,2" />
-                        <TextBlock Text="{Binding TallyVsAahStatusText}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="TALLY LIVE / SYNC CLOSING" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" ToolTip="Tally Live / Synced Closing Balance" />
+                        <TextBlock Text="{Binding TallyClosingText}" ToolTip="{Binding TallyClosingText}" FontSize="18" FontWeight="Bold" TextTrimming="CharacterEllipsis" Margin="0,4,0,2" />
+                        <TextBlock Text="{Binding TallyVsAahStatusText}" ToolTip="{Binding TallyVsAahStatusText}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
                         <TextBlock Text="{Binding TallyLiveStatusText}" ToolTip="{Binding TallyLiveStatusText}" FontSize="10.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding IsTallyLiveConnected}" Value="True">
-                                            <Setter Property="Foreground" Value="#15803D" />
+                                            <Setter Property="Foreground" Value="{DynamicResource SuccessTextBrush}" />
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
@@ -99,47 +168,83 @@
                 </Border>
                 <Border Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,0,8,0">
                     <StackPanel>
-                        <TextBlock Text="3-WAY MATCH BREAKDOWN" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
-                        <StackPanel Orientation="Horizontal" Margin="0,4,0,2">
-                            <TextBlock Text="{Binding MatchedCountText}" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}" />
-                            <TextBlock Text=" Matched  •  " FontSize="11" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
-                            <TextBlock Text="{Binding ActionRequiredCountText}" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource ActionRequiredTextBrush}" />
-                            <TextBlock Text=" Open" FontSize="11" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" />
-                        </StackPanel>
-                        <TextBlock FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}">
+                        <TextBlock Text="3-WAY MATCH BREAKDOWN" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" ToolTip="3-Way Line Match Breakdown" />
+                        <TextBlock Margin="0,4,0,2" TextTrimming="CharacterEllipsis">
+                            <TextBlock.ToolTip>
+                                <TextBlock>
+                                    <Run Text="Matched: " /><Run Text="{Binding MatchedCountText, Mode=OneWay}" />
+                                    <Run Text="  •  Action Required: " /><Run Text="{Binding ActionRequiredCountText, Mode=OneWay}" />
+                                </TextBlock>
+                            </TextBlock.ToolTip>
+                            <Run Text="{Binding MatchedCountText, Mode=OneWay}" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}" />
+                            <Run Text=" Matched  •  " FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+                            <Run Text="{Binding ActionRequiredCountText, Mode=OneWay}" FontSize="18" FontWeight="Bold" Foreground="{DynamicResource ActionRequiredTextBrush}" />
+                            <Run Text=" Open" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+                        </TextBlock>
+                        <TextBlock FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis">
+                            <TextBlock.ToolTip>
+                                <TextBlock>
+                                    <Run Text="Contra Loops: " /><Run Text="{Binding ContraLoopCountText, Mode=OneWay}" />
+                                    <Run Text="  •  Cross-Ledger: " /><Run Text="{Binding CrossLedgerCountText, Mode=OneWay}" />
+                                </TextBlock>
+                            </TextBlock.ToolTip>
                             <Run Text="Contra Loops: " /><Run Text="{Binding ContraLoopCountText, Mode=OneWay}" />
                             <Run Text="  •  Cross-Ledger: " /><Run Text="{Binding CrossLedgerCountText, Mode=OneWay}" />
                         </TextBlock>
                     </StackPanel>
                 </Border>
-                <Border Padding="12" CornerRadius="8" BorderThickness="1">
+                <Border Padding="12" CornerRadius="12" BorderThickness="1">
                     <Border.Style>
                         <Style TargetType="Border" BasedOn="{StaticResource CardBorderStyle}">
-                            <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}" />
-                            <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}" />
+                            <Setter Property="CornerRadius" Value="12" />
+                            <Setter Property="Background" Value="{DynamicResource SurfaceBrush}" />
+                            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
                             <Style.Triggers>
-                                <DataTrigger Binding="{Binding IsZeroUnexplained}" Value="True">
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding HasActiveResult}" Value="True" />
+                                        <Condition Binding="{Binding IsZeroUnexplained}" Value="False" />
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}" />
+                                    <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}" />
+                                </MultiDataTrigger>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding HasActiveResult}" Value="True" />
+                                        <Condition Binding="{Binding IsZeroUnexplained}" Value="True" />
+                                    </MultiDataTrigger.Conditions>
                                     <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
                                     <Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}" />
-                                </DataTrigger>
+                                </MultiDataTrigger>
                             </Style.Triggers>
                         </Style>
                     </Border.Style>
                     <StackPanel>
-                        <TextBlock Text="UNEXPLAINED BRIDGE DIFF" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
-                        <TextBlock Text="{Binding UnexplainedDifferenceText}" FontSize="18" FontWeight="Bold" Margin="0,4,0,2">
+                        <TextBlock Text="UNEXPLAINED BRIDGE DIFF" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" ToolTip="Unexplained Difference after Waterfall Bridge" />
+                        <TextBlock Text="{Binding UnexplainedDifferenceText}" ToolTip="{Binding UnexplainedDifferenceText}" FontSize="18" FontWeight="Bold" TextTrimming="CharacterEllipsis" Margin="0,4,0,2">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
-                                    <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
                                     <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsZeroUnexplained}" Value="True">
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding HasActiveResult}" Value="True" />
+                                                <Condition Binding="{Binding IsZeroUnexplained}" Value="False" />
+                                            </MultiDataTrigger.Conditions>
+                                            <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}" />
+                                        </MultiDataTrigger>
+                                        <MultiDataTrigger>
+                                            <MultiDataTrigger.Conditions>
+                                                <Condition Binding="{Binding HasActiveResult}" Value="True" />
+                                                <Condition Binding="{Binding IsZeroUnexplained}" Value="True" />
+                                            </MultiDataTrigger.Conditions>
                                             <Setter Property="Foreground" Value="{DynamicResource SuccessTextBrush}" />
-                                        </DataTrigger>
+                                        </MultiDataTrigger>
                                     </Style.Triggers>
                                 </Style>
                             </TextBlock.Style>
                         </TextBlock>
-                        <TextBlock Text="Target = 0.00 across AAH ↔ Tally ↔ Statement" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" />
+                        <TextBlock Text="Target = 0.00 across AAH ↔ Tally ↔ Statement" ToolTip="Target = 0.00 across AAH ↔ Tally ↔ Statement" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
                     </StackPanel>
                 </Border>
             </UniformGrid>
@@ -158,23 +263,124 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
 
-                        <Grid Grid.Row="0" Margin="0,0,0,10">
+                        <Grid Grid.Row="0" Margin="0,0,0,6">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <WrapPanel VerticalAlignment="Center">
-                                <Button Content="All Lines" Command="{Binding SetLineFilterCommand}" CommandParameter="All" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,0" />
-                                <Button Content="Matched (Green)" Command="{Binding SetLineFilterCommand}" CommandParameter="Matched" Background="{DynamicResource SuccessSoftBrush}" Foreground="{DynamicResource SuccessTextBrush}" BorderBrush="{DynamicResource SuccessBrush}" BorderThickness="1" Padding="10,6" Margin="0,0,6,0" />
-                                <Button Content="Action Required" Command="{Binding SetLineFilterCommand}" CommandParameter="ActionRequired" Background="{DynamicResource ActionRequiredSoftBrush}" Foreground="{DynamicResource ActionRequiredTextBrush}" BorderBrush="{DynamicResource ActionRequiredBrush}" BorderThickness="1" Padding="10,6" Margin="0,0,6,0" />
-                                <Button Content="Tally ↔ AAH Drift" Command="{Binding SetLineFilterCommand}" CommandParameter="TallyDiff" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,0" />
-                                <Button Content="Contra Loops" Command="{Binding SetLineFilterCommand}" CommandParameter="Contra" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,0" />
-                                <Button Content="Cross-Ledger" Command="{Binding SetLineFilterCommand}" CommandParameter="CrossLedger" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,6,0" />
+                                <Button Content="All Lines" Command="{Binding SetLineFilterCommand}" CommandParameter="All">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource LineFilterChipButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding LineFilterMode}" Value="All">
+                                                    <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}" />
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+                                                    <Setter Property="FontWeight" Value="Bold" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button Content="Matched (Green)" Command="{Binding SetLineFilterCommand}" CommandParameter="Matched">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource LineFilterChipButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding LineFilterMode}" Value="Matched">
+                                                    <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource SuccessTextBrush}" />
+                                                    <Setter Property="FontWeight" Value="Bold" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button Content="Action Required" Command="{Binding SetLineFilterCommand}" CommandParameter="ActionRequired">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource LineFilterChipButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding LineFilterMode}" Value="ActionRequired">
+                                                    <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}" />
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource ActionRequiredTextBrush}" />
+                                                    <Setter Property="FontWeight" Value="Bold" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button Content="Tally ↔ AAH Drift" Command="{Binding SetLineFilterCommand}" CommandParameter="TallyDiff">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource LineFilterChipButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding LineFilterMode}" Value="TallyDiff">
+                                                    <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}" />
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}" />
+                                                    <Setter Property="FontWeight" Value="Bold" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button Content="Contra Loops" Command="{Binding SetLineFilterCommand}" CommandParameter="Contra">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource LineFilterChipButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding LineFilterMode}" Value="Contra">
+                                                    <Setter Property="Background" Value="{DynamicResource InfoSoftBrush}" />
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+                                                    <Setter Property="FontWeight" Value="Bold" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button Content="Cross-Ledger" Command="{Binding SetLineFilterCommand}" CommandParameter="CrossLedger">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource LineFilterChipButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding LineFilterMode}" Value="CrossLedger">
+                                                    <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}" />
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}" />
+                                                    <Setter Property="FontWeight" Value="Bold" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
                             </WrapPanel>
-                            <TextBox Grid.Column="1" Width="260"
-                                     Text="{Binding LineSearchText, UpdateSourceTrigger=PropertyChanged}"
-                                     ToolTip="Search invoice no, ODN, UTR, voucher or narration"
-                                     Padding="8,6" VerticalContentAlignment="Center" />
+                            <Grid Grid.Column="1" Width="300" Margin="8,0,0,6" VerticalAlignment="Center">
+                                <TextBox x:Name="LineSearchBox"
+                                         Height="32"
+                                         Text="{Binding LineSearchText, UpdateSourceTrigger=PropertyChanged}"
+                                         ToolTip="Search invoice, ODN, UTR, voucher, amount, rule, note or narration"
+                                         Padding="8,4"
+                                         VerticalContentAlignment="Center" />
+                                <TextBlock Text="Search invoice, ODN, UTR, amount, narration..."
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                           Opacity="0.65"
+                                           FontSize="12"
+                                           Margin="10,0,8,0"
+                                           VerticalAlignment="Center"
+                                           TextTrimming="CharacterEllipsis"
+                                           IsHitTestVisible="False">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding Text, ElementName=LineSearchBox}" Value="">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
                         </Grid>
 
                         <DataGrid Grid.Row="1"
@@ -186,36 +392,37 @@
                                   GridLinesVisibility="Horizontal">
                             <DataGrid.RowStyle>
                                 <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
+                                    <Setter Property="ToolTip" Value="{Binding RowToolTip}" />
                                     <Style.Triggers>
                                         <DataTrigger Binding="{Binding StatusCategory}" Value="Green">
-                                            <Setter Property="Background" Value="#F2FDF5" />
+                                            <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding StatusCategory}" Value="Blue">
-                                            <Setter Property="Background" Value="#F3F6FF" />
+                                            <Setter Property="Background" Value="{DynamicResource InfoSoftBrush}" />
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding StatusCategory}" Value="Amber">
-                                            <Setter Property="Background" Value="#FFFBEB" />
+                                            <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}" />
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding StatusCategory}" Value="Red">
-                                            <Setter Property="Background" Value="#FEF2F2" />
+                                            <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}" />
                                         </DataTrigger>
                                     </Style.Triggers>
                                 </Style>
                             </DataGrid.RowStyle>
                             <DataGrid.Columns>
-                                <DataGridTextColumn Header="Date" Binding="{Binding DateText}" Width="92" />
-                                <DataGridTextColumn Header="Stmt Ref / ODN" Binding="{Binding StatementRefText}" Width="140" />
-                                <DataGridTextColumn Header="Statement Particulars" Binding="{Binding StatementParticulars}" Width="240" />
-                                <DataGridTextColumn Header="Stmt Book Dr" Binding="{Binding StatementBookDrText}" Width="105" />
-                                <DataGridTextColumn Header="Stmt Book Cr" Binding="{Binding StatementBookCrText}" Width="105" />
-                                <DataGridTextColumn Header="AAH Books Voucher" Binding="{Binding AahVoucherText}" Width="150" />
-                                <DataGridTextColumn Header="AAH Dr" Binding="{Binding AahDrText}" Width="98" />
-                                <DataGridTextColumn Header="AAH Cr" Binding="{Binding AahCrText}" Width="98" />
-                                <DataGridTextColumn Header="Tally XML Voucher" Binding="{Binding TallyVoucherText}" Width="150" />
-                                <DataGridTextColumn Header="Tally Dr" Binding="{Binding TallyDrText}" Width="98" />
-                                <DataGridTextColumn Header="Tally Cr" Binding="{Binding TallyCrText}" Width="98" />
-                                <DataGridTextColumn Header="Diff" Binding="{Binding SignedDiffText}" Width="98" />
-                                <DataGridTemplateColumn Header="Match Status" Width="155">
+                                <DataGridTextColumn Header="Date" Binding="{Binding DateText}" SortMemberPath="SortDate" Width="95" />
+                                <DataGridTextColumn Header="Stmt Ref / ODN" Binding="{Binding StatementRefText}" SortMemberPath="StatementRefText" Width="145" />
+                                <DataGridTextColumn Header="Statement Particulars" Binding="{Binding StatementParticulars}" SortMemberPath="StatementParticulars" ElementStyle="{StaticResource EllipsisGridCellTextStyle}" Width="240" />
+                                <DataGridTextColumn Header="Stmt Book Dr" Binding="{Binding StatementBookDrText}" SortMemberPath="StatementBookDebit" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.StatementLine.BookDebit" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="115" />
+                                <DataGridTextColumn Header="Stmt Book Cr" Binding="{Binding StatementBookCrText}" SortMemberPath="StatementBookCredit" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.StatementLine.BookCredit" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="115" />
+                                <DataGridTextColumn Header="AAH Books Voucher" Binding="{Binding AahVoucherText}" SortMemberPath="AahVoucherText" Width="150" />
+                                <DataGridTextColumn Header="AAH Dr" Binding="{Binding AahDrText}" SortMemberPath="Model.AahDebitTotal" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.AahDebitTotal" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="110" />
+                                <DataGridTextColumn Header="AAH Cr" Binding="{Binding AahCrText}" SortMemberPath="Model.AahCreditTotal" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.AahCreditTotal" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="110" />
+                                <DataGridTextColumn Header="Tally XML Voucher" Binding="{Binding TallyVoucherText}" SortMemberPath="TallyVoucherText" Width="150" />
+                                <DataGridTextColumn Header="Tally Dr" Binding="{Binding TallyDrText}" SortMemberPath="Model.TallyDebitTotal" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.TallyDebitTotal" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="110" />
+                                <DataGridTextColumn Header="Tally Cr" Binding="{Binding TallyCrText}" SortMemberPath="Model.TallyCreditTotal" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.TallyCreditTotal" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="110" />
+                                <DataGridTextColumn Header="Diff" Binding="{Binding SignedDiffText}" SortMemberPath="Model.SignedDifference" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.SignedDifference" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="115" />
+                                <DataGridTemplateColumn Header="Match Status" SortMemberPath="StatusBadge" Width="175">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
                                             <Border CornerRadius="4" Padding="6,2" HorizontalAlignment="Left" VerticalAlignment="Center">
@@ -257,7 +464,8 @@
                                         </DataTemplate>
                                     </DataGridTemplateColumn.CellTemplate>
                                 </DataGridTemplateColumn>
-                                <DataGridTextColumn Header="Rule / Cluster" Binding="{Binding MatchRule}" Width="165" />
+                                <DataGridTextColumn Header="Rule / Cluster" Binding="{Binding MatchRule}" SortMemberPath="MatchRule" ElementStyle="{StaticResource EllipsisGridCellTextStyle}" Width="170" />
+                                <DataGridTextColumn Header="Note" Binding="{Binding Note}" SortMemberPath="Note" ElementStyle="{StaticResource EllipsisGridCellTextStyle}" Width="220" />
                                 <DataGridTemplateColumn Header="Direct Action" Width="135">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
@@ -279,6 +487,7 @@
                 <TabItem Header="Daily Running Balance">
                     <DataGrid Margin="8"
                               ItemsSource="{Binding DailyRows}"
+                              behaviors:DataGridColumnFilterBehavior.ShowTotals="False"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               CanUserAddRows="False"
@@ -287,21 +496,24 @@
                             <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding StatusCategory}" Value="Green">
-                                        <Setter Property="Background" Value="#F2FDF5" />
+                                        <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding StatusCategory}" Value="Red">
+                                        <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}" />
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </DataGrid.RowStyle>
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Date" Binding="{Binding DateText}" Width="105" />
-                            <DataGridTextColumn Header="Statement Movement" Binding="{Binding StatementMovementText}" Width="210" />
-                            <DataGridTextColumn Header="Stmt Running Bal" Binding="{Binding StatementBalanceText}" Width="145" />
-                            <DataGridTextColumn Header="AAH Running Bal" Binding="{Binding AahBalanceText}" Width="145" />
-                            <DataGridTextColumn Header="Tally Running Bal" Binding="{Binding TallyBalanceText}" Width="145" />
-                            <DataGridTextColumn Header="Diff vs Stmt" Binding="{Binding DiffVsStmtText}" Width="135" />
-                            <DataGridTextColumn Header="AAH vs Tally" Binding="{Binding AahVsTallyText}" Width="135" />
-                            <DataGridTextColumn Header="Status" Binding="{Binding StatusBadge}" Width="125" />
-                            <DataGridTextColumn Header="Notes" Binding="{Binding Note}" Width="*" />
+                            <DataGridTextColumn Header="Date" Binding="{Binding DateText}" SortMemberPath="Model.Date" Width="105" />
+                            <DataGridTextColumn Header="Statement Movement" Binding="{Binding StatementMovementText}" SortMemberPath="Model.StatementDebit" Width="215" />
+                            <DataGridTextColumn Header="Stmt Running Bal" Binding="{Binding StatementBalanceText}" SortMemberPath="Model.StatementRunningBalance" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="150" />
+                            <DataGridTextColumn Header="AAH Running Bal" Binding="{Binding AahBalanceText}" SortMemberPath="Model.AahRunningBalance" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="150" />
+                            <DataGridTextColumn Header="Tally Running Bal" Binding="{Binding TallyBalanceText}" SortMemberPath="Model.TallyRunningBalance" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="150" />
+                            <DataGridTextColumn Header="Diff vs Stmt" Binding="{Binding DiffVsStmtText}" SortMemberPath="Model.DifferenceVsStatement" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="140" />
+                            <DataGridTextColumn Header="AAH vs Tally" Binding="{Binding AahVsTallyText}" SortMemberPath="Model.AahVsTallyDifference" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="140" />
+                            <DataGridTextColumn Header="Status" Binding="{Binding StatusBadge}" SortMemberPath="StatusBadge" Width="135" />
+                            <DataGridTextColumn Header="Notes" Binding="{Binding Note}" SortMemberPath="Note" Width="*" />
                         </DataGrid.Columns>
                     </DataGrid>
                 </TabItem>
@@ -310,6 +522,7 @@
                 <TabItem Header="Monthly Closing (Apr-Mar)">
                     <DataGrid Margin="8"
                               ItemsSource="{Binding MonthlyRows}"
+                              behaviors:DataGridColumnFilterBehavior.ShowTotals="False"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               CanUserAddRows="False"
@@ -318,25 +531,28 @@
                             <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding StatusCategory}" Value="Green">
-                                        <Setter Property="Background" Value="#F2FDF5" />
+                                        <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding StatusCategory}" Value="Amber">
-                                        <Setter Property="Background" Value="#FFFBEB" />
+                                        <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}" />
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding StatusCategory}" Value="Red">
+                                        <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}" />
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
                         </DataGrid.RowStyle>
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Month" Binding="{Binding MonthLabel}" Width="110" />
-                            <DataGridTextColumn Header="Stmt Opening" Binding="{Binding StatementOpeningText}" Width="130" />
-                            <DataGridTextColumn Header="Stmt Dr / Cr" Binding="{Binding StatementMovementText}" Width="185" />
-                            <DataGridTextColumn Header="Stmt Closing" Binding="{Binding StatementClosingText}" Width="130" />
-                            <DataGridTextColumn Header="AAH Opening" Binding="{Binding AahOpeningText}" Width="130" />
-                            <DataGridTextColumn Header="AAH Dr / Cr" Binding="{Binding AahMovementText}" Width="185" />
-                            <DataGridTextColumn Header="AAH Closing" Binding="{Binding AahClosingText}" Width="130" />
-                            <DataGridTextColumn Header="Tally Closing" Binding="{Binding TallyClosingText}" Width="130" />
-                            <DataGridTextColumn Header="Monthly Status" Binding="{Binding StatusBadge}" Width="165" />
-                            <DataGridTextColumn Header="Notes" Binding="{Binding Note}" Width="*" />
+                            <DataGridTextColumn Header="Month" Binding="{Binding MonthLabel}" SortMemberPath="Model.YearMonth" Width="110" />
+                            <DataGridTextColumn Header="Stmt Opening" Binding="{Binding StatementOpeningText}" SortMemberPath="Model.StatementOpening" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="135" />
+                            <DataGridTextColumn Header="Stmt Dr / Cr" Binding="{Binding StatementMovementText}" SortMemberPath="Model.StatementDebit" Width="210" />
+                            <DataGridTextColumn Header="Stmt Closing" Binding="{Binding StatementClosingText}" SortMemberPath="Model.StatementClosing" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="135" />
+                            <DataGridTextColumn Header="AAH Opening" Binding="{Binding AahOpeningText}" SortMemberPath="Model.AahOpening" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="135" />
+                            <DataGridTextColumn Header="AAH Dr / Cr" Binding="{Binding AahMovementText}" SortMemberPath="Model.AahDebit" Width="210" />
+                            <DataGridTextColumn Header="AAH Closing" Binding="{Binding AahClosingText}" SortMemberPath="Model.AahClosing" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="135" />
+                            <DataGridTextColumn Header="Tally Closing" Binding="{Binding TallyClosingText}" SortMemberPath="Model.TallyClosing" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="135" />
+                            <DataGridTextColumn Header="Monthly Status" Binding="{Binding StatusBadge}" SortMemberPath="StatusBadge" Width="205" />
+                            <DataGridTextColumn Header="Notes" Binding="{Binding Note}" SortMemberPath="Note" Width="*" />
                         </DataGrid.Columns>
                     </DataGrid>
                 </TabItem>
@@ -358,14 +574,14 @@
                                       HeadersVisibility="Column"
                                       Margin="4">
                                 <DataGrid.Columns>
-                                    <DataGridTextColumn Header="Bucket / Root Cause" Binding="{Binding Title}" Width="260" />
-                                    <DataGridTextColumn Header="Category" Binding="{Binding BucketName}" Width="160" />
-                                    <DataGridTextColumn Header="Entries" Binding="{Binding EntryCount}" Width="75" />
-                                    <DataGridTextColumn Header="Gross Dr / Cr" Binding="{Binding GrossDrCrText}" Width="195" />
-                                    <DataGridTextColumn Header="Signed Bridge Delta" Binding="{Binding SignedDeltaText}" Width="140" />
-                                    <DataGridTextColumn Header="Suggested Counter Ledger" Binding="{Binding SuggestedContraLedger}" Width="200" />
-                                    <DataGridTextColumn Header="State" Binding="{Binding StatusText}" Width="90" />
-                                    <DataGridTemplateColumn Header="Resolve / Create Voucher" Width="160">
+                                    <DataGridTextColumn Header="Bucket / Root Cause" Binding="{Binding Title}" SortMemberPath="Title" Width="260" />
+                                    <DataGridTextColumn Header="Category" Binding="{Binding BucketName}" SortMemberPath="BucketName" Width="165" />
+                                    <DataGridTextColumn Header="Entries" Binding="{Binding EntryCount}" SortMemberPath="EntryCount" behaviors:DataGridColumnFilterBehavior.ExcludeFromTotals="True" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="85" />
+                                    <DataGridTextColumn Header="Gross Dr / Cr" Binding="{Binding GrossDrCrText}" SortMemberPath="Model.GrossDebit" behaviors:DataGridColumnFilterBehavior.ExcludeFromTotals="True" Width="210" />
+                                    <DataGridTextColumn Header="Signed Bridge Delta" Binding="{Binding SignedDeltaText}" SortMemberPath="Model.SignedAdjustmentDelta" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.SignedAdjustmentDelta" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="150" />
+                                    <DataGridTextColumn Header="Suggested Counter Ledger" Binding="{Binding SuggestedContraLedger}" SortMemberPath="SuggestedContraLedger" Width="205" />
+                                    <DataGridTextColumn Header="State" Binding="{Binding StatusText}" SortMemberPath="StatusText" Width="95" />
+                                    <DataGridTemplateColumn Header="Resolve / Create Voucher" Width="165">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
                                                 <Button Content="Map / Create Voucher"
@@ -382,18 +598,19 @@
 
                         <GroupBox Grid.Row="2" Header="Whole-Period Pattern Clusters (Map One → Auto-Propagate Across Full FY)">
                             <DataGrid ItemsSource="{Binding PeriodClusters}"
+                                      behaviors:DataGridColumnFilterBehavior.ShowTotals="False"
                                       AutoGenerateColumns="False"
                                       IsReadOnly="True"
                                       CanUserAddRows="False"
                                       HeadersVisibility="Column"
                                       Margin="4">
                                 <DataGrid.Columns>
-                                    <DataGridTextColumn Header="Recurring Pattern" Binding="{Binding DisplayName}" Width="260" />
-                                    <DataGridTextColumn Header="Count in FY" Binding="{Binding EntryCount}" Width="90" />
-                                    <DataGridTextColumn Header="Total Dr / Cr" Binding="{Binding TotalDrCrText}" Width="200" />
-                                    <DataGridTextColumn Header="Net Signed" Binding="{Binding NetSignedText}" Width="130" />
-                                    <DataGridTextColumn Header="Learned Ledger" Binding="{Binding SuggestedContraLedger}" Width="195" />
-                                    <DataGridTextColumn Header="Sample Statement Narration" Binding="{Binding SampleNarration}" Width="*" />
+                                    <DataGridTextColumn Header="Recurring Pattern" Binding="{Binding DisplayName}" SortMemberPath="DisplayName" Width="260" />
+                                    <DataGridTextColumn Header="Count in FY" Binding="{Binding EntryCount}" SortMemberPath="EntryCount" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="95" />
+                                    <DataGridTextColumn Header="Total Dr / Cr" Binding="{Binding TotalDrCrText}" SortMemberPath="Model.TotalBookDebit" Width="210" />
+                                    <DataGridTextColumn Header="Net Signed" Binding="{Binding NetSignedText}" SortMemberPath="Model.NetSignedAmount" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="140" />
+                                    <DataGridTextColumn Header="Learned Ledger" Binding="{Binding SuggestedContraLedger}" SortMemberPath="SuggestedContraLedger" Width="200" />
+                                    <DataGridTextColumn Header="Sample Statement Narration" Binding="{Binding SampleNarration}" SortMemberPath="SampleNarration" Width="*" />
                                     <DataGridTemplateColumn Header="Batch Map" Width="150">
                                         <DataGridTemplateColumn.CellTemplate>
                                             <DataTemplate>
@@ -422,40 +639,64 @@
 
                         <GroupBox Grid.Row="0" Header="Learned Statement Layout Profiles (Zero-Hardcoding Auto-Inference Memory)">
                             <DataGrid ItemsSource="{Binding SavedFormatProfiles}"
+                                      behaviors:DataGridColumnFilterBehavior.ShowTotals="False"
                                       AutoGenerateColumns="False"
                                       IsReadOnly="True"
                                       CanUserAddRows="False"
                                       HeadersVisibility="Column"
                                       Margin="4">
                                 <DataGrid.Columns>
-                                    <DataGridTextColumn Header="Format Name" Binding="{Binding DisplayName}" Width="210" />
-                                    <DataGridTextColumn Header="Vendor Key" Binding="{Binding VendorNameKey}" Width="160" />
-                                    <DataGridTextColumn Header="GSTIN" Binding="{Binding VendorGstin}" Width="150" />
-                                    <DataGridTextColumn Header="Perspective" Binding="{Binding Perspective}" Width="130" />
-                                    <DataGridTextColumn Header="DateFmt" Binding="{Binding DateFormat}" Width="105" />
-                                    <DataGridTextColumn Header="Trailing '-'" Binding="{Binding TrailingMinusMeansCredit}" Width="90" />
-                                    <DataGridTextColumn Header="Wrapped Rows" Binding="{Binding MultiLineWrappedRows}" Width="95" />
-                                    <DataGridTextColumn Header="Uses" Binding="{Binding ConfirmedUseCount}" Width="70" />
-                                    <DataGridTextColumn Header="Signature Hash" Binding="{Binding LayoutSignature}" Width="*" />
+                                    <DataGridTextColumn Header="Format Name" Binding="{Binding DisplayName}" SortMemberPath="DisplayName" Width="210" />
+                                    <DataGridTextColumn Header="Vendor Key" Binding="{Binding VendorNameKey}" SortMemberPath="VendorNameKey" Width="160" />
+                                    <DataGridTextColumn Header="GSTIN" Binding="{Binding VendorGstin}" SortMemberPath="VendorGstin" Width="150" />
+                                    <DataGridTextColumn Header="Perspective" Binding="{Binding Perspective}" SortMemberPath="Perspective" Width="130" />
+                                    <DataGridTextColumn Header="DateFmt" Binding="{Binding DateFormat}" SortMemberPath="DateFormat" Width="105" />
+                                    <DataGridTextColumn Header="Trailing '-'" Binding="{Binding TrailingMinusMeansCredit}" SortMemberPath="TrailingMinusMeansCredit" Width="95" />
+                                    <DataGridTextColumn Header="Wrapped Rows" Binding="{Binding MultiLineWrappedRows}" SortMemberPath="MultiLineWrappedRows" Width="100" />
+                                    <DataGridTextColumn Header="Uses" Binding="{Binding ConfirmedUseCount}" SortMemberPath="ConfirmedUseCount" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="80" />
+                                    <DataGridTextColumn Header="Signature Hash" Binding="{Binding LayoutSignature}" SortMemberPath="LayoutSignature" Width="*" />
+                                    <DataGridTemplateColumn Header="Action" Width="95">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <Button Content="Delete"
+                                                        Command="{Binding DataContext.DeleteFormatProfileCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        Style="{StaticResource SecondaryButtonStyle}"
+                                                        Padding="8,3" FontSize="11" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
                         </GroupBox>
 
                         <GroupBox Grid.Row="2" Header="Learned Narration Classification &amp; Voucher Mapping Rules">
                             <DataGrid ItemsSource="{Binding SavedNarrationRules}"
+                                      behaviors:DataGridColumnFilterBehavior.ShowTotals="False"
                                       AutoGenerateColumns="False"
                                       IsReadOnly="True"
                                       CanUserAddRows="False"
                                       HeadersVisibility="Column"
                                       Margin="4">
                                 <DataGrid.Columns>
-                                    <DataGridTextColumn Header="Vendor Scope" Binding="{Binding VendorGstinOrKey}" Width="160" />
-                                    <DataGridTextColumn Header="Normalized Cluster Pattern" Binding="{Binding NormalizedPattern}" Width="240" />
-                                    <DataGridTextColumn Header="Bucket" Binding="{Binding Bucket}" Width="160" />
-                                    <DataGridTextColumn Header="Action" Binding="{Binding ActionKind}" Width="150" />
-                                    <DataGridTextColumn Header="Target Ledger" Binding="{Binding TargetLedger}" Width="200" />
-                                    <DataGridTextColumn Header="Hits" Binding="{Binding HitCount}" Width="65" />
-                                    <DataGridTextColumn Header="Sample Remarks" Binding="{Binding SampleRemarks}" Width="*" />
+                                    <DataGridTextColumn Header="Vendor Scope" Binding="{Binding VendorGstinOrKey}" SortMemberPath="VendorGstinOrKey" Width="160" />
+                                    <DataGridTextColumn Header="Normalized Cluster Pattern" Binding="{Binding NormalizedPattern}" SortMemberPath="NormalizedPattern" Width="240" />
+                                    <DataGridTextColumn Header="Bucket" Binding="{Binding Bucket}" SortMemberPath="Bucket" Width="165" />
+                                    <DataGridTextColumn Header="Action" Binding="{Binding ActionKind}" SortMemberPath="ActionKind" Width="150" />
+                                    <DataGridTextColumn Header="Target Ledger" Binding="{Binding TargetLedger}" SortMemberPath="TargetLedger" Width="200" />
+                                    <DataGridTextColumn Header="Hits" Binding="{Binding HitCount}" SortMemberPath="HitCount" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="80" />
+                                    <DataGridTextColumn Header="Sample Remarks" Binding="{Binding SampleRemarks}" SortMemberPath="SampleRemarks" Width="*" />
+                                    <DataGridTemplateColumn Header="Delete" Width="95">
+                                        <DataGridTemplateColumn.CellTemplate>
+                                            <DataTemplate>
+                                                <Button Content="Delete"
+                                                        Command="{Binding DataContext.DeleteNarrationRuleCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                        CommandParameter="{Binding}"
+                                                        Style="{StaticResource SecondaryButtonStyle}"
+                                                        Padding="8,3" FontSize="11" />
+                                            </DataTemplate>
+                                        </DataGridTemplateColumn.CellTemplate>
+                                    </DataGridTemplateColumn>
                                 </DataGrid.Columns>
                             </DataGrid>
                         </GroupBox>
@@ -466,19 +707,20 @@
                 <TabItem Header="All Parties Overview">
                     <DataGrid Margin="8"
                               ItemsSource="{Binding PartyCatalog}"
+                              behaviors:DataGridColumnFilterBehavior.ShowTotals="False"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               CanUserAddRows="False"
                               HeadersVisibility="Column">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Party Ledger" Binding="{Binding PartyLedgerName}" Width="260" />
-                            <DataGridTextColumn Header="Group" Binding="{Binding ParentGroup}" Width="160" />
-                            <DataGridTextColumn Header="AAH Closing (Signed)" Binding="{Binding AahClosingBalance, StringFormat={}{0:N2}}" Width="145" />
-                            <DataGridTextColumn Header="Tally Closing (Signed)" Binding="{Binding TallyClosingBalance, StringFormat={}{0:N2}}" Width="145" />
-                            <DataGridTextColumn Header="Last Stmt Closing" Binding="{Binding LastStatementClosingBalance, StringFormat={}{0:N2}}" Width="135" />
-                            <DataGridTextColumn Header="Unexplained Diff" Binding="{Binding UnexplainedDifference, StringFormat={}{0:N2}}" Width="130" />
-                            <DataGridTextColumn Header="Status" Binding="{Binding StatusBadge}" Width="160" />
-                            <DataGridTemplateColumn Header="Open" Width="110">
+                            <DataGridTextColumn Header="Party Ledger" Binding="{Binding PartyLedgerName}" SortMemberPath="PartyLedgerName" Width="260" />
+                            <DataGridTextColumn Header="Group" Binding="{Binding ParentGroup}" SortMemberPath="ParentGroup" Width="165" />
+                            <DataGridTextColumn Header="AAH Closing (Signed)" Binding="{Binding AahClosingText}" SortMemberPath="AahClosingBalance" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="155" />
+                            <DataGridTextColumn Header="Tally Closing (Signed)" Binding="{Binding TallyClosingText}" SortMemberPath="TallyClosingBalance" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="155" />
+                            <DataGridTextColumn Header="Last Stmt Closing" Binding="{Binding LastStatementClosingText}" SortMemberPath="LastStatementClosingBalance" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="145" />
+                            <DataGridTextColumn Header="Unexplained Diff" Binding="{Binding UnexplainedDifferenceText}" SortMemberPath="UnexplainedDifference" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="145" />
+                            <DataGridTextColumn Header="Status" Binding="{Binding StatusBadge}" SortMemberPath="StatusBadge" Width="175" />
+                            <DataGridTemplateColumn Header="Open" Width="115">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <Button Content="Verify Party"
@@ -513,17 +755,20 @@
             <Border Background="{DynamicResource SurfaceBrush}"
                     BorderBrush="{DynamicResource BorderStrongBrush}"
                     BorderThickness="1"
-                    CornerRadius="10"
-                    MaxWidth="820"
-                    MaxHeight="720"
-                    Margin="32"
+                    CornerRadius="12"
+                    MinWidth="680"
+                    MaxWidth="880"
+                    MaxHeight="780"
+                    Margin="28"
                     Padding="20"
                     VerticalAlignment="Center"
-                    HorizontalAlignment="Center">
+                    HorizontalAlignment="Center"
+                    KeyboardNavigation.TabNavigation="Cycle">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                     </Grid.RowDefinitions>
 
@@ -534,46 +779,79 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel>
-                            <TextBlock Text="{Binding ActionTitle}" FontSize="18" FontWeight="SemiBold" />
-                            <TextBlock Text="{Binding ActionSubtitle}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0" />
+                            <TextBlock Text="{Binding ActionTitle}" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{Binding ActionSubtitle}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
                         </StackPanel>
-                        <Button Grid.Column="1" Content="Close" Command="{Binding CloseActionModalCommand}" Style="{StaticResource SecondaryButtonStyle}" Padding="10,5" />
+                        <Button Grid.Column="1" Content="Close" Command="{Binding CloseActionModalCommand}" Style="{StaticResource SecondaryButtonStyle}" Padding="10,5" VerticalAlignment="Top" />
                     </Grid>
 
                     <!-- Scrollable Form Body -->
-                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="0,0,4,0">
                         <StackPanel>
-                            <!-- Action Type / Voucher Type / Date / Amount -->
+                            <!-- Action Mode / Voucher Type / Date / Amount -->
                             <Grid Margin="0,0,0,10">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="10" />
-                                    <ColumnDefinition Width="150" />
-                                    <ColumnDefinition Width="10" />
-                                    <ColumnDefinition Width="135" />
-                                    <ColumnDefinition Width="10" />
-                                    <ColumnDefinition Width="135" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
                                     <TextBlock Text="Action Mode" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,3" />
-                                    <ComboBox ItemsSource="{Binding ActionKindOptions}" SelectedItem="{Binding SelectedActionKind}" DisplayMemberPath="Label" Padding="6" />
+                                    <ComboBox Height="32"
+                                              ItemsSource="{Binding ActionKindOptions}"
+                                              SelectedItem="{Binding SelectedActionKind}"
+                                              DisplayMemberPath="Label"
+                                              VerticalContentAlignment="Center"
+                                              Padding="8,4" />
                                 </StackPanel>
-                                <StackPanel Grid.Column="2">
+                                <StackPanel Grid.Column="1" Width="145" Margin="10,0,0,0"
+                                            Visibility="{Binding IsVoucherFieldsVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
                                     <TextBlock Text="Voucher Type" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,3" />
-                                    <ComboBox ItemsSource="{Binding VoucherTypeOptions}" SelectedItem="{Binding SelectedVoucherType}" Padding="6" />
+                                    <ComboBox Height="32"
+                                              ItemsSource="{Binding VoucherTypeOptions}"
+                                              SelectedItem="{Binding SelectedVoucherType}"
+                                              VerticalContentAlignment="Center"
+                                              Padding="8,4" />
                                 </StackPanel>
-                                <StackPanel Grid.Column="4">
+                                <StackPanel Grid.Column="2" Width="138" Margin="10,0,0,0"
+                                            Visibility="{Binding IsVoucherFieldsVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
                                     <TextBlock Text="Date" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,3" />
-                                    <DatePicker SelectedDate="{Binding ActionDate}" />
+                                    <DatePicker Height="32"
+                                                SelectedDate="{Binding ActionDate}"
+                                                VerticalContentAlignment="Center" />
                                 </StackPanel>
-                                <StackPanel Grid.Column="6">
-                                    <TextBlock Text="Amount (INR)" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,3" />
-                                    <TextBox Text="{Binding ActionAmount, UpdateSourceTrigger=LostFocus, StringFormat={}{0:0.##}}" Padding="7,6" />
+                                <StackPanel Grid.Column="3" Width="155" Margin="10,0,0,0"
+                                            Visibility="{Binding IsVoucherFieldsVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                    <TextBlock Text="{Binding AmountFieldLabel}" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,3" TextTrimming="CharacterEllipsis" />
+                                    <TextBox Height="32"
+                                             Text="{Binding ActionAmount, UpdateSourceTrigger=PropertyChanged, Delay=250}"
+                                             IsReadOnly="{Binding IsMultiVoucherIndividualMode}"
+                                             VerticalContentAlignment="Center"
+                                             TextAlignment="Right"
+                                             Padding="8,4">
+                                        <TextBox.Style>
+                                            <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsMultiVoucherIndividualMode}" Value="True">
+                                                        <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}" />
+                                                        <Setter Property="ToolTip" Value="Individual multi-voucher mode: each entry below uses its own date, ref, narration and amount. Check 'Consolidate into single voucher' to edit a single combined amount." />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBox.Style>
+                                    </TextBox>
                                 </StackPanel>
                             </Grid>
 
-                            <!-- Dr/Cr Natural Side Filter Banner + Counter Ledger Picker -->
-                            <Border Background="{DynamicResource InfoSoftBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,10">
+                            <!-- Dr/Cr Natural Side Filter Banner + Counter Ledger Picker (Voucher Modes Only) -->
+                            <Border Background="{DynamicResource InfoSoftBrush}"
+                                    BorderBrush="{DynamicResource AccentBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Padding="10"
+                                    Margin="0,0,0,10"
+                                    Visibility="{Binding IsVoucherFieldsVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,6">
                                         <Grid.ColumnDefinitions>
@@ -581,57 +859,135 @@
                                             <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
                                         <WrapPanel VerticalAlignment="Center">
-                                            <RadioButton Content="Counter = Dr (Expenses &amp; Assets)" GroupName="CounterSide" IsChecked="{Binding CounterIsDebit}" Margin="0,0,16,0" FontWeight="SemiBold" />
-                                            <RadioButton Content="Counter = Cr (Liabilities &amp; Incomes)" GroupName="CounterSide" IsChecked="{Binding CounterIsCredit}" FontWeight="SemiBold" />
+                                            <RadioButton Content="Counter = Dr (Expenses &amp; Assets)"
+                                                         GroupName="CounterSide"
+                                                         IsChecked="{Binding CounterIsDebit}"
+                                                         Margin="0,0,16,0"
+                                                         FontWeight="SemiBold" />
+                                            <RadioButton Content="Counter = Cr (Liabilities &amp; Incomes)"
+                                                         GroupName="CounterSide"
+                                                         IsChecked="{Binding CounterIsCredit}"
+                                                         FontWeight="SemiBold" />
                                         </WrapPanel>
-                                        <CheckBox Grid.Column="1" Content="Allow Cross-Side Ledgers" IsChecked="{Binding AllowCrossSideLedgers}" VerticalAlignment="Center" FontWeight="SemiBold" />
+                                        <CheckBox Grid.Column="1"
+                                                  Content="Allow Cross-Side Ledgers"
+                                                  IsChecked="{Binding AllowCrossSideLedgers}"
+                                                  Margin="16,0,0,0"
+                                                  VerticalAlignment="Center"
+                                                  FontWeight="SemiBold" />
                                     </Grid>
-                                    <TextBlock Text="{Binding DrCrSideBanner}" FontSize="11" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,6" />
+                                    <TextBlock Text="{Binding DrCrSideBanner}" FontSize="11" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8" TextWrapping="Wrap" />
                                     <Grid>
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="180" />
+                                            <ColumnDefinition Width="200" />
                                             <ColumnDefinition Width="10" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBox Grid.Column="0"
-                                                 Text="{Binding CounterLedgerSearchText, UpdateSourceTrigger=PropertyChanged}"
-                                                 ToolTip="Filter counter ledger list"
-                                                 Padding="7,6" />
-                                        <ComboBox Grid.Column="2"
-                                                  ItemsSource="{Binding CounterLedgerOptions}"
-                                                  SelectedItem="{Binding SelectedCounterLedger}"
-                                                  Padding="6">
-                                            <ComboBox.ItemTemplate>
-                                                <DataTemplate>
-                                                    <StackPanel Orientation="Horizontal">
-                                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
-                                                        <TextBlock Text="  [" Foreground="{DynamicResource TextSecondaryBrush}" />
-                                                        <TextBlock Text="{Binding ParentGroup}" Foreground="{DynamicResource TextSecondaryBrush}" />
-                                                        <TextBlock Text="]" Foreground="{DynamicResource TextSecondaryBrush}" />
-                                                    </StackPanel>
-                                                </DataTemplate>
-                                            </ComboBox.ItemTemplate>
-                                        </ComboBox>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Search Ledger" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,3" />
+                                            <Grid>
+                                                <TextBox x:Name="CounterLedgerSearchBox"
+                                                         Height="32"
+                                                         Text="{Binding CounterLedgerSearchText, UpdateSourceTrigger=PropertyChanged}"
+                                                         ToolTip="Filter counter ledger list by name or Tally group"
+                                                         VerticalContentAlignment="Center"
+                                                         Padding="8,4" />
+                                                <TextBlock Text="Filter ledgers..."
+                                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                                           Opacity="0.65"
+                                                           FontSize="12"
+                                                           Margin="10,0,8,0"
+                                                           VerticalAlignment="Center"
+                                                           IsHitTestVisible="False">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Text, ElementName=CounterLedgerSearchBox}" Value="">
+                                                                    <Setter Property="Visibility" Value="Visible" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </Grid>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Counter Ledger" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,3" />
+                                            <Grid>
+                                                <ComboBox Height="32"
+                                                          ItemsSource="{Binding CounterLedgerOptions}"
+                                                          SelectedItem="{Binding SelectedCounterLedger}"
+                                                          VerticalContentAlignment="Center"
+                                                          Padding="8,4">
+                                                    <ComboBox.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <StackPanel Orientation="Horizontal">
+                                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" />
+                                                                <TextBlock Text="  [" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                                                <TextBlock Text="{Binding ParentGroup}" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                                                <TextBlock Text="]" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                                            </StackPanel>
+                                                        </DataTemplate>
+                                                    </ComboBox.ItemTemplate>
+                                                </ComboBox>
+                                                <TextBlock Text="-- Select Counter Ledger --"
+                                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                                           Opacity="0.7"
+                                                           FontSize="12"
+                                                           Margin="10,0,28,0"
+                                                           VerticalAlignment="Center"
+                                                           IsHitTestVisible="False">
+                                                    <TextBlock.Style>
+                                                        <Style TargetType="TextBlock">
+                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding SelectedCounterLedger}" Value="{x:Null}">
+                                                                    <Setter Property="Visibility" Value="Visible" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </TextBlock.Style>
+                                                </TextBlock>
+                                            </Grid>
+                                        </StackPanel>
                                     </Grid>
+                                    <TextBlock Text="{Binding CounterLedgerSelectionHint}"
+                                               Visibility="{Binding HasCounterLedgerSelectionHint, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                               FontSize="11"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource WarningTextBrush}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,6,0,0" />
                                 </StackPanel>
                             </Border>
 
-                            <!-- Reference & Verbatim Narration + Settings 'Being ' Preview -->
-                            <Grid Margin="0,0,0,10">
+                            <!-- Reference & Verbatim Narration + Settings 'Being ' Preview (Voucher Modes Only) -->
+                            <Grid Margin="0,0,0,10"
+                                  Visibility="{Binding IsVoucherFieldsVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="190" />
+                                    <ColumnDefinition Width="200" />
                                     <ColumnDefinition Width="10" />
                                     <ColumnDefinition Width="*" />
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0">
                                     <TextBlock Text="Reference / Doc No." FontSize="11" FontWeight="SemiBold" Margin="0,0,0,3" />
-                                    <TextBox Text="{Binding ActionReference, UpdateSourceTrigger=PropertyChanged}" Padding="7,6" />
+                                    <TextBox Height="32"
+                                             Text="{Binding ActionReference, UpdateSourceTrigger=PropertyChanged}"
+                                             VerticalContentAlignment="Center"
+                                             Padding="8,4" />
                                 </StackPanel>
                                 <StackPanel Grid.Column="2">
                                     <TextBlock Text="Voucher Narration (Original statement narration pasted verbatim)" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,3" />
-                                    <TextBox Text="{Binding RawNarration, UpdateSourceTrigger=PropertyChanged}" Padding="7,6" TextWrapping="Wrap" MinHeight="42" />
-                                    <TextBlock Text="{Binding BeingPolicyHint}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0" />
-                                    <TextBlock Text="{Binding EffectiveNarrationPreview, StringFormat='Effective Post Narration: {0}'}" FontSize="11" FontStyle="Italic" Foreground="{DynamicResource AccentBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                    <TextBox Text="{Binding RawNarration, UpdateSourceTrigger=PropertyChanged}" Padding="8,6" TextWrapping="Wrap" MinHeight="42" />
+                                    <TextBlock Text="{Binding BeingPolicyHint}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0" TextWrapping="Wrap" />
+                                    <TextBlock Text="{Binding EffectiveNarrationPreview, StringFormat='Effective Post Narration: {0}'}"
+                                               Visibility="{Binding HasEffectiveNarrationPreview, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                               FontSize="11"
+                                               FontStyle="Italic"
+                                               Foreground="{DynamicResource AccentBrush}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,2,0,0" />
                                 </StackPanel>
                             </Grid>
 
@@ -639,66 +995,243 @@
                             <Border Style="{StaticResource CardBorderStyle}" Padding="10" Margin="0,0,0,10">
                                 <StackPanel>
                                     <WrapPanel>
-                                        <CheckBox Content="Auto-Map all similar entries in entire FY (Apr-Mar)" IsChecked="{Binding PropagateToRelatedEntries}" Margin="0,0,16,4" FontWeight="SemiBold" />
-                                        <CheckBox Content="Consolidate into single voucher" IsChecked="{Binding ConsolidateBatch}" Margin="0,0,16,4" />
-                                        <CheckBox Content="Teach AI Narration Rule" IsChecked="{Binding LearnRuleOnApply}" Margin="0,0,16,4" />
-                                        <CheckBox Content="Sync / Queue to Tally" IsChecked="{Binding QueueOrExportToTally}" Margin="0,0,0,4" />
+                                        <CheckBox Content="Auto-Map all similar entries in entire FY (Apr-Mar)"
+                                                  IsChecked="{Binding PropagateToRelatedEntries}"
+                                                  Visibility="{Binding CanPropagateBatch, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                                  Margin="0,0,16,4"
+                                                  FontWeight="SemiBold" />
+                                        <CheckBox Content="Consolidate into single voucher"
+                                                  IsChecked="{Binding ConsolidateBatch}"
+                                                  Visibility="{Binding CanConsolidateBatch, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                                  Margin="0,0,16,4" />
+                                        <CheckBox Content="Teach AI Narration Rule"
+                                                  IsChecked="{Binding LearnRuleOnApply}"
+                                                  Visibility="{Binding IsVoucherFieldsVisible, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                                  Margin="0,0,16,4" />
+                                        <CheckBox Content="Sync / Queue to Tally"
+                                                  IsChecked="{Binding QueueOrExportToTally}"
+                                                  Visibility="{Binding ShowQueueToTallyOption, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                                  Margin="0,0,0,4" />
                                     </WrapPanel>
-                                    <TextBlock Text="{Binding BatchTargetSummary}" FontSize="11" Foreground="{DynamicResource AccentBrush}" FontWeight="SemiBold" Margin="0,4,0,0" />
+                                    <TextBlock Text="{Binding BatchTargetSummary}"
+                                               FontSize="11.5"
+                                               Foreground="{DynamicResource AccentBrush}"
+                                               FontWeight="SemiBold"
+                                               TextWrapping="Wrap"
+                                               Margin="0,4,0,0" />
                                 </StackPanel>
                             </Border>
 
-                            <!-- Live Dr / Cr Voucher Preview -->
-                            <TextBlock Text="Live Accounting Effect Preview (Verify Before Posting)" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,4" />
-                            <DataGrid ItemsSource="{Binding LiveDrCrPreview}"
-                                      AutoGenerateColumns="False"
-                                      IsReadOnly="True"
-                                      CanUserAddRows="False"
-                                      HeadersVisibility="Column"
-                                      MaxHeight="140"
-                                      Margin="0,0,0,10">
-                                <DataGrid.RowStyle>
-                                    <Style TargetType="DataGridRow" BasedOn="{StaticResource {x:Type DataGridRow}}">
-                                        <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsCrossSide}" Value="True">
-                                                <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}" />
-                                            </DataTrigger>
-                                        </Style.Triggers>
-                                    </Style>
-                                </DataGrid.RowStyle>
-                                <DataGrid.Columns>
-                                    <DataGridTextColumn Header="Dr/Cr" Binding="{Binding DrCr}" Width="70" />
-                                    <DataGridTextColumn Header="Ledger Name" Binding="{Binding LedgerName}" Width="260" />
-                                    <DataGridTextColumn Header="Tally Group" Binding="{Binding ParentGroup}" Width="180" />
-                                    <DataGridTextColumn Header="Amount" Binding="{Binding Amount, StringFormat={}{0:N2}}" Width="120" />
-                                    <DataGridTextColumn Header="Cross-Side?" Binding="{Binding IsCrossSide}" Width="95" />
-                                </DataGrid.Columns>
-                            </DataGrid>
+                            <!-- Individual Batch Entries Preview (Multi-Voucher Mode Only) -->
+                            <StackPanel Margin="0,0,0,10"
+                                        Visibility="{Binding IsBatchEntriesPreviewVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                <TextBlock Text="Targeted Individual Entries to Create (Each Entry Posts Its Own Date, Ref, Amount &amp; Narration)"
+                                           FontSize="11"
+                                           FontWeight="SemiBold"
+                                           Margin="0,0,0,4" />
+                                <Border BorderBrush="{DynamicResource BorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="6"
+                                        Background="{DynamicResource SurfaceBrush}">
+                                    <Grid>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="*" />
+                                        </Grid.RowDefinitions>
+                                        <!-- Table Header -->
+                                        <Border Grid.Row="0"
+                                                Background="{DynamicResource SurfaceAltBrush}"
+                                                BorderBrush="{DynamicResource BorderBrush}"
+                                                BorderThickness="0,0,0,1"
+                                                Padding="8,6">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="84" />
+                                                    <ColumnDefinition Width="125" />
+                                                    <ColumnDefinition Width="68" />
+                                                    <ColumnDefinition Width="105" />
+                                                    <ColumnDefinition Width="*" />
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="0" Text="Date" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                                <TextBlock Grid.Column="1" Text="Ref" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="6,0,0,0" />
+                                                <TextBlock Grid.Column="2" Text="Dr/Cr" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="6,0,0,0" />
+                                                <TextBlock Grid.Column="3" Text="Amount (₹)" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" TextAlignment="Right" Margin="6,0,6,0" />
+                                                <TextBlock Grid.Column="4" Text="Narration" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="6,0,0,0" />
+                                            </Grid>
+                                        </Border>
+                                        <!-- Scrollable Entries List -->
+                                        <ScrollViewer Grid.Row="1" MaxHeight="140" VerticalScrollBarVisibility="Auto">
+                                            <ItemsControl ItemsSource="{Binding BatchEntriesPreview}">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,0.5" Padding="8,5">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="84" />
+                                                                    <ColumnDefinition Width="125" />
+                                                                    <ColumnDefinition Width="68" />
+                                                                    <ColumnDefinition Width="105" />
+                                                                    <ColumnDefinition Width="*" />
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Grid.Column="0" Text="{Binding DateText}" FontSize="11.5" />
+                                                                <TextBlock Grid.Column="1" Text="{Binding RefText}" ToolTip="{Binding RefText}" FontSize="11.5" TextTrimming="CharacterEllipsis" Margin="6,0,0,0" />
+                                                                <TextBlock Grid.Column="2" Text="{Binding DrCr}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="6,0,0,0" />
+                                                                <TextBlock Grid.Column="3" Text="{Binding AmountText}" FontSize="11.5" FontWeight="SemiBold" TextAlignment="Right" Margin="6,0,6,0" />
+                                                                <TextBlock Grid.Column="4" Text="{Binding Narration}" ToolTip="{Binding Narration}" FontSize="11.5" TextTrimming="CharacterEllipsis" Margin="6,0,0,0" />
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </ScrollViewer>
+                                    </Grid>
+                                </Border>
+                            </StackPanel>
 
-                            <!-- Cross-Side Confirmation Gate -->
-                            <Border Background="{DynamicResource WarningSoftBrush}"
-                                    BorderBrush="{DynamicResource WarningBrush}"
-                                    BorderThickness="1.5"
+                            <!-- Clean Non-Filterable Live Accounting Preview (Zero Σ Double-Sum, Zero Filter Arrows) -->
+                            <TextBlock Text="{Binding LivePreviewHeaderText}" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,4" />
+                            <Border BorderBrush="{DynamicResource BorderBrush}"
+                                    BorderThickness="1"
                                     CornerRadius="6"
-                                    Padding="12"
-                                    Margin="0,0,0,8"
-                                    Visibility="{Binding IsCrossSideConfirmationVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                <StackPanel>
-                                    <TextBlock Text="Cross-Wise Ledger Confirmation Required" FontWeight="Bold" Foreground="{DynamicResource WarningTextBrush}" Margin="0,0,0,4" />
-                                    <TextBlock Text="{Binding CrossSideWarningText}" Foreground="{DynamicResource WarningTextBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,0,0,8" />
-                                    <StackPanel Orientation="Horizontal">
-                                        <Button Content="Confirm Cross-Side &amp; Apply" Command="{Binding ConfirmCrossSideAndApplyCommand}" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,8,0" />
-                                        <Button Content="Cancel / Pick Different Ledger" Command="{Binding CancelCrossSideConfirmationCommand}" Style="{StaticResource SecondaryButtonStyle}" />
-                                    </StackPanel>
-                                </StackPanel>
+                                    Background="{DynamicResource SurfaceBrush}"
+                                    Margin="0,0,0,4">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="Auto" />
+                                    </Grid.RowDefinitions>
+
+                                    <!-- Accounting Table Header -->
+                                    <Border Grid.Row="0"
+                                            Background="{DynamicResource SurfaceAltBrush}"
+                                            BorderBrush="{DynamicResource BorderBrush}"
+                                            BorderThickness="0,0,0,1"
+                                            Padding="10,6">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="54" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="170" />
+                                                <ColumnDefinition Width="115" />
+                                                <ColumnDefinition Width="115" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Text="Dr/Cr" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                            <TextBlock Grid.Column="1" Text="Ledger Name" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="6,0,0,0" />
+                                            <TextBlock Grid.Column="2" Text="Tally Group" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="6,0,0,0" />
+                                            <TextBlock Grid.Column="3" Text="Debit (₹)" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" TextAlignment="Right" Margin="6,0,0,0" />
+                                            <TextBlock Grid.Column="4" Text="Credit (₹)" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" TextAlignment="Right" Margin="6,0,0,0" />
+                                        </Grid>
+                                    </Border>
+
+                                    <!-- Accounting Lines -->
+                                    <ItemsControl Grid.Row="1" ItemsSource="{Binding LiveDrCrPreview}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,0.5" Padding="10,7">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="Transparent" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsCrossSide}" Value="True">
+                                                                    <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="54" />
+                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="170" />
+                                                            <ColumnDefinition Width="115" />
+                                                            <ColumnDefinition Width="115" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0" Text="{Binding DrCr}" FontWeight="Bold" FontSize="12" VerticalAlignment="Center" />
+                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="6,0,0,0">
+                                                            <TextBlock Text="{Binding LedgerName}" ToolTip="{Binding LedgerName}" FontWeight="SemiBold" FontSize="12" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                                            <Border Background="{DynamicResource WarningSoftBrush}"
+                                                                    BorderBrush="{DynamicResource WarningBrush}"
+                                                                    BorderThickness="1"
+                                                                    CornerRadius="4"
+                                                                    Padding="6,1"
+                                                                    Margin="8,0,0,0"
+                                                                    VerticalAlignment="Center"
+                                                                    Visibility="{Binding IsCrossSide, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                                <TextBlock Text="{Binding CrossSideBadge}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource WarningTextBrush}" />
+                                                            </Border>
+                                                        </StackPanel>
+                                                        <TextBlock Grid.Column="2" Text="{Binding ParentGroup}" ToolTip="{Binding ParentGroup}" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="6,0,0,0" />
+                                                        <TextBlock Grid.Column="3" Text="{Binding DebitText}" FontSize="12" FontWeight="SemiBold" TextAlignment="Right" VerticalAlignment="Center" Margin="6,0,0,0" />
+                                                        <TextBlock Grid.Column="4" Text="{Binding CreditText}" FontSize="12" FontWeight="SemiBold" TextAlignment="Right" VerticalAlignment="Center" Margin="6,0,0,0" />
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+
+                                    <!-- Balanced Total Footer Bar (Dr = Cr) -->
+                                    <Border Grid.Row="2"
+                                            Background="{DynamicResource SurfaceAltBrush}"
+                                            BorderBrush="{DynamicResource BorderBrush}"
+                                            BorderThickness="0,1,0,0"
+                                            Padding="10,6"
+                                            Visibility="{Binding ShowPreviewTotalsBar, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="54" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="170" />
+                                                <ColumnDefinition Width="115" />
+                                                <ColumnDefinition Width="115" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Grid.Column="0" Grid.ColumnSpan="3" Text="Total (Balanced Dr = Cr)" FontSize="11.5" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                            <TextBlock Grid.Column="3" Text="{Binding PreviewTotalDebitText}" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}" TextAlignment="Right" Margin="6,0,0,0" />
+                                            <TextBlock Grid.Column="4" Text="{Binding PreviewTotalCreditText}" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}" TextAlignment="Right" Margin="6,0,0,0" />
+                                        </Grid>
+                                    </Border>
+                                </Grid>
                             </Border>
                         </StackPanel>
                     </ScrollViewer>
 
+                    <!-- Always-Visible Inline Error Banner & Cross-Side Confirmation Gate (Outside ScrollViewer) -->
+                    <StackPanel Grid.Row="2" Margin="0,10,0,0">
+                        <Border Background="{DynamicResource ActionRequiredSoftBrush}"
+                                BorderBrush="{DynamicResource ActionRequiredBrush}"
+                                BorderThickness="1.5"
+                                CornerRadius="6"
+                                Padding="10,8"
+                                Margin="0,0,0,6"
+                                Visibility="{Binding HasActionErrorMessage, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <TextBlock Text="{Binding ActionErrorMessage}"
+                                       Foreground="{DynamicResource ActionRequiredTextBrush}"
+                                       FontWeight="SemiBold"
+                                       FontSize="12"
+                                       TextWrapping="Wrap" />
+                        </Border>
+
+                        <Border Background="{DynamicResource WarningSoftBrush}"
+                                BorderBrush="{DynamicResource WarningBrush}"
+                                BorderThickness="1.5"
+                                CornerRadius="6"
+                                Padding="12"
+                                Visibility="{Binding IsCrossSideConfirmationVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <StackPanel>
+                                <TextBlock Text="Cross-Side Ledger Confirmation Required" FontWeight="Bold" Foreground="{DynamicResource WarningTextBrush}" Margin="0,0,0,4" />
+                                <TextBlock Text="{Binding CrossSideWarningText}" Foreground="{DynamicResource WarningTextBrush}" TextWrapping="Wrap" FontSize="12" Margin="0,0,0,8" />
+                                <StackPanel Orientation="Horizontal">
+                                    <Button Content="Confirm Cross-Side &amp; Apply" Command="{Binding ConfirmCrossSideAndApplyCommand}" Style="{StaticResource PrimaryButtonStyle}" Margin="0,0,8,0" />
+                                    <Button Content="Cancel / Pick Different Ledger" Command="{Binding CancelCrossSideConfirmationCommand}" Style="{StaticResource SecondaryButtonStyle}" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
                     <!-- Modal Footer -->
-                    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                    <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
                         <Button Content="Cancel" Command="{Binding CloseActionModalCommand}" Style="{StaticResource SecondaryButtonStyle}" Margin="0,0,8,0" />
-                        <Button Content="Apply &amp; Process" Command="{Binding ApplyDirectActionCommand}" Style="{StaticResource PrimaryButtonStyle}" />
+                        <Button Content="{Binding ApplyButtonLabel}" Command="{Binding ApplyDirectActionCommand}" Style="{StaticResource PrimaryButtonStyle}" />
                     </StackPanel>
                 </Grid>
             </Border>

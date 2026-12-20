@@ -25,9 +25,17 @@ public sealed partial class PartyStatementFormatAnalyzer(
         "dd-MM-yyyy", "d-M-yyyy",
         "dd/MM/yyyy", "d/M/yyyy",
         "yyyy-MM-dd", "yyyy/MM/dd",
+        "yyyy-MM-dd HH:mm:ss", "yyyy-MM-ddTHH:mm:ss",
+        "yyyy-MM-dd HH:mm:ss.fff", "yyyy-MM-ddTHH:mm:ss.fff",
+        "yyyy-MM-dd HH:mm", "yyyy-MM-ddTHH:mm",
+        "dd-MM-yyyy HH:mm:ss", "dd/MM/yyyy HH:mm:ss",
         "dd-MMM-yyyy", "d-MMM-yyyy",
         "dd-MMM-yy", "d-MMM-yy",
-        "dd MMM yyyy", "dd.MM.yy", "dd-MM-yy"
+        "dd MMM yyyy", "d MMM yyyy",
+        "dd MMM yy", "d MMM yy",
+        "dd.MM.yy", "d.M.yy",
+        "dd-MM-yy", "d-M-yy",
+        "dd/MM/yy", "d/M/yy"
     ];
 
     private sealed record VisualToken(string Text, double Left, double Right, double Bottom, double Top, int PageNumber);
@@ -41,6 +49,7 @@ public sealed partial class PartyStatementFormatAnalyzer(
         public int LineNumber { get; init; }
         public int PageNumber { get; init; }
         public DateTime Date { get; init; }
+        public int LeadingDateTokenCount { get; init; } = 1;
         public List<List<VisualToken>> TokenLines { get; } = [];
         public string RawJoined => string.Join("\n", TokenLines.Select(line => string.Join(" ", line.OrderBy(t => t.Left).Select(t => t.Text)).Trim()));
     }
@@ -93,6 +102,7 @@ public sealed partial class PartyStatementFormatAnalyzer(
         }
 
         // Persist updated/learned profile cleanly when repository is attached.
+        // Never overwrite result.FormatProfile.Perspective after AnalyzeVisualLines has already converted line signs!
         if (repository is not null && result.Lines.Count > 0 && !string.IsNullOrWhiteSpace(result.FormatProfile.LayoutSignature))
         {
             try
@@ -101,19 +111,17 @@ public sealed partial class PartyStatementFormatAnalyzer(
                     result.FormatProfile.LayoutSignature,
                     result.FormatProfile.VendorNameKey,
                     result.FormatProfile.VendorGstin);
-                if (existing is not null)
+                if (existing is not null &&
+                    existing.LayoutSignature.Equals(result.FormatProfile.LayoutSignature, StringComparison.OrdinalIgnoreCase))
                 {
                     result.FormatProfile.PersistentId = existing.PersistentId;
                     result.FormatProfile.ConfirmedUseCount = existing.ConfirmedUseCount + 1;
-                    if (perspectiveOverride is null or StatementPerspective.Auto && existing.Perspective != StatementPerspective.Auto)
-                    {
-                        result.FormatProfile.Perspective = existing.Perspective;
-                    }
                 }
                 else
                 {
                     result.FormatProfile.ConfirmedUseCount = 1;
                 }
+                result.FormatProfile.Perspective = result.Perspective;
                 result.FormatProfile.UpdatedUtc = DateTime.UtcNow;
                 repository.SaveFormatProfile(result.FormatProfile);
             }
@@ -206,12 +214,16 @@ public sealed partial class PartyStatementFormatAnalyzer(
     {
         var reader = new FlexibleWorkbookReader();
         var workbook = reader.Read(filePath, cancellationToken);
-        var sheet = workbook.Worksheets.Values
+        var visibleSheets = workbook.Worksheets.Values
+            .Where(w => string.IsNullOrWhiteSpace(w.State) || w.State.Equals("visible", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        var candidateSheets = visibleSheets.Count > 0 ? visibleSheets : workbook.Worksheets.Values.ToList();
+        var sheet = candidateSheets
             .OrderByDescending(w => w.MaxRow)
             .FirstOrDefault()
             ?? throw new InvalidDataException("The statement workbook does not contain any worksheet.");
 
-        // Convert grid cells into synthetic VisualTokens with fixed column spacing (100pt per column)
+        // Convert grid cells into synthetic VisualTokens with fixed column spacing (140pt per column, fixed 130pt cell width)
         // so column discovery, header learning, sign detection, and perspective logic work identically!
         var visualLines = new List<VisualLine>(sheet.MaxRow);
         var syntheticY = sheet.MaxRow * 14.0 + 100.0;
@@ -227,8 +239,8 @@ public sealed partial class PartyStatementFormatAnalyzer(
                 var cell = (kvp.Value ?? string.Empty).Trim();
                 if (cell.Length == 0) continue;
                 var colStart = (kvp.Key - 1) * 140.0;
-                // Preserve exact column separation cleanly
-                rowTokens.Add(new VisualToken(cell, colStart, colStart + Math.Min(130.0, cell.Length * 6.5), syntheticY, syntheticY + 10.0, 1));
+                // Fixed right-edge prevents wide numbers from spilling across fixed column centers
+                rowTokens.Add(new VisualToken(cell, colStart, colStart + 130.0, syntheticY, syntheticY + 10.0, 1));
             }
             if (rowTokens.Count > 0)
             {
@@ -238,7 +250,15 @@ public sealed partial class PartyStatementFormatAnalyzer(
         }
 
         var ext = Path.GetExtension(filePath).TrimStart('.').ToUpperInvariant();
-        return AnalyzeVisualLines(filePath, string.IsNullOrEmpty(ext) ? "Excel" : ext, visualLines, learnedProfile, perspectiveOverride, cancellationToken, isTabularGrid: true);
+        return AnalyzeVisualLines(
+            filePath,
+            string.IsNullOrEmpty(ext) ? "Excel" : ext,
+            visualLines,
+            learnedProfile,
+            perspectiveOverride,
+            cancellationToken,
+            isTabularGrid: true,
+            uses1904DateSystem: workbook.Uses1904DateSystem);
     }
 
     private ParsedPartyStatement AnalyzeVisualLines(
@@ -248,7 +268,8 @@ public sealed partial class PartyStatementFormatAnalyzer(
         PartyStatementFormatProfile? learnedProfile,
         StatementPerspective? perspectiveOverride,
         CancellationToken cancellationToken,
-        bool isTabularGrid = false)
+        bool isTabularGrid = false,
+        bool uses1904DateSystem = false)
     {
         var statement = new ParsedPartyStatement
         {
@@ -275,18 +296,29 @@ public sealed partial class PartyStatementFormatAnalyzer(
 
         var startScanIdx = headerIndex >= 0 ? headerIndex + 1 : 0;
         // Advance past second line of 2-line wrapped header if present
-        if (headerIndex >= 0 && headerIndex + 1 < visualLines.Count && IsContinuationHeaderLine(visualLines[headerIndex + 1]))
+        if (headerIndex >= 0 && headerIndex + 1 < visualLines.Count && IsContinuationHeaderLine(visualLines[headerIndex + 1], isTabularGrid, uses1904DateSystem))
             startScanIdx = headerIndex + 2;
 
+        var dateHeaderCol = headerDefs.FirstOrDefault(c => c.Role == StatementColumnRole.Date);
+        var hasHeaderDrAndCr = headerDefs.Any(c => c.Role == StatementColumnRole.Debit) &&
+                               headerDefs.Any(c => c.Role == StatementColumnRole.Credit);
+        var hasHeaderBalance = headerDefs.Any(c => c.Role == StatementColumnRole.Balance);
+        var headerExplicitlyLacksBalance = hasHeaderDrAndCr && !hasHeaderBalance;
+
         // 2. Compute layout signature & consult learned profile if none passed explicitly
+        var hasExplicitProfileOverride = learnedProfile is not null;
+        var vendorNameKey = NormalizeVendorKey(statement.PartyName);
         var signature = ComputeLayoutSignature(headerDefs, visualLines.Skip(headerIndex >= 0 ? headerIndex : 0).Take(12).ToList(), sourceFormat);
         if (learnedProfile is null && repository is not null)
         {
             learnedProfile = repository.FindBestFormatProfile(
                 signature,
-                NormalizeVendorKey(statement.PartyName),
+                vendorNameKey,
                 statement.PartyGstin);
         }
+
+        var canInheritPerspective = learnedProfile is not null &&
+            (hasExplicitProfileOverride || IsSameVendorProfile(learnedProfile, vendorNameKey, statement.PartyGstin));
 
         // 3. Separate main transaction blocks vs Opening/Closing/Totals vs Sub-Ledger appendices (SPL GL / Security Deposit)
         var capturedBlocks = new List<CapturedRowBlock>();
@@ -328,57 +360,91 @@ public sealed partial class PartyStatementFormatAnalyzer(
 
                 if (text.Contains("Opening Balance", StringComparison.OrdinalIgnoreCase))
                 {
-                    var ob = ExtractSignedMoneyTokens(line.Tokens, out var hasTrailingMinus).LastOrDefault();
+                    var nums = ExtractSignedMoneyTokens(line.Tokens, out var hasTrailingMinus, isTabularGrid);
                     if (hasTrailingMinus) trailingMinusObserved = true;
-                    activeSubSection.OpeningBalance = ob;
-                    if (activeSubSection.ClosingBalance == 0m)
-                        activeSubSection.ClosingBalance = ob;
+                    if (nums.Count > 0)
+                    {
+                        var ob = nums[^1];
+                        if (HasTrailingCreditIndicator(text) && ob > 0m)
+                            ob = -ob;
+                        activeSubSection.OpeningBalance = ob;
+                        if (activeSubSection.ClosingBalance == 0m)
+                            activeSubSection.ClosingBalance = ob;
+                    }
                     continue;
                 }
 
                 if (text.Contains("Security Balance", StringComparison.OrdinalIgnoreCase) ||
                     text.Contains("Closing Balance", StringComparison.OrdinalIgnoreCase))
                 {
-                    var cb = ExtractSignedMoneyTokens(line.Tokens, out var hasTrailingMinus).LastOrDefault();
+                    var nums = ExtractSignedMoneyTokens(line.Tokens, out var hasTrailingMinus, isTabularGrid);
                     if (hasTrailingMinus) trailingMinusObserved = true;
-                    activeSubSection.ClosingBalance = cb;
+                    if (nums.Count > 0)
+                    {
+                        var cb = nums[^1];
+                        if (HasTrailingCreditIndicator(text) && cb > 0m)
+                            cb = -cb;
+                        activeSubSection.ClosingBalance = cb;
+                    }
                     continue;
                 }
 
-                if (TryExtractLeadingDate(line.Tokens, out var subDate, out _))
+                if (TryExtractLeadingDate(line.Tokens, out var subDate, out var subDateNextIdx, allowExcelSerialDate: isTabularGrid, uses1904DateSystem: uses1904DateSystem))
                 {
-                    var nums = ExtractSignedMoneyTokens(line.Tokens, out var hasTm);
+                    var nums = ExtractSignedMoneyTokens(line.Tokens, out var hasTm, isTabularGrid);
                     if (hasTm) trailingMinusObserved = true;
                     var entry = new ParsedStatementSubLedgerEntry
                     {
                         Date = subDate,
-                        DocumentNo = line.Tokens.Skip(1).FirstOrDefault()?.Text ?? string.Empty,
-                        Narration = string.Join(" ", line.Tokens.Skip(2).Where(t => !IsMoneyLikeToken(t.Text)).Select(t => t.Text)),
-                        OpeningBalance = nums.Count >= 3 ? nums[^3] : 0m,
-                        Debit = 0m,
-                        Credit = 0m,
-                        ClosingBalance = nums.Count >= 1 ? nums[^1] : 0m
+                        DocumentNo = line.Tokens.Skip(subDateNextIdx).FirstOrDefault()?.Text ?? string.Empty,
+                        Narration = string.Join(" ", line.Tokens.Skip(subDateNextIdx + 1).Where(t => !IsMoneyLikeToken(t.Text, isTabularGrid)).Select(t => t.Text))
                     };
-                    if (nums.Count >= 2)
+                    if (nums.Count >= 4)
                     {
-                        var delta = entry.ClosingBalance - (nums.Count >= 3 ? entry.OpeningBalance : activeSubSection.Entries.LastOrDefault()?.ClosingBalance ?? activeSubSection.OpeningBalance);
-                        if (delta < 0) entry.Credit = Math.Abs(nums[^2]);
-                        else entry.Debit = Math.Abs(nums[^2]);
+                        entry.OpeningBalance = nums[^4];
+                        entry.Debit = Math.Abs(nums[^3]);
+                        entry.Credit = Math.Abs(nums[^2]);
+                        entry.ClosingBalance = nums[^1];
                     }
+                    else
+                    {
+                        entry.OpeningBalance = nums.Count >= 3 ? nums[^3] : 0m;
+                        entry.ClosingBalance = nums.Count >= 1 ? nums[^1] : 0m;
+                        if (nums.Count >= 2)
+                        {
+                            var delta = entry.ClosingBalance - (nums.Count >= 3 ? entry.OpeningBalance : activeSubSection.Entries.LastOrDefault()?.ClosingBalance ?? activeSubSection.OpeningBalance);
+                            if (delta < 0) entry.Credit = Math.Abs(nums[^2]);
+                            else entry.Debit = Math.Abs(nums[^2]);
+                        }
+                    }
+                    if (nums.Count >= 1 && HasTrailingCreditIndicator(text) && entry.ClosingBalance > 0m)
+                        entry.ClosingBalance = -entry.ClosingBalance;
                     activeSubSection.Entries.Add(entry);
                     activeSubSection.ClosingBalance = entry.ClosingBalance;
                 }
                 else if (activeSubSection.Entries.Count > 0 && !IsFooterDisclaimerLine(text))
                 {
-                    var nums = ExtractSignedMoneyTokens(line.Tokens, out var hasTm);
+                    var nums = ExtractSignedMoneyTokens(line.Tokens, out var hasTm, isTabularGrid);
                     if (hasTm) trailingMinusObserved = true;
                     var last = activeSubSection.Entries[^1];
-                    var extraText = string.Join(" ", line.Tokens.Where(t => !IsMoneyLikeToken(t.Text)).Select(t => t.Text));
+                    var extraText = string.Join(" ", line.Tokens.Where(t => !IsMoneyLikeToken(t.Text, isTabularGrid)).Select(t => t.Text));
                     if (!string.IsNullOrWhiteSpace(extraText))
                         last.Narration = (last.Narration + " " + extraText).Trim();
-                    if (nums.Count >= 2)
+                    if (nums.Count >= 4)
+                    {
+                        last.OpeningBalance = nums[^4];
+                        last.Debit = Math.Abs(nums[^3]);
+                        last.Credit = Math.Abs(nums[^2]);
+                        last.ClosingBalance = nums[^1];
+                        if (HasTrailingCreditIndicator(text) && last.ClosingBalance > 0m)
+                            last.ClosingBalance = -last.ClosingBalance;
+                        activeSubSection.ClosingBalance = last.ClosingBalance;
+                    }
+                    else if (nums.Count >= 2)
                     {
                         last.ClosingBalance = nums[^1];
+                        if (HasTrailingCreditIndicator(text) && last.ClosingBalance > 0m)
+                            last.ClosingBalance = -last.ClosingBalance;
                         if (nums.Count >= 3) last.OpeningBalance = nums[^3];
                         var prevBal = last.OpeningBalance != 0m ? last.OpeningBalance : (activeSubSection.Entries.Count >= 2 ? activeSubSection.Entries[^2].ClosingBalance : activeSubSection.OpeningBalance);
                         var delta = last.ClosingBalance - prevBal;
@@ -394,55 +460,110 @@ public sealed partial class PartyStatementFormatAnalyzer(
             if (IsPageBannerLine(text) || IsFooterDisclaimerLine(text) || IsRepeatedTableHeader(text, headerDefs))
                 continue;
 
+            var startsWithLeadingDate = TryExtractLeadingDate(
+                line.Tokens,
+                out var parsedDate,
+                out var leadingDateTokenCount,
+                allowExcelSerialDate: isTabularGrid,
+                uses1904DateSystem: uses1904DateSystem,
+                expectedDateColLeftX: isTabularGrid ? dateHeaderCol?.LeftX : null);
+
             // Opening balance row inside main table (JSW puts "Opening Balance B/F 990,556.10 990,556.10")
-            if (Regex.IsMatch(text, @"\bOpening\s+Balance\b", RegexOptions.IgnoreCase))
+            // Set openingRaw ONLY before transactions start so page-2 B/F or narration never overwrites Opening Balance!
+            if (!startsWithLeadingDate && Regex.IsMatch(text, @"\bOpening\s+Balance\b", RegexOptions.IgnoreCase))
             {
-                var nums = ExtractSignedMoneyTokens(line.Tokens, out var tm);
-                if (tm) trailingMinusObserved = true;
-                if (nums.Count > 0)
+                activeBlock = null;
+                if (capturedBlocks.Count == 0 && !openingRaw.HasValue)
                 {
-                    openingRaw = nums[^1];
-                    if (text.Contains("(CR)", StringComparison.OrdinalIgnoreCase) && openingRaw > 0)
-                        openingRaw = -openingRaw;
+                    var nums = ExtractSignedMoneyTokens(line.Tokens, out var tm, isTabularGrid);
+                    if (tm) trailingMinusObserved = true;
+                    if (nums.Count > 0)
+                    {
+                        var ob = nums[^1];
+                        if (HasTrailingCreditIndicator(text) && ob > 0m)
+                            ob = -ob;
+                        openingRaw = ob;
+                    }
                 }
                 continue;
             }
 
             // Closing balance line / Totals row
-            if (Regex.IsMatch(text, @"^(Grand\s+Total|Monthly\s+Total|Total|Closing\s+Balance)\b", RegexOptions.IgnoreCase))
+            if (!startsWithLeadingDate && Regex.IsMatch(text, @"^(Grand\s+Total|Monthly\s+Total|Sub\s*-?\s*Total|Page\s+Total|Total|Closing\s+Balance)\b", RegexOptions.IgnoreCase))
             {
                 activeBlock = null;
-                var nums = ExtractSignedMoneyTokens(line.Tokens, out var tm);
+                var nums = ExtractSignedMoneyTokens(line.Tokens, out var tm, isTabularGrid);
                 if (tm) trailingMinusObserved = true;
 
-                if (text.StartsWith("Closing Balance", StringComparison.OrdinalIgnoreCase) && nums.Count > 0)
+                var isExplicitClosing = text.StartsWith("Closing Balance", StringComparison.OrdinalIgnoreCase) ||
+                                        Regex.IsMatch(text, @"\bClosing\s+Balance\b", RegexOptions.IgnoreCase);
+                var isGrandTotal = text.StartsWith("Grand Total", StringComparison.OrdinalIgnoreCase);
+                var isSubOrMonthlyTotal = text.StartsWith("Monthly Total", StringComparison.OrdinalIgnoreCase) ||
+                                          text.StartsWith("Sub Total", StringComparison.OrdinalIgnoreCase) ||
+                                          text.StartsWith("Sub-Total", StringComparison.OrdinalIgnoreCase) ||
+                                          text.StartsWith("Subtotal", StringComparison.OrdinalIgnoreCase) ||
+                                          text.StartsWith("Page Total", StringComparison.OrdinalIgnoreCase);
+
+                if (isExplicitClosing && nums.Count > 0)
                 {
-                    closingRaw = nums[^1];
+                    var cb = nums[^1];
+                    if (HasTrailingCreditIndicator(text) && cb > 0m)
+                        cb = -cb;
+                    closingRaw = cb;
+                    if (nums.Count >= 3 && text.StartsWith("Total", StringComparison.OrdinalIgnoreCase))
+                    {
+                        reportedTotalDr = nums[^3];
+                        reportedTotalCr = nums[^2];
+                    }
                 }
-                else if (text.StartsWith("Grand Total", StringComparison.OrdinalIgnoreCase) && nums.Count >= 3)
+                else if (isGrandTotal)
                 {
-                    reportedTotalDr = nums[^3];
-                    reportedTotalCr = nums[^2];
-                    closingRaw ??= nums[^1];
-                    openingIncludedInTotals = true;
+                    if (nums.Count >= 3 && !headerExplicitlyLacksBalance)
+                    {
+                        reportedTotalDr = nums[^3];
+                        reportedTotalCr = nums[^2];
+                        var cb = nums[^1];
+                        if (HasTrailingCreditIndicator(text) && cb > 0m)
+                            cb = -cb;
+                        closingRaw = cb;
+                        openingIncludedInTotals = true;
+                    }
+                    else if (nums.Count >= 2 && headerExplicitlyLacksBalance)
+                    {
+                        reportedTotalDr = nums[^2];
+                        reportedTotalCr = nums[^1];
+                        openingIncludedInTotals = true;
+                    }
                 }
-                else if (text.StartsWith("Total", StringComparison.OrdinalIgnoreCase) && nums.Count >= 3)
+                else if (!isSubOrMonthlyTotal && text.StartsWith("Total", StringComparison.OrdinalIgnoreCase))
                 {
-                    reportedTotalDr = nums[^3];
-                    reportedTotalCr = nums[^2];
-                    closingRaw ??= nums[^1];
+                    if (nums.Count >= 3 && !headerExplicitlyLacksBalance)
+                    {
+                        reportedTotalDr = nums[^3];
+                        reportedTotalCr = nums[^2];
+                        var cb = nums[^1];
+                        if (HasTrailingCreditIndicator(text) && cb > 0m)
+                            cb = -cb;
+                        closingRaw = cb;
+                    }
+                    else if (nums.Count >= 2 && headerExplicitlyLacksBalance)
+                    {
+                        reportedTotalDr = nums[^2];
+                        reportedTotalCr = nums[^1];
+                    }
                 }
                 continue;
             }
 
             // Transaction block start (line starts with a Date token)
-            if (TryExtractLeadingDate(line.Tokens, out var parsedDate, out _))
+            if (startsWithLeadingDate)
             {
                 activeBlock = new CapturedRowBlock
                 {
                     LineNumber = capturedBlocks.Count + 1,
                     PageNumber = line.PageNumber,
-                    Date = parsedDate
+                    Date = parsedDate,
+                    LeadingDateTokenCount = leadingDateTokenCount
                 };
                 activeBlock.TokenLines.Add(line.Tokens);
                 capturedBlocks.Add(activeBlock);
@@ -459,118 +580,170 @@ public sealed partial class PartyStatementFormatAnalyzer(
             openingRaw = statement.StatementRawOpeningBalance;
 
         // 4. Learn empirical Debit / Credit / Balance numeric X-column anchors from all monetary tokens
-        var anchorLayout = LearnNumericAnchors(capturedBlocks, headerDefs, isTabularGrid);
+        var anchorLayout = LearnNumericAnchors(capturedBlocks, headerDefs, isTabularGrid, headerExplicitlyLacksBalance);
 
         // 5. Parse each CapturedRowBlock with Running Balance Verification
         decimal running = openingRaw ?? 0m;
-        var odnHeaderDef = headerDefs.FirstOrDefault(c => c.Role is StatementColumnRole.OdnOrTaxDocNo or StatementColumnRole.DocNo);
-        var docHeaderDef = headerDefs.FirstOrDefault(c => c.Role == StatementColumnRole.DocNo);
-        var partHeaderDef = headerDefs.FirstOrDefault(c => c.Role is StatementColumnRole.Particulars or StatementColumnRole.RefNo);
+        var useStrictTabularColumns = isTabularGrid &&
+            (anchorLayout.DebitX.HasValue || anchorLayout.CreditX.HasValue || anchorLayout.BalanceX.HasValue);
 
         foreach (var block in capturedBlocks)
         {
             var allTokens = block.TokenLines.SelectMany(l => l).ToList();
-            var moneyCandidates = new List<(decimal SignedVal, bool TrailingMinus, double RightX, int TokenIdx)>();
-            for (var tIdx = 0; tIdx < allTokens.Count; tIdx++)
-            {
-                var tok = allTokens[tIdx];
-                if (!TryParseMoneyToken(tok.Text, out var val, out var tm, out var isThreeDecimalQty))
-                    continue;
-                if (isThreeDecimalQty)
-                    continue; // e.g., JSW Quantity [MT] 10.000-
-                if (tm) trailingMinusObserved = true;
-                moneyCandidates.Add((val, tm, tok.Right, tIdx));
-            }
-
             decimal rowBal = 0m;
             bool hasRowBal = false;
             decimal rowDr = 0m;
             decimal rowCr = 0m;
 
-            if (moneyCandidates.Count > 0)
+            if (useStrictTabularColumns)
             {
-                // Identify running balance token: either closest to BalanceX or rightmost candidate on block
-                var balCandidateIdx = moneyCandidates.Count - 1;
-                if (anchorLayout.BalanceX.HasValue)
+                for (var tIdx = 0; tIdx < allTokens.Count; tIdx++)
                 {
-                    var nearestBal = moneyCandidates
-                        .Select((c, idx) => (Idx: idx, Dist: Math.Abs(c.RightX - anchorLayout.BalanceX.Value)))
-                        .OrderBy(x => x.Dist)
-                        .First();
-                    if (nearestBal.Dist <= anchorLayout.Tolerance * 1.4 || moneyCandidates.Count >= 2)
-                        balCandidateIdx = nearestBal.Idx;
-                }
+                    var tok = allTokens[tIdx];
+                    var isDrCell = anchorLayout.DebitX.HasValue && Math.Abs(tok.Left - anchorLayout.DebitX.Value) <= anchorLayout.Tolerance;
+                    var isCrCell = anchorLayout.CreditX.HasValue && Math.Abs(tok.Left - anchorLayout.CreditX.Value) <= anchorLayout.Tolerance;
+                    var isBalCell = anchorLayout.BalanceX.HasValue && Math.Abs(tok.Left - anchorLayout.BalanceX.Value) <= anchorLayout.Tolerance;
+                    if (!isDrCell && !isCrCell && !isBalCell)
+                        continue;
 
-                // If block only has 1 number and NO BalanceX match, treat as Debit/Credit instead of balance
-                var hasMultipleNums = moneyCandidates.Count >= 2 ||
-                    (anchorLayout.BalanceX.HasValue && Math.Abs(moneyCandidates[balCandidateIdx].RightX - anchorLayout.BalanceX.Value) <= anchorLayout.Tolerance * 1.4);
+                    if (!TryParseMoneyToken(tok.Text, out var val, out var tm, out _, allowRelaxedSpreadsheet: true))
+                        continue;
+                    if (tm) trailingMinusObserved = true;
 
-                if (hasMultipleNums)
-                {
-                    rowBal = moneyCandidates[balCandidateIdx].SignedVal;
-                    hasRowBal = true;
-                }
-
-                var txNums = hasMultipleNums
-                    ? moneyCandidates.Where((_, idx) => idx != balCandidateIdx).ToList()
-                    : moneyCandidates;
-
-                if (txNums.Count == 1)
-                {
-                    var txAmt = Math.Abs(txNums[0].SignedVal);
-                    var resolvedByBalance = false;
-
-                    // Mathematical self-proof via Running Balance continuity!
-                    if (hasRowBal && (openingRaw.HasValue || block.LineNumber > 1))
+                    if (isDrCell)
                     {
-                        var delta = rowBal - running;
-                        if (Math.Abs(Math.Abs(delta) - txAmt) <= 0.05m)
-                        {
-                            if (delta >= 0m) rowDr = txAmt;
-                            else rowCr = txAmt;
-                            resolvedByBalance = true;
-                        }
+                        rowDr += Math.Abs(val);
                     }
-
-                    if (!resolvedByBalance)
+                    else if (isCrCell)
                     {
-                        var x = txNums[0].RightX;
-                        if (anchorLayout.DebitX.HasValue && anchorLayout.CreditX.HasValue)
-                        {
-                            if (Math.Abs(x - anchorLayout.DebitX.Value) <= Math.Abs(x - anchorLayout.CreditX.Value))
-                                rowDr = txAmt;
-                            else
-                                rowCr = txAmt;
-                        }
-                        else
-                        {
-                            // Single amount fallback via StatementType keyword
-                            var rowText = block.RawJoined;
-                            if (Regex.IsMatch(rowText, @"\b(INV|DN|DRN|DEBIT)\b", RegexOptions.IgnoreCase))
-                                rowDr = txAmt;
-                            else
-                                rowCr = txAmt;
-                        }
+                        rowCr += Math.Abs(val);
                     }
-                }
-                else if (txNums.Count >= 2)
-                {
-                    // Check if both Debit & Credit exist on row, or match by X distance
-                    foreach (var n in txNums)
+                    else if (isBalCell)
                     {
-                        var txAmt = Math.Abs(n.SignedVal);
-                        if (anchorLayout.DebitX.HasValue && anchorLayout.CreditX.HasValue)
+                        rowBal = val;
+                        hasRowBal = true;
+                        // Honor an adjacent standalone Dr/Cr indicator column immediately after Balance
+                        if (tIdx + 1 < allTokens.Count)
                         {
-                            if (Math.Abs(n.RightX - anchorLayout.DebitX.Value) <= Math.Abs(n.RightX - anchorLayout.CreditX.Value))
-                                rowDr += txAmt;
-                            else
-                                rowCr += txAmt;
+                            var nextTok = allTokens[tIdx + 1];
+                            var nextInNumeric = (anchorLayout.DebitX.HasValue && Math.Abs(nextTok.Left - anchorLayout.DebitX.Value) <= anchorLayout.Tolerance) ||
+                                                (anchorLayout.CreditX.HasValue && Math.Abs(nextTok.Left - anchorLayout.CreditX.Value) <= anchorLayout.Tolerance);
+                            if (!nextInNumeric && IsStandaloneCreditToken(nextTok.Text) && rowBal > 0m)
+                                rowBal = -rowBal;
                         }
                     }
                 }
 
                 if (hasRowBal) running = rowBal;
                 else running += rowDr - rowCr;
+            }
+            else
+            {
+                var moneyCandidates = new List<(decimal SignedVal, bool TrailingMinus, double RightX, int TokenIdx)>();
+                for (var tIdx = 0; tIdx < allTokens.Count; tIdx++)
+                {
+                    var tok = allTokens[tIdx];
+                    if (!TryParseMoneyToken(tok.Text, out var val, out var tm, out var isThreeDecimalQty, allowRelaxedSpreadsheet: isTabularGrid))
+                        continue;
+                    if (isThreeDecimalQty)
+                        continue; // e.g., JSW Quantity [MT] 10.000-
+                    if (tm) trailingMinusObserved = true;
+                    if (val > 0m && tIdx + 1 < allTokens.Count &&
+                        Math.Abs(allTokens[tIdx + 1].Bottom - tok.Bottom) <= 3.5 &&
+                        Math.Abs(allTokens[tIdx + 1].Left - tok.Right) <= 28.0 &&
+                        IsStandaloneCreditToken(allTokens[tIdx + 1].Text))
+                    {
+                        val = -val;
+                    }
+                    moneyCandidates.Add((val, tm, tok.Right, tIdx));
+                }
+
+                if (moneyCandidates.Count > 0)
+                {
+                    // Identify running balance token ONLY when header does not explicitly omit Balance
+                    var balCandidateIdx = moneyCandidates.Count - 1;
+                    if (anchorLayout.BalanceX.HasValue)
+                    {
+                        var nearestBal = moneyCandidates
+                            .Select((c, idx) => (Idx: idx, Dist: Math.Abs(c.RightX - anchorLayout.BalanceX.Value)))
+                            .OrderBy(x => x.Dist)
+                            .First();
+                        if (nearestBal.Dist <= anchorLayout.Tolerance * 1.4 || moneyCandidates.Count >= 2)
+                            balCandidateIdx = nearestBal.Idx;
+                    }
+
+                    // If header has Debit & Credit with NO Balance column, NEVER steal Credit as a running balance!
+                    var canExtractBalance = !headerExplicitlyLacksBalance &&
+                        (moneyCandidates.Count >= 2 ||
+                         (anchorLayout.BalanceX.HasValue && Math.Abs(moneyCandidates[balCandidateIdx].RightX - anchorLayout.BalanceX.Value) <= anchorLayout.Tolerance * 1.4));
+
+                    if (canExtractBalance)
+                    {
+                        rowBal = moneyCandidates[balCandidateIdx].SignedVal;
+                        hasRowBal = true;
+                    }
+
+                    var txNums = canExtractBalance
+                        ? moneyCandidates.Where((_, idx) => idx != balCandidateIdx).ToList()
+                        : moneyCandidates;
+
+                    if (txNums.Count == 1)
+                    {
+                        var txAmt = Math.Abs(txNums[0].SignedVal);
+                        var resolvedByBalance = false;
+
+                        // Mathematical self-proof via Running Balance continuity!
+                        if (hasRowBal && (openingRaw.HasValue || block.LineNumber > 1))
+                        {
+                            var delta = rowBal - running;
+                            if (Math.Abs(Math.Abs(delta) - txAmt) <= 0.05m)
+                            {
+                                if (delta >= 0m) rowDr = txAmt;
+                                else rowCr = txAmt;
+                                resolvedByBalance = true;
+                            }
+                        }
+
+                        if (!resolvedByBalance)
+                        {
+                            var x = txNums[0].RightX;
+                            if (anchorLayout.DebitX.HasValue && anchorLayout.CreditX.HasValue)
+                            {
+                                if (Math.Abs(x - anchorLayout.DebitX.Value) <= Math.Abs(x - anchorLayout.CreditX.Value))
+                                    rowDr = txAmt;
+                                else
+                                    rowCr = txAmt;
+                            }
+                            else
+                            {
+                                // Single amount fallback via StatementType keyword
+                                var rowText = block.RawJoined;
+                                if (Regex.IsMatch(rowText, @"\b(INV|DN|DRN|DEBIT)\b", RegexOptions.IgnoreCase))
+                                    rowDr = txAmt;
+                                else
+                                    rowCr = txAmt;
+                            }
+                        }
+                    }
+                    else if (txNums.Count >= 2)
+                    {
+                        // Check if both Debit & Credit exist on row, or match by X distance
+                        foreach (var n in txNums)
+                        {
+                            var txAmt = Math.Abs(n.SignedVal);
+                            if (anchorLayout.DebitX.HasValue && anchorLayout.CreditX.HasValue)
+                            {
+                                if (Math.Abs(n.RightX - anchorLayout.DebitX.Value) <= Math.Abs(n.RightX - anchorLayout.CreditX.Value))
+                                    rowDr += txAmt;
+                                else
+                                    rowCr += txAmt;
+                            }
+                        }
+                    }
+
+                    if (hasRowBal) running = rowBal;
+                    else running += rowDr - rowCr;
+                }
             }
 
             ExtractIdentifiersFromBlock(block, headerDefs, isTabularGrid, out var stmtType, out var docNo, out var odnNo, out var payRef, out var refTag, out var particulars, out var qty);
@@ -599,7 +772,7 @@ public sealed partial class PartyStatementFormatAnalyzer(
         }
 
         // 6. Resolve Perspective (VendorMirror vs DirectBooks) & normalize BookDebit/BookCredit/Signed OB & CB
-        var resolvedPerspective = DeterminePerspective(statement, learnedProfile, perspectiveOverride, openingRaw, closingRaw, headerDefs);
+        var resolvedPerspective = DeterminePerspective(statement, canInheritPerspective ? learnedProfile : null, perspectiveOverride, openingRaw, closingRaw, headerDefs);
         statement.Perspective = resolvedPerspective;
         statement.StatementRawOpeningBalance = openingRaw ?? 0m;
         statement.StatementRawClosingBalance = closingRaw ?? (statement.Lines.LastOrDefault()?.StatementRunningBalance ?? 0m);
@@ -700,10 +873,10 @@ public sealed partial class PartyStatementFormatAnalyzer(
         return -1;
     }
 
-    private static bool IsContinuationHeaderLine(VisualLine nextLine)
+    private static bool IsContinuationHeaderLine(VisualLine nextLine, bool isTabularGrid = false, bool uses1904DateSystem = false)
     {
         var text = nextLine.JoinedText;
-        if (TryExtractLeadingDate(nextLine.Tokens, out _, out _)) return false;
+        if (TryExtractLeadingDate(nextLine.Tokens, out _, out _, allowExcelSerialDate: isTabularGrid, uses1904DateSystem: uses1904DateSystem)) return false;
         return Regex.IsMatch(text, @"\b(ODN\s*No|Pay\.?\s*Ref|DRN/DI|Description|Date)\b", RegexOptions.IgnoreCase);
     }
 
@@ -713,10 +886,6 @@ public sealed partial class PartyStatementFormatAnalyzer(
         bool isTabularGrid)
     {
         var cols = new List<StatementColumnDefinition>();
-        var tokens = new List<VisualToken>(lines[headerIdx].Tokens);
-        if (headerIdx + 1 < lines.Count && IsContinuationHeaderLine(lines[headerIdx + 1]))
-            tokens.AddRange(lines[headerIdx + 1].Tokens);
-
         if (isTabularGrid)
         {
             for (var c = 0; c < lines[headerIdx].Tokens.Count; c++)
@@ -733,6 +902,10 @@ public sealed partial class PartyStatementFormatAnalyzer(
             }
             return cols;
         }
+
+        var tokens = new List<VisualToken>(lines[headerIdx].Tokens);
+        if (headerIdx + 1 < lines.Count && IsContinuationHeaderLine(lines[headerIdx + 1]))
+            tokens.AddRange(lines[headerIdx + 1].Tokens);
 
         // Merge horizontally adjacent header words (gap <= 14pt) into column headers
         var ordered = tokens.OrderBy(t => t.Left).ToList();
@@ -798,8 +971,9 @@ public sealed partial class PartyStatementFormatAnalyzer(
         if (h == "TYPE" || h.Contains("VCH TYPE") || h.Contains("VOUCHER TYPE")) return StatementColumnRole.VoucherType;
         if (h.Contains("DOC NO") || h.Contains("VCH NO") || h.Contains("VOUCHER NO")) return StatementColumnRole.DocNo;
         if (h.Contains("REF. NO") || h.Contains("REF NO") || h.Contains("SO NO")) return StatementColumnRole.RefNo;
-        if (h.Contains("DEBIT") || h.StartsWith("DR")) return StatementColumnRole.Debit;
-        if (h.Contains("CREDIT") || h.StartsWith("CR")) return StatementColumnRole.Credit;
+        if (h is "DR/CR" or "CR/DR" or "DR / CR" or "CR / DR" or "DC") return StatementColumnRole.Unknown;
+        if (h.Contains("DEBIT") || h == "DR" || h.StartsWith("DR ", StringComparison.Ordinal) || h.StartsWith("DR.", StringComparison.Ordinal) || h.StartsWith("DR(", StringComparison.Ordinal)) return StatementColumnRole.Debit;
+        if (h.Contains("CREDIT") || h == "CR" || h.StartsWith("CR ", StringComparison.Ordinal) || h.StartsWith("CR.", StringComparison.Ordinal) || h.StartsWith("CR(", StringComparison.Ordinal)) return StatementColumnRole.Credit;
         if (h.Contains("BAL")) return StatementColumnRole.Balance;
         if (h.Contains("QTY") || h.Contains("QUANTITY")) return StatementColumnRole.Quantity;
         if (h.Contains("PARTICULAR") || h.Contains("REMARK") || h.Contains("NARRATION") || h.Contains("MATERIAL") || h.Contains("DESCRIPTION"))
@@ -810,7 +984,8 @@ public sealed partial class PartyStatementFormatAnalyzer(
     private static NumericAnchorLayout LearnNumericAnchors(
         List<CapturedRowBlock> blocks,
         List<StatementColumnDefinition> headerDefs,
-        bool isTabularGrid)
+        bool isTabularGrid,
+        bool headerExplicitlyLacksBalance)
     {
         if (isTabularGrid)
         {
@@ -819,10 +994,10 @@ public sealed partial class PartyStatementFormatAnalyzer(
             var balCol = headerDefs.FirstOrDefault(c => c.Role == StatementColumnRole.Balance);
             return new NumericAnchorLayout
             {
-                DebitX = drCol is not null ? (drCol.LeftX + drCol.RightX) / 2.0 : null,
-                CreditX = crCol is not null ? (crCol.LeftX + crCol.RightX) / 2.0 : null,
-                BalanceX = balCol is not null ? (balCol.LeftX + balCol.RightX) / 2.0 : null,
-                Tolerance = 68.0
+                DebitX = drCol?.LeftX,
+                CreditX = crCol?.LeftX,
+                BalanceX = balCol?.LeftX,
+                Tolerance = 10.0
             };
         }
 
@@ -861,13 +1036,36 @@ public sealed partial class PartyStatementFormatAnalyzer(
             .OrderByDescending(c => c.Center)
             .ToList();
 
-        double? balX = significant.Count >= 1 ? significant[0].Center : headerDefs.FirstOrDefault(c => c.Role == StatementColumnRole.Balance)?.RightX;
-        double? crX = significant.Count >= 2 ? significant[1].Center : headerDefs.FirstOrDefault(c => c.Role == StatementColumnRole.Credit)?.RightX;
-        double? drX = significant.Count >= 3 ? significant[2].Center : headerDefs.FirstOrDefault(c => c.Role == StatementColumnRole.Debit)?.RightX;
-
-        // Cross-check against header X positions when only 2 clusters appeared (e.g. rarely used Credit or Debit)
         var hDr = headerDefs.FirstOrDefault(c => c.Role == StatementColumnRole.Debit);
         var hCr = headerDefs.FirstOrDefault(c => c.Role == StatementColumnRole.Credit);
+
+        // When header explicitly defines Debit & Credit with NO Balance column, never steal Credit as Balance!
+        if (headerExplicitlyLacksBalance)
+        {
+            double? noBalCrX = significant.Count >= 1 ? significant[0].Center : hCr?.RightX;
+            double? noBalDrX = significant.Count >= 2 ? significant[1].Center : hDr?.RightX;
+            if (hDr is not null && hCr is not null && hDr.RightX < hCr.LeftX && significant.Count == 1)
+            {
+                var onlyCluster = significant[0].Center;
+                if (Math.Abs(onlyCluster - hDr.RightX) < Math.Abs(onlyCluster - hCr.RightX))
+                {
+                    noBalDrX = onlyCluster;
+                    noBalCrX = (hCr.LeftX + hCr.RightX) / 2.0;
+                }
+                else
+                {
+                    noBalCrX = onlyCluster;
+                    noBalDrX = (hDr.LeftX + hDr.RightX) / 2.0;
+                }
+            }
+            return new NumericAnchorLayout { DebitX = noBalDrX, CreditX = noBalCrX, BalanceX = null, Tolerance = 32.0 };
+        }
+
+        double? balX = significant.Count >= 1 ? significant[0].Center : headerDefs.FirstOrDefault(c => c.Role == StatementColumnRole.Balance)?.RightX;
+        double? crX = significant.Count >= 2 ? significant[1].Center : hCr?.RightX;
+        double? drX = significant.Count >= 3 ? significant[2].Center : hDr?.RightX;
+
+        // Cross-check against header X positions when only 2 clusters appeared (e.g. rarely used Credit or Debit)
         if (hDr is not null && hCr is not null && hDr.RightX < hCr.LeftX && significant.Count == 2)
         {
             var middleCluster = significant[1].Center;
@@ -910,26 +1108,65 @@ public sealed partial class PartyStatementFormatAnalyzer(
         var rawJoined = block.RawJoined;
 
         // Column X bounds if available
+        var typeCol = headerDefs.FirstOrDefault(c => c.Role == StatementColumnRole.VoucherType);
         var docCol = headerDefs.FirstOrDefault(c => c.Role == StatementColumnRole.DocNo);
         var odnCol = headerDefs.FirstOrDefault(c => c.Role == StatementColumnRole.OdnOrTaxDocNo);
         var partCol = headerDefs.FirstOrDefault(c => c.Role == StatementColumnRole.Particulars);
         var refCol = headerDefs.FirstOrDefault(c => c.Role == StatementColumnRole.RefNo);
+        var firstMoneyHeaderLeftX = headerDefs
+            .Where(c => c.Role is StatementColumnRole.Debit or StatementColumnRole.Credit or StatementColumnRole.Balance)
+            .Select(c => (double?)c.LeftX)
+            .Min();
 
         var descTokens = new List<string>();
-        var firstLine = block.TokenLines[0].OrderBy(t => t.Left).ToList();
+
+        bool IsTrailingDrCrIndicator(int tokenIdx)
+        {
+            var u = allTokens[tokenIdx].Text.Trim().Trim('(', ')', '.', ',').ToUpperInvariant();
+            if (u is not ("CR" or "DR")) return false;
+            if (tokenIdx > 0 && TryParseMoneyToken(allTokens[tokenIdx - 1].Text, out _, out _, out var prevQty, allowRelaxedSpreadsheet: isTabularGrid) && !prevQty)
+                return true;
+            if (tokenIdx == allTokens.Count - 1)
+                return true;
+            if (firstMoneyHeaderLeftX.HasValue && allTokens[tokenIdx].Left >= firstMoneyHeaderLeftX.Value - 15.0)
+                return true;
+            if (typeCol is not null && (allTokens[tokenIdx].Right < typeCol.LeftX - 20.0 || allTokens[tokenIdx].Left > typeCol.RightX + 35.0))
+                return true;
+            return false;
+        }
 
         // Statement Type (INV / CN / DN / BR / CR / INC / SREF / CRN / DRN)
-        foreach (var tok in allTokens)
+        // Prefer exact VoucherType column in tabular spreadsheets first
+        if (isTabularGrid && typeCol is not null)
         {
-            var upper = tok.Text.Trim().ToUpperInvariant();
-            if (upper is "INV" or "CN" or "DN" or "BR" or "CR" or "INC" or "SREF" or "CRN" or "DRN")
+            var typeTok = allTokens.FirstOrDefault(t => Math.Abs(t.Left - typeCol.LeftX) <= 10.0);
+            if (typeTok is not null)
+                stmtType = NormalizeStatementTypeToken(typeTok.Text);
+        }
+
+        if (stmtType.Length == 0)
+        {
+            for (var tIdx = block.LeadingDateTokenCount; tIdx < allTokens.Count; tIdx++)
             {
-                stmtType = upper;
-                break;
+                var tok = allTokens[tIdx];
+                if (isTabularGrid)
+                {
+                    var col = headerDefs.FirstOrDefault(c => Math.Abs(tok.Left - c.LeftX) <= 10.0);
+                    if (col is { Role: StatementColumnRole.Debit or StatementColumnRole.Credit or StatementColumnRole.Balance or StatementColumnRole.Date })
+                        continue;
+                }
+                if (IsTrailingDrCrIndicator(tIdx))
+                    continue;
+                var upper = tok.Text.Trim().ToUpperInvariant();
+                if (upper is "INV" or "CN" or "DN" or "BR" or "CR" or "INC" or "SREF" or "CRN" or "DRN")
+                {
+                    stmtType = upper;
+                    break;
+                }
+                if (upper.StartsWith("INV/", StringComparison.Ordinal)) { stmtType = "INV"; break; }
+                if (upper.StartsWith("CRN", StringComparison.Ordinal)) { stmtType = "CN"; break; }
+                if (upper.StartsWith("DRN", StringComparison.Ordinal)) { stmtType = "DN"; break; }
             }
-            if (upper.StartsWith("INV/", StringComparison.Ordinal)) { stmtType = "INV"; break; }
-            if (upper.StartsWith("CRN", StringComparison.Ordinal)) { stmtType = "CN"; break; }
-            if (upper.StartsWith("DRN", StringComparison.Ordinal)) { stmtType = "DN"; break; }
         }
 
         // Known scheme / ref tags (PCC, TRANSFER, IMPS, NEFT, RTGS)
@@ -939,23 +1176,102 @@ public sealed partial class PartyStatementFormatAnalyzer(
             refTag = Regex.Match(rawJoined, @"\b(IMPS|NEFT|RTGS|UPI)\b", RegexOptions.IgnoreCase).Value.ToUpperInvariant();
 
         var previousTokenWasQty = false;
-        foreach (var tok in allTokens)
+        var previousTokenWasMoney = false;
+        for (var tIdx = 0; tIdx < allTokens.Count; tIdx++)
         {
+            if (tIdx < block.LeadingDateTokenCount)
+            {
+                previousTokenWasQty = false;
+                previousTokenWasMoney = false;
+                continue;
+            }
+
+            var tok = allTokens[tIdx];
             var text = tok.Text.Trim();
             if (text.Length == 0) continue;
+
+            if (isTabularGrid && headerDefs.Count > 0)
+            {
+                var colDef = headerDefs.FirstOrDefault(c => Math.Abs(tok.Left - c.LeftX) <= 10.0);
+                if (colDef is not null)
+                {
+                    switch (colDef.Role)
+                    {
+                        case StatementColumnRole.Date:
+                        case StatementColumnRole.Debit:
+                        case StatementColumnRole.Credit:
+                        case StatementColumnRole.Balance:
+                            previousTokenWasQty = false;
+                            previousTokenWasMoney = colDef.Role is StatementColumnRole.Debit or StatementColumnRole.Credit or StatementColumnRole.Balance;
+                            continue;
+                        case StatementColumnRole.Quantity:
+                            if (TryParseMoneyToken(text, out var qVal, out _, out _, allowRelaxedSpreadsheet: true))
+                                qty = Math.Abs(qVal);
+                            previousTokenWasQty = true;
+                            previousTokenWasMoney = false;
+                            continue;
+                        case StatementColumnRole.VoucherType:
+                            previousTokenWasQty = false;
+                            previousTokenWasMoney = false;
+                            if (stmtType.Length == 0) stmtType = NormalizeStatementTypeToken(text);
+                            continue;
+                        case StatementColumnRole.DocNo:
+                            previousTokenWasQty = false;
+                            previousTokenWasMoney = false;
+                            if (docNo.Length == 0) docNo = text;
+                            continue;
+                        case StatementColumnRole.OdnOrTaxDocNo:
+                            previousTokenWasQty = false;
+                            previousTokenWasMoney = false;
+                            if (odnNo.Length == 0) odnNo = text.ToUpperInvariant();
+                            continue;
+                        case StatementColumnRole.PaymentRef:
+                            previousTokenWasQty = false;
+                            previousTokenWasMoney = false;
+                            if (payRef.Length == 0) payRef = text.TrimEnd('-', ',', '.');
+                            continue;
+                        case StatementColumnRole.RefNo:
+                            previousTokenWasQty = false;
+                            previousTokenWasMoney = false;
+                            if (payRef.Length == 0 && IsPaymentReferenceToken(text))
+                                payRef = text.TrimEnd('-', ',', '.');
+                            if (docNo.Length == 0)
+                                docNo = text;
+                            descTokens.Add(text);
+                            continue;
+                        case StatementColumnRole.Particulars:
+                            previousTokenWasQty = false;
+                            previousTokenWasMoney = false;
+                            if (payRef.Length == 0 && IsPaymentReferenceToken(text))
+                                payRef = text.TrimEnd('-', ',', '.');
+                            descTokens.Add(text);
+                            continue;
+                    }
+                }
+            }
 
             // Skip Date and trailing Money columns
             if (TryParseDateToken(text, out _))
             {
                 previousTokenWasQty = false;
+                previousTokenWasMoney = false;
                 continue;
             }
-            if (TryParseMoneyToken(text, out var mVal, out _, out var isQty3))
+            if (TryParseMoneyToken(text, out var mVal, out _, out var isQty3, allowRelaxedSpreadsheet: isTabularGrid))
             {
                 if (isQty3) qty = Math.Abs(mVal);
                 previousTokenWasQty = isQty3;
+                previousTokenWasMoney = !isQty3;
                 continue;
             }
+
+            // Skip standalone Dr/Cr balance indicator tokens immediately following a money token
+            if (previousTokenWasMoney && IsStandaloneDrOrCrToken(text))
+            {
+                previousTokenWasMoney = false;
+                continue;
+            }
+            previousTokenWasMoney = false;
 
             // Skip unit quantities (e.g. "35.000 TO" or "10.000 MT") only immediately following a 3-decimal quantity token
             var wasQty = previousTokenWasQty;
@@ -1003,8 +1319,8 @@ public sealed partial class PartyStatementFormatAnalyzer(
             descTokens.Add(text);
         }
 
-        // Remove duplicate UTR if repeated verbatim right beside itself (e.g., pay_QoAbq7E2G9Piz8 - pay_...)
-        particulars = Regex.Replace(string.Join(" ", descTokens), @"\s{2,}", " ").Trim();
+        // Collapse consecutive duplicated halves / repeated UTR/payment ref prefixes cleanly
+        particulars = CollapseDuplicateParticulars(string.Join(" ", descTokens), payRef);
         if (stmtType.Length == 0)
         {
             stmtType = particulars.Contains("INV", StringComparison.OrdinalIgnoreCase) ? "INV"
@@ -1012,6 +1328,149 @@ public sealed partial class PartyStatementFormatAnalyzer(
                 : refTag is "IMPS" or "NEFT" or "RTGS" or "UPI" ? "BR"
                 : "TXN";
         }
+    }
+
+    private static string NormalizeStatementTypeToken(string raw)
+    {
+        var upper = (raw ?? string.Empty).Trim().ToUpperInvariant();
+        if (upper.Length == 0) return string.Empty;
+        if (upper is "INV" or "CN" or "DN" or "BR" or "CR" or "INC" or "SREF" or "CRN" or "DRN" or "PMT" or "PAYMENT" or "PURCHASE" or "JV")
+            return upper;
+        if (upper.StartsWith("INV/", StringComparison.Ordinal) || upper is "INVOICE" or "TAX INVOICE" or "SALES" or "SALE")
+            return "INV";
+        if (upper.StartsWith("CRN", StringComparison.Ordinal) || upper is "CREDIT NOTE" or "CREDITNOTE")
+            return "CN";
+        if (upper.StartsWith("DRN", StringComparison.Ordinal) || upper is "DEBIT NOTE" or "DEBITNOTE")
+            return "DN";
+        if (upper is "BANK RECEIPT" or "RECEIPT" or "BANK PAYMENT")
+            return "BR";
+        if (upper is "CASH RECEIPT" or "CASH PAYMENT")
+            return "CR";
+        if (upper == "JOURNAL")
+            return "JV";
+        return string.Empty;
+    }
+
+    internal static string CollapseDuplicateParticulars(string text, string? payRef = null)
+    {
+        var s = Regex.Replace(text ?? string.Empty, @"\s{2,}", " ").Trim();
+        if (s.Length == 0) return s;
+
+        // 1. Collapse repeated payment-ref / UTR with truncated prefix or suffix:
+        //    e.g. "pay_QoAbq7E2G9Piz8 - pay_ pay_QoAbq7E2G9Piz8" -> "pay_QoAbq7E2G9Piz8"
+        //         "IDFB535456850530 - IDFB53 IDFB535456850530" -> "IDFB535456850530"
+        //         "511813250487 - 5118132504 511813250487" -> "511813250487"
+        //         "IDFBR52025081200352215 - R52025081200352215" -> "IDFBR52025081200352215"
+        s = Regex.Replace(
+            s,
+            @"\b([A-Za-z0-9_]{8,})\s*-\s*([A-Za-z0-9_]{3,})(?:\s+\1)?\b",
+            m =>
+            {
+                var full = m.Groups[1].Value;
+                var fragment = m.Groups[2].Value;
+                if (full.StartsWith(fragment, StringComparison.OrdinalIgnoreCase) ||
+                    full.EndsWith(fragment, StringComparison.OrdinalIgnoreCase))
+                    return full;
+                return m.Value;
+            },
+            RegexOptions.IgnoreCase);
+
+        // 2. Collapse immediately repeated identical identifier token (e.g. "IDFB535456850530 IDFB535456850530")
+        s = Regex.Replace(s, @"\b([A-Za-z0-9_/-]{4,})\s+\1\b", "$1", RegexOptions.IgnoreCase);
+
+        // 3. Collapse exact consecutive duplicated phrase halves:
+        //    e.g. "SD INT. - FY 25-26 SD INT. - FY 25-26" -> "SD INT. - FY 25-26"
+        //         "TDS ON SD-FY 25-26 TDS ON SD-FY 25-26" -> "TDS ON SD-FY 25-26"
+        s = CollapseRepeatedHalf(s);
+
+        // 4. Remove redundant trailing repeat of payRef if already present earlier
+        if (!string.IsNullOrWhiteSpace(payRef) && payRef.Length >= 8)
+        {
+            var firstIdx = s.IndexOf(payRef, StringComparison.OrdinalIgnoreCase);
+            var lastIdx = s.LastIndexOf(payRef, StringComparison.OrdinalIgnoreCase);
+            if (firstIdx >= 0 && lastIdx > firstIdx)
+            {
+                var before = s[..lastIdx].TrimEnd(' ', '-', ',');
+                var after = s[(lastIdx + payRef.Length)..].TrimStart();
+                s = string.IsNullOrEmpty(after) ? before : $"{before} {after}";
+            }
+        }
+
+        return Regex.Replace(s, @"\s{2,}", " ").Trim();
+    }
+
+    private static string CollapseRepeatedHalf(string s)
+    {
+        var tokens = s.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length >= 2 && tokens.Length % 2 == 0)
+        {
+            var half = tokens.Length / 2;
+            var allEqual = true;
+            for (var i = 0; i < half; i++)
+            {
+                if (!tokens[i].Equals(tokens[i + half], StringComparison.OrdinalIgnoreCase))
+                {
+                    allEqual = false;
+                    break;
+                }
+            }
+            if (allEqual)
+                return string.Join(" ", tokens.Take(half));
+        }
+        if (tokens.Length >= 3 && tokens.Length % 2 == 1 && tokens[tokens.Length / 2] is "-" or "/" or "|")
+        {
+            var half = tokens.Length / 2;
+            var allEqual = true;
+            for (var i = 0; i < half; i++)
+            {
+                if (!tokens[i].Equals(tokens[i + half + 1], StringComparison.OrdinalIgnoreCase))
+                {
+                    allEqual = false;
+                    break;
+                }
+            }
+            if (allEqual)
+                return string.Join(" ", tokens.Take(half));
+        }
+        return s;
+    }
+
+    private static bool IsSameVendorProfile(PartyStatementFormatProfile existing, string vendorNameKey, string vendorGstin)
+    {
+        if (!string.IsNullOrWhiteSpace(vendorGstin) &&
+            !string.IsNullOrWhiteSpace(existing.VendorGstin) &&
+            existing.VendorGstin.Equals(vendorGstin, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (!string.IsNullOrWhiteSpace(vendorNameKey) &&
+            !string.IsNullOrWhiteSpace(existing.VendorNameKey) &&
+            existing.VendorNameKey.Equals(vendorNameKey, StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return false;
+    }
+
+    private static bool IsStandaloneCreditToken(string text)
+    {
+        var clean = (text ?? string.Empty).Trim().Trim('(', ')', '.', ',');
+        return clean.Equals("CR", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsStandaloneDrOrCrToken(string text)
+    {
+        var clean = (text ?? string.Empty).Trim().Trim('(', ')', '.', ',');
+        return clean.Equals("CR", StringComparison.OrdinalIgnoreCase) ||
+               clean.Equals("DR", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool HasTrailingCreditIndicator(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        if (Regex.IsMatch(text, @"(?:\(\s*DR\.?\s*\)|\bDR\.?)\s*$", RegexOptions.IgnoreCase))
+            return false;
+        return Regex.IsMatch(text, @"(?:\(\s*CR\.?\s*\)|\bCR\.?)\s*$", RegexOptions.IgnoreCase) ||
+               Regex.IsMatch(text, @"\d\s*(?:\(\s*CR\.?\s*\)|CR\.?(?:\b|$))", RegexOptions.IgnoreCase) ||
+               Regex.IsMatch(text, @"\(\s*CR\.?\s*\)", RegexOptions.IgnoreCase);
     }
 
     private static StatementPerspective DeterminePerspective(
@@ -1048,15 +1507,62 @@ public sealed partial class PartyStatementFormatAnalyzer(
 
     private static void ExtractStatementMetadata(List<VisualLine> topLines, ParsedPartyStatement statement)
     {
+        const string GstinPattern = @"([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])";
         var allTopText = string.Join("\n", topLines.Select(l => l.JoinedText));
-        var gstins = Regex.Matches(allTopText, @"\b([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b")
-            .Select(m => m.Value.ToUpperInvariant())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        if (gstins.Count > 0) statement.ClientGstin = gstins[0];
 
         var panMatch = Regex.Match(allTopText, @"\bPAN\s*(?:No\.?)?\s*:?\s*([A-Z]{5}[0-9]{4}[A-Z])\b", RegexOptions.IgnoreCase);
         if (panMatch.Success) statement.ClientPan = panMatch.Groups[1].Value.ToUpperInvariant();
+
+        var gstins = Regex.Matches(allTopText, $@"\b{GstinPattern}\b", RegexOptions.IgnoreCase)
+            .Select(m => m.Value.ToUpperInvariant())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        var labeledPartyGstin = Regex.Match(
+            allTopText,
+            $@"\b(?:(?:Company|Supplier|Vendor|Seller|Issuer)[ \t]+(?:GSTIN|GSTN|GST[ \t]*(?:No\.?|Number)?)|(?:GSTIN|GSTN)[ \t]*(?:\((?:Company|Supplier|Vendor|Seller)\)|of[ \t]+(?:Company|Supplier|Vendor|Seller)))[ \t]*[:\-]?[ \t]*\r?\n?[ \t]*{GstinPattern}\b",
+            RegexOptions.IgnoreCase);
+        var labeledClientGstin = Regex.Match(
+            allTopText,
+            $@"\b(?:(?:Customer|Client|Buyer|Dealer|Recipient)[ \t]+(?:GSTIN|GSTN|GST[ \t]*(?:No\.?|Number)?)|(?:GSTIN|GSTN)[ \t]*(?:\((?:Customer|Client|Buyer|Dealer)\)|of[ \t]+(?:Customer|Client|Buyer|Dealer)))[ \t]*[:\-]?[ \t]*\r?\n?[ \t]*{GstinPattern}\b",
+            RegexOptions.IgnoreCase);
+
+        if (labeledPartyGstin.Success)
+            statement.PartyGstin = labeledPartyGstin.Groups[1].Value.ToUpperInvariant();
+        if (labeledClientGstin.Success)
+            statement.ClientGstin = labeledClientGstin.Groups[1].Value.ToUpperInvariant();
+
+        if (gstins.Count >= 2)
+        {
+            if (string.IsNullOrWhiteSpace(statement.PartyGstin) && string.IsNullOrWhiteSpace(statement.ClientGstin))
+            {
+                var panMatchedClient = !string.IsNullOrWhiteSpace(statement.ClientPan)
+                    ? gstins.FirstOrDefault(g => g.Length == 15 && g.Substring(2, 10).Equals(statement.ClientPan, StringComparison.OrdinalIgnoreCase))
+                    : null;
+                if (panMatchedClient is not null)
+                {
+                    statement.ClientGstin = panMatchedClient;
+                    statement.PartyGstin = gstins.First(g => !g.Equals(panMatchedClient, StringComparison.OrdinalIgnoreCase));
+                }
+                else
+                {
+                    statement.PartyGstin = gstins[0];
+                    statement.ClientGstin = gstins[1];
+                }
+            }
+            else if (string.IsNullOrWhiteSpace(statement.PartyGstin))
+            {
+                statement.PartyGstin = gstins.FirstOrDefault(g => !g.Equals(statement.ClientGstin, StringComparison.OrdinalIgnoreCase)) ?? string.Empty;
+            }
+            else if (string.IsNullOrWhiteSpace(statement.ClientGstin))
+            {
+                statement.ClientGstin = gstins.FirstOrDefault(g => !g.Equals(statement.PartyGstin, StringComparison.OrdinalIgnoreCase)) ?? string.Empty;
+            }
+        }
+        else if (gstins.Count == 1 && string.IsNullOrWhiteSpace(statement.PartyGstin) && string.IsNullOrWhiteSpace(statement.ClientGstin))
+        {
+            statement.ClientGstin = gstins[0];
+        }
 
         var compMatch = Regex.Match(allTopText, @"Company\s+Name\s+([^\r\n]+?)(?=\s+Period\b|$)", RegexOptions.IgnoreCase);
         if (compMatch.Success)
@@ -1095,15 +1601,21 @@ public sealed partial class PartyStatementFormatAnalyzer(
                 statement.SecurityDepositAmount = sdVal;
         }
 
-        var obMatch = Regex.Match(allTopText, @"Opening\s+Balance(?:s|\(s\))?\s*:?\s*(-?[0-9,]+\.\d{2}-?)\s*(?:\(?(DR|CR)\)?)?", RegexOptions.IgnoreCase);
+        var obMatch = Regex.Match(
+            allTopText,
+            @"Opening\s+Balance(?:s|\(s\))?\s*:?\s*(?:₹|Rs\.?\s*|INR\s*)?(\(?-?[0-9,]+(?:\.\d{1,2})?-?\)?)(?!\.\d)\s*(?:\(\s*(DR|CR)\.?\s*\)|\b(DR|CR)\.?\b)?",
+            RegexOptions.IgnoreCase);
         if (obMatch.Success)
         {
-            var rawTok = obMatch.Groups[1].Value;
-            var hasNeg = rawTok.StartsWith('-') || rawTok.EndsWith('-');
+            var rawTok = obMatch.Groups[1].Value.Trim();
+            var hasParens = rawTok.StartsWith('(') && rawTok.EndsWith(')');
+            if (hasParens) rawTok = rawTok[1..^1].Trim();
+            var hasNeg = hasParens || rawTok.StartsWith('-') || rawTok.EndsWith('-');
             var cleanNum = rawTok.Trim('-', ' ');
+            var sideTok = obMatch.Groups[2].Success ? obMatch.Groups[2].Value : obMatch.Groups[3].Value;
             if (decimal.TryParse(cleanNum.Replace(",", ""), NumberStyles.Any, CultureInfo.InvariantCulture, out var obVal))
             {
-                if (hasNeg || obMatch.Groups[2].Value.Equals("CR", StringComparison.OrdinalIgnoreCase))
+                if (hasNeg || sideTok.Equals("CR", StringComparison.OrdinalIgnoreCase))
                     obVal = -Math.Abs(obVal);
                 statement.StatementRawOpeningBalance = obVal;
             }
@@ -1138,7 +1650,7 @@ public sealed partial class PartyStatementFormatAnalyzer(
         Regex.IsMatch(text, @"^(Page\s+\d+\s+of\s+\d+|CIN\s+No\.|CUSTOMER\s+ACCOUNT\s+STATEMENT)", RegexOptions.IgnoreCase);
 
     private static bool IsFooterDisclaimerLine(string text) =>
-        Regex.IsMatch(text, @"^(Seal\s+and\s+Signature|Document\s+Abbrevation|Dump\s+Abbrevation|BR\s*-|CR\s*-|3002\s*-|NOTE:-|Failing\s+which|\*\*\s*This\s+is\s+computer|\*\s*SCL\s+is\s+issuing|You\s+are\s+requested\s+to|discrepancy\s+or\s+objection|communication\s+to\s+email|Balance\s+Confirmed|Date\s*:)", RegexOptions.IgnoreCase);
+        Regex.IsMatch(text, @"^(Seal\s+and\s+Signature|Document\s+Abbrevation|Dump\s+Abbrevation|BR\s*-|CR\s*-|3002\s*-|NOTE:-|Failing\s+which|\*\*\s*This\s+is\s+computer|\*\s*SCL\s+is\s+issuing|You\s+are\s+requested\s+to|discrepancy\s+or\s+objection|communication\s+to\s+email|Balance\s+Confirmed)", RegexOptions.IgnoreCase);
 
     private static bool IsRepeatedTableHeader(string text, List<StatementColumnDefinition> headerDefs)
     {
@@ -1147,36 +1659,93 @@ public sealed partial class PartyStatementFormatAnalyzer(
             return true;
         return headerDefs.Count >= 3 &&
                text.Contains("Debit", StringComparison.OrdinalIgnoreCase) &&
-               text.Contains("Balance", StringComparison.OrdinalIgnoreCase) &&
+               (text.Contains("Balance", StringComparison.OrdinalIgnoreCase) || text.Contains("Credit", StringComparison.OrdinalIgnoreCase)) &&
                !TryParseDateToken(text.Split(' ').FirstOrDefault() ?? "", out _);
     }
 
-    private static bool TryExtractLeadingDate(List<VisualToken> tokens, out DateTime date, out int nextIndex)
+    private static bool TryExtractLeadingDate(
+        List<VisualToken> tokens,
+        out DateTime date,
+        out int nextIndex,
+        bool allowExcelSerialDate = false,
+        bool uses1904DateSystem = false,
+        double? expectedDateColLeftX = null)
     {
         date = default;
         nextIndex = 0;
         if (tokens.Count == 0) return false;
         var first = tokens[0].Text.Trim();
-        if (TryParseDateToken(first, out date))
+        var canTrySerial = allowExcelSerialDate &&
+                           (!expectedDateColLeftX.HasValue || Math.Abs(tokens[0].Left - expectedDateColLeftX.Value) <= 10.0);
+        if (TryParseDateToken(first, out date, canTrySerial, uses1904DateSystem))
         {
             nextIndex = 1;
+            return true;
+        }
+        if (tokens.Count >= 3 && !allowExcelSerialDate)
+        {
+            var candidate = $"{tokens[0].Text.Trim()} {tokens[1].Text.Trim()} {tokens[2].Text.Trim()}";
+            if (TryParseDateToken(candidate, out date, allowExcelSerialDate: false, uses1904DateSystem: false))
+            {
+                nextIndex = 3;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryParseDateToken(
+        string text,
+        out DateTime date,
+        bool allowExcelSerialDate = false,
+        bool uses1904DateSystem = false)
+    {
+        date = default;
+        var clean = (text ?? string.Empty).Trim();
+        if (clean.Length == 0 || clean.Length > 32) return false;
+
+        if (allowExcelSerialDate &&
+            Regex.IsMatch(clean, @"^\d{5}(?:\.\d+)?$") &&
+            double.TryParse(clean, NumberStyles.Float, CultureInfo.InvariantCulture, out var serial) &&
+            serial >= 20000d && serial <= 70000d)
+        {
+            try
+            {
+                date = (uses1904DateSystem
+                    ? new DateTime(1904, 1, 1).AddDays(serial)
+                    : DateTime.FromOADate(serial)).Date;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        if (clean.Length < 6) return false;
+
+        var normalized = clean.EndsWith("Z", StringComparison.OrdinalIgnoreCase) && clean.Contains('T')
+            ? clean[..^1]
+            : clean;
+        normalized = Regex.Replace(normalized, @"\s+", " ");
+
+        if (DateTime.TryParseExact(normalized, SupportedDateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+        {
+            date = parsed.Date;
             return true;
         }
         return false;
     }
 
-    private static bool TryParseDateToken(string text, out DateTime date)
-    {
-        date = default;
-        var clean = (text ?? string.Empty).Trim();
-        if (clean.Length < 8 || clean.Length > 15) return false;
-        return DateTime.TryParseExact(clean, SupportedDateFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
-    }
+    private static bool IsMoneyLikeToken(string text, bool allowRelaxedSpreadsheet = false) =>
+        TryParseMoneyToken(text, out _, out _, out _, allowRelaxedSpreadsheet);
 
-    private static bool IsMoneyLikeToken(string text) =>
-        TryParseMoneyToken(text, out _, out _, out _);
-
-    private static bool TryParseMoneyToken(string raw, out decimal value, out bool hasTrailingMinus, out bool isThreeDecimalQuantity)
+    private static bool TryParseMoneyToken(
+        string raw,
+        out decimal value,
+        out bool hasTrailingMinus,
+        out bool isThreeDecimalQuantity,
+        bool allowRelaxedSpreadsheet = false)
     {
         value = 0m;
         hasTrailingMinus = false;
@@ -1184,43 +1753,81 @@ public sealed partial class PartyStatementFormatAnalyzer(
         var t = (raw ?? string.Empty).Trim();
         if (t.Length == 0) return false;
 
+        var hasCreditIndicator = false;
+        if (allowRelaxedSpreadsheet)
+        {
+            var sideMatch = Regex.Match(t, @"(?<=[\d\)\.\-\s])\(?(CR|DR)\.?\s*\)?$", RegexOptions.IgnoreCase);
+            if (sideMatch.Success && sideMatch.Index > 0)
+            {
+                hasCreditIndicator = sideMatch.Groups[1].Value.Equals("CR", StringComparison.OrdinalIgnoreCase);
+                t = t[..sideMatch.Index].Trim();
+                if (t.Length == 0) return false;
+            }
+        }
+
         if (t.EndsWith('-'))
         {
             hasTrailingMinus = true;
-            t = t[..^1];
+            t = t[..^1].Trim();
         }
         else if (t.StartsWith('(') && t.EndsWith(')') && t.Length > 2)
         {
             hasTrailingMinus = true;
-            t = t[1..^1];
+            t = t[1..^1].Trim();
+        }
+
+        var hasLeadingMinus = false;
+        if (allowRelaxedSpreadsheet)
+        {
+            if (t.StartsWith('-'))
+            {
+                hasLeadingMinus = true;
+                t = t[1..].Trim();
+            }
+            t = Regex.Replace(t, @"^(?:₹|INR\.?|RS\.?)\s*", string.Empty, RegexOptions.IgnoreCase).Trim();
+            if (!hasLeadingMinus && t.StartsWith('-'))
+            {
+                hasLeadingMinus = true;
+                t = t[1..].Trim();
+            }
         }
 
         // Distinguish 3-decimal weights (10.000-) from money (69,998.00)
         if (Regex.IsMatch(t, @"^\d[\d,]*\.\d{3}$"))
         {
             isThreeDecimalQuantity = true;
-            _ = decimal.TryParse(t.Replace(",", ""), NumberStyles.Any, CultureInfo.InvariantCulture, out value);
-            if (hasTrailingMinus) value = -value;
+            if (!decimal.TryParse(t.Replace(",", ""), NumberStyles.Any, CultureInfo.InvariantCulture, out value))
+                return false;
+            if ((hasTrailingMinus || hasLeadingMinus || hasCreditIndicator) && value > 0m) value = -value;
             return true;
         }
 
-        if (!Regex.IsMatch(t, @"^-?\d[\d,]*\.\d{2}$"))
+        var validPattern = allowRelaxedSpreadsheet
+            ? @"^-?\d[\d,]*(?:\.\d+)?$"
+            : @"^-?\d[\d,]*\.\d{2}$";
+        if (!Regex.IsMatch(t, validPattern))
             return false;
 
         if (!decimal.TryParse(t.Replace(",", ""), NumberStyles.Any, CultureInfo.InvariantCulture, out value))
             return false;
 
-        if (hasTrailingMinus && value > 0m) value = -value;
+        if (allowRelaxedSpreadsheet)
+            value = Math.Round(value, 2, MidpointRounding.AwayFromZero);
+
+        if ((hasTrailingMinus || hasLeadingMinus || hasCreditIndicator) && value > 0m) value = -value;
         return true;
     }
 
-    private static List<decimal> ExtractSignedMoneyTokens(List<VisualToken> tokens, out bool sawTrailingMinus)
+    private static List<decimal> ExtractSignedMoneyTokens(
+        List<VisualToken> tokens,
+        out bool sawTrailingMinus,
+        bool allowRelaxedSpreadsheet = false)
     {
         sawTrailingMinus = false;
         var list = new List<decimal>();
         foreach (var t in tokens)
         {
-            if (TryParseMoneyToken(t.Text, out var val, out var tm, out var isQty) && !isQty)
+            if (TryParseMoneyToken(t.Text, out var val, out var tm, out var isQty, allowRelaxedSpreadsheet) && !isQty)
             {
                 if (tm) sawTrailingMinus = true;
                 list.Add(val);
@@ -1251,26 +1858,50 @@ public static class PartyStatementClusterHelper
 {
     public static string BuildClusterKey(string? remarks, string? statementType, string? refTag)
     {
+        var st = string.IsNullOrWhiteSpace(statementType) ? "TXN" : statementType.Trim().ToUpperInvariant();
         var r = (remarks ?? string.Empty).ToUpperInvariant();
+        var tag = (refTag ?? string.Empty).Trim().ToUpperInvariant();
         if (r.Length == 0)
-            return $"{(statementType ?? "TXN").ToUpperInvariant()}|EMPTY";
+        {
+            if (st is "INV" or "INC") return $"{st}|TAX_INVOICE";
+            if (st is "BR" or "CR") return $"{st}|BANK_PAYMENT";
+            return $"{st}|EMPTY";
+        }
 
         // Canonical known scheme families (self-learning baseline + preserved custom text normalization)
-        if (r.Contains("PARKED A/C") && (r.Contains("TRANSFER TO") || r.Contains("HOLD"))) return $"{statementType}|PARKED_AC_HOLD";
-        if (r.Contains("PARKED A/C") && (r.Contains("TRANSFER FROM") || r.Contains("RELEASE"))) return $"{statementType}|PARKED_AC_RELEASE";
-        if (r.Contains("SSD TO TRADING") || r.Contains("SSD TRADING TRF") || r.Contains("TRF FROM SSD") || r.Contains("SECURITY DEPOSITE ADJUSTED")) return $"{statementType}|SD_ADJUST_OR_TRF_OUT";
-        if (r.Contains("AMT TRF TO SECURITY") || r.Contains("AMOUNT TRANS TO SECURITY")) return $"{statementType}|SD_TRF_TO_DEPOSIT";
-        if (r.Contains("SD INT") || r.Contains("SECURITY INTEREST")) return $"{statementType}|SD_INTEREST";
-        if (r.Contains("TDS") && r.Contains("194R")) return $"{statementType}|TDS_194R";
-        if (r.Contains("TDS ON SD") || r.Contains("TDS U/S 194A")) return $"{statementType}|TDS_ON_SD";
-        if (r.Contains("TRF.TO S") || r.Contains("TRF TO SSD") || r.Contains("TRF. TO SSD") || r.Contains("TRF SSD")) return $"{statementType}|TRF_TO_SSD";
-        if (r.Contains("QUANTITY DISC")) return $"{statementType}|QUANTITY_DISC";
-        if (r.Contains("RATE DIFF") || r.Contains("RD POST SALES")) return $"{statementType}|RATE_DIFF_POST_SALES";
-        if (r.Contains("FREIGHT RBT") || r.Contains("FAC DISP FREIGHT")) return $"{statementType}|FREIGHT_REBATE";
-        if (r.Contains("PLANT DIRECT DISP") || r.Contains("PLANT DISP DISC")) return $"{statementType}|PLANT_DISP_DISC";
-        if (r.Contains("MOU DISC")) return $"{statementType}|MOU_DISC";
-        if (r.Contains("TOUR SCHEME")) return $"{statementType}|TOUR_SCHEME";
-        if (r.Contains("KIND SCHEME") || r.Contains("DLR SPOUSE")) return $"{statementType}|PERQUISITE_194R_SCHEME";
+        if (r.Contains("PARKED A/C") && (r.Contains("TRANSFER TO") || r.Contains("HOLD"))) return $"{st}|PARKED_AC_HOLD";
+        if (r.Contains("PARKED A/C") && (r.Contains("TRANSFER FROM") || r.Contains("RELEASE"))) return $"{st}|PARKED_AC_RELEASE";
+        if (r.Contains("SSD TO TRADING") || r.Contains("SSD TRADING TRF") || r.Contains("TRF FROM SSD") ||
+            r.Contains("SECURITY DEPOSITE ADJUSTED") || r.Contains("SECURITY DEPOSIT ADJUSTED"))
+            return $"{st}|SD_ADJUST_OR_TRF_OUT";
+        // CRITICAL: SD_TRF_TO_DEPOSIT MUST come BEFORE TRF_TO_SSD so Shree Cement's "AMT TRF TO SECURITY" contra-loop stays SD_TRF_TO_DEPOSIT!
+        if (r.Contains("AMT TRF TO SECURITY") || r.Contains("AMOUNT TRANS TO SECURITY")) return $"{st}|SD_TRF_TO_DEPOSIT";
+
+        // CRITICAL: Evaluate TDS BEFORE SD_INTEREST so "TDS ON SD INT" never misclassifies as SD_INTEREST!
+        if (r.Contains("TDS") && r.Contains("194R")) return $"{st}|TDS_194R";
+        if (r.Contains("TDS ON SD") || r.Contains("TDS U/S 194A") || (r.Contains("TDS") && (r.Contains("SECURITY") || r.Contains("SD INT"))))
+            return $"{st}|TDS_ON_SD";
+        if (Regex.IsMatch(r, @"\bTDS\b")) return $"{st}|TDS_DEDUCTION";
+
+        if (r.Contains("SD INT") || r.Contains("SECURITY INTEREST")) return $"{st}|SD_INTEREST";
+        if (r.Contains("TRF.TO S") || r.Contains("TRF TO SSD") || r.Contains("TRF. TO SSD") || r.Contains("TRF SSD") ||
+            (r.Contains("TRF.T") && (st == "DN" || tag == "TRANSFER" || r.Contains("TRANSFER"))))
+            return $"{st}|TRF_TO_SSD";
+        if (r.Contains("QUANTITY DISC")) return $"{st}|QUANTITY_DISC";
+        if (r.Contains("RATE DIFF") || r.Contains("RD POST SALES")) return $"{st}|RATE_DIFF_POST_SALES";
+        if (r.Contains("FREIGHT RBT") || r.Contains("FAC DISP FREIGHT")) return $"{st}|FREIGHT_REBATE";
+        if (r.Contains("PLANT DIRECT DISP") || r.Contains("PLANT DISP DISC")) return $"{st}|PLANT_DISP_DISC";
+        if (r.Contains("MOU DISC")) return $"{st}|MOU_DISC";
+        if (r.Contains("TOUR SCHEME")) return $"{st}|TOUR_SCHEME";
+        if (r.Contains("KIND SCHEME") || r.Contains("DLR SPOUSE")) return $"{st}|PERQUISITE_194R_SCHEME";
+        if (r.Contains("CASH DISC") ||
+            ((st is "CN" or "DN" or "DG" || (tag == "PCC" && st is not ("INV" or "INC" or "BR" or "CR"))) &&
+             Regex.IsMatch(r, @"\bCD\b")))
+            return $"{st}|CASH_DISC";
+
+        // Standard tax invoices & bank/cash receipts/payments so MonthlyRows/SimilarClusters never show garbled vehicle/UTR text
+        if (st is "INV" or "INC") return $"{st}|TAX_INVOICE";
+        if (st is "BR" or "CR") return $"{st}|BANK_PAYMENT";
 
         // Generic period-stripping normalizer so any unseen format also clusters across months!
         var cleaned = Regex.Replace(r, @"\b(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|SEPT|OCT|NOV|DEC)('?\d{2,4})?\b", " ");
@@ -1281,13 +1912,15 @@ public static class PartyStatementClusterHelper
         cleaned = Regex.Replace(cleaned, @"[^A-Z\s]+", " ");
         cleaned = Regex.Replace(cleaned, @"\s{2,}", " ").Trim();
         if (cleaned.Length > 42) cleaned = cleaned[..42].Trim();
-        return $"{(statementType ?? "TXN").ToUpperInvariant()}|{(refTag ?? string.Empty).ToUpperInvariant()}|{cleaned}";
+        return $"{st}|{tag}|{cleaned}";
     }
 
     public static string BuildFriendlyClusterLabel(string? remarks, string? statementType, string? refTag)
     {
         var key = BuildClusterKey(remarks, statementType, refTag);
-        var part = key.Split('|').LastOrDefault() ?? key;
+        var segments = key.Split('|');
+        var st = segments.Length > 0 ? segments[0] : string.Empty;
+        var part = segments.LastOrDefault() ?? key;
         return part switch
         {
             "PARKED_AC_HOLD" => "GST Hold Parked A/C (To)",
@@ -1297,6 +1930,7 @@ public static class PartyStatementClusterHelper
             "SD_INTEREST" => "Security Deposit Interest",
             "TDS_194R" => "TDS u/s 194R",
             "TDS_ON_SD" => "TDS on Security Deposit Interest",
+            "TDS_DEDUCTION" => "TDS Deduction",
             "TRF_TO_SSD" => "Discount Transfer to SSD",
             "QUANTITY_DISC" => "Quantity Discount (PCC)",
             "RATE_DIFF_POST_SALES" => "Rate Difference Post Sales (PCC)",
@@ -1305,6 +1939,11 @@ public static class PartyStatementClusterHelper
             "MOU_DISC" => "MOU Discount (PCC)",
             "TOUR_SCHEME" => "Tour Scheme Credit Note",
             "PERQUISITE_194R_SCHEME" => "194R Perquisite Scheme Pair",
+            "CASH_DISC" => "Cash Discount",
+            "TAX_INVOICE" => "Tax Invoice",
+            "BANK_PAYMENT" => st.Equals("CR", StringComparison.OrdinalIgnoreCase)
+                ? "Cash Receipt / Payment"
+                : "Bank Receipt / Payment",
             _ => string.IsNullOrWhiteSpace(part) ? "Other Transaction" : CultureInfo.InvariantCulture.TextInfo.ToTitleCase(part.ToLowerInvariant().Replace('_', ' '))
         };
     }

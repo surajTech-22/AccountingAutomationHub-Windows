@@ -10,6 +10,8 @@ public static class VoucherBeingPolicyRuntime
     private static readonly Lock SyncRoot = new();
     private static VoucherBeingSettings _current = new();
 
+    public static event EventHandler? Changed;
+
     public static VoucherBeingSettings Current
     {
         get { lock (SyncRoot) return Clone(_current); }
@@ -21,6 +23,7 @@ public static class VoucherBeingPolicyRuntime
         {
             _current = settings is null ? new VoucherBeingSettings() : Clone(settings);
         }
+        Changed?.Invoke(null, EventArgs.Empty);
     }
 
     public static string ApplyForNewOrUnbound(string? narration, string? voucherType) =>

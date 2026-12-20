@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO.Compression;
 using System.Security;
 using System.Text;
+using System.Text.RegularExpressions;
 using AccountingAutomationHub.Application.Reconciliation;
 using AccountingAutomationHub.Domain.Reconciliation;
 
@@ -13,14 +14,18 @@ namespace AccountingAutomationHub.Infrastructure.Reconciliation;
 /// </summary>
 public sealed class PartyReconciliationWorkbookExporter : IPartyReconciliationWorkbookExporter
 {
+    private static readonly CultureInfo InCulture = CultureInfo.GetCultureInfo("en-IN");
+
     public void ExportWorkbook(string destinationPath, LedgerVerificationResult result)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
         ArgumentNullException.ThrowIfNull(result);
 
-        var dir = Path.GetDirectoryName(destinationPath);
+        var fullPath = Path.GetFullPath(destinationPath);
+        var dir = Path.GetDirectoryName(fullPath);
         if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
-        if (File.Exists(destinationPath)) File.Delete(destinationPath);
+        var tempDir = !string.IsNullOrWhiteSpace(dir) ? dir : Path.GetTempPath();
+        var tempPath = Path.Combine(tempDir, $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp");
 
         var sheets = new (string Name, string Xml)[]
         {
@@ -31,20 +36,32 @@ public sealed class PartyReconciliationWorkbookExporter : IPartyReconciliationWo
             ("Period Clusters", BuildClustersSheet(result))
         };
 
-        using var archive = ZipFile.Open(destinationPath, ZipArchiveMode.Create);
-        WriteContentTypes(archive, sheets.Length);
-        WriteEntry(archive, "_rels/.rels", """
-            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
-              <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
-            </Relationships>
-            """);
-        WriteWorkbookXml(archive, sheets.Select(s => s.Name).ToArray());
-        WriteWorkbookRels(archive, sheets.Length);
-        WriteStyles(archive);
+        try
+        {
+            using (var archive = ZipFile.Open(tempPath, ZipArchiveMode.Create))
+            {
+                WriteContentTypes(archive, sheets.Length);
+                WriteEntry(archive, "_rels/.rels", """
+                    <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+                    <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+                      <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+                    </Relationships>
+                    """);
+                WriteWorkbookXml(archive, sheets.Select(s => s.Name).ToArray());
+                WriteWorkbookRels(archive, sheets.Length);
+                WriteStyles(archive);
 
-        for (var i = 0; i < sheets.Length; i++)
-            WriteEntry(archive, $"xl/worksheets/sheet{i + 1}.xml", sheets[i].Xml);
+                for (var i = 0; i < sheets.Length; i++)
+                    WriteEntry(archive, $"xl/worksheets/sheet{i + 1}.xml", sheets[i].Xml);
+            }
+
+            File.Move(tempPath, fullPath, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            throw;
+        }
     }
 
     // Styles: 0=Normal, 1=Bold Header (#E2E8F0), 2=Amount, 3=Green Match (#DCFCE7), 4=Amber Alert (#FEF3C7), 5=Red Action (#FEE2E2), 6=Green Amount
@@ -52,23 +69,59 @@ public sealed class PartyReconciliationWorkbookExporter : IPartyReconciliationWo
     {
         var sb = StartSheet();
         var row = 1;
+        var stmt = r.Statement;
+        var buckets = r.BridgeBuckets ?? [];
+        var obVariance = Math.Round(r.AahOpeningBalance - r.StatementOpeningBalance, 2, MidpointRounding.AwayFromZero);
+        var isReconciled = Math.Abs(r.UnexplainedDifference) < 0.05m;
+        var proofStyle = isReconciled ? 3 : 5;
+
         AddRow(sb, row++, 1, [$"3-Way Party Ledger Verification Bridge — {r.PartyLedgerName} ({r.FinancialYear})"]);
-        AddRow(sb, row++, 0, ["Source Statement:", r.Statement.FileName, "Security Deposit (Stmt):", r.Statement.SecurityDepositText]);
+        AddRow(sb, row++, 0, ["Source Statement:", stmt?.FileName ?? string.Empty, "Security Deposit (Stmt):", stmt?.SecurityDepositText ?? string.Empty]);
         AddRow(sb, row++, 0, ["AAH Opening Balance:", LedgerBalanceTextFormatter.FormatSigned(r.AahOpeningBalance), "Tally Opening Balance:", LedgerBalanceTextFormatter.FormatSigned(r.TallyOpeningBalance)]);
         AddRow(sb, row++, 0, ["Statement Opening Balance:", LedgerBalanceTextFormatter.FormatSigned(r.StatementOpeningBalance), "SD Asset (Books):", LedgerBalanceTextFormatter.FormatSigned(r.SecurityDepositBooksBalance)]);
+        if (Math.Abs(obVariance) > 0.005m)
+        {
+            AddRow(sb, row++, 4, [
+                "Opening Balance Variance (AAH - Stmt):",
+                LedgerBalanceTextFormatter.FormatSigned(obVariance),
+                "Note:",
+                "Opening balance differs between AAH Books and Party Statement; variance is reflected honestly in Unexplained Difference."
+            ]);
+        }
         row++;
         AddRow(sb, row++, 1, ["Step / Bucket", "Category", "Entries", "Signed Effect (Rs.)", "Suggested Ledger", "Status"]);
-        AddRow(sb, row++, 0, ["AAH Books Closing Balance", "Books", "", r.AahClosingBalance.ToString("0.00", CultureInfo.InvariantCulture), r.PartyLedgerName, "Baseline"]);
-        AddRow(sb, row++, 0, ["Live Tally XML Closing Balance", "Tally Reference", "", r.TallyClosingBalance.ToString("0.00", CultureInfo.InvariantCulture), r.LinkedTallyCompany, $"Diff vs AAH: {Math.Abs(r.TallyClosingBalance - r.AahClosingBalance):N2}"]);
+        AddRow(sb, row++, 0, ["AAH Books Closing Balance", "Books", "", FormatInAmount(r.AahClosingBalance), r.PartyLedgerName ?? string.Empty, "Baseline"]);
+        AddRow(sb, row++, 0, ["Live Tally XML Closing Balance", "Tally Reference", "", FormatInAmount(r.TallyClosingBalance), r.LinkedTallyCompany ?? string.Empty, $"Diff vs AAH: {FormatInAmount(Math.Abs(r.TallyClosingBalance - r.AahClosingBalance))}"]);
 
-        foreach (var b in r.BridgeBuckets)
+        foreach (var b in buckets)
         {
             var st = b.IsResolved ? 3 : 4;
-            AddRow(sb, row++, st, [b.Title, b.Bucket.ToString(), b.EntryCount.ToString(), b.SignedAdjustmentDelta.ToString("0.00", CultureInfo.InvariantCulture), b.SuggestedContraLedger, b.IsResolved ? "Posted / Cleared" : "Open Action"]);
+            AddRow(sb, row++, st, [
+                b.Title ?? string.Empty,
+                b.Bucket.ToString(),
+                b.EntryCount.ToString(InCulture),
+                FormatInAmount(b.SignedAdjustmentDelta),
+                b.SuggestedContraLedger ?? string.Empty,
+                b.IsResolved ? "Posted / Cleared" : "Open Action"
+            ]);
         }
 
-        AddRow(sb, row++, 3, ["Explained Reconciled Balance", "Proof", "", (r.AahClosingBalance + r.ExplainedBridgeTotal).ToString("0.00", CultureInfo.InvariantCulture), "Target = Statement Closing", $"Unexplained Diff: {r.UnexplainedDifference:N2}"]);
-        AddRow(sb, row++, 3, ["Statement Closing Balance", "External", "", r.StatementClosingBalance.ToString("0.00", CultureInfo.InvariantCulture), r.Statement.PartyName, Math.Abs(r.UnexplainedDifference) < 0.05m ? "RECONCILED 0.00" : "CHECK VARIANCE"]);
+        AddRow(sb, row++, proofStyle, [
+            "Explained Reconciled Balance",
+            "Proof",
+            "",
+            FormatInAmount(r.AahClosingBalance + r.ExplainedBridgeTotal),
+            "Target = Statement Closing",
+            $"Unexplained Diff: {FormatInAmount(r.UnexplainedDifference)}"
+        ]);
+        AddRow(sb, row++, proofStyle, [
+            "Statement Closing Balance",
+            "External",
+            "",
+            FormatInAmount(r.StatementClosingBalance),
+            stmt?.PartyName ?? string.Empty,
+            isReconciled ? "RECONCILED 0.00" : "CHECK VARIANCE"
+        ]);
         return EndSheet(sb);
     }
 
@@ -77,28 +130,30 @@ public sealed class PartyReconciliationWorkbookExporter : IPartyReconciliationWo
         var sb = StartSheet();
         var row = 1;
         AddRow(sb, row++, 1, ["Date", "Stmt Doc / ODN", "Stmt Remarks", "Stmt Book Dr", "Stmt Book Cr", "AAH Doc", "AAH Dr", "AAH Cr", "Tally XML Doc", "Tally Dr", "Tally Cr", "Status", "Bucket", "Note"]);
-        foreach (var m in r.LineMatches)
+        foreach (var m in r.LineMatches ?? [])
         {
             var style = m.IsResolved || m.Status is LedgerMatchStatus.Matched3Way or LedgerMatchStatus.MatchedRounding or LedgerMatchStatus.ContraLoop
                 ? 3
-                : m.Status is LedgerMatchStatus.CrossLedgerAlert or LedgerMatchStatus.TallyAahMismatch
+                : m.Status is LedgerMatchStatus.CrossLedgerAlert or LedgerMatchStatus.TallyAahMismatch or LedgerMatchStatus.MissingInTally
                     ? 4
                     : 5;
+            var aahDocs = m.AahEntries is null ? string.Empty : string.Join("; ", m.AahEntries.Select(e => e.DisplayDoc));
+            var tallyDocs = m.TallyEntries is null ? string.Empty : string.Join("; ", m.TallyEntries.Select(e => e.DisplayDoc));
             AddRow(sb, row++, style, [
-                m.Date.ToString("dd-MM-yyyy"),
+                m.Date.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture),
                 m.StatementLine?.BestDocumentKey ?? string.Empty,
-                m.StatementLine?.Particulars ?? m.OriginalNarration,
-                m.StatementLine?.BookDebit.ToString("N2", CultureInfo.InvariantCulture) ?? "0.00",
-                m.StatementLine?.BookCredit.ToString("N2", CultureInfo.InvariantCulture) ?? "0.00",
-                string.Join("; ", m.AahEntries.Select(e => e.DisplayDoc)),
-                m.AahDebitTotal.ToString("N2", CultureInfo.InvariantCulture),
-                m.AahCreditTotal.ToString("N2", CultureInfo.InvariantCulture),
-                string.Join("; ", m.TallyEntries.Select(e => e.DisplayDoc)),
-                m.TallyDebitTotal.ToString("N2", CultureInfo.InvariantCulture),
-                m.TallyCreditTotal.ToString("N2", CultureInfo.InvariantCulture),
+                m.StatementLine?.Particulars ?? m.OriginalNarration ?? string.Empty,
+                FormatInAmount(m.StatementLine?.BookDebit ?? 0m),
+                FormatInAmount(m.StatementLine?.BookCredit ?? 0m),
+                aahDocs,
+                FormatInAmount(m.AahDebitTotal),
+                FormatInAmount(m.AahCreditTotal),
+                tallyDocs,
+                FormatInAmount(m.TallyDebitTotal),
+                FormatInAmount(m.TallyCreditTotal),
                 m.IsResolved ? "Resolved (Green)" : m.Status.ToString(),
                 m.Bucket.ToString(),
-                m.Note
+                m.Note ?? string.Empty
             ]);
         }
         return EndSheet(sb);
@@ -109,21 +164,21 @@ public sealed class PartyReconciliationWorkbookExporter : IPartyReconciliationWo
         var sb = StartSheet();
         var row = 1;
         AddRow(sb, row++, 1, ["Date", "Stmt Dr", "Stmt Cr", "Stmt Running Bal", "AAH Dr", "AAH Cr", "AAH Running Bal", "Tally Running Bal", "Diff (AAH - Stmt)", "Status", "Notes"]);
-        foreach (var d in r.DailyRows)
+        foreach (var d in r.DailyRows ?? [])
         {
             var style = d.Status == LedgerMatchStatus.Matched3Way ? 3 : d.Status == LedgerMatchStatus.TallyAahMismatch ? 4 : 5;
             AddRow(sb, row++, style, [
-                d.Date.ToString("dd-MM-yyyy"),
-                d.StatementDebit.ToString("N2", CultureInfo.InvariantCulture),
-                d.StatementCredit.ToString("N2", CultureInfo.InvariantCulture),
+                d.Date.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture),
+                FormatInAmount(d.StatementDebit),
+                FormatInAmount(d.StatementCredit),
                 LedgerBalanceTextFormatter.FormatSigned(d.StatementRunningBalance),
-                d.AahDebit.ToString("N2", CultureInfo.InvariantCulture),
-                d.AahCredit.ToString("N2", CultureInfo.InvariantCulture),
+                FormatInAmount(d.AahDebit),
+                FormatInAmount(d.AahCredit),
                 LedgerBalanceTextFormatter.FormatSigned(d.AahRunningBalance),
                 LedgerBalanceTextFormatter.FormatSigned(d.TallyRunningBalance),
-                d.DifferenceVsStatement.ToString("N2", CultureInfo.InvariantCulture),
+                FormatInAmount(d.DifferenceVsStatement),
                 d.Status.ToString(),
-                d.Note
+                d.Note ?? string.Empty
             ]);
         }
         return EndSheet(sb);
@@ -134,20 +189,24 @@ public sealed class PartyReconciliationWorkbookExporter : IPartyReconciliationWo
         var sb = StartSheet();
         var row = 1;
         AddRow(sb, row++, 1, ["Month", "Stmt Dr", "Stmt Cr", "Stmt Closing", "AAH Dr", "AAH Cr", "AAH Closing", "Tally Closing", "Status", "Notes"]);
-        foreach (var m in r.MonthlyRows)
+        foreach (var m in r.MonthlyRows ?? [])
         {
-            var style = m.MovementMatchedBetweenStmtAndAah && m.TallyMatchesAah ? 3 : !m.TallyMatchesAah ? 4 : 5;
+            var style = m.MovementMatchedBetweenStmtAndAah && m.ClosingMatchedBetweenStmtAndAah && m.TallyMatchesAah
+                ? 3
+                : !m.TallyMatchesAah
+                    ? 4
+                    : 5;
             AddRow(sb, row++, style, [
-                m.MonthLabel,
-                m.StatementDebit.ToString("N2", CultureInfo.InvariantCulture),
-                m.StatementCredit.ToString("N2", CultureInfo.InvariantCulture),
+                m.MonthLabel ?? string.Empty,
+                FormatInAmount(m.StatementDebit),
+                FormatInAmount(m.StatementCredit),
                 LedgerBalanceTextFormatter.FormatSigned(m.StatementClosing),
-                m.AahDebit.ToString("N2", CultureInfo.InvariantCulture),
-                m.AahCredit.ToString("N2", CultureInfo.InvariantCulture),
+                FormatInAmount(m.AahDebit),
+                FormatInAmount(m.AahCredit),
                 LedgerBalanceTextFormatter.FormatSigned(m.AahClosing),
                 LedgerBalanceTextFormatter.FormatSigned(m.TallyClosing),
-                m.StatusBadge,
-                m.Note
+                m.StatusBadge ?? string.Empty,
+                m.Note ?? string.Empty
             ]);
         }
         return EndSheet(sb);
@@ -158,21 +217,31 @@ public sealed class PartyReconciliationWorkbookExporter : IPartyReconciliationWo
         var sb = StartSheet();
         var row = 1;
         AddRow(sb, row++, 1, ["Cluster Name", "Entries", "Bucket", "Book Debit", "Book Credit", "Net Signed", "Suggested Action", "Target Ledger", "Sample Narration"]);
-        foreach (var c in r.SimilarClusters)
+        foreach (var c in r.SimilarClusters ?? [])
         {
             AddRow(sb, row++, 4, [
-                c.DisplayName,
-                c.EntryCount.ToString(),
+                c.DisplayName ?? string.Empty,
+                c.EntryCount.ToString(InCulture),
                 c.Bucket.ToString(),
-                c.TotalBookDebit.ToString("N2", CultureInfo.InvariantCulture),
-                c.TotalBookCredit.ToString("N2", CultureInfo.InvariantCulture),
-                c.NetSignedAmount.ToString("N2", CultureInfo.InvariantCulture),
+                FormatInAmount(c.TotalBookDebit),
+                FormatInAmount(c.TotalBookCredit),
+                FormatInAmount(c.NetSignedAmount),
                 c.SuggestedAction.ToString(),
-                c.SuggestedContraLedger,
-                c.SampleNarration
+                c.SuggestedContraLedger ?? string.Empty,
+                c.SampleNarration ?? string.Empty
             ]);
         }
         return EndSheet(sb);
+    }
+
+    private static string FormatInAmount(decimal value) =>
+        value.ToString("N2", InCulture);
+
+    private static string EscapeXml(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return string.Empty;
+        var sanitized = Regex.Replace(value, @"[\x00-\x08\x0B\x0C\x0E-\x1F]", string.Empty);
+        return SecurityElement.Escape(sanitized) ?? string.Empty;
     }
 
     private static StringBuilder StartSheet() =>
@@ -191,7 +260,7 @@ public sealed class PartyReconciliationWorkbookExporter : IPartyReconciliationWo
         {
             var cellRef = ColName(c + 1) + rowIndex;
             sb.Append("<c r=\"").Append(cellRef).Append("\" t=\"inlineStr\" s=\"").Append(styleIndex)
-                .Append("\"><is><t xml:space=\"preserve\">").Append(SecurityElement.Escape(values[c] ?? string.Empty)).Append("</t></is></c>");
+                .Append("\"><is><t xml:space=\"preserve\">").Append(EscapeXml(values[c])).Append("</t></is></c>");
         }
         sb.Append("</row>");
     }
@@ -214,7 +283,7 @@ public sealed class PartyReconciliationWorkbookExporter : IPartyReconciliationWo
     private static void WriteWorkbookXml(ZipArchive archive, string[] names)
     {
         var sheets = string.Join("", names.Select((n, i) =>
-            $"<sheet name=\"{SecurityElement.Escape(n)}\" sheetId=\"{i + 1}\" r:id=\"rId{i + 1}\"/>"));
+            $"<sheet name=\"{EscapeXml(n)}\" sheetId=\"{i + 1}\" r:id=\"rId{i + 1}\"/>"));
         WriteEntry(archive, "xl/workbook.xml",
             $"<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets>{sheets}</sheets></workbook>");
     }

@@ -662,7 +662,7 @@ public sealed class MainWindowViewModel :
             _salesRecordRepository,
             _masterRepository,
             _ledgerTotalService,
-            async (clientId, financialYear, actionKind, ct) =>
+            async (clientId, financialYear, actionKind, fromDate, toDate, ct) =>
             {
                 if (NetworkClientRuntime.IsNetworkClient || !_tallyCoordinator.IsConnected)
                     return 0;
@@ -677,36 +677,40 @@ public sealed class MainWindowViewModel :
                     return 0;
 
                 var (fyFrom, fyTo) = TallyLiveConnectionCoordinator.FinancialYearDates(financialYear);
-                var fyRange = new TallyVoucherExportRange
+                var rangeFrom = fromDate?.Date ?? fyFrom;
+                var rangeTo = toDate?.Date ?? fyTo;
+                if (rangeTo < rangeFrom)
+                    (rangeFrom, rangeTo) = (rangeTo, rangeFrom);
+                var scopedRange = new TallyVoucherExportRange
                 {
-                    FromDate = fyFrom,
-                    ToDate = fyTo
+                    FromDate = rangeFrom,
+                    ToDate = rangeTo
                 };
                 var exportRequest = actionKind switch
                 {
                     DirectVoucherActionKind.JournalVoucher => new TallyVoucherExportRequest
                     {
-                        JournalRanges = [fyRange],
+                        JournalRanges = [scopedRange],
                         GenerateDiagnosticPack = false
                     },
                     DirectVoucherActionKind.BankLedgerRemap => new TallyVoucherExportRequest
                     {
-                        BankStatementRanges = [fyRange],
+                        BankStatementRanges = [scopedRange],
                         GenerateDiagnosticPack = false
                     },
                     DirectVoucherActionKind.CashOrPaymentReceipt => new TallyVoucherExportRequest
                     {
-                        CashEntryRanges = [fyRange],
+                        CashEntryRanges = [scopedRange],
                         GenerateDiagnosticPack = false
                     },
                     DirectVoucherActionKind.PurchaseOrDebitNote => new TallyVoucherExportRequest
                     {
-                        PurchaseRanges = [fyRange],
+                        PurchaseRanges = [scopedRange],
                         GenerateDiagnosticPack = false
                     },
                     DirectVoucherActionKind.SalesOrCreditNote => new TallyVoucherExportRequest
                     {
-                        SalesRanges = [fyRange],
+                        SalesRanges = [scopedRange],
                         GenerateDiagnosticPack = false
                     },
                     _ => null
@@ -728,7 +732,10 @@ public sealed class MainWindowViewModel :
             (clientId, fy) => _masterRepository.Get(clientId, fy, includeArchived: false)
                 .Where(m => m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !m.IsArchived && !string.IsNullOrWhiteSpace(m.Gstin))
                 .GroupBy(m => TallyMasterIdentity.Key(m.Name), StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(g => g.Key, g => g.First().Gstin.Trim(), StringComparer.OrdinalIgnoreCase));
+                .ToDictionary(g => g.Key, g => g.First().Gstin.Trim(), StringComparer.OrdinalIgnoreCase),
+            () => !NetworkClientRuntime.IsNetworkClient &&
+                  (DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.EditAccounting) ||
+                   DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.JournalCreate)));
 
         var tallyExportSelectionContext = new TallyExportSelectionContext();
 
@@ -951,7 +958,7 @@ public sealed class MainWindowViewModel :
                 "Ledger Verification",
                 "LV",
                 "3-Way Party Statement, AAH Books & Tally XML matching, monthly closing & voucher creation",
-                () => { _ledgerVerificationViewModel.PrepareForDisplay(); return _ledgerVerificationViewModel; });
+                () => _ledgerVerificationViewModel);
 
         _tallyClientViewModel = new TallyClientViewModel(
             _clientContext, _tallyRepository, _tallyCoordinator, _governanceRepository);
@@ -5666,6 +5673,9 @@ public sealed class MainWindowViewModel :
                 break;
             case GstReconciliationViewModel gst:
                 gst.ReleaseForNavigation();
+                break;
+            case LedgerVerificationViewModel lv:
+                lv.ReleaseForNavigation();
                 break;
         }
     }

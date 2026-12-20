@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace AccountingAutomationHub.Domain.Reconciliation;
 
@@ -77,7 +79,8 @@ public enum DirectVoucherActionKind
     PurchaseOrDebitNote = 3,
     SalesOrCreditNote = 4,
     CashOrPaymentReceipt = 5,
-    InspectTallyVoucher = 6
+    InspectTallyVoucher = 6,
+    SyncToTally = 7
 }
 
 public sealed class StatementColumnDefinition
@@ -417,17 +420,130 @@ public sealed class LedgerVerificationResult
     public List<PeriodEntryCluster> SimilarClusters { get; set; } = [];
 }
 
-public sealed class PartyVerificationOverviewRow
+public sealed class PartyVerificationOverviewRow : INotifyPropertyChanged
 {
-    public string PartyLedgerName { get; set; } = string.Empty;
-    public string ParentGroup { get; set; } = string.Empty;
-    public decimal AahClosingBalance { get; set; }
-    public decimal TallyClosingBalance { get; set; }
-    public decimal? LastStatementClosingBalance { get; set; }
-    public decimal? UnexplainedDifference { get; set; }
-    public string LastStatementFile { get; set; } = string.Empty;
-    public DateTime? LastVerifiedUtc { get; set; }
-    public string StatusBadge { get; set; } = "Awaiting Statement";
+    private string _partyLedgerName = string.Empty;
+    private string _parentGroup = string.Empty;
+    private decimal _aahClosingBalance;
+    private decimal _tallyClosingBalance;
+    private decimal? _lastStatementClosingBalance;
+    private decimal? _unexplainedDifference;
+    private string _lastStatementFile = string.Empty;
+    private DateTime? _lastVerifiedUtc;
+    private string _statusBadge = "Awaiting Statement";
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    public string PartyLedgerName
+    {
+        get => _partyLedgerName;
+        set
+        {
+            if (string.Equals(_partyLedgerName, value, StringComparison.Ordinal)) return;
+            _partyLedgerName = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public string ParentGroup
+    {
+        get => _parentGroup;
+        set
+        {
+            if (string.Equals(_parentGroup, value, StringComparison.Ordinal)) return;
+            _parentGroup = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public decimal AahClosingBalance
+    {
+        get => _aahClosingBalance;
+        set
+        {
+            if (_aahClosingBalance == value) return;
+            _aahClosingBalance = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(AahClosingText));
+        }
+    }
+
+    public decimal TallyClosingBalance
+    {
+        get => _tallyClosingBalance;
+        set
+        {
+            if (_tallyClosingBalance == value) return;
+            _tallyClosingBalance = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(TallyClosingText));
+        }
+    }
+
+    public decimal? LastStatementClosingBalance
+    {
+        get => _lastStatementClosingBalance;
+        set
+        {
+            if (_lastStatementClosingBalance == value) return;
+            _lastStatementClosingBalance = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(LastStatementClosingText));
+        }
+    }
+
+    public decimal? UnexplainedDifference
+    {
+        get => _unexplainedDifference;
+        set
+        {
+            if (_unexplainedDifference == value) return;
+            _unexplainedDifference = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(UnexplainedDifferenceText));
+        }
+    }
+
+    public string LastStatementFile
+    {
+        get => _lastStatementFile;
+        set
+        {
+            if (string.Equals(_lastStatementFile, value, StringComparison.Ordinal)) return;
+            _lastStatementFile = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public DateTime? LastVerifiedUtc
+    {
+        get => _lastVerifiedUtc;
+        set
+        {
+            if (_lastVerifiedUtc == value) return;
+            _lastVerifiedUtc = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public string StatusBadge
+    {
+        get => _statusBadge;
+        set
+        {
+            if (string.Equals(_statusBadge, value, StringComparison.Ordinal)) return;
+            _statusBadge = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public string AahClosingText => LedgerBalanceTextFormatter.FormatSigned(AahClosingBalance);
+    public string TallyClosingText => LedgerBalanceTextFormatter.FormatSigned(TallyClosingBalance);
+    public string LastStatementClosingText => LastStatementClosingBalance.HasValue ? LedgerBalanceTextFormatter.FormatSigned(LastStatementClosingBalance.Value) : "-";
+    public string UnexplainedDifferenceText => UnexplainedDifference.HasValue ? LedgerBalanceTextFormatter.FormatSigned(UnexplainedDifference.Value) : "-";
+
+    private void OnPropertyChanged([CallerMemberName] string? propertyName = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(propertyName));
 }
 
 public sealed class VoucherBeingSettings
@@ -484,6 +600,12 @@ public sealed class DirectVoucherLineDraft
         !IsAnchorParty &&
         ((DrCr.Equals("Dr", StringComparison.OrdinalIgnoreCase) && LedgerNaturalSide == LedgerNaturalSide.LiabilitiesOrIncomes) ||
          (DrCr.Equals("Cr", StringComparison.OrdinalIgnoreCase) && LedgerNaturalSide == LedgerNaturalSide.ExpensesOrAssets));
+
+    public decimal DebitAmount => DrCr.Equals("Dr", StringComparison.OrdinalIgnoreCase) ? Amount : 0m;
+    public decimal CreditAmount => DrCr.Equals("Cr", StringComparison.OrdinalIgnoreCase) ? Amount : 0m;
+    public string DebitText => DebitAmount > 0m ? DebitAmount.ToString("N2", CultureInfo.GetCultureInfo("en-IN")) : string.Empty;
+    public string CreditText => CreditAmount > 0m ? CreditAmount.ToString("N2", CultureInfo.GetCultureInfo("en-IN")) : string.Empty;
+    public string CrossSideBadge => IsCrossSide ? "Cross-Side" : string.Empty;
 }
 
 public sealed class DirectVoucherDraftRequest
@@ -527,9 +649,11 @@ public sealed class DirectVoucherExecutionResult
 
 public static class LedgerBalanceTextFormatter
 {
+    private static readonly CultureInfo IndianCulture = CultureInfo.GetCultureInfo("en-IN");
+
     public static string FormatSigned(decimal balance)
     {
         if (Math.Abs(balance) < 0.005m) return "0.00";
-        return $"{Math.Abs(balance).ToString("N2", CultureInfo.InvariantCulture)} {(balance > 0m ? "Dr" : "Cr")}";
+        return $"{Math.Abs(balance).ToString("N2", IndianCulture)} {(balance > 0m ? "Dr" : "Cr")}";
     }
 }

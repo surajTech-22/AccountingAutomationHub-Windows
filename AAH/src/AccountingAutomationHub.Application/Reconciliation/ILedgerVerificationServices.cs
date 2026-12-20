@@ -43,9 +43,11 @@ public interface ILedgerVerificationRepository
     IReadOnlyList<PartyStatementFormatProfile> GetFormatProfiles();
     PartyStatementFormatProfile? FindBestFormatProfile(string layoutSignature, string vendorNameKey, string vendorGstin);
     void SaveFormatProfile(PartyStatementFormatProfile profile);
+    bool DeleteFormatProfile(long id);
 
     IReadOnlyList<PartyStatementNarrationRule> GetNarrationRules(string? vendorGstinOrKey = null);
     void SaveNarrationRule(PartyStatementNarrationRule rule);
+    bool DeleteNarrationRule(long id);
 
     void SaveVerificationSnapshot(LedgerVerificationResult result, IEnumerable<string>? resolvedRowKeys = null);
     LedgerVerificationResult? GetLatestVerificationSnapshot(long clientId, string financialYear, string partyLedgerName);

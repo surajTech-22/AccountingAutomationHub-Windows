@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text.Json;
 using AccountingAutomationHub.Application.Reconciliation;
 using AccountingAutomationHub.Domain.Reconciliation;
@@ -105,10 +106,16 @@ public sealed class SqliteLedgerVerificationRepository : ILedgerVerificationRepo
         var list = new List<PartyStatementFormatProfile>();
         while (reader.Read())
         {
-            var json = reader.GetString(1);
-            var profile = JsonSerializer.Deserialize<PartyStatementFormatProfile>(json, JsonOptions) ?? new PartyStatementFormatProfile();
+            var json = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
+            var profile = TryDeserialize<PartyStatementFormatProfile>(json);
+            if (profile is null) continue;
             profile.PersistentId = reader.GetInt64(0);
             profile.ConfirmedUseCount = reader.GetInt32(2);
+            if (!reader.IsDBNull(3) &&
+                DateTime.TryParse(reader.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var updatedUtc))
+            {
+                profile.UpdatedUtc = updatedUtc;
+            }
             list.Add(profile);
         }
         return list;
@@ -117,32 +124,48 @@ public sealed class SqliteLedgerVerificationRepository : ILedgerVerificationRepo
     public PartyStatementFormatProfile? FindBestFormatProfile(string layoutSignature, string vendorNameKey, string vendorGstin)
     {
         Initialize();
+        var sig = (layoutSignature ?? string.Empty).Trim();
+        var vKey = (vendorNameKey ?? string.Empty).Trim();
+        var gstin = (vendorGstin ?? string.Empty).Trim();
+        if (sig.Length == 0 && vKey.Length == 0 && gstin.Length == 0)
+            return null;
+
         using var connection = SqliteConnectionPolicy.Open(_connectionString);
         using var command = connection.CreateCommand();
         command.CommandText =
             """
-            SELECT Id, ProfileJson, ConfirmedUseCount
+            SELECT Id, ProfileJson, ConfirmedUseCount, UpdatedUtc
             FROM PartyStatementFormatProfiles
-            WHERE LayoutSignature = $Sig
+            WHERE ($Sig <> '' AND LayoutSignature = $Sig)
                OR ($Gstin <> '' AND VendorGstin = $Gstin)
                OR ($VKey <> '' AND VendorNameKey = $VKey)
             ORDER BY
-                CASE WHEN LayoutSignature = $Sig THEN 0
+                CASE WHEN $Sig <> '' AND LayoutSignature = $Sig AND (($Gstin <> '' AND VendorGstin = $Gstin) OR ($VKey <> '' AND VendorNameKey = $VKey)) THEN 0
                      WHEN $Gstin <> '' AND VendorGstin = $Gstin THEN 1
-                     ELSE 2 END,
-                ConfirmedUseCount DESC
-            LIMIT 1;
+                     WHEN $VKey <> '' AND VendorNameKey = $VKey THEN 2
+                     ELSE 3 END,
+                ConfirmedUseCount DESC,
+                UpdatedUtc DESC;
             """;
-        command.Parameters.AddWithValue("$Sig", layoutSignature ?? string.Empty);
-        command.Parameters.AddWithValue("$Gstin", vendorGstin ?? string.Empty);
-        command.Parameters.AddWithValue("$VKey", vendorNameKey ?? string.Empty);
+        command.Parameters.AddWithValue("$Sig", sig);
+        command.Parameters.AddWithValue("$Gstin", gstin);
+        command.Parameters.AddWithValue("$VKey", vKey);
         using var reader = command.ExecuteReader();
-        if (!reader.Read()) return null;
-        var profile = JsonSerializer.Deserialize<PartyStatementFormatProfile>(reader.GetString(1), JsonOptions);
-        if (profile is null) return null;
-        profile.PersistentId = reader.GetInt64(0);
-        profile.ConfirmedUseCount = reader.GetInt32(2);
-        return profile;
+        while (reader.Read())
+        {
+            var json = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
+            var profile = TryDeserialize<PartyStatementFormatProfile>(json);
+            if (profile is null) continue;
+            profile.PersistentId = reader.GetInt64(0);
+            profile.ConfirmedUseCount = reader.GetInt32(2);
+            if (!reader.IsDBNull(3) &&
+                DateTime.TryParse(reader.GetString(3), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var updatedUtc))
+            {
+                profile.UpdatedUtc = updatedUtc;
+            }
+            return profile;
+        }
+        return null;
     }
 
     public void SaveFormatProfile(PartyStatementFormatProfile profile)
@@ -167,10 +190,10 @@ public sealed class SqliteLedgerVerificationRepository : ILedgerVerificationRepo
                 ConfirmedUseCount = PartyStatementFormatProfiles.ConfirmedUseCount + 1,
                 UpdatedUtc = excluded.UpdatedUtc;
             """;
-        command.Parameters.AddWithValue("$Sig", profile.LayoutSignature);
-        command.Parameters.AddWithValue("$VKey", profile.VendorNameKey);
-        command.Parameters.AddWithValue("$Gstin", profile.VendorGstin);
-        command.Parameters.AddWithValue("$Display", profile.DisplayName);
+        command.Parameters.AddWithValue("$Sig", (profile.LayoutSignature ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$VKey", (profile.VendorNameKey ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Gstin", (profile.VendorGstin ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Display", (profile.DisplayName ?? string.Empty).Trim());
         command.Parameters.AddWithValue("$Persp", (int)profile.Perspective);
         command.Parameters.AddWithValue("$Json", json);
         command.Parameters.AddWithValue("$Hits", Math.Max(1, profile.ConfirmedUseCount));
@@ -178,32 +201,45 @@ public sealed class SqliteLedgerVerificationRepository : ILedgerVerificationRepo
         command.ExecuteNonQuery();
     }
 
+    public bool DeleteFormatProfile(long id)
+    {
+        if (id <= 0) return false;
+        Initialize();
+        using var connection = SqliteConnectionPolicy.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM PartyStatementFormatProfiles WHERE Id = $Id;";
+        command.Parameters.AddWithValue("$Id", id);
+        return command.ExecuteNonQuery() > 0;
+    }
+
     public IReadOnlyList<PartyStatementNarrationRule> GetNarrationRules(string? vendorGstinOrKey = null)
     {
         Initialize();
         using var connection = SqliteConnectionPolicy.Open(_connectionString);
         using var command = connection.CreateCommand();
-        command.CommandText = string.IsNullOrWhiteSpace(vendorGstinOrKey)
+        var key = (vendorGstinOrKey ?? string.Empty).Trim();
+        command.CommandText = key.Length == 0
             ? "SELECT Id, VendorGstinOrKey, NormalizedPattern, SampleRemarks, StatementVoucherType, Bucket, ActionKind, TargetLedger, HitCount, IsUserConfirmed, UpdatedUtc FROM PartyStatementNarrationRules ORDER BY IsUserConfirmed DESC, HitCount DESC;"
             : "SELECT Id, VendorGstinOrKey, NormalizedPattern, SampleRemarks, StatementVoucherType, Bucket, ActionKind, TargetLedger, HitCount, IsUserConfirmed, UpdatedUtc FROM PartyStatementNarrationRules WHERE VendorGstinOrKey = $VKey OR VendorGstinOrKey = '' ORDER BY CASE WHEN VendorGstinOrKey = $VKey THEN 0 ELSE 1 END, IsUserConfirmed DESC, HitCount DESC;";
-        if (!string.IsNullOrWhiteSpace(vendorGstinOrKey))
-            command.Parameters.AddWithValue("$VKey", vendorGstinOrKey.Trim());
+        if (key.Length > 0)
+            command.Parameters.AddWithValue("$VKey", key);
 
         using var reader = command.ExecuteReader();
         var list = new List<PartyStatementNarrationRule>();
         while (reader.Read())
         {
-            _ = DateTime.TryParse(reader.GetString(10), null, System.Globalization.DateTimeStyles.RoundtripKind, out var dt);
+            var dtText = reader.IsDBNull(10) ? string.Empty : reader.GetString(10);
+            _ = DateTime.TryParse(dtText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt);
             list.Add(new PartyStatementNarrationRule
             {
                 PersistentId = reader.GetInt64(0),
-                VendorGstinOrKey = reader.GetString(1),
-                NormalizedPattern = reader.GetString(2),
-                SampleRemarks = reader.GetString(3),
-                StatementVoucherType = reader.GetString(4),
+                VendorGstinOrKey = reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
+                NormalizedPattern = reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
+                SampleRemarks = reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
+                StatementVoucherType = reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
                 Bucket = (DiscrepancyBucketKind)reader.GetInt32(5),
                 ActionKind = (DirectVoucherActionKind)reader.GetInt32(6),
-                TargetLedger = reader.GetString(7),
+                TargetLedger = reader.IsDBNull(7) ? string.Empty : reader.GetString(7),
                 HitCount = reader.GetInt32(8),
                 IsUserConfirmed = reader.GetInt32(9) != 0,
                 UpdatedUtc = dt
@@ -233,23 +269,38 @@ public sealed class SqliteLedgerVerificationRepository : ILedgerVerificationRepo
                 IsUserConfirmed = CASE WHEN excluded.IsUserConfirmed = 1 THEN 1 ELSE PartyStatementNarrationRules.IsUserConfirmed END,
                 UpdatedUtc = excluded.UpdatedUtc;
             """;
-        command.Parameters.AddWithValue("$VKey", rule.VendorGstinOrKey.Trim());
-        command.Parameters.AddWithValue("$Pattern", rule.NormalizedPattern.Trim());
-        command.Parameters.AddWithValue("$Sample", rule.SampleRemarks.Trim());
-        command.Parameters.AddWithValue("$VType", rule.StatementVoucherType.Trim());
+        command.Parameters.AddWithValue("$VKey", (rule.VendorGstinOrKey ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Pattern", (rule.NormalizedPattern ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Sample", (rule.SampleRemarks ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$VType", (rule.StatementVoucherType ?? string.Empty).Trim());
         command.Parameters.AddWithValue("$Bucket", (int)rule.Bucket);
         command.Parameters.AddWithValue("$Action", (int)rule.ActionKind);
-        command.Parameters.AddWithValue("$Target", rule.TargetLedger.Trim());
+        command.Parameters.AddWithValue("$Target", (rule.TargetLedger ?? string.Empty).Trim());
         command.Parameters.AddWithValue("$Hits", Math.Max(1, rule.HitCount));
         command.Parameters.AddWithValue("$Confirmed", rule.IsUserConfirmed ? 1 : 0);
         command.Parameters.AddWithValue("$Utc", rule.UpdatedUtc.ToString("O"));
         command.ExecuteNonQuery();
     }
 
+    public bool DeleteNarrationRule(long id)
+    {
+        if (id <= 0) return false;
+        Initialize();
+        using var connection = SqliteConnectionPolicy.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM PartyStatementNarrationRules WHERE Id = $Id;";
+        command.Parameters.AddWithValue("$Id", id);
+        return command.ExecuteNonQuery() > 0;
+    }
+
     public void SaveVerificationSnapshot(LedgerVerificationResult result, IEnumerable<string>? resolvedRowKeys = null)
     {
         Initialize();
-        var resolvedJson = JsonSerializer.Serialize((resolvedRowKeys ?? result.LineMatches.Where(m => m.IsResolved).Select(m => m.RowKey)).Distinct().ToArray(), JsonOptions);
+        var resolvedKeys = (resolvedRowKeys ?? (result.LineMatches ?? []).Where(m => m.IsResolved).Select(m => m.RowKey))
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var resolvedJson = JsonSerializer.Serialize(resolvedKeys, JsonOptions);
         var json = JsonSerializer.Serialize(result, JsonOptions);
         using var connection = SqliteConnectionPolicy.Open(_connectionString);
         using var command = connection.CreateCommand();
@@ -270,9 +321,9 @@ public sealed class SqliteLedgerVerificationRepository : ILedgerVerificationRepo
                 VerifiedUtc = excluded.VerifiedUtc;
             """;
         command.Parameters.AddWithValue("$ClientId", result.ClientId);
-        command.Parameters.AddWithValue("$Fy", result.FinancialYear.Trim());
-        command.Parameters.AddWithValue("$Party", result.PartyLedgerName.Trim());
-        command.Parameters.AddWithValue("$File", result.Statement.FileName);
+        command.Parameters.AddWithValue("$Fy", (result.FinancialYear ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Party", (result.PartyLedgerName ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$File", result.Statement?.FileName ?? string.Empty);
         command.Parameters.AddWithValue("$StmtClose", (double)result.StatementClosingBalance);
         command.Parameters.AddWithValue("$AahClose", (double)result.AahClosingBalance);
         command.Parameters.AddWithValue("$TallyClose", (double)result.TallyClosingBalance);
@@ -288,14 +339,18 @@ public sealed class SqliteLedgerVerificationRepository : ILedgerVerificationRepo
         Initialize();
         using var connection = SqliteConnectionPolicy.Open(_connectionString);
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT Id, ResultJson FROM PartyLedgerVerifications WHERE ClientId=$ClientId AND FinancialYear=$Fy AND PartyLedgerName=$Party LIMIT 1;";
+        command.CommandText = "SELECT Id, ResultJson, ResolvedRowKeysJson FROM PartyLedgerVerifications WHERE ClientId=$ClientId AND FinancialYear=$Fy AND PartyLedgerName=$Party LIMIT 1;";
         command.Parameters.AddWithValue("$ClientId", clientId);
-        command.Parameters.AddWithValue("$Fy", financialYear.Trim());
-        command.Parameters.AddWithValue("$Party", partyLedgerName.Trim());
+        command.Parameters.AddWithValue("$Fy", (financialYear ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Party", (partyLedgerName ?? string.Empty).Trim());
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return null;
-        var res = JsonSerializer.Deserialize<LedgerVerificationResult>(reader.GetString(1), JsonOptions);
-        if (res is not null) res.PersistentId = reader.GetInt64(0);
+        var res = TryDeserialize<LedgerVerificationResult>(reader.IsDBNull(1) ? null : reader.GetString(1));
+        if (res is not null)
+        {
+            res.PersistentId = reader.GetInt64(0);
+            ApplyResolvedRowKeys(res, reader.IsDBNull(2) ? null : reader.GetString(2));
+        }
         return res;
     }
 
@@ -304,20 +359,80 @@ public sealed class SqliteLedgerVerificationRepository : ILedgerVerificationRepo
         Initialize();
         using var connection = SqliteConnectionPolicy.Open(_connectionString);
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT Id, PartyLedgerName, ResultJson FROM PartyLedgerVerifications WHERE ClientId=$ClientId AND FinancialYear=$Fy;";
+        command.CommandText = "SELECT Id, PartyLedgerName, ResultJson, ResolvedRowKeysJson FROM PartyLedgerVerifications WHERE ClientId=$ClientId AND FinancialYear=$Fy;";
         command.Parameters.AddWithValue("$ClientId", clientId);
-        command.Parameters.AddWithValue("$Fy", financialYear.Trim());
+        command.Parameters.AddWithValue("$Fy", (financialYear ?? string.Empty).Trim());
         using var reader = command.ExecuteReader();
         var dict = new Dictionary<string, LedgerVerificationResult>(StringComparer.OrdinalIgnoreCase);
         while (reader.Read())
         {
-            var res = JsonSerializer.Deserialize<LedgerVerificationResult>(reader.GetString(2), JsonOptions);
+            var partyName = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
+            if (string.IsNullOrWhiteSpace(partyName)) continue;
+            var res = TryDeserialize<LedgerVerificationResult>(reader.IsDBNull(2) ? null : reader.GetString(2));
             if (res is not null)
             {
                 res.PersistentId = reader.GetInt64(0);
-                dict[reader.GetString(1)] = res;
+                ApplyResolvedRowKeys(res, reader.IsDBNull(3) ? null : reader.GetString(3));
+                dict[partyName] = res;
             }
         }
         return dict;
+    }
+
+    private static T? TryDeserialize<T>(string? json) where T : class
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            return JsonSerializer.Deserialize<T>(json, JsonOptions);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static void ApplyResolvedRowKeys(LedgerVerificationResult result, string? resolvedRowKeysJson)
+    {
+        var keys = TryDeserialize<string[]>(resolvedRowKeysJson);
+        if (keys is null || keys.Length == 0) return;
+
+        var resolvedSet = new HashSet<string>(
+            keys.Where(k => !string.IsNullOrWhiteSpace(k)),
+            StringComparer.OrdinalIgnoreCase);
+        if (resolvedSet.Count == 0) return;
+
+        var changed = false;
+        if (result.LineMatches is not null)
+        {
+            foreach (var line in result.LineMatches)
+            {
+                if (!line.IsResolved && !string.IsNullOrWhiteSpace(line.RowKey) && resolvedSet.Contains(line.RowKey))
+                {
+                    line.IsResolved = true;
+                    changed = true;
+                }
+            }
+        }
+
+        if (result.BridgeBuckets is not null)
+        {
+            foreach (var bucket in result.BridgeBuckets)
+            {
+                if (!bucket.IsResolved && bucket.RowKeys.Count > 0 && bucket.RowKeys.All(k => resolvedSet.Contains(k)))
+                    bucket.IsResolved = true;
+            }
+        }
+
+        if (changed && result.LineMatches is not null)
+        {
+            result.ActionRequiredCount = result.LineMatches.Count(m =>
+                !m.IsResolved &&
+                m.Status is LedgerMatchStatus.MissingInBooks
+                    or LedgerMatchStatus.CrossLedgerAlert
+                    or LedgerMatchStatus.MissingInStatement
+                    or LedgerMatchStatus.TallyAahMismatch
+                    or LedgerMatchStatus.MissingInTally);
+        }
     }
 }

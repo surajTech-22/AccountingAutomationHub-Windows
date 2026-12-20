@@ -1364,6 +1364,9 @@ public static class DataGridColumnFilterBehavior
             "BooksClosing", "LedgerDifference", "ClosingDifference",
             "OpeningIgst", "OpeningCgst", "OpeningSgst", "OpeningCess", "OpeningTotal",
             "ClosingIgst", "ClosingCgst", "ClosingSgst", "ClosingCess", "ClosingTotal",
+            "Opening", "Closing", "ClosingBalance", "OpeningBalance",
+            "EntryCount", "HitCount", "UseCount", "ConfirmedUseCount",
+            "UnexplainedDifference", "DifferenceVsStatement", "AahVsTallyDifference",
             "Mrp"
         };
         return !excluded.Any(token => leaf.Equals(token, StringComparison.OrdinalIgnoreCase) || leaf.EndsWith(token, StringComparison.OrdinalIgnoreCase));

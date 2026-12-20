@@ -67,12 +67,12 @@ public sealed class AccountingPartyLedgerBookSource(
         }
 
         var rows = new List<PartyVerificationOverviewRow>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var authoritativeLedgers = SelectAuthoritativeLedgers(masters);
 
-        foreach (var m in masters.Where(m => m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !m.IsArchived))
+        foreach (var m in authoritativeLedgers)
         {
             var name = (m.Name ?? string.Empty).Trim();
-            if (name.Length == 0 || !seen.Add(name)) continue;
+            if (name.Length == 0) continue;
 
             var root = ResolveRootGroup(m.Parent, groupParents);
             if (!IsPartyOverviewCandidate(m.Parent, root)) continue;
@@ -81,9 +81,13 @@ public sealed class AccountingPartyLedgerBookSource(
             var aahSnap = snapshots.GetValueOrDefault(key);
             var aahClose = aahSnap?.ClosingBalance ?? m.OpeningBalance ?? 0m;
 
-            decimal tallyClose = m.OpeningBalance ?? 0m;
-            if (tallyNetMovementsByLedger is not null && tallyNetMovementsByLedger.TryGetValue(key, out var net))
-                tallyClose = Math.Round((m.OpeningBalance ?? 0m) + net, 2, MidpointRounding.AwayFromZero);
+            decimal tallyClose = 0m;
+            if (tallyNetMovementsByLedger is not null)
+            {
+                tallyClose = tallyNetMovementsByLedger.TryGetValue(key, out var net)
+                    ? Math.Round((m.OpeningBalance ?? 0m) + net, 2, MidpointRounding.AwayFromZero)
+                    : Math.Round(m.OpeningBalance ?? 0m, 2, MidpointRounding.AwayFromZero);
+            }
 
             savedVerifications.TryGetValue(name, out var prev);
             var badge = prev is null
@@ -129,9 +133,9 @@ public sealed class AccountingPartyLedgerBookSource(
         var (fromDate, toDate) = ResolveFyBounds(fy);
 
         var masters = masterRepository.Get(clientId, fy, includeArchived: false);
-        var partyMaster = masters.FirstOrDefault(m =>
-            m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
-            !m.IsArchived &&
+        var groupParents = BuildGroupParentMap(masters);
+        var authoritativeLedgers = SelectAuthoritativeLedgers(masters);
+        var partyMaster = authoritativeLedgers.FirstOrDefault(m =>
             TallyMasterIdentity.Key(m.Name).Equals(partyKey, StringComparison.OrdinalIgnoreCase));
 
         var aahSummary = ledgerTotalService.Get(clientId, fy, partyName);
@@ -186,20 +190,38 @@ public sealed class AccountingPartyLedgerBookSource(
             TallyLiveStatusSummary = tallyLiveStatusSummary,
             AahOpeningBalance = aahSummary?.OpeningBalance ?? partyMaster?.OpeningBalance ?? 0m,
             AahClosingBalance = aahSummary?.ClosingBalance ?? partyMaster?.OpeningBalance ?? 0m,
-            TallyOpeningBalance = partyMaster?.OpeningBalance ?? 0m
+            TallyOpeningBalance = hasLink ? (partyMaster?.OpeningBalance ?? 0m) : 0m
         };
 
-        // Security Deposit Asset cross-check
+        // Security Deposit Asset cross-check (Asset groups only; pick SINGLE best ledger name, sum balances across matched deposit asset ledgers)
         var partyKeywords = ExtractSignificantTokens(snapshot.PartyLedgerName);
-        var depositMasters = masters.Where(m =>
-            m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
-            !m.IsArchived &&
-            ((m.Parent ?? string.Empty).Contains("Deposit", StringComparison.OrdinalIgnoreCase) ||
-             (m.Name ?? string.Empty).Contains("Security", StringComparison.OrdinalIgnoreCase)) &&
-            partyKeywords.Any(k => (m.Name ?? string.Empty).Contains(k, StringComparison.OrdinalIgnoreCase))).ToArray();
+        var depositMasters = authoritativeLedgers.Where(m =>
+        {
+            var mKey = TallyMasterIdentity.Key(m.Name);
+            if (mKey.Length == 0 || mKey.Equals(partyKey, StringComparison.OrdinalIgnoreCase))
+                return false;
+            var root = ResolveRootGroup(m.Parent, groupParents);
+            if (!IsAssetGroup(m.Parent, root))
+                return false;
+            var isDepositRelated =
+                (m.Parent ?? string.Empty).Contains("Deposit", StringComparison.OrdinalIgnoreCase) ||
+                root.Contains("DEPOSIT", StringComparison.OrdinalIgnoreCase) ||
+                (m.Name ?? string.Empty).Contains("Security", StringComparison.OrdinalIgnoreCase) ||
+                (m.Name ?? string.Empty).Contains("Deposit", StringComparison.OrdinalIgnoreCase);
+            return isDepositRelated &&
+                   partyKeywords.Any(k => (m.Name ?? string.Empty).Contains(k, StringComparison.OrdinalIgnoreCase));
+        }).ToArray();
         if (depositMasters.Length > 0)
         {
-            snapshot.SecurityDepositAssetLedgerName = string.Join(", ", depositMasters.Select(d => d.Name.Trim()));
+            var bestDeposit = depositMasters
+                .OrderByDescending(d => (d.Name ?? string.Empty).Contains("Security", StringComparison.OrdinalIgnoreCase) &&
+                                        (d.Name ?? string.Empty).Contains("Deposit", StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(d => (d.Parent ?? string.Empty).Contains("Deposit", StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(d => partyKeywords.Count(k => (d.Name ?? string.Empty).Contains(k, StringComparison.OrdinalIgnoreCase)))
+                .ThenByDescending(d => Math.Abs(ledgerTotalService.Get(clientId, fy, d.Name)?.ClosingBalance ?? d.OpeningBalance ?? 0m))
+                .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+                .First();
+            snapshot.SecurityDepositAssetLedgerName = bestDeposit.Name.Trim();
             snapshot.SecurityDepositAssetBalance = depositMasters.Sum(d =>
                 ledgerTotalService.Get(clientId, fy, d.Name)?.ClosingBalance ?? d.OpeningBalance ?? 0m);
         }
@@ -226,9 +248,9 @@ public sealed class AccountingPartyLedgerBookSource(
         }
 
         // Load exact per-ledger Tally entries using TallyVoucherXmlAuthority (with fallback to TallyVoucherIndex)
-        if (link is not null && !string.IsNullOrWhiteSpace(link.CompanyKey))
+        if (hasLink)
         {
-            snapshot.TallyEntries = LoadTallyEntriesForParty(link.CompanyKey, fy, fromDate, toDate, partyKey);
+            snapshot.TallyEntries = LoadTallyEntriesForParty(link!.CompanyKey, fy, fromDate, toDate, partyKey);
             snapshot.TallyClosingBalance = Math.Round(
                 snapshot.TallyOpeningBalance + snapshot.TallyEntries.Sum(e => e.Debit - e.Credit),
                 2,
@@ -236,7 +258,8 @@ public sealed class AccountingPartyLedgerBookSource(
         }
         else
         {
-            snapshot.TallyClosingBalance = snapshot.TallyOpeningBalance;
+            snapshot.TallyOpeningBalance = 0m;
+            snapshot.TallyClosingBalance = 0m;
         }
 
         // Scan other ledgers in AAH Banking & Cash so misclassified entries (e.g. "Drawings") are surfaced!
@@ -246,10 +269,14 @@ public sealed class AccountingPartyLedgerBookSource(
             foreach (var tx in bankTxs)
             {
                 if (tx.TransactionDate.Date < fromDate || tx.TransactionDate.Date > toDate) continue;
+                var mode = (tx.Mode ?? string.Empty).Trim();
+                if (mode.Equals("CONTRA", StringComparison.OrdinalIgnoreCase) ||
+                    mode.Equals("ARCHIVED", StringComparison.OrdinalIgnoreCase))
+                    continue;
                 if (TallyMasterIdentity.Key(tx.LedgerName).Equals(partyKey, StringComparison.OrdinalIgnoreCase)) continue;
                 if (tx.Amount <= 0.005m) continue;
 
-                var isPayment = (tx.Mode ?? string.Empty).Equals("PAYMENT", StringComparison.OrdinalIgnoreCase) || tx.Debit > 0m;
+                var isPayment = mode.Equals("PAYMENT", StringComparison.OrdinalIgnoreCase) || tx.Debit > 0m;
                 snapshot.OtherLedgerPaymentsAndReceipts.Add(new CrossLedgerCandidateEntry
                 {
                     SourceSystem = "AAH",
@@ -268,8 +295,14 @@ public sealed class AccountingPartyLedgerBookSource(
             var cashRows = bankingRepository.GetCashEntries(clientId, fy);
             foreach (var ce in cashRows)
             {
+                if (!ce.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase)) continue;
                 if (ce.EntryDate.Date < fromDate || ce.EntryDate.Date > toDate) continue;
-                if (TallyMasterIdentity.Key(ce.EntryLedger).Equals(partyKey, StringComparison.OrdinalIgnoreCase)) continue;
+                var vType = (ce.VoucherType ?? string.Empty).Trim();
+                if (vType.Equals("CONTRA", StringComparison.OrdinalIgnoreCase)) continue;
+                var effectiveLedger = !string.IsNullOrWhiteSpace(ce.MappedMasterLedger)
+                    ? ce.MappedMasterLedger.Trim()
+                    : (ce.EntryLedger ?? string.Empty).Trim();
+                if (TallyMasterIdentity.Key(effectiveLedger).Equals(partyKey, StringComparison.OrdinalIgnoreCase)) continue;
                 if (ce.Amount <= 0.005m) continue;
                 snapshot.OtherLedgerPaymentsAndReceipts.Add(new CrossLedgerCandidateEntry
                 {
@@ -277,8 +310,8 @@ public sealed class AccountingPartyLedgerBookSource(
                     SourceModule = "Cash",
                     RecordId = ce.Id,
                     Date = ce.EntryDate.Date,
-                    MappedLedgerName = ce.EntryLedger.Trim(),
-                    VoucherType = ce.VoucherType,
+                    MappedLedgerName = effectiveLedger.Length > 0 ? effectiveLedger : "(Unmapped)",
+                    VoucherType = vType,
                     ReferenceNumber = ce.ReferenceNumber,
                     Narration = ce.Narration,
                     Debit = ce.Debit,
@@ -300,12 +333,10 @@ public sealed class AccountingPartyLedgerBookSource(
         var masters = masterRepository.Get(clientId, financialYear.Trim(), includeArchived: false);
         var groupParents = BuildGroupParentMap(masters);
         var result = new List<LedgerMasterSummaryItem>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var m in masters.Where(m => m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !m.IsArchived))
+        foreach (var m in SelectAuthoritativeLedgers(masters))
         {
             var name = (m.Name ?? string.Empty).Trim();
-            if (name.Length == 0 || !seen.Add(name)) continue;
+            if (name.Length == 0) continue;
             var root = ResolveRootGroup(m.Parent, groupParents);
             var side = ClassifyNaturalSide(m.Parent, root);
             var rootCategory = side switch
@@ -356,6 +387,8 @@ public sealed class AccountingPartyLedgerBookSource(
 
             if (xmlByMasterId.TryGetValue(idx.MasterId, out var xmlSnap) && !string.IsNullOrWhiteSpace(xmlSnap.OriginalXml))
             {
+                if (IsCancelledOrOptionalVoucherXml(xmlSnap.OriginalXml))
+                    continue;
                 if (TryExtractLedgerAmountsFromTallyXml(xmlSnap.OriginalXml, partyKey, out dr, out cr, out otherLedgers))
                     parsedXml = true;
             }
@@ -410,6 +443,8 @@ public sealed class AccountingPartyLedgerBookSource(
         {
             if (xmlByMasterId.TryGetValue(idx.MasterId, out var xmlSnap) && !string.IsNullOrWhiteSpace(xmlSnap.OriginalXml))
             {
+                if (IsCancelledOrOptionalVoucherXml(xmlSnap.OriginalXml))
+                    continue;
                 foreach (var (ledgerKey, netSigned) in ExtractAllLedgerSignedTotals(xmlSnap.OriginalXml))
                 {
                     totals[ledgerKey] = totals.GetValueOrDefault(ledgerKey) + netSigned;
@@ -426,7 +461,7 @@ public sealed class AccountingPartyLedgerBookSource(
         return totals;
     }
 
-    internal static bool TryExtractLedgerAmountsFromTallyXml(
+    public static bool TryExtractLedgerAmountsFromTallyXml(
         string xml,
         string targetPartyKey,
         out decimal debit,
@@ -439,25 +474,27 @@ public sealed class AccountingPartyLedgerBookSource(
 
         try
         {
-            var sanitized = Regex.Replace(xml, @"[\x00-\x08\x0B\x0C\x0E-\x1F]", "");
-            var doc = XDocument.Parse(sanitized, LoadOptions.None);
-            var entries = doc.Descendants().Where(e =>
-                e.Name.LocalName.Equals("ALLLEDGERENTRIES.LIST", StringComparison.OrdinalIgnoreCase) ||
-                e.Name.LocalName.Equals("LEDGERENTRIES.LIST", StringComparison.OrdinalIgnoreCase)).ToArray();
+            var voucher = ParseTallyVoucherRoot(xml);
+            if (voucher is null || IsCancelledOrOptionalTallyVoucher(voucher))
+                return false;
+
+            var entries = SelectVoucherLedgerEntryElements(voucher);
             if (entries.Length == 0) return false;
 
             foreach (var entry in entries)
             {
                 var name = entry.Elements().FirstOrDefault(x => x.Name.LocalName.Equals("LEDGERNAME", StringComparison.OrdinalIgnoreCase))?.Value?.Trim() ?? string.Empty;
                 var amtText = entry.Elements().FirstOrDefault(x => x.Name.LocalName.Equals("AMOUNT", StringComparison.OrdinalIgnoreCase))?.Value?.Trim() ?? string.Empty;
-                if (name.Length == 0 || !decimal.TryParse(amtText, NumberStyles.Any, CultureInfo.InvariantCulture, out var rawAmt))
+                if (name.Length == 0 || !decimal.TryParse(amtText, NumberStyles.Any, CultureInfo.InvariantCulture, out var rawAmt) || rawAmt == 0m)
                     continue;
+
+                var isDebit = ResolveTallyEntryIsDebit(entry, rawAmt);
+                var absAmt = Math.Abs(rawAmt);
 
                 if (TallyMasterIdentity.Key(name).Equals(targetPartyKey, StringComparison.OrdinalIgnoreCase))
                 {
-                    // Tally XML convention: negative AMOUNT = Debit, positive AMOUNT = Credit
-                    if (rawAmt < 0m) debit += Math.Abs(rawAmt);
-                    else credit += rawAmt;
+                    if (isDebit) debit += absAmt;
+                    else credit += absAmt;
                 }
                 else
                 {
@@ -477,18 +514,21 @@ public sealed class AccountingPartyLedgerBookSource(
         Dictionary<string, decimal> map = new(StringComparer.OrdinalIgnoreCase);
         try
         {
-            var sanitized = Regex.Replace(xml, @"[\x00-\x08\x0B\x0C\x0E-\x1F]", "");
-            var doc = XDocument.Parse(sanitized, LoadOptions.None);
-            foreach (var entry in doc.Descendants().Where(e =>
-                e.Name.LocalName.Equals("ALLLEDGERENTRIES.LIST", StringComparison.OrdinalIgnoreCase) ||
-                e.Name.LocalName.Equals("LEDGERENTRIES.LIST", StringComparison.OrdinalIgnoreCase)))
+            var voucher = ParseTallyVoucherRoot(xml);
+            if (voucher is null || IsCancelledOrOptionalTallyVoucher(voucher))
+                return [];
+
+            foreach (var entry in SelectVoucherLedgerEntryElements(voucher))
             {
                 var name = entry.Elements().FirstOrDefault(x => x.Name.LocalName.Equals("LEDGERNAME", StringComparison.OrdinalIgnoreCase))?.Value?.Trim() ?? string.Empty;
                 var amtText = entry.Elements().FirstOrDefault(x => x.Name.LocalName.Equals("AMOUNT", StringComparison.OrdinalIgnoreCase))?.Value?.Trim() ?? string.Empty;
-                if (name.Length == 0 || !decimal.TryParse(amtText, NumberStyles.Any, CultureInfo.InvariantCulture, out var rawAmt))
+                if (name.Length == 0 || !decimal.TryParse(amtText, NumberStyles.Any, CultureInfo.InvariantCulture, out var rawAmt) || rawAmt == 0m)
                     continue;
-                // Tally XML negative = Dr (+ in our signed model), positive = Cr (- in our signed model)
-                var signed = -rawAmt;
+
+                var isDebit = ResolveTallyEntryIsDebit(entry, rawAmt);
+                var absAmt = Math.Abs(rawAmt);
+                // Signed model: Dr positive (+), Cr negative (-)
+                var signed = isDebit ? absAmt : -absAmt;
                 var k = TallyMasterIdentity.Key(name);
                 map[k] = map.GetValueOrDefault(k) + signed;
             }
@@ -500,6 +540,86 @@ public sealed class AccountingPartyLedgerBookSource(
         return map.Select(kvp => (kvp.Key, kvp.Value));
     }
 
+    private static XElement? ParseTallyVoucherRoot(string xml)
+    {
+        if (string.IsNullOrWhiteSpace(xml)) return null;
+        var sanitized = Regex.Replace(xml, @"[\x00-\x08\x0B\x0C\x0E-\x1F]", "");
+        var doc = XDocument.Parse(sanitized, LoadOptions.None);
+        if (doc.Root is null) return null;
+        if (doc.Root.Name.LocalName.Equals("VOUCHER", StringComparison.OrdinalIgnoreCase))
+            return doc.Root;
+        return doc.Descendants().FirstOrDefault(e => e.Name.LocalName.Equals("VOUCHER", StringComparison.OrdinalIgnoreCase))
+               ?? doc.Root;
+    }
+
+    private static bool IsCancelledOrOptionalVoucherXml(string xml)
+    {
+        try
+        {
+            var voucher = ParseTallyVoucherRoot(xml);
+            return voucher is not null && IsCancelledOrOptionalTallyVoucher(voucher);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool IsCancelledOrOptionalTallyVoucher(XElement voucher)
+    {
+        static bool IsYes(string? value) =>
+            (value ?? string.Empty).Trim().Equals("Yes", StringComparison.OrdinalIgnoreCase) ||
+            (value ?? string.Empty).Trim().Equals("1", StringComparison.Ordinal);
+
+        foreach (var flag in new[] { "ISCANCELLED", "ISOPTIONAL", "ISDELETED" })
+        {
+            var attr = voucher.Attributes().FirstOrDefault(a => a.Name.LocalName.Equals(flag, StringComparison.OrdinalIgnoreCase));
+            if (attr is not null && IsYes(attr.Value)) return true;
+            var elem = voucher.Elements().FirstOrDefault(e => e.Name.LocalName.Equals(flag, StringComparison.OrdinalIgnoreCase));
+            if (elem is not null && IsYes(elem.Value)) return true;
+        }
+        return false;
+    }
+
+    private static XElement[] SelectVoucherLedgerEntryElements(XElement voucher)
+    {
+        var allEntries = voucher.Descendants()
+            .Where(e => e.Name.LocalName.Equals("ALLLEDGERENTRIES.LIST", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+        if (allEntries.Length > 0)
+            return allEntries;
+
+        return voucher.Descendants()
+            .Where(e => e.Name.LocalName.Equals("LEDGERENTRIES.LIST", StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+    }
+
+    private static bool ResolveTallyEntryIsDebit(XElement entry, decimal rawAmt)
+    {
+        var deemedPositive = entry.Elements()
+            .FirstOrDefault(x => x.Name.LocalName.Equals("ISDEEMEDPOSITIVE", StringComparison.OrdinalIgnoreCase))
+            ?.Value?.Trim() ?? string.Empty;
+        if (deemedPositive.Equals("Yes", StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (deemedPositive.Equals("No", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return rawAmt < 0m;
+    }
+
+    private static IReadOnlyList<MasterRecord> SelectAuthoritativeLedgers(IReadOnlyList<MasterRecord> masters) =>
+        masters
+            .Where(m => m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
+                        !m.IsArchived &&
+                        !string.IsNullOrWhiteSpace(m.Name))
+            .GroupBy(m => TallyMasterIdentity.Key(m.Name), StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Key.Length > 0)
+            .Select(g => g
+                .OrderByDescending(m => (m.Source ?? string.Empty).Contains("Tally", StringComparison.OrdinalIgnoreCase))
+                .ThenByDescending(m => m.OpeningBalance.HasValue)
+                .ThenBy(m => m.PersistentId)
+                .First())
+            .ToArray();
+
     private static bool VoucherTouchesParty(TallyVoucherIndexRecord v, string partyKey) =>
         TallyMasterIdentity.Key(v.PartyLedger).Equals(partyKey, StringComparison.OrdinalIgnoreCase) ||
         ContainsLedgerToken(v.DebitLedgers, partyKey) ||
@@ -507,7 +627,7 @@ public sealed class AccountingPartyLedgerBookSource(
 
     private static bool ContainsLedgerToken(string pipeList, string targetKey) =>
         (pipeList ?? string.Empty)
-            .Split(['|', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Any(token => TallyMasterIdentity.Key(token).Equals(targetKey, StringComparison.OrdinalIgnoreCase));
 
     private static string NormalizeDocKey(string? raw) =>
@@ -528,28 +648,28 @@ public sealed class AccountingPartyLedgerBookSource(
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var g in masters.Where(m => m.Type.Equals("Group", StringComparison.OrdinalIgnoreCase) && !m.IsArchived))
         {
-            var gk = TallyMasterIdentity.Key(g.Name);
+            var gk = NormalizeGroupWords(g.Name);
+            var pk = NormalizeGroupWords(g.Parent);
             if (gk.Length > 0 && !map.ContainsKey(gk))
-                map[gk] = TallyMasterIdentity.Key(g.Parent);
+                map[gk] = pk;
         }
         return map;
     }
 
     private static string ResolveRootGroup(string? parentGroup, Dictionary<string, string> groupParents)
     {
-        var current = NormalizeGroupWords(parentGroup);
-        var currentKey = TallyMasterIdentity.Key(parentGroup);
+        var initial = NormalizeGroupWords(parentGroup);
+        var current = initial;
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        while (currentKey.Length > 0 && visited.Add(currentKey))
+        while (current.Length > 0 && visited.Add(current))
         {
             if (ExpenseOrAssetRoots.Contains(current) || LiabilityOrIncomeRoots.Contains(current))
                 return current;
-            if (!groupParents.TryGetValue(currentKey, out var nextKey) || nextKey.Length == 0)
+            if (!groupParents.TryGetValue(current, out var next) || next.Length == 0 || next.Equals("PRIMARY", StringComparison.OrdinalIgnoreCase))
                 break;
-            currentKey = nextKey;
-            current = nextKey;
+            current = next;
         }
-        return NormalizeGroupWords(parentGroup);
+        return current.Length > 0 ? current : initial;
     }
 
     private static string NormalizeGroupWords(string? group) =>
@@ -558,10 +678,10 @@ public sealed class AccountingPartyLedgerBookSource(
     private static bool IsPartyOverviewCandidate(string? parent, string root)
     {
         var n = NormalizeGroupWords(parent);
-        return PartyGroups.Contains(n) || PartyGroups.Contains(root) || n.Contains("DEPOSIT");
+        return PartyGroups.Contains(n) || PartyGroups.Contains(root) || (n.Contains("DEPOSIT") && IsAssetGroup(parent, root));
     }
 
-    internal static LedgerNaturalSide ClassifyNaturalSide(string? parentGroup, string? rootGroup = null)
+    public static LedgerNaturalSide ClassifyNaturalSide(string? parentGroup, string? rootGroup = null)
     {
         var n = NormalizeGroupWords(parentGroup);
         var r = string.IsNullOrWhiteSpace(rootGroup) ? n : NormalizeGroupWords(rootGroup);
@@ -571,19 +691,36 @@ public sealed class AccountingPartyLedgerBookSource(
                 ? LedgerNaturalSide.ExpensesOrAssets
                 : LedgerNaturalSide.LiabilitiesOrIncomes;
         }
-        if (ExpenseOrAssetRoots.Contains(n) || ExpenseOrAssetRoots.Contains(r) ||
-            n.Contains("EXPENSE") || n.Contains("PURCHASE") || n.Contains("ASSET") || n.Contains("DEPOSIT") || n.Contains("RECEIVABLE") || n.Contains("BANK") || n.Contains("CASH"))
-            return LedgerNaturalSide.ExpensesOrAssets;
         if (LiabilityOrIncomeRoots.Contains(n) || LiabilityOrIncomeRoots.Contains(r) ||
-            n.Contains("INCOME") || n.Contains("SALES") || n.Contains("LIABILITY") || n.Contains("LIABILITIES") || n.Contains("DUTIES") || n.Contains("CAPITAL") || n.Contains("PAYABLE") || n.Contains("LOAN"))
+            n.Contains("BANK OD") || r.Contains("BANK OD") ||
+            n.Contains("BANK OCC") || r.Contains("BANK OCC") ||
+            n.Contains("OVERDRAFT") || r.Contains("OVERDRAFT"))
             return LedgerNaturalSide.LiabilitiesOrIncomes;
+        if (ExpenseOrAssetRoots.Contains(n) || ExpenseOrAssetRoots.Contains(r))
+            return LedgerNaturalSide.ExpensesOrAssets;
+        if (n.Contains("INCOME") || n.Contains("SALES") || n.Contains("LIABILITY") || n.Contains("LIABILITIES") ||
+            n.Contains("DUTIES") || n.Contains("CAPITAL") || n.Contains("PAYABLE") ||
+            (n.Contains("LOAN") && !n.Contains("ADVANCE") && !n.Contains("ASSET")))
+            return LedgerNaturalSide.LiabilitiesOrIncomes;
+        if (n.Contains("EXPENSE") || n.Contains("PURCHASE") || n.Contains("ASSET") || n.Contains("DEPOSIT") ||
+            n.Contains("RECEIVABLE") || n.Contains("BANK") || n.Contains("CASH"))
+            return LedgerNaturalSide.ExpensesOrAssets;
         return LedgerNaturalSide.Unknown;
     }
 
     private static bool IsAssetGroup(string? parent, string root)
     {
-        var text = $"{parent} {root}".ToUpperInvariant();
-        return text.Contains("ASSET") || text.Contains("DEPOSIT") || text.Contains("INVESTMENT") || text.Contains("BANK") || text.Contains("CASH") || text.Contains("DEBTOR") || text.Contains("STOCK") || text.Contains("LOANS ADVANCES");
+        var n = NormalizeGroupWords(parent);
+        var r = string.IsNullOrWhiteSpace(root) ? n : NormalizeGroupWords(root);
+        if (LiabilityOrIncomeRoots.Contains(n) || LiabilityOrIncomeRoots.Contains(r) ||
+            n.Contains("LIABILITY") || n.Contains("LIABILITIES") || n.Contains("PAYABLE") ||
+            n.Contains("BANK OD") || n.Contains("BANK OCC") || n.Contains("OVERDRAFT") ||
+            n.Contains("EXPENSE") || n.Contains("PURCHASE") || n.Contains("INCOME") || n.Contains("SALES"))
+            return false;
+        var text = $"{n} {r}";
+        return text.Contains("ASSET") || text.Contains("DEPOSIT") || text.Contains("INVESTMENT") ||
+               text.Contains("BANK") || text.Contains("CASH") || text.Contains("DEBTOR") ||
+               text.Contains("STOCK") || text.Contains("LOANS ADVANCES");
     }
 
     private static bool IsIncomeGroup(string? parent, string root)
