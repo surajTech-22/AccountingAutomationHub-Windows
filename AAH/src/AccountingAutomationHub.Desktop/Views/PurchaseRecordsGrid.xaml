@@ -104,6 +104,8 @@
         <DataGrid x:Name="RecordsGrid"
               Grid.Row="2"
               ItemsSource="{Binding ItemsSource, RelativeSource={RelativeSource AncestorType=UserControl}}"
+              behaviors:DataGridColumnFilterBehavior.GridLayoutId="PurchaseRecordsGrid"
+              behaviors:DataGridColumnFilterBehavior.RequiredColumns="Client GSTIN,Status,GST Treatment,GSTIN,Supplier,Document No."
               CellEditEnding="RecordsGrid_CellEditEnding"
               PreviewMouseLeftButtonDown="RecordsGrid_PreviewMouseLeftButtonDown"
               PreviewKeyDown="RecordsGrid_PreviewKeyDown"

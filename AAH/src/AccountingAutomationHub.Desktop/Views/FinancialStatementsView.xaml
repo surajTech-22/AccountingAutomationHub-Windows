@@ -1,6 +1,7 @@
 ﻿<UserControl x:Class="AccountingAutomationHub.Desktop.Views.FinancialStatementsView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:behaviors="clr-namespace:AccountingAutomationHub.Desktop.Behaviors"
              Background="{DynamicResource AppBackgroundBrush}">
     <UserControl.Resources>
         <Style x:Key="AutoField" TargetType="TextBox">
@@ -238,7 +239,7 @@
                     </DockPanel>
                     <TabControl Grid.Row="1">
                         <TabItem Header="FY">
-                            <DataGrid ItemsSource="{Binding FyTrialBalanceView}" SelectedItem="{Binding SelectedFyTrialBalanceRow, Mode=TwoWay}" AutoGenerateColumns="False" IsReadOnly="False" RowHeaderWidth="0" CanUserAddRows="False" CanUserSortColumns="False" CanUserReorderColumns="False">
+                            <DataGrid ItemsSource="{Binding FyTrialBalanceView}" SelectedItem="{Binding SelectedFyTrialBalanceRow, Mode=TwoWay}" AutoGenerateColumns="False" IsReadOnly="False" RowHeaderWidth="0" CanUserAddRows="False" CanUserSortColumns="False" CanUserReorderColumns="True" behaviors:DataGridColumnFilterBehavior.GridLayoutId="FinancialStatements::FyTb" behaviors:DataGridColumnFilterBehavior.AllowColumnHiding="False" behaviors:DataGridColumnFilterBehavior.RequiredColumns="Ledger Name,Nature of Group,C1 (FS Heads),C2 (Notes Heads),C3 (Notes Sub-Heads)">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Ledger Name" Binding="{Binding Ledger}" Width="230" IsReadOnly="True"/>
                                     <DataGridTextColumn x:Name="FyParentGroupColumn" Header="Parent Group" Binding="{Binding ParentGroup}" Width="170" IsReadOnly="True"/>
@@ -278,7 +279,7 @@
                                     </StackPanel>
                                     <TextBlock Text="{Binding PreviousYearStatus}" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                 </DockPanel>
-                                <DataGrid Grid.Row="1" ItemsSource="{Binding PyTrialBalanceView}" AutoGenerateColumns="False" IsReadOnly="False" RowHeaderWidth="0" CanUserAddRows="False" CanUserSortColumns="False" CanUserReorderColumns="False">
+                                <DataGrid Grid.Row="1" ItemsSource="{Binding PyTrialBalanceView}" AutoGenerateColumns="False" IsReadOnly="False" RowHeaderWidth="0" CanUserAddRows="False" CanUserSortColumns="False" CanUserReorderColumns="True" behaviors:DataGridColumnFilterBehavior.GridLayoutId="FinancialStatements::PyTb" behaviors:DataGridColumnFilterBehavior.AllowColumnHiding="False" behaviors:DataGridColumnFilterBehavior.RequiredColumns="Ledger Name,Nature of Group,C1 (FS Heads),C2 (Notes Heads),C3 (Notes Sub-Heads)">
                                     <DataGrid.Columns>
                                     <DataGridTextColumn Header="Ledger Name" IsReadOnly="True" Binding="{Binding Ledger}" Width="230"/>
                                     <DataGridTextColumn x:Name="PyParentGroupColumn" Header="Parent Group" IsReadOnly="True" Binding="{Binding ParentGroup}" Width="170"/>

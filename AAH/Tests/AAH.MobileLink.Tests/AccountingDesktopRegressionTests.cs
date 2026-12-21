@@ -81,7 +81,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400739WarmFromPreparedSnapshotPreservesOpenBreakupAndSkipsUnchanged();
         TestV400740BulkRcmTreatmentMultiRowSelectorsAndNoSelfSaveGridReset();
         TestV400741Row1SelectionGstLinkingPdfExcelAndTopBarCalculator();
-        Console.WriteLine("PASS all v4.0.0.741 Accounting desktop regression tests.");
+        TestV400751UniversalRowHidingDraggableColumnsAndKpiDecks();
+        Console.WriteLine("PASS all v4.0.0.751 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -3551,5 +3552,254 @@ internal static class AccountingDesktopRegressionTests
             SqliteConnection.ClearAllPools();
             try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
         }
+    }
+
+    private sealed class V751SampleRow
+    {
+        public long PersistentId { get; init; }
+        public DateTime Date { get; init; }
+        public string Ledger { get; init; } = string.Empty;
+        public string Narration { get; init; } = string.Empty;
+        public decimal Amount { get; init; }
+        public string RowType { get; init; } = "Ledger";
+    }
+
+    private static void TestV400751UniversalRowHidingDraggableColumnsAndKpiDecks()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-v751-ui-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        Exception? staError = null;
+
+        var staThread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            System.Windows.Window? hostWindow = null;
+            try
+            {
+                ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+                ApplicationDataPaths.EnsureFolders();
+
+                var row1 = new V751SampleRow { PersistentId = 101L, Date = new DateTime(2025, 4, 1), Ledger = "Alpha Traders", Narration = "Invoice 1", Amount = 1000m };
+                var row2 = new V751SampleRow { PersistentId = 102L, Date = new DateTime(2025, 4, 2), Ledger = "Beta Traders", Narration = "Unwanted Fee", Amount = 250m };
+                var rowTotal = new V751SampleRow { PersistentId = 103L, Date = default, Ledger = "Total", Narration = "Total Summary", Amount = 1250m, RowType = "Total" };
+                var rows = new System.Collections.ObjectModel.ObservableCollection<V751SampleRow>([row1, row2, rowTotal]);
+
+                static System.Windows.Controls.DataGrid BuildSampleGrid(
+                    System.Collections.ObjectModel.ObservableCollection<V751SampleRow> itemsSource,
+                    out System.Windows.Controls.DataGridTextColumn dateCol,
+                    out System.Windows.Controls.DataGridTextColumn ledgerCol,
+                    out System.Windows.Controls.DataGridTextColumn narrationCol,
+                    out System.Windows.Controls.DataGridTextColumn amountCol)
+                {
+                    var g = new System.Windows.Controls.DataGrid
+                    {
+                        AutoGenerateColumns = false,
+                        CanUserAddRows = false,
+                        CanUserDeleteRows = false,
+                        CanUserReorderColumns = true,
+                        FrozenColumnCount = 1,
+                        HeadersVisibility = System.Windows.Controls.DataGridHeadersVisibility.All,
+                        SelectionUnit = System.Windows.Controls.DataGridSelectionUnit.CellOrRowHeader,
+                        ItemsSource = itemsSource
+                    };
+                    dateCol = new System.Windows.Controls.DataGridTextColumn
+                    {
+                        Header = "Date",
+                        Binding = new System.Windows.Data.Binding(nameof(V751SampleRow.Date)) { StringFormat = "dd-MM-yyyy" }
+                    };
+                    ledgerCol = new System.Windows.Controls.DataGridTextColumn
+                    {
+                        Header = "Ledger",
+                        Binding = new System.Windows.Data.Binding(nameof(V751SampleRow.Ledger))
+                    };
+                    narrationCol = new System.Windows.Controls.DataGridTextColumn
+                    {
+                        Header = "Narration",
+                        Binding = new System.Windows.Data.Binding(nameof(V751SampleRow.Narration))
+                    };
+                    amountCol = new System.Windows.Controls.DataGridTextColumn
+                    {
+                        Header = "Amount",
+                        Binding = new System.Windows.Data.Binding(nameof(V751SampleRow.Amount)) { StringFormat = "N2" }
+                    };
+                    DataGridColumnFilterBehavior.SetTotalPath(amountCol, nameof(V751SampleRow.Amount));
+                    g.Columns.Add(dateCol);
+                    g.Columns.Add(ledgerCol);
+                    g.Columns.Add(narrationCol);
+                    g.Columns.Add(amountCol);
+                    DataGridColumnFilterBehavior.SetGridLayoutId(g, "V751::SampleGrid");
+                    DataGridColumnFilterBehavior.SetRequiredColumns(g, "Date,Ledger");
+                    DataGridColumnFilterBehavior.SetIsEnabled(g, true);
+                    DataGridCellSelectionBehavior.SetIsEnabled(g, true);
+                    return g;
+                }
+
+                static System.Windows.Controls.Primitives.UniformGrid BuildSampleDeck()
+                {
+                    var d = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3 };
+                    var c1 = new System.Windows.Controls.Border { Tag = "CardA", Child = new System.Windows.Controls.TextBlock { Text = "Alpha KPI" } };
+                    var c2 = new System.Windows.Controls.Border { Tag = "CardB", Child = new System.Windows.Controls.TextBlock { Text = "Beta KPI" } };
+                    var c3 = new System.Windows.Controls.Border { Tag = "CardC", Child = new System.Windows.Controls.TextBlock { Text = "Gamma KPI" } };
+                    d.Children.Add(c1);
+                    d.Children.Add(c2);
+                    d.Children.Add(c3);
+                    DraggableCardDeckBehavior.SetDeckId(d, "V751::SampleDeck");
+                    return d;
+                }
+
+                static void PumpDispatcher(System.Windows.Threading.Dispatcher d, int waitMs = 30)
+                {
+                    if (waitMs > 0) Thread.Sleep(waitMs);
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    d.BeginInvoke(System.Windows.Threading.DispatcherPriority.SystemIdle, new Action(() => frame.Continue = false));
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                }
+
+                static void WaitUntil(System.Windows.Threading.Dispatcher d, Func<bool> predicate, string failureMessage)
+                {
+                    var deadline = Environment.TickCount64 + 2500;
+                    while (Environment.TickCount64 < deadline)
+                    {
+                        PumpDispatcher(d, 40);
+                        if (predicate()) return;
+                    }
+                    throw new InvalidOperationException("ASSERTION FAILED: " + failureMessage);
+                }
+
+                var grid = BuildSampleGrid(rows, out var dateCol, out var ledgerCol, out var narrationCol, out var amountCol);
+                var deck = BuildSampleDeck();
+                var panel = new System.Windows.Controls.StackPanel();
+                panel.Children.Add(deck);
+                panel.Children.Add(grid);
+
+                hostWindow = new System.Windows.Window
+                {
+                    Width = 800,
+                    Height = 500,
+                    Left = -32000,
+                    Top = -32000,
+                    ShowActivated = false,
+                    ShowInTaskbar = false,
+                    WindowStyle = System.Windows.WindowStyle.None,
+                    Content = panel
+                };
+                hostWindow.Show();
+                PumpDispatcher(dispatcher, 80);
+                grid.UpdateLayout();
+
+                WaitUntil(dispatcher, () => DataGridColumnFilterBehavior.GetTotalText(amountCol) == "Σ 2,500.00",
+                    $"Initial Σ total expected 'Σ 2,500.00', got '{DataGridColumnFilterBehavior.GetTotalText(amountCol)}'.");
+
+                // 1. Structural / Total row protection & regular row hide + Σ total exclusion
+                Check(!DataGridColumnFilterBehavior.HideRows(grid, [rowTotal]),
+                    "Structural RowType='Total' row must never be hidden.");
+                Check(DataGridColumnFilterBehavior.HideRows(grid, [row2]),
+                    "Regular transaction row must hide cleanly.");
+                PumpDispatcher(dispatcher, 40);
+
+                Check(grid.Items.Count == 2 && !grid.Items.Contains(row2),
+                    $"Expected hidden row2 filtered out of grid.Items (count={grid.Items.Count}).");
+                Check(DataGridColumnFilterBehavior.GetHiddenRowCount(grid) == 1 &&
+                      DataGridColumnFilterBehavior.GetHasHiddenGridItems(grid),
+                    "HiddenRowCount=1 and HasHiddenGridItems=true should update on DataGrid.");
+                WaitUntil(dispatcher, () => DataGridColumnFilterBehavior.GetTotalText(amountCol) == "Σ 2,250.00",
+                    $"Hidden row amount (250) must be excluded from Σ total -> expected 'Σ 2,250.00', got '{DataGridColumnFilterBehavior.GetTotalText(amountCol)}'.");
+
+                // 2. Toggle ShowHiddenRows -> row returns dimmed -> Unhide restores clean state
+                DataGridColumnFilterBehavior.ToggleShowHiddenRows(grid);
+                PumpDispatcher(dispatcher, 40);
+                grid.UpdateLayout();
+                Check(DataGridColumnFilterBehavior.GetShowHiddenRows(grid) && grid.Items.Count == 3,
+                    "ShowHiddenRows toggle must surface hidden row in-place.");
+                var realizedHidden = (System.Windows.Controls.DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(row2);
+                Check(DataGridColumnFilterBehavior.GetIsRowHidden(realizedHidden) && realizedHidden.Opacity < 0.9,
+                    $"Hidden row container must be marked IsRowHidden=true and dimmed (Opacity={realizedHidden.Opacity}).");
+
+                Check(DataGridColumnFilterBehavior.UnhideRows(grid, [row2]), "UnhideRows must restore row2.");
+                PumpDispatcher(dispatcher, 40);
+                Check(DataGridColumnFilterBehavior.GetHiddenRowCount(grid) == 0 && grid.Items.Count == 3,
+                    "HiddenRowCount must return to 0 after unhiding row2.");
+
+                // 3. Column hide/show + Frozen/Required protection + persistence + reset
+                Check(!DataGridColumnFilterBehavior.TrySetColumnVisibility(grid, dateCol, false),
+                    "Frozen column (FrozenColumnCount=1) must not be hideable.");
+                Check(!DataGridColumnFilterBehavior.TrySetColumnVisibility(grid, ledgerCol, false),
+                    "RequiredColumns entry ('Ledger') must not be hideable.");
+                Check(DataGridColumnFilterBehavior.TrySetColumnVisibility(grid, narrationCol, false),
+                    "Non-required unfrozen column ('Narration') must hide cleanly.");
+                Check(narrationCol.Visibility == System.Windows.Visibility.Collapsed &&
+                      DataGridColumnFilterBehavior.GetHiddenColumnCount(grid) == 1 &&
+                      DataGridColumnFilterBehavior.GetHasHiddenGridItems(grid),
+                    "Hiding Narration column must collapse it and update HiddenColumnCount=1.");
+
+                DataGridColumnFilterBehavior.ApplyColumnOrderAndVisibility(
+                    grid,
+                    ["Date|Date", "Ledger|Ledger", "Amount|Amount", "Narration|Narration"],
+                    new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "Narration|Narration" });
+                Check(dateCol.DisplayIndex == 0 && amountCol.DisplayIndex < narrationCol.DisplayIndex,
+                    $"Saved column order must keep Date frozen at DisplayIndex 0 and place Amount before Narration ({amountCol.DisplayIndex} vs {narrationCol.DisplayIndex}).");
+
+                // Mount a second grid with identical GridLayoutId to verify persisted restore
+                var restoredGrid = BuildSampleGrid(rows, out var rDate, out var rLedger, out var rNarration, out var rAmount);
+                panel.Children.Add(restoredGrid);
+                PumpDispatcher(dispatcher, 80);
+                restoredGrid.UpdateLayout();
+                Check(rDate.DisplayIndex == 0 && rAmount.DisplayIndex < rNarration.DisplayIndex &&
+                      rNarration.Visibility == System.Windows.Visibility.Collapsed,
+                    "Newly loaded DataGrid must restore saved column placement and hidden state automatically.");
+
+                DataGridColumnFilterBehavior.ResetColumnLayout(grid);
+                PumpDispatcher(dispatcher, 40);
+                Check(dateCol.DisplayIndex == 0 && ledgerCol.DisplayIndex == 1 &&
+                      narrationCol.DisplayIndex == 2 && amountCol.DisplayIndex == 3 &&
+                      narrationCol.Visibility == System.Windows.Visibility.Visible &&
+                      DataGridColumnFilterBehavior.GetHiddenColumnCount(grid) == 0,
+                    "ResetColumnLayout must restore canonical DisplayIndex order and column visibility.");
+
+                // 4. DraggableCardDeckBehavior reordering, hide/show, >=1 card guard, and persistence
+                Check(DraggableCardDeckBehavior.GetVisibleCardKeys(deck).SequenceEqual(["CardA", "CardB", "CardC"]),
+                    "Deck must start with default CardA, CardB, CardC order.");
+                Check(DraggableCardDeckBehavior.MoveCardToTarget(deck, "CardC", "CardA"),
+                    "MoveCardToTarget should move CardC to first slot.");
+                Check(DraggableCardDeckBehavior.GetVisibleCardKeys(deck).SequenceEqual(["CardC", "CardA", "CardB"]),
+                    "Unexpected card order after MoveCardToTarget.");
+                Check(DraggableCardDeckBehavior.HideCard(deck, "CardB") && deck.Columns == 2,
+                    "Hiding 1 card of 3 should shrink UniformGrid.Columns to 2.");
+                Check(DraggableCardDeckBehavior.HideCard(deck, "CardC") && deck.Columns == 1,
+                    "Hiding 2nd card of 3 should shrink UniformGrid.Columns to 1.");
+                Check(!DraggableCardDeckBehavior.HideCard(deck, "CardA"),
+                    "Must refuse hiding the last visible KPI card.");
+
+                var restoredDeck = BuildSampleDeck();
+                panel.Children.Add(restoredDeck);
+                PumpDispatcher(dispatcher, 60);
+                Check(DraggableCardDeckBehavior.GetVisibleCardKeys(restoredDeck).SequenceEqual(["CardA"]) &&
+                      restoredDeck.Columns == 1 &&
+                      DraggableCardDeckBehavior.GetHiddenCardKeys(restoredDeck).Count == 2,
+                    "Newly loaded UniformGrid must restore persisted KPI card order, hidden cards, and Columns count.");
+
+                DraggableCardDeckBehavior.ResetDeck(deck);
+                PumpDispatcher(dispatcher, 40);
+                Check(deck.Columns == 3 && DraggableCardDeckBehavior.GetVisibleCardKeys(deck).SequenceEqual(["CardA", "CardB", "CardC"]),
+                    "ResetDeck must restore all 3 KPI cards and Columns=3.");
+            }
+            catch (Exception ex)
+            {
+                staError = ex;
+            }
+            finally
+            {
+                hostWindow?.Close();
+                dispatcher.InvokeShutdown();
+            }
+        });
+        staThread.SetApartmentState(ApartmentState.STA);
+        staThread.Start();
+        staThread.Join();
+
+        ApplicationDataPaths.ConfigureRootOverride(null);
+        try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        if (staError is not null)
+            throw new InvalidOperationException("WPF v4.0.0.751 regression failed: " + staError.Message, staError);
     }
 }

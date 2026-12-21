@@ -1206,6 +1206,7 @@ public partial class BankingView : UserControl
             }
         }
 
+        DataGridColumnFilterBehavior.AppendLayoutAndRowMenuItems(menu, grid, header?.Column);
         menu.IsOpen = true;
         e.Handled = true;
     }

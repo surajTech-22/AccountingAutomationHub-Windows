@@ -87,33 +87,26 @@
             </Grid>
         </Border>
 
-        <Grid Grid.Row="1" Margin="0,0,0,8">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="8" />
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="8" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-            <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Padding="12">
+        <UniformGrid Grid.Row="1" Columns="3" Margin="0,0,0,8" behaviors:DraggableCardDeckBehavior.DeckId="GstReconciliation::KpiCards">
+            <Border Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,0,8,0">
                 <StackPanel>
                     <TextBlock Text="{Binding MatchedCount}" FontSize="22" FontWeight="SemiBold" />
                     <TextBlock Text="Matched" Foreground="{DynamicResource TextSecondaryBrush}" />
                 </StackPanel>
             </Border>
-            <Border Grid.Column="2" Style="{StaticResource CardBorderStyle}" Padding="12">
+            <Border Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,0,8,0">
                 <StackPanel>
                     <TextBlock Text="{Binding DifferenceCount}" FontSize="22" FontWeight="SemiBold" />
                     <TextBlock Text="Mismatch" Foreground="{DynamicResource TextSecondaryBrush}" />
                 </StackPanel>
             </Border>
-            <Border Grid.Column="4" Style="{StaticResource CardBorderStyle}" Padding="12">
+            <Border Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0">
                 <StackPanel>
                     <TextBlock Text="{Binding MissingCount}" FontSize="22" FontWeight="SemiBold" />
                     <TextBlock Text="3B / Ledger Evidence Missing" Foreground="{DynamicResource TextSecondaryBrush}" />
                 </StackPanel>
             </Border>
-        </Grid>
+        </UniformGrid>
 
         <TabControl Grid.Row="2" SelectedIndex="{Binding SelectedTabIndex, Mode=TwoWay}">
             <TabItem Header="Reconciliation">
@@ -126,6 +119,8 @@
                               Grid.Row="0"
                               ItemsSource="{Binding Rows}"
                               SelectedItem="{Binding SelectedReconciliationRow, Mode=TwoWay}"
+                              behaviors:DataGridColumnFilterBehavior.GridLayoutId="Gst::Reconciliation"
+                              behaviors:DataGridColumnFilterBehavior.RequiredColumns="Period,Month"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               CanUserAddRows="False"
@@ -270,6 +265,10 @@
                                       Grid.Row="2"
                                       ItemsSource="{Binding SelectedBreakupRows}"
                                       MouseDoubleClick="BreakupGrid_MouseDoubleClick"
+                                      CanUserReorderColumns="False"
+                                      behaviors:DataGridColumnFilterBehavior.ManageColumnLayout="False"
+                                      behaviors:DataGridColumnFilterBehavior.AllowColumnHiding="False"
+                                      behaviors:DataGridColumnFilterBehavior.AllowRowHiding="False"
                                       behaviors:DataGridColumnFilterBehavior.IsEnabled="False"
                                       behaviors:DataGridColumnFilterBehavior.ShowTotals="False"
                                       AutoGenerateColumns="False"

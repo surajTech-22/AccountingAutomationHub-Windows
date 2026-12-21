@@ -69,7 +69,7 @@
             </Grid>
 
             <!-- Row 1: KPI Cards -->
-            <UniformGrid Grid.Row="1" Columns="5" Margin="0,0,0,10">
+            <UniformGrid Grid.Row="1" Columns="5" Margin="0,0,0,10" behaviors:DraggableCardDeckBehavior.DeckId="BranchDivisions::KpiCards">
                 <Border Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,0,8,0">
                     <StackPanel>
                         <TextBlock Text="INTER-BRANCH TOTAL" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
@@ -299,6 +299,8 @@
                 <Grid>
                     <DataGrid x:Name="TransactionsGrid"
                               ItemsSource="{Binding FilteredRows}"
+                              behaviors:DataGridColumnFilterBehavior.GridLayoutId="BranchDivisions::Transactions"
+                              behaviors:DataGridColumnFilterBehavior.RequiredColumns="Date,Source Branch,Action"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               CanUserAddRows="False"
@@ -637,6 +639,8 @@
                                   HeadersVisibility="Column"
                                   GridLinesVisibility="Horizontal"
                                   Margin="0,0,0,10"
+                                  behaviors:DataGridColumnFilterBehavior.AllowRowHiding="False"
+                                  behaviors:DataGridColumnFilterBehavior.ManageColumnLayout="False"
                                   behaviors:DataGridColumnFilterBehavior.ShowTotals="False">
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Dr/Cr" Binding="{Binding DrCr}" Width="65" />
@@ -739,6 +743,8 @@
                                       CanUserAddRows="False"
                                       HeadersVisibility="Column"
                                       GridLinesVisibility="Horizontal"
+                                      behaviors:DataGridColumnFilterBehavior.AllowRowHiding="False"
+                                      behaviors:DataGridColumnFilterBehavior.ManageColumnLayout="False"
                                       behaviors:DataGridColumnFilterBehavior.ShowTotals="False">
                                 <DataGrid.Columns>
                                     <DataGridTextColumn Header="Dr/Cr" Binding="{Binding DrCr}" Width="65" />

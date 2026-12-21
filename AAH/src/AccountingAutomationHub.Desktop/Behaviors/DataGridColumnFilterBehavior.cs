@@ -1,9 +1,14 @@
-﻿using System.Collections;
+﻿using System;
+using System.Collections;
+using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Globalization;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -16,6 +21,7 @@ using System.Windows.Media;
 using AccountingAutomationHub.Desktop.Views;
 using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Purchases;
+using AccountingAutomationHub.Infrastructure.Settings;
 
 namespace AccountingAutomationHub.Desktop.Behaviors;
 
@@ -31,6 +37,32 @@ public static class DataGridColumnFilterBehavior
         "Open column filter",
         nameof(OpenFilterCommand),
         typeof(DataGridColumnFilterBehavior));
+
+    public static readonly RoutedUICommand ToggleRowVisibilityCommand = new(
+        "Hide or show row",
+        nameof(ToggleRowVisibilityCommand),
+        typeof(DataGridColumnFilterBehavior));
+
+    public static readonly RoutedUICommand OpenGridLayoutMenuCommand = new(
+        "Open columns and hidden rows menu",
+        nameof(OpenGridLayoutMenuCommand),
+        typeof(DataGridColumnFilterBehavior));
+
+    private const string LayoutMenuItemTag = "AAH_GRID_LAYOUT_MENU_ITEM";
+
+    private static readonly HashSet<string> GlobalScopeOwnerViews = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ClientManagementView",
+        "AuditClientManagementView",
+        "TeamView",
+        "WorkView",
+        "AdministrationView",
+        "SettingsView",
+        "NotificationCenterView",
+        "RemoteAssistView"
+    };
+
+    public static event EventHandler<DataGrid>? RowVisibilityStateChanged;
 
     public static readonly DependencyProperty IsEnabledProperty = DependencyProperty.RegisterAttached(
         "IsEnabled",
@@ -76,6 +108,72 @@ public static class DataGridColumnFilterBehavior
         typeof(DataGridColumnFilterBehavior),
         new PropertyMetadata(0));
 
+    public static readonly DependencyProperty GridLayoutIdProperty = DependencyProperty.RegisterAttached(
+        "GridLayoutId",
+        typeof(string),
+        typeof(DataGridColumnFilterBehavior),
+        new PropertyMetadata(string.Empty));
+
+    public static readonly DependencyProperty ManageColumnLayoutProperty = DependencyProperty.RegisterAttached(
+        "ManageColumnLayout",
+        typeof(bool),
+        typeof(DataGridColumnFilterBehavior),
+        new PropertyMetadata(true));
+
+    public static readonly DependencyProperty AllowColumnHidingProperty = DependencyProperty.RegisterAttached(
+        "AllowColumnHiding",
+        typeof(bool),
+        typeof(DataGridColumnFilterBehavior),
+        new PropertyMetadata(true));
+
+    public static readonly DependencyProperty AllowRowHidingProperty = DependencyProperty.RegisterAttached(
+        "AllowRowHiding",
+        typeof(bool),
+        typeof(DataGridColumnFilterBehavior),
+        new PropertyMetadata(true, OnAllowRowHidingChanged));
+
+    public static readonly DependencyProperty RequiredColumnsProperty = DependencyProperty.RegisterAttached(
+        "RequiredColumns",
+        typeof(string),
+        typeof(DataGridColumnFilterBehavior),
+        new PropertyMetadata(string.Empty));
+
+    public static readonly DependencyProperty HiddenRowCountProperty = DependencyProperty.RegisterAttached(
+        "HiddenRowCount",
+        typeof(int),
+        typeof(DataGridColumnFilterBehavior),
+        new PropertyMetadata(0));
+
+    public static readonly DependencyProperty HiddenColumnCountProperty = DependencyProperty.RegisterAttached(
+        "HiddenColumnCount",
+        typeof(int),
+        typeof(DataGridColumnFilterBehavior),
+        new PropertyMetadata(0));
+
+    public static readonly DependencyProperty HasHiddenGridItemsProperty = DependencyProperty.RegisterAttached(
+        "HasHiddenGridItems",
+        typeof(bool),
+        typeof(DataGridColumnFilterBehavior),
+        new PropertyMetadata(false));
+
+    public static readonly DependencyProperty ShowHiddenRowsProperty = DependencyProperty.RegisterAttached(
+        "ShowHiddenRows",
+        typeof(bool),
+        typeof(DataGridColumnFilterBehavior),
+        new PropertyMetadata(false));
+
+    public static readonly DependencyProperty IsRowHiddenProperty = DependencyProperty.RegisterAttached(
+        "IsRowHidden",
+        typeof(bool),
+        typeof(DataGridRow),
+        new PropertyMetadata(false));
+
+    public static readonly DependencyProperty CanHideRowProperty = DependencyProperty.RegisterAttached(
+        "CanHideRow",
+        typeof(bool),
+        typeof(DataGridRow),
+        new PropertyMetadata(true));
+
     private static readonly ConditionalWeakTable<DataGrid, GridFilterState> States = new();
     private static readonly ConditionalWeakTable<object, PersistedGridFilterState> PersistedStates = new();
 
@@ -101,6 +199,28 @@ public static class DataGridColumnFilterBehavior
     public static bool GetExcludeFromTotals(DependencyObject element) => (bool)element.GetValue(ExcludeFromTotalsProperty);
     public static void SetTotalsVersion(DependencyObject element, int value) => element.SetValue(TotalsVersionProperty, value);
     public static int GetTotalsVersion(DependencyObject element) => (int)element.GetValue(TotalsVersionProperty);
+    public static void SetGridLayoutId(DependencyObject element, string value) => element.SetValue(GridLayoutIdProperty, value ?? string.Empty);
+    public static string GetGridLayoutId(DependencyObject element) => (string)element.GetValue(GridLayoutIdProperty);
+    public static void SetManageColumnLayout(DependencyObject element, bool value) => element.SetValue(ManageColumnLayoutProperty, value);
+    public static bool GetManageColumnLayout(DependencyObject element) => (bool)element.GetValue(ManageColumnLayoutProperty);
+    public static void SetAllowColumnHiding(DependencyObject element, bool value) => element.SetValue(AllowColumnHidingProperty, value);
+    public static bool GetAllowColumnHiding(DependencyObject element) => (bool)element.GetValue(AllowColumnHidingProperty);
+    public static void SetAllowRowHiding(DependencyObject element, bool value) => element.SetValue(AllowRowHidingProperty, value);
+    public static bool GetAllowRowHiding(DependencyObject element) => (bool)element.GetValue(AllowRowHidingProperty);
+    public static void SetRequiredColumns(DependencyObject element, string value) => element.SetValue(RequiredColumnsProperty, value ?? string.Empty);
+    public static string GetRequiredColumns(DependencyObject element) => (string)element.GetValue(RequiredColumnsProperty);
+    public static void SetHiddenRowCount(DependencyObject element, int value) => element.SetValue(HiddenRowCountProperty, value);
+    public static int GetHiddenRowCount(DependencyObject element) => (int)element.GetValue(HiddenRowCountProperty);
+    public static void SetHiddenColumnCount(DependencyObject element, int value) => element.SetValue(HiddenColumnCountProperty, value);
+    public static int GetHiddenColumnCount(DependencyObject element) => (int)element.GetValue(HiddenColumnCountProperty);
+    public static void SetHasHiddenGridItems(DependencyObject element, bool value) => element.SetValue(HasHiddenGridItemsProperty, value);
+    public static bool GetHasHiddenGridItems(DependencyObject element) => (bool)element.GetValue(HasHiddenGridItemsProperty);
+    public static void SetShowHiddenRows(DependencyObject element, bool value) => element.SetValue(ShowHiddenRowsProperty, value);
+    public static bool GetShowHiddenRows(DependencyObject element) => (bool)element.GetValue(ShowHiddenRowsProperty);
+    public static void SetIsRowHidden(DependencyObject element, bool value) => element.SetValue(IsRowHiddenProperty, value);
+    public static bool GetIsRowHidden(DependencyObject element) => (bool)element.GetValue(IsRowHiddenProperty);
+    public static void SetCanHideRow(DependencyObject element, bool value) => element.SetValue(CanHideRowProperty, value);
+    public static bool GetCanHideRow(DependencyObject element) => (bool)element.GetValue(CanHideRowProperty);
 
     public static string FormatHeaderTotal(decimal total) =>
         $"Σ {total.ToString("N2", IndianCulture)}";
@@ -172,12 +292,396 @@ public static class DataGridColumnFilterBehavior
         if (state.View is { } view)
         {
             if (view.CanSort) view.SortDescriptions.Clear();
-            if (view.CanFilter) view.Filter = state.OriginalFilter;
-            view.Refresh();
+            foreach (var column in grid.Columns) column.SortDirection = null;
+            if (GetAllowRowHiding(grid) && !state.ShowHiddenRows && state.HiddenRowKeys.Count > 0 && view.CanFilter)
+            {
+                ApplyFilters(grid, state);
+            }
+            else
+            {
+                if (view.CanFilter) view.Filter = state.OriginalFilter;
+                SafeRefreshView(grid, view);
+                QueueTotalsRefresh(grid);
+            }
+            return;
         }
 
         foreach (var column in grid.Columns) column.SortDirection = null;
         QueueTotalsRefresh(grid);
+    }
+
+    public static void ReapplySavedColumnLayout(DataGrid? grid)
+    {
+        if (grid is null) return;
+        Attach(grid);
+        if (!States.TryGetValue(grid, out var state)) return;
+        EnsureDefaultColumnSnapshot(grid, state);
+        ApplySavedColumnLayoutIfEnabled(grid, state);
+        RefreshLayoutFlags(grid, state);
+    }
+
+    public static bool HideRows(DataGrid? grid, IEnumerable<object>? items)
+    {
+        if (grid is null || items is null) return false;
+        Attach(grid);
+        if (!States.TryGetValue(grid, out var state) || !GetAllowRowHiding(grid)) return false;
+
+        var keys = new List<string>();
+        foreach (var item in items)
+        {
+            if (!IsRealItem(item) || UiGridRowKeyResolver.IsStructuralOrProtectedRow(item))
+                continue;
+            var key = UiGridRowKeyResolver.ResolveStableRowKey(item);
+            if (!string.IsNullOrWhiteSpace(key))
+                keys.Add(key);
+        }
+
+        if (keys.Count == 0) return false;
+
+        var scope = ResolveRowVisibilityScopeKey(grid, state);
+        UiGridLayoutStore.Default.HideRows(scope, keys);
+        SyncRowVisibilityScopeFromStore(grid, state);
+        BindView(grid, state);
+        ApplyFilters(grid, state);
+        RefreshLayoutFlags(grid, state);
+        UpdateRealizedRowStates(grid, state);
+        RowVisibilityStateChanged?.Invoke(null, grid);
+        return true;
+    }
+
+    public static bool UnhideRows(DataGrid? grid, IEnumerable<object>? items)
+    {
+        if (grid is null || items is null) return false;
+        var keys = items
+            .Where(IsRealItem)
+            .Select(UiGridRowKeyResolver.ResolveStableRowKey)
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Select(k => k!)
+            .ToArray();
+        return UnhideRowKeys(grid, keys);
+    }
+
+    public static bool UnhideRowKeys(DataGrid? grid, IEnumerable<string>? rowKeys)
+    {
+        if (grid is null || rowKeys is null) return false;
+        Attach(grid);
+        if (!States.TryGetValue(grid, out var state)) return false;
+
+        var keys = rowKeys.Where(k => !string.IsNullOrWhiteSpace(k)).ToArray();
+        if (keys.Length == 0) return false;
+
+        var scope = ResolveRowVisibilityScopeKey(grid, state);
+        UiGridLayoutStore.Default.UnhideRows(scope, keys);
+        SyncRowVisibilityScopeFromStore(grid, state);
+        BindView(grid, state);
+        ApplyFilters(grid, state);
+        RefreshLayoutFlags(grid, state);
+        UpdateRealizedRowStates(grid, state);
+        RowVisibilityStateChanged?.Invoke(null, grid);
+        return true;
+    }
+
+    public static void UnhideAllRows(DataGrid? grid)
+    {
+        if (grid is null) return;
+        Attach(grid);
+        if (!States.TryGetValue(grid, out var state)) return;
+
+        var scope = ResolveRowVisibilityScopeKey(grid, state);
+        UiGridLayoutStore.Default.UnhideAllRows(scope);
+        SyncRowVisibilityScopeFromStore(grid, state);
+        BindView(grid, state);
+        ApplyFilters(grid, state);
+        RefreshLayoutFlags(grid, state);
+        UpdateRealizedRowStates(grid, state);
+        RowVisibilityStateChanged?.Invoke(null, grid);
+    }
+
+    public static void ToggleShowHiddenRows(DataGrid? grid)
+    {
+        if (grid is null) return;
+        Attach(grid);
+        if (!States.TryGetValue(grid, out var state)) return;
+        SetShowHiddenRowsState(grid, !state.ShowHiddenRows);
+    }
+
+    public static void SetShowHiddenRowsState(DataGrid? grid, bool showHidden)
+    {
+        if (grid is null) return;
+        Attach(grid);
+        if (!States.TryGetValue(grid, out var state)) return;
+
+        var scope = ResolveRowVisibilityScopeKey(grid, state);
+        UiGridLayoutStore.Default.SetShowHiddenRows(scope, showHidden);
+        SyncRowVisibilityScopeFromStore(grid, state);
+        BindView(grid, state);
+        ApplyFilters(grid, state);
+        RefreshLayoutFlags(grid, state);
+        UpdateRealizedRowStates(grid, state);
+        RowVisibilityStateChanged?.Invoke(null, grid);
+    }
+
+    public static bool TrySetColumnVisibility(DataGrid? grid, DataGridColumn? column, bool visible)
+    {
+        if (grid is null || column is null) return false;
+        Attach(grid);
+        if (!States.TryGetValue(grid, out var state) || !GetManageColumnLayout(grid))
+            return false;
+
+        var keyMap = BuildColumnKeyMap(grid);
+        if (!keyMap.ColumnToKey.TryGetValue(column, out var key))
+            return false;
+
+        if (!visible)
+        {
+            if (!GetAllowColumnHiding(grid) || IsColumnLocked(grid, state, column))
+                return false;
+
+            var visibleOthers = grid.Columns.Count(c => !ReferenceEquals(c, column) && c.Visibility == Visibility.Visible);
+            if (visibleOthers < 1)
+                return false;
+
+            state.UserHiddenColumns.Add(key);
+            column.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            state.UserHiddenColumns.Remove(key);
+            column.Visibility = Visibility.Visible;
+        }
+
+        PersistCurrentColumnLayout(grid, state);
+        RefreshLayoutFlags(grid, state);
+        QueueTotalsRefresh(grid);
+        return true;
+    }
+
+    public static void ApplyColumnOrderAndVisibility(
+        DataGrid? grid,
+        IReadOnlyList<string> orderedKeys,
+        IReadOnlySet<string> hiddenKeys)
+    {
+        if (grid is null || orderedKeys.Count == 0) return;
+        Attach(grid);
+        if (!States.TryGetValue(grid, out var state) || !GetManageColumnLayout(grid))
+            return;
+
+        EnsureDefaultColumnSnapshot(grid, state);
+        var keyMap = BuildColumnKeyMap(grid);
+        var allowHiding = GetAllowColumnHiding(grid);
+        var previouslyHidden = new HashSet<string>(state.UserHiddenColumns, StringComparer.OrdinalIgnoreCase);
+
+        if (allowHiding)
+        {
+            state.UserHiddenColumns.Clear();
+            foreach (var col in grid.Columns)
+            {
+                if (!keyMap.ColumnToKey.TryGetValue(col, out var key)) continue;
+                var shouldHide = hiddenKeys.Contains(key) && !IsColumnLocked(grid, state, col);
+                if (shouldHide) state.UserHiddenColumns.Add(key);
+            }
+
+            // Guarantee at least one visible column always remains.
+            var wouldHaveVisible = grid.Columns.Any(c =>
+                keyMap.ColumnToKey.TryGetValue(c, out var k) && !state.UserHiddenColumns.Contains(k));
+            if (!wouldHaveVisible && grid.Columns.Count > 0 && keyMap.ColumnToKey.TryGetValue(grid.Columns[0], out var firstKey))
+                state.UserHiddenColumns.Remove(firstKey);
+        }
+
+        ApplyColumnSequenceInternal(grid, state, keyMap, orderedKeys, applyVisibility: allowHiding, unhideColumns: previouslyHidden);
+        PersistCurrentColumnLayout(grid, state);
+        RefreshLayoutFlags(grid, state);
+        QueueTotalsRefresh(grid);
+    }
+
+    public static void ResetColumnLayout(DataGrid? grid)
+    {
+        if (grid is null) return;
+        Attach(grid);
+        if (!States.TryGetValue(grid, out var state)) return;
+
+        EnsureDefaultColumnSnapshot(grid, state);
+        var gridId = ResolveGridLayoutId(grid, state);
+        UiGridLayoutStore.Default.ClearGridColumnLayout(gridId);
+        state.UserHiddenColumns.Clear();
+
+        var keyMap = BuildColumnKeyMap(grid);
+        if (GetAllowColumnHiding(grid))
+        {
+            foreach (var col in grid.Columns)
+            {
+                if (keyMap.ColumnToKey.TryGetValue(col, out var key))
+                {
+                    col.Visibility = state.DefaultHiddenColumns.Contains(key)
+                        ? Visibility.Collapsed
+                        : Visibility.Visible;
+                }
+            }
+        }
+
+        if (state.DefaultColumnOrder.Count > 0)
+            ApplyColumnSequenceInternal(grid, state, keyMap, state.DefaultColumnOrder, applyVisibility: false);
+
+        RefreshLayoutFlags(grid, state);
+        QueueTotalsRefresh(grid);
+    }
+
+    public static void OpenColumnsAndRowsDialog(DataGrid? grid, bool initialSelectHiddenRowsTab = false)
+    {
+        if (grid is null) return;
+        Attach(grid);
+        if (!States.TryGetValue(grid, out var state)) return;
+
+        EnsureDefaultColumnSnapshot(grid, state);
+        SyncRowVisibilityScopeFromStore(grid, state);
+
+        var keyMap = BuildColumnKeyMap(grid);
+        var manageCols = GetManageColumnLayout(grid);
+        var allowColHiding = GetAllowColumnHiding(grid);
+        var allowRowHiding = GetAllowRowHiding(grid);
+
+        var colRows = grid.Columns
+            .OrderBy(c => c.DisplayIndex)
+            .Select(c =>
+            {
+                var key = keyMap.ColumnToKey.TryGetValue(c, out var k) ? k : c.Header?.ToString() ?? string.Empty;
+                var header = FormatColumnDisplayLabel(c);
+                return new GridColumnsAndRowsDialog.ColumnDialogRow
+                {
+                    Key = key,
+                    Header = header,
+                    IsFrozen = IsColumnFrozenInGrid(grid, state, c),
+                    IsRequired = IsColumnExplicitlyRequired(grid, c),
+                    IsVisible = c.Visibility == Visibility.Visible
+                };
+            })
+            .ToList();
+
+        var sourceByKey = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in GetSourceItems(grid))
+        {
+            var key = UiGridRowKeyResolver.ResolveStableRowKey(item);
+            if (!string.IsNullOrWhiteSpace(key) && !sourceByKey.ContainsKey(key))
+                sourceByKey[key] = item;
+        }
+
+        var hiddenEntries = state.HiddenRowKeys
+            .Select(key => new GridColumnsAndRowsDialog.HiddenRowEntry
+            {
+                Key = key,
+                Summary = sourceByKey.TryGetValue(key, out var match)
+                    ? UiGridRowKeyResolver.BuildRowSummary(match)
+                    : key
+            })
+            .ToList();
+
+        var dialog = new GridColumnsAndRowsDialog(
+            grid,
+            colRows,
+            hiddenEntries,
+            manageCols,
+            allowColHiding,
+            allowRowHiding,
+            state.ShowHiddenRows,
+            initialSelectHiddenRowsTab)
+        {
+            Owner = Window.GetWindow(grid)
+        };
+        dialog.ShowDialog();
+    }
+
+    public static void AppendLayoutAndRowMenuItems(
+        ItemsControl menu,
+        DataGrid grid,
+        DataGridColumn? column,
+        bool addSeparatorIfNonEmpty = true,
+        bool includeSelectAll = false)
+    {
+        if (menu is null || grid is null) return;
+        Attach(grid);
+        if (!States.TryGetValue(grid, out var state)) return;
+
+        EnsureDefaultColumnSnapshot(grid, state);
+        SyncRowVisibilityScopeFromStore(grid, state);
+
+        var manageCols = GetManageColumnLayout(grid);
+        var allowColHide = GetAllowColumnHiding(grid);
+        var allowRowHide = GetAllowRowHiding(grid);
+        if (!manageCols && !allowRowHide && !includeSelectAll)
+            return;
+
+        if (addSeparatorIfNonEmpty && menu.Items.Count > 0)
+            menu.Items.Add(TagMenuItem(new Separator()));
+
+        if (manageCols && column is not null && allowColHide)
+        {
+            var label = FormatColumnDisplayLabel(column);
+            var isVisible = column.Visibility == Visibility.Visible;
+            var canToggle = isVisible
+                ? (!IsColumnLocked(grid, state, column) && grid.Columns.Count(c => c.Visibility == Visibility.Visible) > 1)
+                : true;
+            var toggleColItem = new MenuItem
+            {
+                Header = isVisible ? $"Hide Column '{label}'" : $"Show Column '{label}'",
+                IsEnabled = canToggle
+            };
+            if (!canToggle && isVisible)
+                toggleColItem.ToolTip = "This column is frozen or required and cannot be hidden.";
+            toggleColItem.Click += (_, _) => TrySetColumnVisibility(grid, column, !isVisible);
+            menu.Items.Add(TagMenuItem(toggleColItem));
+        }
+
+        if (manageCols || (allowRowHide && state.HiddenRowKeys.Count > 0))
+        {
+            var dialogItem = new MenuItem
+            {
+                Header = manageCols ? "Columns & Hidden Rows…" : "Hidden Rows…",
+                FontWeight = FontWeights.SemiBold
+            };
+            dialogItem.Click += (_, _) => OpenColumnsAndRowsDialog(grid);
+            menu.Items.Add(TagMenuItem(dialogItem));
+        }
+
+        if (manageCols)
+        {
+            var resetColsItem = new MenuItem { Header = "Reset Column Layout" };
+            resetColsItem.Click += (_, _) => ResetColumnLayout(grid);
+            menu.Items.Add(TagMenuItem(resetColsItem));
+        }
+
+        if (allowRowHide && state.HiddenRowKeys.Count > 0)
+        {
+            menu.Items.Add(TagMenuItem(new Separator()));
+            var matchingCount = GetHiddenCountForCurrentSource(grid, state);
+            var displayCount = matchingCount > 0 ? matchingCount : state.HiddenRowKeys.Count;
+
+            var showHiddenItem = new MenuItem
+            {
+                Header = $"Show Hidden Rows ({displayCount})",
+                IsCheckable = true,
+                IsChecked = state.ShowHiddenRows
+            };
+            showHiddenItem.Click += (_, _) => ToggleShowHiddenRows(grid);
+            menu.Items.Add(TagMenuItem(showHiddenItem));
+
+            var unhideAllItem = new MenuItem
+            {
+                Header = $"Unhide All Rows ({displayCount})"
+            };
+            unhideAllItem.Click += (_, _) => UnhideAllRows(grid);
+            menu.Items.Add(TagMenuItem(unhideAllItem));
+        }
+
+        if (includeSelectAll)
+        {
+            menu.Items.Add(TagMenuItem(new Separator()));
+            var selectAllItem = new MenuItem { Header = "Select All Visible Rows" };
+            selectAllItem.Click += (_, _) =>
+            {
+                try { grid.SelectAll(); } catch { /* Single-selection grids do not support SelectAll */ }
+            };
+            menu.Items.Add(TagMenuItem(selectAllItem));
+        }
     }
 
     private static void OnShowTotalsChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
@@ -198,15 +702,27 @@ public static class DataGridColumnFilterBehavior
 
         var state = new GridFilterState();
         state.CommandBinding = new CommandBinding(OpenFilterCommand, OpenFilterExecuted, OpenFilterCanExecute);
+        state.ToggleRowVisibilityBinding = new CommandBinding(ToggleRowVisibilityCommand, ToggleRowVisibilityExecuted, ToggleRowVisibilityCanExecute);
+        state.OpenGridLayoutMenuBinding = new CommandBinding(OpenGridLayoutMenuCommand, OpenGridLayoutMenuExecuted, OpenGridLayoutMenuCanExecute);
         grid.CommandBindings.Add(state.CommandBinding);
+        grid.CommandBindings.Add(state.ToggleRowVisibilityBinding);
+        grid.CommandBindings.Add(state.OpenGridLayoutMenuBinding);
         grid.Loaded += Grid_Loaded;
         grid.Unloaded += Grid_Unloaded;
         grid.DataContextChanged += Grid_DataContextChanged;
         grid.CellEditEnding += Grid_CellEditEnding;
         grid.RowEditEnding += Grid_RowEditEnding;
+        grid.ColumnReordered += Grid_ColumnReordered;
+        grid.LoadingRow += Grid_LoadingRow;
+        grid.ContextMenuOpening += Grid_ContextMenuOpening;
+        grid.PreviewKeyDown += Grid_PreviewKeyDown;
         grid.Columns.CollectionChanged += state.ColumnsChangedHandler = (_, _) =>
         {
-            if (grid.IsLoaded) QueueTotalsRefresh(grid);
+            if (grid.IsLoaded && !state.IsApplyingSavedLayout)
+            {
+                RefreshLayoutFlags(grid, state);
+                QueueTotalsRefresh(grid);
+            }
         };
         States.Add(grid, state);
     }
@@ -216,11 +732,17 @@ public static class DataGridColumnFilterBehavior
         if (!States.TryGetValue(grid, out var state)) return;
         RestoreOriginalViewFilter(state);
         if (state.CommandBinding is not null) grid.CommandBindings.Remove(state.CommandBinding);
+        if (state.ToggleRowVisibilityBinding is not null) grid.CommandBindings.Remove(state.ToggleRowVisibilityBinding);
+        if (state.OpenGridLayoutMenuBinding is not null) grid.CommandBindings.Remove(state.OpenGridLayoutMenuBinding);
         grid.Loaded -= Grid_Loaded;
         grid.Unloaded -= Grid_Unloaded;
         grid.DataContextChanged -= Grid_DataContextChanged;
         grid.CellEditEnding -= Grid_CellEditEnding;
         grid.RowEditEnding -= Grid_RowEditEnding;
+        grid.ColumnReordered -= Grid_ColumnReordered;
+        grid.LoadingRow -= Grid_LoadingRow;
+        grid.ContextMenuOpening -= Grid_ContextMenuOpening;
+        grid.PreviewKeyDown -= Grid_PreviewKeyDown;
         if (state.ColumnsChangedHandler is not null)
         {
             grid.Columns.CollectionChanged -= state.ColumnsChangedHandler;
@@ -233,12 +755,30 @@ public static class DataGridColumnFilterBehavior
         States.Remove(grid);
     }
 
+    private static void OnAllowRowHidingChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
+    {
+        if (d is DataGrid grid && States.TryGetValue(grid, out var state))
+        {
+            UpdateRealizedRowStates(grid, state);
+            if (grid.IsLoaded)
+            {
+                ApplyFilters(grid, state);
+                RefreshLayoutFlags(grid, state);
+            }
+        }
+    }
+
     private static void Grid_Loaded(object sender, RoutedEventArgs e)
     {
         if (sender is DataGrid grid && States.TryGetValue(grid, out var state))
         {
             state.OwningTabControl = FindOwningTabControl(grid);
+            EnsureDefaultColumnSnapshot(grid, state);
+            ApplySavedColumnLayoutIfEnabled(grid, state);
+            SyncRowVisibilityScopeFromStore(grid, state);
             BindView(grid, state);
+            RefreshLayoutFlags(grid, state);
+            UpdateRealizedRowStates(grid, state);
         }
     }
 
@@ -264,7 +804,12 @@ public static class DataGridColumnFilterBehavior
     private static void Grid_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (sender is DataGrid grid && States.TryGetValue(grid, out var state))
+        {
+            SyncRowVisibilityScopeFromStore(grid, state);
             BindView(grid, state);
+            RefreshLayoutFlags(grid, state);
+            UpdateRealizedRowStates(grid, state);
+        }
     }
 
     private static void Grid_CellEditEnding(object? sender, DataGridCellEditEndingEventArgs e)
@@ -381,6 +926,15 @@ public static class DataGridColumnFilterBehavior
         var clearAllSortAndFilters = new MenuItem { Header = "Clear all sort & filters", FontWeight = FontWeights.SemiBold };
         clearAllSortAndFilters.Click += (_, _) => ClearAllSortAndFilters(grid);
         menu.Items.Add(clearAllSortAndFilters);
+
+        if (GetManageColumnLayout(grid) || (GetAllowRowHiding(grid) && GetHiddenRowCount(grid) > 0))
+        {
+            var layoutSubMenu = new MenuItem { Header = "Columns & Hidden Rows" };
+            AppendLayoutAndRowMenuItems(layoutSubMenu, grid, column);
+            if (layoutSubMenu.Items.Count > 0)
+                menu.Items.Add(layoutSubMenu);
+        }
+
         menu.Items.Add(new Separator());
 
         var chooseValues = new MenuItem { Header = "Choose Values…", FontWeight = FontWeights.SemiBold };
@@ -585,6 +1139,36 @@ public static class DataGridColumnFilterBehavior
         if (view?.CanFilter != true) return;
         PersistFilters(grid, state);
 
+        var allowRowHiding = GetAllowRowHiding(grid);
+        var showHiddenRows = state.ShowHiddenRows;
+        var hiddenKeysSnapshot = allowRowHiding && !showHiddenRows && state.HiddenRowKeys.Count > 0
+            ? new HashSet<string>(state.HiddenRowKeys, StringComparer.OrdinalIgnoreCase)
+            : null;
+
+        // Fast synchronous path when no column/search filters are active:
+        // row hiding/unhiding applies immediately on the same frame and recalculates totals.
+        if (state.Filters.Count == 0 && state.SearchTerms.Count == 0)
+        {
+            Interlocked.Increment(ref state.FilterGeneration);
+            state.PreparedMatches = null;
+            state.PreparedSource = null;
+            if (hiddenKeysSnapshot is null)
+            {
+                view.Filter = state.OriginalFilter;
+            }
+            else
+            {
+                view.Filter = item =>
+                {
+                    if (state.OriginalFilter is not null && !state.OriginalFilter(item)) return false;
+                    return !IsHiddenByRowSnapshot(item, hiddenKeysSnapshot);
+                };
+            }
+            SafeRefreshView(grid, view);
+            QueueTotalsRefresh(grid);
+            return;
+        }
+
         // Completion 61: capture only row references on the dispatcher, then perform the
         // expensive column/date/numeric/global-search evaluation on a worker. The WPF
         // ICollectionView receives an O(1) membership predicate when that result is ready.
@@ -606,6 +1190,7 @@ public static class DataGridColumnFilterBehavior
             foreach (var item in rows)
             {
                 source.Add(item);
+                if (hiddenKeysSnapshot is not null && IsHiddenByRowSnapshot(item, hiddenKeysSnapshot)) continue;
                 if (!filters.All(filter => filter.Matches(ReadPath(item, filter.Path)))) continue;
                 if (!MatchesGlobalSearch(item, context)) continue;
                 matched.Add(item);
@@ -625,6 +1210,7 @@ public static class DataGridColumnFilterBehavior
                 state.View.Filter = item =>
                 {
                     if (state.OriginalFilter is not null && !state.OriginalFilter(item)) return false;
+                    if (hiddenKeysSnapshot is not null && IsHiddenByRowSnapshot(item, hiddenKeysSnapshot)) return false;
                     if (state.PreparedMatches?.Contains(item) == true) return true;
                     // A row added after the worker captured its snapshot is evaluated once
                     // until the next filter generation instead of being incorrectly hidden.
@@ -663,8 +1249,16 @@ public static class DataGridColumnFilterBehavior
         state.LastTotalsColumnCount = -1;
         SubscribeViewCollectionChanged(grid, state, view);
         RestorePersistedFilters(grid, state);
-        if ((state.Filters.Count > 0 || state.SearchTerms.Count > 0) && view.CanFilter) ApplyFilters(grid, state);
-        else QueueTotalsRefresh(grid);
+        if ((state.Filters.Count > 0 || state.SearchTerms.Count > 0 ||
+             (GetAllowRowHiding(grid) && !state.ShowHiddenRows && state.HiddenRowKeys.Count > 0)) &&
+            view.CanFilter)
+        {
+            ApplyFilters(grid, state);
+        }
+        else
+        {
+            QueueTotalsRefresh(grid);
+        }
     }
 
     private static void SubscribeViewCollectionChanged(DataGrid grid, GridFilterState state, ICollectionView view)
@@ -674,8 +1268,16 @@ public static class DataGridColumnFilterBehavior
         NotifyCollectionChangedEventHandler handler = (_, _) =>
         {
             Interlocked.Increment(ref state.CollectionVersion);
-            if (grid.IsLoaded) QueueTotalsRefresh(grid);
-            else Interlocked.Increment(ref state.TotalsGeneration);
+            if (grid.IsLoaded)
+            {
+                RefreshLayoutFlags(grid, state);
+                UpdateRealizedRowStates(grid, state);
+                QueueTotalsRefresh(grid);
+            }
+            else
+            {
+                Interlocked.Increment(ref state.TotalsGeneration);
+            }
         };
         notify.CollectionChanged += handler;
         state.CollectionChangedSource = notify;
@@ -1578,6 +2180,8 @@ public static class DataGridColumnFilterBehavior
         public ICollectionView? View { get; set; }
         public Predicate<object>? OriginalFilter { get; set; }
         public CommandBinding? CommandBinding { get; set; }
+        public CommandBinding? ToggleRowVisibilityBinding { get; set; }
+        public CommandBinding? OpenGridLayoutMenuBinding { get; set; }
         public INotifyCollectionChanged? CollectionChangedSource { get; set; }
         public NotifyCollectionChangedEventHandler? CollectionChangedHandler { get; set; }
         public NotifyCollectionChangedEventHandler? ColumnsChangedHandler { get; set; }
@@ -1589,6 +2193,689 @@ public static class DataGridColumnFilterBehavior
         public WeakReference<TabControl>? OwningTabControl { get; set; }
         public HashSet<object>? PreparedMatches { get; set; }
         public HashSet<object>? PreparedSource { get; set; }
+
+        // Column placement/visibility + non-destructive row hiding state
+        public bool ColumnSnapshotCaptured { get; set; }
+        public bool IsApplyingSavedLayout { get; set; }
+        public string? CachedAutoLayoutId { get; set; }
+        public List<string> DefaultColumnOrder { get; } = [];
+        public HashSet<string> DefaultHiddenColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<DataGridColumn> InitialFrozenColumns { get; } = [];
+        public HashSet<string> UserHiddenColumns { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> HiddenRowKeys { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool ShowHiddenRows { get; set; }
+    }
+
+    private sealed class ColumnKeyMapping
+    {
+        public Dictionary<DataGridColumn, string> ColumnToKey { get; } = new();
+        public Dictionary<string, DataGridColumn> KeyToColumn { get; } = new(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static bool IsHiddenByRowSnapshot(object? item, HashSet<string> hiddenKeysSnapshot)
+    {
+        if (item is null || UiGridRowKeyResolver.IsStructuralOrProtectedRow(item))
+            return false;
+        var key = UiGridRowKeyResolver.ResolveStableRowKey(item);
+        return key is not null && hiddenKeysSnapshot.Contains(key);
+    }
+
+    private static void ToggleRowVisibilityCanExecute(object sender, CanExecuteRoutedEventArgs e)
+    {
+        e.CanExecute = false;
+        if (sender is not DataGrid grid || !GetAllowRowHiding(grid))
+            return;
+
+        var item = e.Parameter is DataGridRow dgr ? dgr.Item : e.Parameter;
+        if (!IsRealItem(item) || UiGridRowKeyResolver.IsStructuralOrProtectedRow(item))
+            return;
+
+        e.CanExecute = UiGridRowKeyResolver.ResolveStableRowKey(item) is not null;
+        e.Handled = true;
+    }
+
+    private static void ToggleRowVisibilityExecuted(object sender, ExecutedRoutedEventArgs e)
+    {
+        if (sender is not DataGrid grid || !States.TryGetValue(grid, out var state))
+            return;
+
+        var item = e.Parameter is DataGridRow dgr ? dgr.Item : e.Parameter;
+        if (!IsRealItem(item) || UiGridRowKeyResolver.IsStructuralOrProtectedRow(item))
+            return;
+
+        var key = UiGridRowKeyResolver.ResolveStableRowKey(item);
+        if (string.IsNullOrWhiteSpace(key))
+            return;
+
+        if (state.ShowHiddenRows && state.HiddenRowKeys.Contains(key))
+            UnhideRows(grid, [item]);
+        else
+            HideRows(grid, [item]);
+
+        e.Handled = true;
+    }
+
+    private static void OpenGridLayoutMenuCanExecute(object sender, CanExecuteRoutedEventArgs e)
+    {
+        e.CanExecute = sender is DataGrid;
+        e.Handled = true;
+    }
+
+    private static void OpenGridLayoutMenuExecuted(object sender, ExecutedRoutedEventArgs e)
+    {
+        if (sender is not DataGrid grid) return;
+        var menu = new ContextMenu();
+        AppendLayoutAndRowMenuItems(menu, grid, column: null, addSeparatorIfNonEmpty: false, includeSelectAll: true);
+        if (menu.Items.Count == 0) return;
+        menu.PlacementTarget = e.Parameter as UIElement ?? (e.OriginalSource as UIElement) ?? grid;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+        e.Handled = true;
+    }
+
+    private static void Grid_ColumnReordered(object? sender, DataGridColumnEventArgs e)
+    {
+        if (sender is not DataGrid grid || !States.TryGetValue(grid, out var state)) return;
+        if (state.IsApplyingSavedLayout || !GetManageColumnLayout(grid)) return;
+
+        EnsureDefaultColumnSnapshot(grid, state);
+        PersistCurrentColumnLayout(grid, state);
+        RefreshLayoutFlags(grid, state);
+        QueueTotalsRefresh(grid);
+    }
+
+    private static void Grid_LoadingRow(object? sender, DataGridRowEventArgs e)
+    {
+        if (sender is not DataGrid grid || !States.TryGetValue(grid, out var state)) return;
+        ApplyRowVisibilityMetadata(grid, state, e.Row);
+    }
+
+    private static void Grid_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not DataGrid grid || !GetAllowRowHiding(grid)) return;
+        if (Keyboard.Modifiers != (ModifierKeys.Control | ModifierKeys.Shift) &&
+            Keyboard.Modifiers != (ModifierKeys.Control | ModifierKeys.Alt))
+            return;
+
+        if (Keyboard.FocusedElement is DependencyObject focused)
+        {
+            if (FindVisualAncestor<TextBoxBase>(focused) is not null ||
+                focused is PasswordBox ||
+                FindVisualAncestor<PasswordBox>(focused) is not null ||
+                FindVisualAncestor<ComboBox>(focused) is { IsEditable: true })
+            {
+                return;
+            }
+        }
+
+        if (e.Key == Key.H && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Shift))
+        {
+            if (!States.TryGetValue(grid, out var state)) return;
+            var targets = GetActiveOrSelectedItems(grid)
+                .Where(t => IsRealItem(t) && !UiGridRowKeyResolver.IsStructuralOrProtectedRow(t))
+                .ToArray();
+            if (targets.Length == 0) return;
+
+            var keys = targets.Select(UiGridRowKeyResolver.ResolveStableRowKey)
+                .Where(k => !string.IsNullOrWhiteSpace(k))
+                .Select(k => k!)
+                .ToArray();
+            if (keys.Length == 0) return;
+
+            if (state.ShowHiddenRows && keys.All(k => state.HiddenRowKeys.Contains(k)))
+                UnhideRowKeys(grid, keys);
+            else
+                HideRows(grid, targets);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.H && Keyboard.Modifiers == (ModifierKeys.Control | ModifierKeys.Alt))
+        {
+            ToggleShowHiddenRows(grid);
+            e.Handled = true;
+        }
+    }
+
+    private static void Grid_ContextMenuOpening(object sender, ContextMenuEventArgs e)
+    {
+        if (sender is not DataGrid grid || !States.TryGetValue(grid, out var state)) return;
+        if (e.OriginalSource is not DependencyObject source) return;
+
+        // Preserve text Cut/Copy/Paste context menu inside active text editors.
+        if (FindVisualAncestor<TextBoxBase>(source) is { IsReadOnly: false })
+            return;
+
+        var header = FindVisualAncestor<DataGridColumnHeader>(source);
+        if (header is not null)
+        {
+            if (header.Column is null) return;
+            if (!GetManageColumnLayout(grid) && !(GetAllowRowHiding(grid) && GetHiddenRowCount(grid) > 0))
+                return;
+
+            if (header.ContextMenu is { } existingHeaderMenu)
+            {
+                StripTaggedMenuItems(existingHeaderMenu);
+                AppendLayoutAndRowMenuItems(existingHeaderMenu, grid, header.Column, addSeparatorIfNonEmpty: true);
+                return;
+            }
+
+            var transientHeaderMenu = new ContextMenu { PlacementTarget = header };
+            AppendLayoutAndRowMenuItems(transientHeaderMenu, grid, header.Column, addSeparatorIfNonEmpty: false);
+            if (transientHeaderMenu.Items.Count > 0)
+            {
+                transientHeaderMenu.IsOpen = true;
+                e.Handled = true;
+            }
+            return;
+        }
+
+        var row = FindVisualAncestor<DataGridRow>(source);
+        if (row is null || !IsRealItem(row.Item))
+        {
+            if (FindVisualAncestor<Button>(source) is { } cornerButton &&
+                (Equals(cornerButton.Command, DataGrid.SelectAllCommand) || Equals(cornerButton.Command, OpenGridLayoutMenuCommand)))
+            {
+                var cornerMenu = new ContextMenu { PlacementTarget = cornerButton, Placement = PlacementMode.Bottom };
+                AppendLayoutAndRowMenuItems(cornerMenu, grid, column: null, addSeparatorIfNonEmpty: false, includeSelectAll: true);
+                if (cornerMenu.Items.Count > 0)
+                {
+                    cornerMenu.IsOpen = true;
+                    e.Handled = true;
+                }
+            }
+            return;
+        }
+
+        var allowRowHide = GetAllowRowHiding(grid);
+        var manageCols = GetManageColumnLayout(grid);
+        if (!allowRowHide && !manageCols)
+            return;
+
+        var selected = GetActiveOrSelectedItems(grid);
+        var targets = selected.Length > 1 && selected.Any(x => ReferenceEquals(x, row.Item))
+            ? selected
+            : [row.Item];
+        var hideableTargets = targets
+            .Where(t => IsRealItem(t) && !UiGridRowKeyResolver.IsStructuralOrProtectedRow(t))
+            .ToArray();
+
+        var existingMenu = row.ContextMenu ?? grid.ContextMenu;
+        var targetMenu = existingMenu ?? new ContextMenu { PlacementTarget = row };
+        if (existingMenu is not null)
+            StripTaggedMenuItems(existingMenu);
+
+        var itemsAdded = 0;
+        if (allowRowHide && hideableTargets.Length > 0)
+        {
+            var hideableKeys = hideableTargets
+                .Select(UiGridRowKeyResolver.ResolveStableRowKey)
+                .Where(k => !string.IsNullOrWhiteSpace(k))
+                .Select(k => k!)
+                .ToArray();
+            var anyCurrentlyHidden = hideableKeys.Any(k => state.HiddenRowKeys.Contains(k));
+            var anyCurrentlyVisible = hideableKeys.Any(k => !state.HiddenRowKeys.Contains(k));
+
+            if (existingMenu is not null && targetMenu.Items.Count > 0)
+                targetMenu.Items.Add(TagMenuItem(new Separator()));
+
+            if (anyCurrentlyHidden)
+            {
+                var unhideItem = new MenuItem
+                {
+                    Header = hideableTargets.Length > 1 ? $"Show / Unhide {hideableTargets.Length} Selected Rows" : "Show / Unhide Row"
+                };
+                unhideItem.Click += (_, _) => UnhideRows(grid, hideableTargets);
+                targetMenu.Items.Add(TagMenuItem(unhideItem));
+                itemsAdded++;
+            }
+
+            if (anyCurrentlyVisible)
+            {
+                var hideItem = new MenuItem
+                {
+                    Header = hideableTargets.Length > 1 ? $"Hide {hideableTargets.Length} Selected Rows  (Ctrl+Shift+H)" : "Hide Row  (Ctrl+Shift+H)"
+                };
+                hideItem.Click += (_, _) => HideRows(grid, hideableTargets);
+                targetMenu.Items.Add(TagMenuItem(hideItem));
+                itemsAdded++;
+            }
+        }
+
+        if (manageCols || (allowRowHide && state.HiddenRowKeys.Count > 0))
+        {
+            AppendLayoutAndRowMenuItems(targetMenu, grid, column: null, addSeparatorIfNonEmpty: itemsAdded > 0 || (existingMenu is not null && targetMenu.Items.Count > 0));
+            itemsAdded++;
+        }
+
+        if (existingMenu is null && targetMenu.Items.Count > 0)
+        {
+            targetMenu.IsOpen = true;
+            e.Handled = true;
+        }
+    }
+
+    private static object[] GetActiveOrSelectedItems(DataGrid grid)
+    {
+        var items = DataGridCellSelectionBehavior.GetSelectedOrCellItems<object>(grid);
+        if (items.Length > 0) return items;
+        if (grid.SelectedItems.Count > 0) return grid.SelectedItems.Cast<object>().Where(IsRealItem).ToArray();
+        return IsRealItem(grid.CurrentItem) ? [grid.CurrentItem] : [];
+    }
+
+    private static void EnsureDefaultColumnSnapshot(DataGrid grid, GridFilterState state)
+    {
+        if (state.ColumnSnapshotCaptured || grid.Columns.Count == 0)
+            return;
+
+        state.ColumnSnapshotCaptured = true;
+        state.DefaultColumnOrder.Clear();
+        state.DefaultHiddenColumns.Clear();
+        state.InitialFrozenColumns.Clear();
+
+        var keyMap = BuildColumnKeyMap(grid);
+        var frozenCount = Math.Clamp(grid.FrozenColumnCount, 0, grid.Columns.Count);
+        var ordered = grid.Columns.OrderBy(c => c.DisplayIndex).ToList();
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var col = ordered[i];
+            if (i < frozenCount)
+                state.InitialFrozenColumns.Add(col);
+            if (keyMap.ColumnToKey.TryGetValue(col, out var key))
+            {
+                state.DefaultColumnOrder.Add(key);
+                if (col.Visibility != Visibility.Visible)
+                    state.DefaultHiddenColumns.Add(key);
+            }
+        }
+    }
+
+    private static void ApplySavedColumnLayoutIfEnabled(DataGrid grid, GridFilterState state)
+    {
+        if (!GetManageColumnLayout(grid) || grid.Columns.Count == 0)
+            return;
+
+        var gridId = ResolveGridLayoutId(grid, state);
+        var saved = UiGridLayoutStore.Default.GetGridColumnLayout(gridId);
+        if (saved is null)
+            return;
+
+        var keyMap = BuildColumnKeyMap(grid);
+        var allowColHiding = GetAllowColumnHiding(grid);
+        state.UserHiddenColumns.Clear();
+
+        if (allowColHiding)
+        {
+            foreach (var hiddenKey in saved.HiddenColumns)
+            {
+                if (keyMap.KeyToColumn.TryGetValue(hiddenKey, out var col) && !IsColumnLocked(grid, state, col))
+                    state.UserHiddenColumns.Add(hiddenKey);
+            }
+
+            // Guarantee at least one visible column stays present.
+            var hasVisible = grid.Columns.Any(c =>
+                keyMap.ColumnToKey.TryGetValue(c, out var k) &&
+                !state.UserHiddenColumns.Contains(k) &&
+                c.Visibility == Visibility.Visible);
+            if (!hasVisible && grid.Columns.Count > 0 && keyMap.ColumnToKey.TryGetValue(grid.Columns[0], out var firstKey))
+                state.UserHiddenColumns.Remove(firstKey);
+        }
+
+        ApplyColumnSequenceInternal(grid, state, keyMap, saved.ColumnOrder, applyVisibility: allowColHiding);
+    }
+
+    private static void ApplyColumnSequenceInternal(
+        DataGrid grid,
+        GridFilterState state,
+        ColumnKeyMapping keyMap,
+        IReadOnlyList<string> requestedOrder,
+        bool applyVisibility,
+        HashSet<string>? unhideColumns = null)
+    {
+        if (grid.Columns.Count == 0) return;
+
+        var orderRank = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < requestedOrder.Count; i++)
+            orderRank.TryAdd(requestedOrder[i], i);
+
+        var defaultRank = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < state.DefaultColumnOrder.Count; i++)
+            defaultRank.TryAdd(state.DefaultColumnOrder[i], i);
+
+        int RankOf(DataGridColumn col, int declarationIdx)
+        {
+            if (keyMap.ColumnToKey.TryGetValue(col, out var k))
+            {
+                if (orderRank.TryGetValue(k, out var r)) return r;
+                if (defaultRank.TryGetValue(k, out var d)) return 10_000 + d;
+            }
+            return 20_000 + declarationIdx;
+        }
+
+        var indexed = grid.Columns.Select((col, idx) => (Col: col, Idx: idx)).ToList();
+        var frozen = indexed.Where(x => IsColumnFrozenInGrid(grid, state, x.Col))
+            .OrderBy(x => RankOf(x.Col, x.Idx))
+            .ThenBy(x => x.Idx)
+            .Select(x => x.Col);
+        var unfrozen = indexed.Where(x => !IsColumnFrozenInGrid(grid, state, x.Col))
+            .OrderBy(x => RankOf(x.Col, x.Idx))
+            .ThenBy(x => x.Idx)
+            .Select(x => x.Col);
+        var finalOrder = frozen.Concat(unfrozen).ToList();
+
+        state.IsApplyingSavedLayout = true;
+        try
+        {
+            if (applyVisibility)
+            {
+                foreach (var col in finalOrder)
+                {
+                    if (!keyMap.ColumnToKey.TryGetValue(col, out var k))
+                        continue;
+
+                    if (state.UserHiddenColumns.Contains(k) && !IsColumnLocked(grid, state, col))
+                    {
+                        col.Visibility = Visibility.Collapsed;
+                    }
+                    else if (unhideColumns is not null && unhideColumns.Contains(k))
+                    {
+                        col.Visibility = Visibility.Visible;
+                    }
+                }
+            }
+
+            for (var i = 0; i < finalOrder.Count; i++)
+            {
+                if (finalOrder[i].DisplayIndex != i)
+                    finalOrder[i].DisplayIndex = i;
+            }
+        }
+        finally
+        {
+            state.IsApplyingSavedLayout = false;
+        }
+    }
+
+    private static void PersistCurrentColumnLayout(DataGrid grid, GridFilterState state)
+    {
+        if (!GetManageColumnLayout(grid) || grid.Columns.Count == 0) return;
+
+        var keyMap = BuildColumnKeyMap(grid);
+        var orderedKeys = grid.Columns
+            .OrderBy(c => c.DisplayIndex)
+            .Select(c => keyMap.ColumnToKey.TryGetValue(c, out var k) ? k : null)
+            .Where(k => !string.IsNullOrWhiteSpace(k))
+            .Select(k => k!)
+            .ToArray();
+
+        var gridId = ResolveGridLayoutId(grid, state);
+        UiGridLayoutStore.Default.SaveGridColumnLayout(gridId, orderedKeys, state.UserHiddenColumns.ToArray());
+    }
+
+    private static void SyncRowVisibilityScopeFromStore(DataGrid grid, GridFilterState state)
+    {
+        var scope = ResolveRowVisibilityScopeKey(grid, state);
+        var rowState = UiGridLayoutStore.Default.GetRowVisibility(scope);
+        state.HiddenRowKeys.Clear();
+        foreach (var k in rowState.HiddenRowKeys)
+            state.HiddenRowKeys.Add(k);
+        state.ShowHiddenRows = rowState.ShowHiddenRows;
+    }
+
+    private static void RefreshLayoutFlags(DataGrid grid, GridFilterState state)
+    {
+        var hiddenRows = GetAllowRowHiding(grid) ? GetHiddenCountForCurrentSource(grid, state) : 0;
+        var hiddenCols = GetManageColumnLayout(grid) && GetAllowColumnHiding(grid) ? state.UserHiddenColumns.Count : 0;
+        SetHiddenRowCount(grid, hiddenRows);
+        SetHiddenColumnCount(grid, hiddenCols);
+        SetShowHiddenRows(grid, state.ShowHiddenRows);
+        SetHasHiddenGridItems(grid, hiddenRows > 0 || hiddenCols > 0);
+    }
+
+    private static int GetHiddenCountForCurrentSource(DataGrid grid, GridFilterState state)
+    {
+        if (state.HiddenRowKeys.Count == 0) return 0;
+        var items = GetSourceItems(grid).ToArray();
+        if (items.Length == 0) return state.HiddenRowKeys.Count;
+
+        var count = 0;
+        foreach (var item in items)
+        {
+            if (UiGridRowKeyResolver.IsStructuralOrProtectedRow(item)) continue;
+            var key = UiGridRowKeyResolver.ResolveStableRowKey(item);
+            if (key is not null && state.HiddenRowKeys.Contains(key))
+                count++;
+        }
+        return count;
+    }
+
+    private static void UpdateRealizedRowStates(DataGrid grid, GridFilterState state)
+    {
+        if (grid.ItemContainerGenerator.Status != GeneratorStatus.ContainersGenerated &&
+            grid.Items.Count == 0)
+            return;
+
+        for (var i = 0; i < grid.Items.Count; i++)
+        {
+            if (grid.ItemContainerGenerator.ContainerFromIndex(i) is DataGridRow row)
+                ApplyRowVisibilityMetadata(grid, state, row);
+        }
+    }
+
+    private static void ApplyRowVisibilityMetadata(DataGrid grid, GridFilterState state, DataGridRow row)
+    {
+        var item = row.Item;
+        var canHide = GetAllowRowHiding(grid) &&
+                      IsRealItem(item) &&
+                      !UiGridRowKeyResolver.IsStructuralOrProtectedRow(item) &&
+                      UiGridRowKeyResolver.ResolveStableRowKey(item) is not null;
+        var isHidden = canHide &&
+                       UiGridRowKeyResolver.ResolveStableRowKey(item) is { } key &&
+                       state.HiddenRowKeys.Contains(key);
+
+        SetCanHideRow(row, canHide);
+        SetIsRowHidden(row, isHidden);
+        row.Opacity = isHidden ? 0.50 : 1.0;
+    }
+
+    private static ColumnKeyMapping BuildColumnKeyMap(DataGrid grid)
+    {
+        var mapping = new ColumnKeyMapping();
+        var usedCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < grid.Columns.Count; i++)
+        {
+            var col = grid.Columns[i];
+            var header = (col.Header?.ToString() ?? string.Empty).Trim();
+            var path = GetDisplayedPropertyPath(col);
+            var baseKey = header.Length > 0 && path.Length > 0 ? $"{header}|{path}"
+                : header.Length > 0 ? header
+                : path.Length > 0 ? path
+                : $"Column#{i}";
+
+            usedCounts.TryGetValue(baseKey, out var seen);
+            seen++;
+            usedCounts[baseKey] = seen;
+            var uniqueKey = seen == 1 ? baseKey : $"{baseKey}#{seen}";
+            mapping.ColumnToKey[col] = uniqueKey;
+            mapping.KeyToColumn[uniqueKey] = col;
+        }
+        return mapping;
+    }
+
+    private static string FormatColumnDisplayLabel(DataGridColumn col)
+    {
+        var header = (col.Header?.ToString() ?? string.Empty).Trim();
+        if (header.Length > 0) return header;
+        var path = GetDisplayedPropertyPath(col);
+        return path.Length > 0 ? path : "Column";
+    }
+
+    private static bool IsColumnFrozenInGrid(DataGrid grid, GridFilterState state, DataGridColumn col) =>
+        state.InitialFrozenColumns.Contains(col) || col.DisplayIndex < grid.FrozenColumnCount;
+
+    private static bool IsColumnExplicitlyRequired(DataGrid grid, DataGridColumn col)
+    {
+        var required = GetRequiredColumns(grid);
+        if (string.IsNullOrWhiteSpace(required)) return false;
+
+        var header = (col.Header?.ToString() ?? string.Empty).Trim();
+        var path = GetDisplayedPropertyPath(col);
+        foreach (var token in required.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (token.Equals(header, StringComparison.OrdinalIgnoreCase) ||
+                (path.Length > 0 && token.Equals(path, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool IsColumnLocked(DataGrid grid, GridFilterState state, DataGridColumn col) =>
+        IsColumnFrozenInGrid(grid, state, col) || IsColumnExplicitlyRequired(grid, col);
+
+    private static string ResolveGridLayoutId(DataGrid grid, GridFilterState state)
+    {
+        var explicitId = GetGridLayoutId(grid).Trim();
+        if (explicitId.Length > 0)
+            return explicitId;
+
+        if (!string.IsNullOrEmpty(state.CachedAutoLayoutId))
+            return state.CachedAutoLayoutId;
+
+        var ownerName = FindOwningViewTypeName(grid) ?? "DataGrid";
+        var gridToken = !string.IsNullOrWhiteSpace(grid.Name)
+            ? grid.Name.Trim()
+            : BindingOperations.GetBinding(grid, ItemsControl.ItemsSourceProperty)?.Path?.Path?.Trim();
+
+        if (string.IsNullOrWhiteSpace(gridToken))
+        {
+            var sig = string.Join("|", grid.Columns.Select(c => c.Header?.ToString()?.Trim() ?? GetDisplayedPropertyPath(c)));
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(sig)), 0, 4).ToLowerInvariant();
+            gridToken = $"Grid_{hash}";
+        }
+
+        state.CachedAutoLayoutId = $"{ownerName}::{gridToken}";
+        return state.CachedAutoLayoutId;
+    }
+
+    private static string ResolveRowVisibilityScopeKey(DataGrid grid, GridFilterState state)
+    {
+        var gridId = ResolveGridLayoutId(grid, state);
+        var ownerName = FindOwningViewTypeName(grid);
+        if (ownerName is not null && GlobalScopeOwnerViews.Contains(ownerName))
+            return $"{gridId}||GLOBAL";
+
+        var clientToken = "GLOBAL";
+        var fyToken = "ALL";
+
+        var windowDc = Window.GetWindow(grid)?.DataContext;
+        if (windowDc is not null)
+            TryExtractClientAndFy(windowDc, ref clientToken, ref fyToken);
+        if (grid.DataContext is not null && !ReferenceEquals(grid.DataContext, windowDc))
+            TryExtractClientAndFy(grid.DataContext, ref clientToken, ref fyToken);
+
+        return $"{gridId}||{clientToken}||{fyToken}";
+    }
+
+    private static void TryExtractClientAndFy(object vm, ref string clientToken, ref string fyToken)
+    {
+        var type = vm.GetType();
+        if (clientToken == "GLOBAL")
+        {
+            foreach (var propName in new[] { "ActiveClient", "SelectedClient", "SelectedTopClientChoice" })
+            {
+                var clientObj = type.GetProperty(propName, BindingFlags.Instance | BindingFlags.Public)?.GetValue(vm);
+                if (clientObj is null) continue;
+                var ct = clientObj.GetType();
+                var code = ct.GetProperty("ClientCode")?.GetValue(clientObj)?.ToString()?.Trim()
+                    ?? ct.GetProperty("Code")?.GetValue(clientObj)?.ToString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(code))
+                {
+                    clientToken = code;
+                    break;
+                }
+                var idVal = ct.GetProperty("Id")?.GetValue(clientObj);
+                if (idVal is long l && l > 0)
+                {
+                    clientToken = l.ToString(CultureInfo.InvariantCulture);
+                    break;
+                }
+            }
+        }
+
+        if (clientToken == "GLOBAL")
+        {
+            foreach (var idProp in new[] { "SelectedClientId", "ClientId" })
+            {
+                var idVal = type.GetProperty(idProp, BindingFlags.Instance | BindingFlags.Public)?.GetValue(vm);
+                if (idVal is long l && l > 0)
+                {
+                    clientToken = l.ToString(CultureInfo.InvariantCulture);
+                    break;
+                }
+            }
+        }
+
+        if (fyToken == "ALL")
+        {
+            foreach (var fyProp in new[] { "SelectedTopFinancialYearChoice", "SelectedFinancialYear", "ActiveFinancialYear", "FinancialYear" })
+            {
+                var fyVal = type.GetProperty(fyProp, BindingFlags.Instance | BindingFlags.Public)?.GetValue(vm);
+                if (fyVal is null) continue;
+                if (fyVal is string fyStr && !string.IsNullOrWhiteSpace(fyStr))
+                {
+                    fyToken = fyStr.Trim();
+                    break;
+                }
+                var ft = fyVal.GetType();
+                var nested = ft.GetProperty("FinancialYear")?.GetValue(fyVal)?.ToString()?.Trim()
+                    ?? ft.GetProperty("DisplayText")?.GetValue(fyVal)?.ToString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(nested))
+                {
+                    fyToken = nested;
+                    break;
+                }
+            }
+        }
+    }
+
+    private static string? FindOwningViewTypeName(DependencyObject start)
+    {
+        DependencyObject? current = start;
+        while (current is not null)
+        {
+            if (current is UserControl or Window)
+                return current.GetType().Name;
+            var parent = current is Visual ? VisualTreeHelper.GetParent(current) : null;
+            current = parent ?? LogicalTreeHelper.GetParent(current);
+        }
+        return null;
+    }
+
+    private static T? FindVisualAncestor<T>(DependencyObject? source) where T : DependencyObject
+    {
+        while (source is not null)
+        {
+            if (source is T match) return match;
+            var parent = source is Visual ? VisualTreeHelper.GetParent(source) : null;
+            source = parent ?? LogicalTreeHelper.GetParent(source);
+        }
+        return null;
+    }
+
+    private static T TagMenuItem<T>(T item) where T : FrameworkElement
+    {
+        item.Tag = LayoutMenuItemTag;
+        return item;
+    }
+
+    private static void StripTaggedMenuItems(ItemsControl menu)
+    {
+        for (var i = menu.Items.Count - 1; i >= 0; i--)
+        {
+            if (menu.Items[i] is FrameworkElement fe && Equals(fe.Tag, LayoutMenuItemTag))
+                menu.Items.RemoveAt(i);
+        }
     }
 
     private readonly record struct ValueRow(object Item, object? Value);

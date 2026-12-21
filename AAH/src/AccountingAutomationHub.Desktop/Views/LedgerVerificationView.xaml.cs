@@ -142,11 +142,15 @@ public partial class LedgerVerificationView : UserControl
     private void LedgerVerificationView_Loaded(object sender, RoutedEventArgs e)
     {
         AttachVmSubscription(DataContext as LedgerVerificationViewModel);
+        DataGridColumnFilterBehavior.RowVisibilityStateChanged -= Grid_RowVisibilityStateChanged;
+        DataGridColumnFilterBehavior.RowVisibilityStateChanged += Grid_RowVisibilityStateChanged;
         ApplyBlockLayout();
+        RefreshHiddenRowsPill();
     }
 
     private void LedgerVerificationView_Unloaded(object sender, RoutedEventArgs e)
     {
+        DataGridColumnFilterBehavior.RowVisibilityStateChanged -= Grid_RowVisibilityStateChanged;
         AttachVmSubscription(null);
     }
 
@@ -154,6 +158,40 @@ public partial class LedgerVerificationView : UserControl
     {
         AttachVmSubscription(e.NewValue as LedgerVerificationViewModel);
         ApplyBlockLayout();
+        RefreshHiddenRowsPill();
+    }
+
+    private void Grid_RowVisibilityStateChanged(object? sender, DataGrid grid)
+    {
+        if (ReferenceEquals(grid, LineMatchDataGrid))
+            RefreshHiddenRowsPill();
+    }
+
+    private void RefreshHiddenRowsPill()
+    {
+        if (HiddenRowsStatusBorder is null || LineMatchDataGrid is null)
+            return;
+
+        var hiddenCount = DataGridColumnFilterBehavior.GetHiddenRowCount(LineMatchDataGrid);
+        HiddenRowsStatusBorder.Visibility = hiddenCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (HiddenRowsCountText is not null)
+            HiddenRowsCountText.Text = hiddenCount == 1 ? "1 hidden row" : $"{hiddenCount} hidden rows";
+        if (ToggleShowHiddenRowsButton is not null)
+            ToggleShowHiddenRowsButton.Content = DataGridColumnFilterBehavior.GetShowHiddenRows(LineMatchDataGrid)
+                ? "Hide Dimmed"
+                : "Show Hidden";
+    }
+
+    private void ToggleShowHiddenRows_Click(object sender, RoutedEventArgs e)
+    {
+        if (LineMatchDataGrid is not null)
+            DataGridColumnFilterBehavior.ToggleShowHiddenRows(LineMatchDataGrid);
+    }
+
+    private void UnhideAllRows_Click(object sender, RoutedEventArgs e)
+    {
+        if (LineMatchDataGrid is not null)
+            DataGridColumnFilterBehavior.UnhideAllRows(LineMatchDataGrid);
     }
 
     private void AttachVmSubscription(LedgerVerificationViewModel? vm)

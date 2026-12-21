@@ -116,6 +116,7 @@ public partial class SalesRecordsGrid : UserControl
                 visibilityChanged = true;
             }
         }
+        DataGridColumnFilterBehavior.ReapplySavedColumnLayout(RecordsGrid);
         SearchFilterBar.RefreshFields();
         if (!string.IsNullOrWhiteSpace(SearchFilterBar.SearchText))
             SearchFilterBar.ReapplySearch();

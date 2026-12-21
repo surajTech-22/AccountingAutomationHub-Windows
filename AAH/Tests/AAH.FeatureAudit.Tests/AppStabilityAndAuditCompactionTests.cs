@@ -15,6 +15,7 @@ using AccountingAutomationHub.Infrastructure.Imports;
 using AccountingAutomationHub.Infrastructure.Persistence;
 using AccountingAutomationHub.Infrastructure.Purchases;
 using AccountingAutomationHub.Infrastructure.Sales;
+using AccountingAutomationHub.Infrastructure.Settings;
 using AccountingAutomationHub.Infrastructure.Tally;
 using Microsoft.Data.Sqlite;
 
@@ -39,6 +40,7 @@ internal static class AppStabilityAndAuditCompactionTests
         RunCrossThreadDispatcherContractTest();
         RunLogRetentionPruningTest();
         RunUiRevampAndSecurityContractTest();
+        RunUiGridLayoutAndDraggableModulesTest();
         Console.WriteLine("PASS AppStabilityAndAuditCompaction: trigger no-op guard, startup audit compaction, non-pooled verified backup + corrupt recovery, branch GST skip, Audit SQLite policy, trace & log retention, Tally XML/JSON gzip compaction, legacy empty RecordJson handling, cross-thread dispatcher marshalling, UI revamp/security/performance contracts & InvoiceVisionChild unlink.");
     }
 
@@ -766,6 +768,154 @@ internal static class AppStabilityAndAuditCompactionTests
               cellSelectionBehaviorCs.Contains("BuildSelectedCellsClipboardText", StringComparison.Ordinal) &&
               cellSelectionBehaviorCs.Contains("HandleRowSelectionUpDown", StringComparison.Ordinal),
             "DataGridCellSelectionBehavior must bridge SelectedItem -> BoundActiveItem, copy selected cells cleanly, and keep selection-dependent Up/Down navigation.");
+    }
+
+    private sealed class SampleGridItem
+    {
+        public long PersistentId { get; init; }
+        public DateTime Date { get; init; }
+        public string VoucherNumber { get; init; } = string.Empty;
+        public string Narration { get; init; } = string.Empty;
+        public decimal Amount { get; init; }
+        public string RowType { get; init; } = "Ledger";
+        public bool IsTotal { get; init; }
+    }
+
+    private sealed class FingerprintOnlyItem
+    {
+        public DateTime Date { get; init; }
+        public string VoucherNumber { get; init; } = string.Empty;
+        public string Narration { get; init; } = string.Empty;
+        public decimal Amount { get; init; }
+    }
+
+    private static void RunUiGridLayoutAndDraggableModulesTest()
+    {
+        var tempRoot = CreateTempRoot("ui_layout_store");
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+
+            var store = UiGridLayoutStore.Default;
+            const string rowScope = "SalesRecordsGrid||CL001||2025-26";
+            store.HideRows(rowScope, ["Row:10", "Row:20"]);
+            var loaded = store.GetRowVisibility(rowScope);
+            Check(loaded.HiddenRowKeys.Count == 2 &&
+                  loaded.HiddenRowKeys.Contains("Row:10", StringComparer.OrdinalIgnoreCase) &&
+                  loaded.HiddenRowKeys.Contains("Row:20", StringComparer.OrdinalIgnoreCase) &&
+                  !loaded.ShowHiddenRows,
+                "UiGridLayoutStore must persist hidden row keys per grid/client/FY.");
+
+            store.SetShowHiddenRows(rowScope, true);
+            Check(store.GetRowVisibility(rowScope).ShowHiddenRows,
+                "UiGridLayoutStore must persist ShowHiddenRows toggle state.");
+
+            store.UnhideRows(rowScope, ["Row:10"]);
+            var afterSingleUnhide = store.GetRowVisibility(rowScope);
+            Check(afterSingleUnhide.HiddenRowKeys.Count == 1 && afterSingleUnhide.HiddenRowKeys[0] == "Row:20",
+                "UnhideRows must remove only the targeted row key.");
+
+            store.UnhideAllRows(rowScope);
+            var afterClear = store.GetRowVisibility(rowScope);
+            Check(afterClear.HiddenRowKeys.Count == 0 && !afterClear.ShowHiddenRows,
+                "UnhideAllRows must clear hidden row keys and ShowHiddenRows state.");
+
+            store.SaveGridColumnLayout("PurchaseRecordsGrid", ["Date", "Supplier", "Document No."], ["Narration"]);
+            var colLayout = store.GetGridColumnLayout("PurchaseRecordsGrid");
+            Check(colLayout is not null &&
+                  colLayout.ColumnOrder.SequenceEqual(["Date", "Supplier", "Document No."]) &&
+                  colLayout.HiddenColumns.SequenceEqual(["Narration"]),
+                "UiGridLayoutStore must persist column order and hidden column list.");
+            store.ClearGridColumnLayout("PurchaseRecordsGrid");
+            Check(store.GetGridColumnLayout("PurchaseRecordsGrid") is null,
+                "ClearGridColumnLayout must remove persisted grid layout.");
+
+            store.SaveCardDeckLayout("Banking::KpiCards", ["Matched", "Bank Accounts"], ["Attention"]);
+            var deckLayout = store.GetCardDeckLayout("Banking::KpiCards");
+            Check(deckLayout is not null &&
+                  deckLayout.CardOrder.SequenceEqual(["Matched", "Bank Accounts"]) &&
+                  deckLayout.HiddenCards.SequenceEqual(["Attention"]),
+                "UiGridLayoutStore must persist KPI card deck order and hidden cards.");
+            store.ClearCardDeckLayout("Banking::KpiCards");
+            Check(store.GetCardDeckLayout("Banking::KpiCards") is null,
+                "ClearCardDeckLayout must remove persisted KPI deck layout.");
+
+            // Row key resolution and structural/summary row protection
+            Check(UiGridRowKeyResolver.IsStructuralOrProtectedRow(new SampleGridItem { RowType = "Root" }), "Root row must be protected.");
+            Check(UiGridRowKeyResolver.IsStructuralOrProtectedRow(new SampleGridItem { RowType = "Group" }), "Group row must be protected.");
+            Check(UiGridRowKeyResolver.IsStructuralOrProtectedRow(new SampleGridItem { RowType = "Result" }), "Result row must be protected.");
+            Check(UiGridRowKeyResolver.IsStructuralOrProtectedRow(new SampleGridItem { RowType = "ScheduleHeader" }), "ScheduleHeader row must be protected.");
+            Check(UiGridRowKeyResolver.IsStructuralOrProtectedRow(new SampleGridItem { RowType = "Ledger", IsTotal = true }), "IsTotal=true row must be protected.");
+            var regular = new SampleGridItem { PersistentId = 42L, RowType = "Ledger", Narration = "Total Cement Purchase", Amount = 500m };
+            Check(!UiGridRowKeyResolver.IsStructuralOrProtectedRow(regular), "Normal ledger row must remain hideable.");
+            Check(UiGridRowKeyResolver.ResolveStableRowKey(regular) == "SampleGridItem:42",
+                $"Expected primary ID key SampleGridItem:42, got '{UiGridRowKeyResolver.ResolveStableRowKey(regular)}'.");
+
+            var fpA1 = new FingerprintOnlyItem { Date = new DateTime(2025, 5, 1), VoucherNumber = "JV-5", Narration = "Freight", Amount = 500m };
+            var fpA2 = new FingerprintOnlyItem { Date = new DateTime(2025, 5, 1), VoucherNumber = "JV-5", Narration = "Freight", Amount = 500m };
+            var fpB = new FingerprintOnlyItem { Date = new DateTime(2025, 5, 1), VoucherNumber = "JV-5", Narration = "Freight", Amount = 750m };
+            var k1 = UiGridRowKeyResolver.ResolveStableRowKey(fpA1);
+            var k2 = UiGridRowKeyResolver.ResolveStableRowKey(fpA2);
+            var k3 = UiGridRowKeyResolver.ResolveStableRowKey(fpB);
+            Check(!string.IsNullOrWhiteSpace(k1) && k1 == k2 && k1 != k3,
+                $"Fingerprint fallback must be deterministic across identical rows and distinct across different amounts ({k1} vs {k2} vs {k3}).");
+
+            // Static XAML module-specific contracts
+            var desktopDir = Path.Combine(FindRepoRoot(), "AAH", "src", "AccountingAutomationHub.Desktop");
+            var appXaml = File.ReadAllText(Path.Combine(desktopDir, "App.xaml"));
+            var ledgerXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "LedgerVerificationView.xaml"));
+            var journalXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "JournalView.xaml"));
+            var gstXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "GstReconciliationView.xaml"));
+            var fsXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "FinancialStatementsView.xaml"));
+
+            Check(appXaml.Contains("Property=\"CanUserReorderColumns\" Value=\"True\"", StringComparison.Ordinal) &&
+                  appXaml.Contains("ToggleRowVisibilityCommand", StringComparison.Ordinal) &&
+                  appXaml.Contains("OpenGridLayoutMenuCommand", StringComparison.Ordinal) &&
+                  appXaml.Contains("DataGridSelectAllButtonStyleKey", StringComparison.Ordinal) &&
+                  appXaml.Contains("IsRowHidden", StringComparison.Ordinal) &&
+                  appXaml.Contains("CanHideRow", StringComparison.Ordinal),
+                "App.xaml must wire global CanUserReorderColumns, RowHeader hide/show toggle button, and corner badge menu.");
+
+            Check(ledgerXaml.Contains("x:Name=\"HiddenRowsStatusBorder\"", StringComparison.Ordinal) &&
+                  ledgerXaml.Contains("ManageColumnLayout=\"False\"", StringComparison.Ordinal) &&
+                  ledgerXaml.Contains("AllowRowHiding=\"False\"", StringComparison.Ordinal),
+                "LedgerVerificationView.xaml must preserve 4-block column management while supporting row hide/show on main tables and locking inspector line grids.");
+
+            Check(journalXaml.Contains("AllowRowHiding=\"False\"", StringComparison.Ordinal) &&
+                  journalXaml.Contains("GridLayoutId=\"Journal::Vouchers\"", StringComparison.Ordinal),
+                "JournalView.xaml must disable row hiding on Dr/Cr line grids and enable persisted layout on VoucherGrid.");
+
+            Check(gstXaml.Contains("x:Name=\"BreakupGrid\"", StringComparison.Ordinal) &&
+                  gstXaml.Contains("AllowRowHiding=\"False\"", StringComparison.Ordinal) &&
+                  gstXaml.Contains("ManageColumnLayout=\"False\"", StringComparison.Ordinal) &&
+                  gstXaml.Contains("DeckId=\"GstReconciliation::KpiCards\"", StringComparison.Ordinal),
+                "GstReconciliationView.xaml must lock BreakupGrid and wire DraggableCardDeckBehavior on KPI cards.");
+
+            Check(fsXaml.Contains("CanUserReorderColumns=\"True\"", StringComparison.Ordinal) &&
+                  fsXaml.Contains("AllowColumnHiding=\"False\"", StringComparison.Ordinal),
+                "FinancialStatementsView.xaml must allow column reordering while delegating column hiding to its existing toolbar buttons.");
+
+            foreach (var (viewFile, deckId) in new[]
+            {
+                ("PurchaseImportView.xaml", "PurchaseImport::KpiCards"),
+                ("SalesImportView.xaml", "SalesImport::KpiCards"),
+                ("BankingView.xaml", "Banking::KpiCards"),
+                ("CashEntryView.xaml", "CashEntry::KpiCards"),
+                ("BranchDivisionsView.xaml", "BranchDivisions::KpiCards"),
+                ("AccountingStatementView.xaml", "AccountingStatement::SummaryKpis"),
+                ("ConsolidatedBranchDashboardView.xaml", "ConsolidatedDashboard::KpiCards")
+            })
+            {
+                var content = File.ReadAllText(Path.Combine(desktopDir, "Views", viewFile));
+                Check(content.Contains($"DeckId=\"{deckId}\"", StringComparison.Ordinal),
+                    $"{viewFile} must configure DraggableCardDeckBehavior.DeckId='{deckId}'.");
+            }
+        }
+        finally
+        {
+            CleanupTempRoot(tempRoot);
+        }
     }
 
     private static long CountAuditEvents(string dbPath) =>

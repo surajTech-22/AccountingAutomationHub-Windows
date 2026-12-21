@@ -34,8 +34,10 @@ public partial class AccountingStatementView : UserControl
     private void StatementGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (sender is not DataGrid grid) return;
-        // Start full-row drag selection only from the row-header strip so cell clicks/drags remain cell-scoped.
-        if (FindVisualParent<DataGridRowHeader>(e.OriginalSource as DependencyObject) is null)
+        // Start full-row drag selection only from the row-header strip (outside its hide/show button)
+        // so cell clicks/drags remain cell-scoped.
+        if (FindVisualParent<DataGridRowHeader>(e.OriginalSource as DependencyObject) is null ||
+            FindVisualParent<Button>(e.OriginalSource as DependencyObject) is not null)
         {
             _dragSelectionGrid = null;
             _dragSelectionAnchor = -1;

@@ -206,6 +206,9 @@
                                     </MultiTrigger.Conditions>
                                     <Setter TargetName="ActiveRowOverlay" Property="Opacity" Value="0.55" />
                                 </MultiTrigger>
+                                <Trigger Property="behaviors:DataGridColumnFilterBehavior.IsRowHidden" Value="True">
+                                    <Setter Property="Opacity" Value="0.50" />
+                                </Trigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Setter.Value>
@@ -213,8 +216,8 @@
             </Style>
 
             <Style TargetType="{x:Type DataGridRowHeader}">
-                <Setter Property="Width" Value="16" />
-                <Setter Property="MinWidth" Value="16" />
+                <Setter Property="Width" Value="24" />
+                <Setter Property="MinWidth" Value="24" />
                 <Setter Property="Background" Value="Transparent" />
                 <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
                 <Setter Property="BorderThickness" Value="0,0,1,0" />
@@ -227,10 +230,33 @@
                                     BorderBrush="{TemplateBinding BorderBrush}"
                                     BorderThickness="{TemplateBinding BorderThickness}"
                                     SnapsToDevicePixels="True">
-                                <Border x:Name="GripBar"
-                                        Width="3" Height="10" CornerRadius="1.5"
-                                        HorizontalAlignment="Center" VerticalAlignment="Center"
-                                        Background="{DynamicResource BorderBrush}" Opacity="0.55" />
+                                <Grid>
+                                    <Border x:Name="GripBar"
+                                            Width="3" Height="10" CornerRadius="1.5"
+                                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                                            Background="{DynamicResource BorderBrush}" Opacity="0.55" />
+                                    <Button x:Name="RowVisibilityToggleButton"
+                                            Width="18" Height="18"
+                                            Padding="0"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center"
+                                            Background="Transparent"
+                                            BorderThickness="0"
+                                            Focusable="False"
+                                            Cursor="Hand"
+                                            Visibility="Collapsed"
+                                            Command="{x:Static behaviors:DataGridColumnFilterBehavior.ToggleRowVisibilityCommand}"
+                                            CommandParameter="{Binding RelativeSource={RelativeSource AncestorType={x:Type DataGridRow}}}"
+                                            ToolTip="Hide this row (click to hide; right-click for more options)">
+                                        <TextBlock x:Name="RowVisibilityGlyph"
+                                                   FontFamily="Segoe MDL2 Assets"
+                                                   Text="&#xED1A;"
+                                                   FontSize="10.5"
+                                                   HorizontalAlignment="Center"
+                                                   VerticalAlignment="Center"
+                                                   Foreground="{DynamicResource TextSecondaryBrush}" />
+                                    </Button>
+                                </Grid>
                             </Border>
                             <ControlTemplate.Triggers>
                                 <Trigger Property="IsMouseOver" Value="True">
@@ -243,10 +269,93 @@
                                     <Setter TargetName="GripBar" Property="Background" Value="{DynamicResource AccentBrush}" />
                                     <Setter TargetName="GripBar" Property="Opacity" Value="1" />
                                 </DataTrigger>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType={x:Type DataGridRow}}}" Value="True" />
+                                        <Condition Binding="{Binding Path=(behaviors:DataGridColumnFilterBehavior.CanHideRow), RelativeSource={RelativeSource AncestorType={x:Type DataGridRow}}}" Value="True" />
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter TargetName="GripBar" Property="Visibility" Value="Collapsed" />
+                                    <Setter TargetName="RowVisibilityToggleButton" Property="Visibility" Value="Visible" />
+                                </MultiDataTrigger>
+                                <DataTrigger Binding="{Binding Path=(behaviors:DataGridColumnFilterBehavior.IsRowHidden), RelativeSource={RelativeSource AncestorType={x:Type DataGridRow}}}" Value="True">
+                                    <Setter TargetName="HeaderRoot" Property="Background" Value="{DynamicResource WarningSoftBrush}" />
+                                    <Setter TargetName="GripBar" Property="Visibility" Value="Collapsed" />
+                                    <Setter TargetName="RowVisibilityToggleButton" Property="Visibility" Value="Visible" />
+                                    <Setter TargetName="RowVisibilityToggleButton" Property="ToolTip" Value="Row is hidden — click to show/unhide" />
+                                    <Setter TargetName="RowVisibilityGlyph" Property="Text" Value="&#xE7B3;" />
+                                    <Setter TargetName="RowVisibilityGlyph" Property="Foreground" Value="{DynamicResource WarningTextBrush}" />
+                                </DataTrigger>
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Setter.Value>
                 </Setter>
+            </Style>
+
+            <Style x:Key="{ComponentResourceKey ResourceId=DataGridSelectAllButtonStyleKey, TypeInTargetAssembly={x:Type DataGrid}}"
+                   TargetType="{x:Type Button}">
+                <Setter Property="Command" Value="{x:Static DataGrid.SelectAllCommand}" />
+                <Setter Property="Focusable" Value="False" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}" />
+                <Setter Property="BorderThickness" Value="0,0,1,1" />
+                <Setter Property="ToolTip" Value="Select all rows (right-click for Columns &amp; Hidden Rows)" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="{x:Type Button}">
+                            <Border x:Name="CornerRoot"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    SnapsToDevicePixels="True">
+                                <Grid>
+                                    <TextBlock x:Name="CornerDefaultIcon"
+                                               FontFamily="Segoe MDL2 Assets"
+                                               Text="&#xE80A;"
+                                               FontSize="9"
+                                               Opacity="0.45"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center"
+                                               Foreground="{TemplateBinding Foreground}" />
+                                    <TextBlock x:Name="CornerHiddenBadge"
+                                               FontSize="9.5"
+                                               FontWeight="Bold"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center"
+                                               Visibility="Collapsed"
+                                               Foreground="{DynamicResource WarningTextBrush}"
+                                               Text="{Binding Path=(behaviors:DataGridColumnFilterBehavior.HiddenRowCount), RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" />
+                                </Grid>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="CornerRoot" Property="Background" Value="{DynamicResource HoverSurfaceBrush}" />
+                                    <Setter TargetName="CornerDefaultIcon" Property="Opacity" Value="0.85" />
+                                </Trigger>
+                                <DataTrigger Binding="{Binding Path=(behaviors:DataGridColumnFilterBehavior.HasHiddenGridItems), RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" Value="True">
+                                    <Setter TargetName="CornerRoot" Property="Background" Value="{DynamicResource WarningSoftBrush}" />
+                                    <Setter TargetName="CornerDefaultIcon" Property="Visibility" Value="Collapsed" />
+                                    <Setter TargetName="CornerHiddenBadge" Property="Visibility" Value="Visible" />
+                                </DataTrigger>
+                                <MultiDataTrigger>
+                                    <MultiDataTrigger.Conditions>
+                                        <Condition Binding="{Binding Path=(behaviors:DataGridColumnFilterBehavior.HasHiddenGridItems), RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" Value="True" />
+                                        <Condition Binding="{Binding Path=(behaviors:DataGridColumnFilterBehavior.HiddenRowCount), RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" Value="0" />
+                                    </MultiDataTrigger.Conditions>
+                                    <Setter TargetName="CornerHiddenBadge" Property="Text" Value="Col" />
+                                </MultiDataTrigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding Path=(behaviors:DataGridColumnFilterBehavior.HasHiddenGridItems), RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" Value="True">
+                        <Setter Property="Command" Value="{x:Static behaviors:DataGridColumnFilterBehavior.OpenGridLayoutMenuCommand}" />
+                        <Setter Property="CommandParameter" Value="{Binding RelativeSource={RelativeSource Self}}" />
+                        <Setter Property="ToolTip" Value="Hidden rows or columns active — click for Show / Unhide &amp; Column Placement" />
+                    </DataTrigger>
+                </Style.Triggers>
             </Style>
 
             <Style TargetType="{x:Type DataGridCell}">
@@ -312,6 +421,7 @@
                 <Setter Property="EnableColumnVirtualization" Value="True" />
                 <Setter Property="VirtualizingPanel.IsVirtualizing" Value="True" />
                 <Setter Property="VirtualizingPanel.VirtualizationMode" Value="Recycling" />
+                <Setter Property="CanUserReorderColumns" Value="True" />
                 <Setter Property="behaviors:DataGridColumnFilterBehavior.IsEnabled" Value="True" />
                 <Setter Property="behaviors:DataGridCellSelectionBehavior.IsEnabled" Value="True" />
             </Style>

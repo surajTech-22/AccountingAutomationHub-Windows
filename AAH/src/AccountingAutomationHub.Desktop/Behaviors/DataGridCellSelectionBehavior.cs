@@ -139,7 +139,7 @@ public static class DataGridCellSelectionBehavior
             if (grid.HeadersVisibility.HasFlag(DataGridHeadersVisibility.Row) &&
                 (grid.RowHeaderWidth == 0d || double.IsNaN(grid.RowHeaderWidth)))
             {
-                grid.RowHeaderWidth = 16d;
+                grid.RowHeaderWidth = DataGridColumnFilterBehavior.GetAllowRowHiding(grid) ? 24d : 16d;
             }
 
             // Migrate SelectedItem binding -> BoundActiveItemProperty (NOT DataGrid.CurrentItem)
@@ -254,6 +254,9 @@ public static class DataGridCellSelectionBehavior
         var rowHeader = FindVisualParent<DataGridRowHeader>(source);
         if (rowHeader is not null)
         {
+            if (FindVisualParent<Button>(source) is not null)
+                return;
+
             var row = FindVisualParent<DataGridRow>(rowHeader);
             if (row is not null)
             {

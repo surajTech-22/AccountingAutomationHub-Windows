@@ -384,6 +384,42 @@
                                 FontSize="11"
                                 Margin="8,0,0,0"
                                 ToolTip="Restore default layout: Statement | Tally XML | Status &amp; Diff (AAH hidden)" />
+                        <Border x:Name="HiddenRowsStatusBorder"
+                                DockPanel.Dock="Right"
+                                Visibility="Collapsed"
+                                Background="{DynamicResource WarningSoftBrush}"
+                                BorderBrush="{DynamicResource WarningBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="7,2"
+                                Margin="8,0,0,0"
+                                VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <TextBlock x:Name="HiddenRowsCountText"
+                                           Text="0 hidden"
+                                           FontSize="10.5"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource WarningTextBrush}"
+                                           VerticalAlignment="Center"
+                                           Margin="0,0,6,0" />
+                                <Button x:Name="ToggleShowHiddenRowsButton"
+                                        Content="Show Hidden"
+                                        Click="ToggleShowHiddenRows_Click"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Padding="6,1"
+                                        MinHeight="20"
+                                        Height="20"
+                                        FontSize="10"
+                                        Margin="0,0,4,0" />
+                                <Button Content="Unhide All"
+                                        Click="UnhideAllRows_Click"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Padding="6,1"
+                                        MinHeight="20"
+                                        Height="20"
+                                        FontSize="10" />
+                            </StackPanel>
+                        </Border>
                         <TextBlock DockPanel.Dock="Right"
                                    Text="Drag chips or grid headers, or use ◀ ▶"
                                    FontSize="10.5"
@@ -831,6 +867,7 @@
                                   Grid.Row="2"
                                   Visibility="{Binding IsUnifiedGridMode, Converter={StaticResource BooleanToVisibilityConverter}}"
                                   ItemsSource="{Binding FilteredLineMatches}"
+                                  behaviors:DataGridColumnFilterBehavior.ManageColumnLayout="False"
                                   AutoGenerateColumns="False"
                                   IsReadOnly="True"
                                   CanUserAddRows="False"
@@ -1138,6 +1175,7 @@
                     <DataGrid x:Name="DailyBalanceGrid"
                               Margin="8"
                               ItemsSource="{Binding DailyRows}"
+                              behaviors:DataGridColumnFilterBehavior.ManageColumnLayout="False"
                               behaviors:DataGridColumnFilterBehavior.ShowTotals="False"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
@@ -1178,6 +1216,7 @@
                     <DataGrid x:Name="MonthlyClosingGrid"
                               Margin="8"
                               ItemsSource="{Binding MonthlyRows}"
+                              behaviors:DataGridColumnFilterBehavior.ManageColumnLayout="False"
                               behaviors:DataGridColumnFilterBehavior.ShowTotals="False"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
@@ -1563,6 +1602,7 @@
                         <DataGrid x:Name="OverviewPartiesGrid"
                                   Grid.Row="1"
                                   ItemsSource="{Binding FilteredOverviewParties}"
+                                  behaviors:DataGridColumnFilterBehavior.ManageColumnLayout="False"
                                   behaviors:DataGridColumnFilterBehavior.ShowTotals="False"
                                   AutoGenerateColumns="False"
                                   IsReadOnly="True"
@@ -2400,6 +2440,8 @@
                                         </Border>
 
                                         <DataGrid ItemsSource="{Binding InspectedAahDetail.Lines}"
+                                                  behaviors:DataGridColumnFilterBehavior.AllowRowHiding="False"
+                                                  behaviors:DataGridColumnFilterBehavior.ManageColumnLayout="False"
                                                   behaviors:DataGridColumnFilterBehavior.ShowTotals="False"
                                                   AutoGenerateColumns="False"
                                                   IsReadOnly="True"
@@ -2571,6 +2613,8 @@
                                         </Border>
 
                                         <DataGrid ItemsSource="{Binding InspectedTallyDetail.Lines}"
+                                                  behaviors:DataGridColumnFilterBehavior.AllowRowHiding="False"
+                                                  behaviors:DataGridColumnFilterBehavior.ManageColumnLayout="False"
                                                   behaviors:DataGridColumnFilterBehavior.ShowTotals="False"
                                                   AutoGenerateColumns="False"
                                                   IsReadOnly="True"

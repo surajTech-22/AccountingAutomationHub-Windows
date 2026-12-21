@@ -162,7 +162,7 @@
             </Border>
 
             <!-- 2. SIX EXECUTIVE FINANCIAL & COMPLIANCE KPI CARDS -->
-            <UniformGrid Columns="3" Margin="-5,11,-5,0">
+            <UniformGrid Columns="3" Margin="-5,11,-5,0" behaviors:DraggableCardDeckBehavior.DeckId="ConsolidatedDashboard::KpiCards">
                 <Border Style="{StaticResource ConsolidatedKpiCardStyle}">
                     <StackPanel>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">

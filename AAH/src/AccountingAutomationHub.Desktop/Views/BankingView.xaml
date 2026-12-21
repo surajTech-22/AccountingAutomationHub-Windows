@@ -178,7 +178,7 @@
             </WrapPanel>
         </Grid>
 
-        <UniformGrid Grid.Row="1" Columns="5" Margin="20,0,20,10">
+        <UniformGrid Grid.Row="1" Columns="5" Margin="20,0,20,10" behaviors:DraggableCardDeckBehavior.DeckId="Banking::KpiCards">
             <Button Command="{Binding OpenBankAccountsCommand}" Style="{StaticResource BankingSummaryButtonStyle}" ToolTip="Open bank rename and Master ledger details">
                 <Border Margin="4" Padding="12" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8">
                     <Grid>
@@ -342,6 +342,8 @@
                               Grid.Row="1"
                               ItemsSource="{Binding FilteredTransactions}"
                               SelectedItem="{Binding SelectedTransaction}"
+                              behaviors:DataGridColumnFilterBehavior.GridLayoutId="Banking::BankStatement"
+                              behaviors:DataGridColumnFilterBehavior.RequiredColumns="Date,Narration,Ledger"
                               AutoGenerateColumns="False"
                               CanUserAddRows="False"
                               IsReadOnly="False"
@@ -637,6 +639,7 @@
                     </WrapPanel>
 
                     <DataGrid Grid.Row="1" ItemsSource="{Binding PendingObVerificationRows}" SelectedItem="{Binding SelectedObVerificationRow}"
+                              behaviors:DataGridColumnFilterBehavior.RequiredColumns="Client Name,Account Number,Verify"
                               AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="False" FrozenColumnCount="2">
                         <DataGrid.RowStyle>
                             <Style TargetType="DataGridRow">
@@ -668,6 +671,7 @@
 
                     <TextBlock Grid.Row="2" Text="SKIPPED" FontWeight="Bold" Margin="4,8,0,4"/>
                     <DataGrid Grid.Row="3" ItemsSource="{Binding SkippedObVerificationRows}" SelectedItem="{Binding SelectedObVerificationRow}"
+                              behaviors:DataGridColumnFilterBehavior.RequiredColumns="Client Name,Account Number,Verify"
                               AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="False" FrozenColumnCount="2">
                         <DataGrid.Columns>
                             <DataGridTextColumn Header="Client Name" Binding="{Binding ClientName, Mode=OneWay}" IsReadOnly="True" Width="150"/>
@@ -808,6 +812,8 @@
 
                     <Grid Grid.Row="2">
                         <DataGrid x:Name="LedgerMappingGrid" ItemsSource="{Binding FilteredLedgerMappingRows}"
+                                  behaviors:DataGridColumnFilterBehavior.GridLayoutId="Banking::LedgerMapping"
+                                  behaviors:DataGridColumnFilterBehavior.RequiredColumns="Narration,Final Ledger"
                                   AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" IsReadOnly="False"
                                   SelectionUnit="Cell" SelectionMode="Single"
                                   ColumnHeaderStyle="{StaticResource FilterableDataGridColumnHeaderStyle}"
