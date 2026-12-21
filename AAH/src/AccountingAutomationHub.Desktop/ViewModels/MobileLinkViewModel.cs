@@ -1442,12 +1442,16 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             {
                 reloadedPostTaxDisc = doc["invoiceDiscount"] ?? doc["discountTotal"];
             }
-            if (reloadedPostTaxDisc is not null) SetHeader("postTaxDiscountTotal", JAmt(reloadedPostTaxDisc));
+            var reloadedCnAmt = AmountOrZero(JStr(doc["creditNoteTotal"]));
+            var reloadedPtdAmt = AmountOrZero(JStr(reloadedPostTaxDisc));
+            var combinedReloadedDed = reloadedCnAmt > 0m && reloadedPtdAmt > 0m && Math.Abs(reloadedCnAmt - reloadedPtdAmt) > 0.01m
+                ? reloadedCnAmt + reloadedPtdAmt
+                : Math.Max(reloadedCnAmt, reloadedPtdAmt);
             SetHeader("cgstTotal", JAmt(doc["cgstTotal"]));
             SetHeader("sgstTotal", JAmt(doc["sgstTotal"]));
             SetHeader("igstTotal", JAmt(doc["igstTotal"]));
             SetHeader("cessTotal", JAmt(doc["cessTotal"]));
-            SetHeader("creditNoteTotal", JAmt(doc["creditNoteTotal"]));
+            SetHeader("creditNoteTotal", combinedReloadedDed.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             SetHeader("roundOff", JAmt(doc["roundOff"]));
             SetHeader("invoiceTotal", JAmt(doc["invoiceTotal"]));
             var qrObj = doc["qrEvidence"] as JsonObject;
@@ -1514,13 +1518,13 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                         if (pos.Length > 0) payloadRoot["placeOfSupply"] = pos;
                         if (doc["taxableTotal"] is not null) payloadRoot["taxableTotal"] = JAmt(doc["taxableTotal"]);
                         if (doc["discountTotal"] is not null) payloadRoot["discountTotal"] = JAmt(doc["discountTotal"]);
-                        if (reloadedPostTaxDisc is not null) payloadRoot["postTaxDiscountTotal"] = JAmt(reloadedPostTaxDisc);
                         if (doc["discountMode"] is not null) payloadRoot["discountMode"] = JStr(doc["discountMode"]);
                         if (doc["cgstTotal"] is not null) payloadRoot["cgstTotal"] = JAmt(doc["cgstTotal"]);
                         if (doc["sgstTotal"] is not null) payloadRoot["sgstTotal"] = JAmt(doc["sgstTotal"]);
                         if (doc["igstTotal"] is not null) payloadRoot["igstTotal"] = JAmt(doc["igstTotal"]);
                         if (doc["cessTotal"] is not null) payloadRoot["cessTotal"] = JAmt(doc["cessTotal"]);
-                        if (doc["creditNoteTotal"] is not null) payloadRoot["creditNoteTotal"] = JAmt(doc["creditNoteTotal"]);
+                        if (doc["creditNoteTotal"] is not null || reloadedPostTaxDisc is not null)
+                            payloadRoot["creditNoteTotal"] = combinedReloadedDed.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
                         if (doc["roundOff"] is not null) payloadRoot["roundOff"] = JAmt(doc["roundOff"]);
                         if (doc["invoiceTotal"] is not null) payloadRoot["invoiceTotal"] = JAmt(doc["invoiceTotal"]);
                         if (doc["rows"] is JsonArray syncRows)
@@ -1770,13 +1774,20 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             AddHeader("pos", "Place of Supply", root["placeOfSupply"]?.ToString() ?? string.Empty, candidates);
             AddHeader("taxableTotal", "Taxable Total", root["taxableTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("discountTotal", "Pre-Tax Discount (review)", root["discountTotal"]?.ToString() ?? string.Empty, candidates);
-            AddHeader("postTaxDiscountTotal", "Post-Tax Discount (Ledger)", root["postTaxDiscountTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("cgstTotal", "CGST Total", root["cgstTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("sgstTotal", "SGST / UTGST Total", root["sgstTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("igstTotal", "IGST Total", root["igstTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("cessTotal", "Cess Total", root["cessTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("otherCharges", "Other Charges", root["otherCharges"]?.ToString() ?? string.Empty, candidates);
-            AddHeader("creditNoteTotal", "Credit Note / Deduction", root["creditNoteTotal"]?.ToString() ?? string.Empty, candidates);
+            var initialCnVal = AmountOrZero(root["creditNoteTotal"]?.ToString() ?? string.Empty);
+            var initialPtdVal = AmountOrZero(root["postTaxDiscountTotal"]?.ToString() ?? string.Empty);
+            var combinedInitialDed = initialCnVal > 0m && initialPtdVal > 0m && Math.Abs(initialCnVal - initialPtdVal) > 0.01m
+                ? initialCnVal + initialPtdVal
+                : Math.Max(initialCnVal, initialPtdVal);
+            var initialDedText = combinedInitialDed > 0m
+                ? combinedInitialDed.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)
+                : (root["creditNoteTotal"]?.ToString() ?? string.Empty);
+            AddHeader("creditNoteTotal", "Credit Note / Deduction", initialDedText, candidates);
             AddHeader("roundOff", "Round Off", root["roundOff"]?.ToString() ?? string.Empty, candidates);
             AddHeader("invoiceTotal", "Invoice Total", root["invoiceTotal"]?.ToString() ?? string.Empty, candidates);
             var qrObj = root["qrEvidence"] as JsonObject;
@@ -2304,7 +2315,6 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         var igst = AmountOrZero(Header("igstTotal"));
         var cess = AmountOrZero(Header("cessTotal"));
         var charges = AmountOrZero(Header("otherCharges"));
-        var postTaxDiscount = AmountOrZero(Header("postTaxDiscountTotal"));
         var creditNote = AmountOrZero(Header("creditNoteTotal"));
         var roundOff = SignedAmountOrZero(Header("roundOff"));
 
@@ -2337,11 +2347,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
         if (invoiceTotal > 0m && (taxable > 0m || cgst > 0m || sgst > 0m || igst > 0m || cess > 0m || charges > 0m))
         {
-            var reconciled = taxable + cgst + sgst + igst + cess + charges - postTaxDiscount - creditNote + roundOff;
+            var reconciled = taxable + cgst + sgst + igst + cess + charges - creditNote + roundOff;
             if (Math.Abs(reconciled - invoiceTotal) > 0.10m)
                 issues.Add($"Post-discount Taxable + GST + charges - post-tax discount/deduction + Round Off does not reconcile ({reconciled:0.00} vs invoice total {invoiceTotal:0.00})");
 
-            var calculatedRoundOff = Math.Round(invoiceTotal - (taxable + cgst + sgst + igst + cess + charges - postTaxDiscount - creditNote), 2, MidpointRounding.AwayFromZero);
+            var calculatedRoundOff = Math.Round(invoiceTotal - (taxable + cgst + sgst + igst + cess + charges - creditNote), 2, MidpointRounding.AwayFromZero);
             if (Math.Abs(calculatedRoundOff) <= 2m && Header("roundOff").Length > 0 && Math.Abs(calculatedRoundOff - roundOff) > 0.05m)
                 issues.Add($"Round Off {roundOff:0.00} does not match calculated invoice residual {calculatedRoundOff:0.00}");
         }
@@ -2455,7 +2465,6 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         var isRoundOffEdit = string.Equals(changedHeaderKey, "roundOff", StringComparison.OrdinalIgnoreCase);
         var isAdjustmentEdit = isRoundOffEdit ||
             string.Equals(changedHeaderKey, "otherCharges", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(changedHeaderKey, "postTaxDiscountTotal", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(changedHeaderKey, "creditNoteTotal", StringComparison.OrdinalIgnoreCase);
         var isSummaryAmountEdit = isAdjustmentEdit ||
             string.Equals(changedHeaderKey, "taxableTotal", StringComparison.OrdinalIgnoreCase) ||
@@ -2475,12 +2484,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             void SyncHeaderTotalOrRoundOff(decimal taxableSum, decimal cgstSum, decimal sgstSum, decimal igstSum, decimal cessSum, bool recomputeInvoiceTotal)
             {
                 var chargesVal = AmountOrZero(Header("otherCharges"));
-                var postTaxDiscVal = AmountOrZero(Header("postTaxDiscountTotal"));
                 var creditNoteVal = AmountOrZero(Header("creditNoteTotal"));
                 if (recomputeInvoiceTotal)
                 {
                     var nextTotal = ComputeInvoiceTotalForAdjustmentEdit(
-                        taxableSum, cgstSum, sgstSum, igstSum, cessSum, chargesVal, creditNoteVal, Header("roundOff"), isRoundOffEdit, postTaxDiscVal);
+                        taxableSum, cgstSum, sgstSum, igstSum, cessSum, chargesVal, creditNoteVal, Header("roundOff"), isRoundOffEdit);
                     if (nextTotal is > 0m)
                         SetHeaderAmount("invoiceTotal", nextTotal.Value);
                     return;
@@ -2489,7 +2497,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 var curInvoiceTotal = AmountOrZero(Header("invoiceTotal"));
                 if (curInvoiceTotal > 0m)
                 {
-                    var residualVal = Math.Round(curInvoiceTotal - (taxableSum + cgstSum + sgstSum + igstSum + cessSum + chargesVal - postTaxDiscVal - creditNoteVal), 2, MidpointRounding.AwayFromZero);
+                    var residualVal = Math.Round(curInvoiceTotal - (taxableSum + cgstSum + sgstSum + igstSum + cessSum + chargesVal - creditNoteVal), 2, MidpointRounding.AwayFromZero);
                     if (Math.Abs(residualVal) <= 2m) SetHeaderAmount("roundOff", residualVal, signed: true);
                 }
             }
@@ -2784,7 +2792,6 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             SgstTotal = AmountOrZero(Header("sgstTotal")),
             IgstTotal = AmountOrZero(Header("igstTotal")),
             CessTotal = AmountOrZero(Header("cessTotal")),
-            PostTaxDiscountTotal = AmountOrZero(Header("postTaxDiscountTotal")),
             CreditNoteTotal = AmountOrZero(Header("creditNoteTotal")),
             RoundOff = SignedAmountOrZero(Header("roundOff")),
             SourceDiscrepanciesReviewed = ReviewedOcrDiscrepancies,

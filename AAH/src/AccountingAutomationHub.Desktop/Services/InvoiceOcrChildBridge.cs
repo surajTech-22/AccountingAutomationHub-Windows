@@ -553,7 +553,11 @@ internal static class InvoiceOcrChildBridge
         var sgstTotal = D(src, "sgstTotal");
         var igstTotal = D(src, "igstTotal");
         var cessTotal = D(src, "cessTotal");
-        var creditNoteTotal = D(src, "creditNoteTotal");
+        var creditNoteTotal = Math.Abs(D(src, "creditNoteTotal"));
+        var combinedDeductionTotal = creditNoteTotal > 0m && postTaxDiscountTotal > 0m &&
+            Math.Abs(creditNoteTotal - postTaxDiscountTotal) > 0.01m
+            ? creditNoteTotal + postTaxDiscountTotal
+            : Math.Max(creditNoteTotal, postTaxDiscountTotal);
         var roundOff = D(src, "roundOff");
         var invoiceTotal = D(src, "invoiceTotal");
         if ((cgstTotal + sgstTotal + igstTotal) > 0m &&
@@ -611,7 +615,6 @@ internal static class InvoiceOcrChildBridge
         root["ackDate"] = ackDate;
         root["taxableTotal"] = Money(taxableTotal);
         root["discountTotal"] = discountTotal > 0m ? Money(discountTotal) : string.Empty;
-        root["postTaxDiscountTotal"] = postTaxDiscountTotal > 0m ? Money(postTaxDiscountTotal) : string.Empty;
         if (discountMode.Length > 0) root["discountMode"] = discountMode;
         root["cgstTotal"] = Money(cgstTotal);
         root["sgstTotal"] = Money(sgstTotal);
@@ -619,7 +622,7 @@ internal static class InvoiceOcrChildBridge
         root["cessTotal"] = cessTotal > 0m ? Money(cessTotal) : string.Empty;
         root["otherCharges"] = string.Empty;
         root["roundOff"] = SignedMoney(roundOff);
-        root["creditNoteTotal"] = creditNoteTotal > 0m ? Money(creditNoteTotal) : string.Empty;
+        root["creditNoteTotal"] = combinedDeductionTotal > 0m ? Money(combinedDeductionTotal) : string.Empty;
         root["invoiceTotal"] = Money(invoiceTotal);
         root["summaryLayoutAuthority"] = true;
         root["documentOcrAuthority"] = $"InvoiceVision v2 ({engineUsed}) · {elapsed:0.0}s" + (sourceSha256List.Count > 1 ? $" · {sourceSha256List.Count} pages" : "");
@@ -748,9 +751,9 @@ internal static class InvoiceOcrChildBridge
         var clientIsBuyer = MobileInvoicePartyIdentityResolver.ValidGstin(buyerGstin) && allClientGstins.Contains(buyerGstin);
         if (clientIsSeller == clientIsBuyer && !urpInferredFromMemory)
             blockingFlags.Add("CLIENT_GSTIN_DIRECTION_REQUIRES_MANUAL_VERIFICATION");
-        var netReconOk = Math.Abs(invoiceTotal - (taxableTotal + cgstTotal + sgstTotal + igstTotal + cessTotal + roundOff - postTaxDiscountTotal - creditNoteTotal)) <= 0.25m;
-        if (creditNoteTotal > 0m && !netReconOk)
-            blockingFlags.Add($"CREDIT_NOTE_DEDUCTION_{creditNoteTotal:0.00}_REVIEW_REQUIRED");
+        var netReconOk = Math.Abs(invoiceTotal - (taxableTotal + cgstTotal + sgstTotal + igstTotal + cessTotal + roundOff - combinedDeductionTotal)) <= 0.25m;
+        if (combinedDeductionTotal > 0m && !netReconOk)
+            blockingFlags.Add($"CREDIT_NOTE_DEDUCTION_{combinedDeductionTotal:0.00}_REVIEW_REQUIRED");
 
         MobileSupplierMemoryStore.ApplyClientSupplierRules(root, clientGstin, counterpartyGstin);
 
@@ -1143,7 +1146,8 @@ internal static class InvoiceOcrChildBridge
             sgstTotal = mapped.SgstTotal,
             igstTotal = mapped.IgstTotal,
             cessTotal = mapped.CessTotal,
-            postTaxDiscountTotal = mapped.PostTaxDiscountTotal,
+            creditNoteTotal = mapped.CreditNoteTotal,
+            postTaxDiscountTotal = mapped.EffectivePostTaxDeduction,
             roundOff = mapped.RoundOff,
             invoiceTotal = mapped.InvoiceTotal,
             rows = mapped.Lines.Select(l => new

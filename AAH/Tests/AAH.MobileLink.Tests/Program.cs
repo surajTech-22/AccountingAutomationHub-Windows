@@ -4924,8 +4924,8 @@ internal static class Program
             Check(ptdOcr.WasSuccessful && ptdOcr.BlockingFlagCount == 0,
                 $"Expected balanced post-tax discount invoice to produce 0 blocking flags, got {ptdOcr.BlockingFlagCount} (payload={ptdOcr.PayloadJson}).");
             var ptdRoot = JsonNode.Parse(ptdOcr.PayloadJson)!.AsObject();
-            Check(ptdRoot["postTaxDiscountTotal"]?.ToString() == "200.00" && ptdRoot["roundOff"]?.ToString() == "-0.20",
-                $"Expected bridge payload postTaxDiscountTotal=200.00 & roundOff=-0.20, got disc='{ptdRoot["postTaxDiscountTotal"]}', ro='{ptdRoot["roundOff"]}'.");
+            Check(ptdRoot["creditNoteTotal"]?.ToString() == "200.00" && ptdRoot["roundOff"]?.ToString() == "-0.20",
+                $"Expected bridge payload to link postTaxDiscountTotal into creditNoteTotal=200.00 & keep roundOff=-0.20, got cn='{ptdRoot["creditNoteTotal"]}', ro='{ptdRoot["roundOff"]}'.");
 
             var ptdQueueItem = new MobileInvoiceQueueItem
             {
@@ -4949,8 +4949,10 @@ internal static class Program
             {
                 vm.Queue.Add(ptdQueueItem);
                 vm.SelectedScan = ptdQueueItem;
-                Check(vm.HeaderFields.First(x => x.Key == "postTaxDiscountTotal").SelectedValue == "200.00",
-                    "Expected postTaxDiscountTotal header field to display 200.00.");
+                Check(!vm.HeaderFields.Any(x => x.Key.Equals("postTaxDiscountTotal", StringComparison.OrdinalIgnoreCase)),
+                    "Mobile Link must NOT show a duplicate postTaxDiscountTotal row; post-tax discount links into existing Credit Note / Deduction.");
+                Check(vm.HeaderFields.First(x => x.Key == "creditNoteTotal").SelectedValue == "200.00",
+                    "Expected existing creditNoteTotal (Credit Note / Deduction) header field to display linked post-tax discount 200.00.");
                 Check(vm.ConfirmAndNextCommand.CanExecute(null),
                     $"Expected balanced post-tax discount invoice to enable Confirm (validation='{vm.MappingValidationText}').");
                 Check(vm.TeachAiMemoryCommand.CanExecute(null),
@@ -4975,7 +4977,7 @@ internal static class Program
                 TaxableTotal = 1000m,
                 CgstTotal = 90m,
                 SgstTotal = 90m,
-                PostTaxDiscountTotal = 200m,
+                CreditNoteTotal = 200m,
                 RoundOff = -0.20m,
                 InvoiceTotal = 979.80m,
                 Lines = [new MobileInvoiceMappedLine { Description = "Goods Item 1", HsnSac = "3004", Quantity = 10m, Unit = "PCS", Rate = 100m, Taxable = 1000m, GstRate = 18m, Cgst = 90m, Sgst = 90m, LineTotal = 1180m }]
@@ -5032,7 +5034,7 @@ internal static class Program
                 TaxableTotal = 1000m,
                 CgstTotal = 90m,
                 SgstTotal = 90m,
-                PostTaxDiscountTotal = 200m,
+                CreditNoteTotal = 200m,
                 RoundOff = -0.20m,
                 InvoiceTotal = 979.80m,
                 Lines = [new MobileInvoiceMappedLine { Description = "Goods Item 1", HsnSac = "3004", Quantity = 10m, Unit = "PCS", Rate = 100m, Taxable = 1000m, GstRate = 18m, Cgst = 90m, Sgst = 90m, LineTotal = 1180m }]
