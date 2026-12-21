@@ -30,7 +30,9 @@ public enum InterBranchMatchStatus
 {
     PendingCounterpart = 0,
     AutoMatchedBankTransfer = 1,
-    CounterpartJournalCreated = 2
+    CounterpartJournalCreated = 2,
+    SourceUnmappedOrphan = 3,
+    CounterpartDrifted = 4
 }
 
 public sealed record BranchSiblingInfo(
@@ -110,7 +112,8 @@ public sealed record InterBranchLedgerSummary(
     decimal DebitTotal,
     decimal CreditTotal,
     decimal NetBalance,
-    int TransactionCount)
+    int TransactionCount,
+    decimal OpeningBalance = 0m)
 {
     public string NetBalanceLabel =>
         Math.Abs(NetBalance) < 0.005m
@@ -119,6 +122,35 @@ public sealed record InterBranchLedgerSummary(
                 ? $"{NetBalance:N2} Dr"
                 : $"{Math.Abs(NetBalance):N2} Cr";
 }
+
+public sealed record InterBranchTallySyncStatus(
+    bool IsSynced,
+    string TallyVoucherNumber,
+    string TallyVoucherType,
+    string TallyMasterId);
+
+public sealed record InterBranchJournalLineSummary(
+    int LineNumber,
+    string DrCr,
+    string LedgerName,
+    decimal Amount,
+    string LineRole);
+
+public sealed record InterBranchCounterpartDetail(
+    InterBranchLinkRecord Link,
+    bool HasJournalVoucher,
+    long JournalVoucherId,
+    string JournalVoucherNumber,
+    DateTime JournalVoucherDate,
+    string JournalVoucherType,
+    string JournalWorkflowStatus,
+    string JournalNarration,
+    string JournalReferenceNumber,
+    IReadOnlyList<InterBranchJournalLineSummary> JournalLines,
+    InterBranchTallySyncStatus? CounterpartTallySync,
+    string? MatchedTransferBankAccount,
+    DateTime? MatchedTransferDate,
+    string? MatchedTransferNarration);
 
 public sealed record InterBranchSyncResult(
     bool HasBranches,
@@ -131,4 +163,6 @@ public sealed record InterBranchSyncResult(
     int CounterpartJournalsCreated,
     IReadOnlyList<InterBranchLinkRecord> Transactions,
     IReadOnlyList<InterBranchLedgerSummary> Summaries,
-    IReadOnlyList<string> CreatedLedgerDescriptions);
+    IReadOnlyList<string> CreatedLedgerDescriptions,
+    IReadOnlyDictionary<long, InterBranchTallySyncStatus>? CounterpartTallySyncByLinkId = null,
+    int OrphanedOrDriftedCount = 0);

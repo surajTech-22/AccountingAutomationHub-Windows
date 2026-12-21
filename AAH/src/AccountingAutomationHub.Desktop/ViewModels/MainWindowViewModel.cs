@@ -784,14 +784,16 @@ public sealed class MainWindowViewModel :
 
         _branchDivisionEngine = new BranchDivisionEngine(
             ApplicationDataPaths.DatabasePath,
-            (changedClientId, changedFy) => _ledgerTotalService.Invalidate(changedClientId, changedFy));
+            (changedClientId, changedFy) => _ledgerTotalService.Invalidate(changedClientId, changedFy),
+            QueueDeletedCounterpartJournalInTally);
         _branchDivisionsViewModel = new BranchDivisionsViewModel(
             _clientContext,
             _branchDivisionEngine,
             _liveChangeHub,
             () => !NetworkClientRuntime.IsNetworkClient &&
                   (DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.EditAccounting) ||
-                   DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.JournalCreate)));
+                   DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.JournalCreate)),
+            NavigateToBranchJournalVoucher);
 
         _clientsViewModel =
             new ClientManagementViewModel(
@@ -1548,7 +1550,14 @@ public sealed class MainWindowViewModel :
                             {
                                 var fam = _branchDivisionEngine.GetBranchFamily(ensureParentId);
                                 if (fam is not null)
-                                    _branchDivisionEngine.EnsureSiblingBranchLedgers(fam);
+                                {
+                                    var ensured = _branchDivisionEngine.EnsureSiblingBranchLedgers(fam);
+                                    if (ensured.CreatedGroups > 0 || ensured.CreatedLedgers > 0)
+                                    {
+                                        foreach (var b in fam.Branches)
+                                            _liveChangeHub.Publish(b.ClientId, fam.FinancialYear, AccountingLiveArea.Masters, "Auto-created sibling branch ledgers");
+                                    }
+                                }
                             }
                             catch
                             {
@@ -2442,6 +2451,68 @@ public sealed class MainWindowViewModel :
         if (!string.IsNullOrWhiteSpace(periodKey))
             _journalViewModel.NavigateToPeriod(periodKey);
         return true;
+    }
+
+    private void QueueDeletedCounterpartJournalInTally(long targetClientId, string financialYear, long voucherId, string voucherNumber)
+    {
+        if (targetClientId <= 0 || voucherId <= 0 || NetworkClientRuntime.IsNetworkClient)
+            return;
+        try
+        {
+            var targetClient = _clientRepository.GetById(targetClientId);
+            if (targetClient is null) return;
+            _tallyCoordinator.QueueExclusiveAahVoucherDeletesForAnchors(
+                targetClient,
+                "Manual Journal",
+                [$"AAH|JOURNAL|{targetClient.Id}|{financialYear}|PID:{voucherId}"],
+                $"Inter-branch counterpart journal {voucherNumber} unlinked in AAH");
+        }
+        catch
+        {
+            // Never block UI unlink if Tally queue lookup fails.
+        }
+    }
+
+    public void NavigateToBranchJournalVoucher(long targetClientId, long voucherId, string? voucherNumber)
+    {
+        if (targetClientId <= 0) return;
+        var current = _clientContext.CurrentClient;
+        if (current is null || current.Id != targetClientId)
+        {
+            var owner = _privateBranchAccounts.FindByChild(targetClientId);
+            if (owner is not null && SidebarBranchWorkspaces.Count > 0)
+            {
+                var scope = SidebarBranchWorkspaces.FirstOrDefault(x =>
+                    x.ScopeId.Equals(owner.BranchId, StringComparison.OrdinalIgnoreCase));
+                if (scope is not null)
+                    SelectedSidebarBranchWorkspace = scope;
+            }
+            if ((_clientContext.CurrentClient?.Id ?? 0) != targetClientId)
+            {
+                var targetProfile = _clientRepository.GetById(targetClientId);
+                if (targetProfile is null) return;
+                _clientRepository.SetCurrent(targetProfile.Id);
+                _clientContext.SetCurrent(_clientRepository.GetCurrent());
+            }
+        }
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        void OpenJournalTarget()
+        {
+            if (!NavigateFromAccountingActivity("Journal"))
+            {
+                SelectedNavigationItem = _journalNavigationItem;
+            }
+            _journalViewModel.OpenVoucherById(voucherId, voucherNumber);
+            ApplicationState = !string.IsNullOrWhiteSpace(voucherNumber)
+                ? $"Opened branch Journal {voucherNumber}."
+                : "Opened branch Journal.";
+        }
+
+        if (dispatcher is not null)
+            _ = dispatcher.BeginInvoke(new Action(OpenJournalTarget), DispatcherPriority.Background);
+        else
+            OpenJournalTarget();
     }
 
     public bool IsFinancialStatementEnabled(string title) =>
@@ -3774,6 +3845,11 @@ public sealed class MainWindowViewModel :
                 // for the consolidated parent as well; it remains separate
                 // from branch-prepared Tally Import and never posts parent XML.
                 choices.Add(_tallyNavigationItem);
+            }
+            else if (scope.IsConsolidated && _branchWorkspaceProblem.Length == 0 &&
+                     CanViewModule(GovernancePermissions.ReadData))
+            {
+                choices.Add(_branchDivisionsNavigationItem);
             }
 
             var title = preferredTitle ?? SelectedNavigationItem?.Title ?? "Dashboard";
@@ -5935,6 +6011,7 @@ public sealed class MainWindowViewModel :
         TryShutdown(() => _tallyClientViewModel.Dispose());
         TryShutdown(() => _mobileLinkViewModel.Dispose());
         TryShutdown(() => _ledgerVerificationViewModel.Dispose());
+        TryShutdown(() => _branchDivisionsViewModel.Dispose());
         App.WriteShutdownDiagnostic("Stopping Tally connection timers and HTTP requests.");
         TryShutdown(() => _tallyCoordinator.Dispose());
         App.WriteShutdownDiagnostic("Tally coordinator disposal completed.");

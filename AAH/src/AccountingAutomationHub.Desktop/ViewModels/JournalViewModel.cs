@@ -849,6 +849,49 @@ public sealed class JournalViewModel : PageViewModel
         return false;
     }
 
+    public bool OpenVoucherById(long voucherId, string? voucherNumber = null)
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null) return false;
+
+        if (_preparedClientId != client.Id ||
+            !_preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) ||
+            Vouchers.Count == 0)
+        {
+            Refresh();
+        }
+
+        var target = voucherId > 0
+            ? Vouchers.FirstOrDefault(v => v.PersistentId == voucherId)
+            : null;
+        if (target is null && !string.IsNullOrWhiteSpace(voucherNumber))
+        {
+            target = Vouchers.FirstOrDefault(v =>
+                v.VoucherNumber.Equals(voucherNumber.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (target is null)
+        {
+            Refresh();
+            target = voucherId > 0
+                ? Vouchers.FirstOrDefault(v => v.PersistentId == voucherId)
+                : null;
+            if (target is null && !string.IsNullOrWhiteSpace(voucherNumber))
+            {
+                target = Vouchers.FirstOrDefault(v =>
+                    v.VoucherNumber.Equals(voucherNumber.Trim(), StringComparison.OrdinalIgnoreCase));
+            }
+        }
+
+        if (target is null)
+            return false;
+
+        SelectedVoucher = target;
+        SelectedTabIndex = 1;
+        StatusText = $"Opened Journal {target.VoucherNumber} ({target.VoucherDate:dd-MM-yyyy}).";
+        return true;
+    }
+
     public void SaveSettings()
     {
         var client = _clientContext.CurrentClient;

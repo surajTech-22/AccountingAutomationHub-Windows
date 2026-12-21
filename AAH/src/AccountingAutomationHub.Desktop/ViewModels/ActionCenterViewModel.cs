@@ -396,7 +396,8 @@ public sealed class ActionCenterViewModel : PageViewModel
         // sources. Self-heal any stale Action Required rows created by older builds.
         foreach (var generatedExport in openItems.Where(item =>
                      ClientDiagnosticExportService.IsHubGeneratedExportPath(ExtractSourcePath(item.Detail)) ||
-                     ClientDiagnosticExportService.IsHubGeneratedExportPath(item.Title)))
+                     ClientDiagnosticExportService.IsHubGeneratedExportPath(item.Title) ||
+                     IsInternalBranchMarkerAction(item)))
         {
             try { _repository.Resolve(generatedExport.PersistentId); }
             catch { }
@@ -407,6 +408,7 @@ public sealed class ActionCenterViewModel : PageViewModel
                      .Where(item => !IsPipelineGeneratedPdfArtifact(ExtractSourcePath(item.Detail)))
                      .Where(item => !ClientDiagnosticExportService.IsHubGeneratedExportPath(ExtractSourcePath(item.Detail)))
                      .Where(item => !ClientDiagnosticExportService.IsHubGeneratedExportPath(item.Title))
+                     .Where(item => !IsInternalBranchMarkerAction(item))
                      .Where(item => !LocalPasswordCandidateDiscovery.IsLikelyPasswordCompanionFile(ExtractSourcePath(item.Detail))))
         {
             item.ClientName = string.IsNullOrWhiteSpace(client.ClientName) ? client.ClientCode : client.ClientName;
@@ -649,6 +651,14 @@ public sealed class ActionCenterViewModel : PageViewModel
         var extension = Path.GetExtension(path).ToLowerInvariant();
         return extension is ".xlsx" or ".xlsm" or ".xls" or ".csv" or ".tsv" or ".txt";
     }
+
+    private static bool IsInternalBranchMarkerAction(ActionRequiredItem action) =>
+        action.Title.Trim().Equals(
+            AccountingAutomationHub.Desktop.Services.ClientBranchAutoImportLayout.Marker,
+            StringComparison.OrdinalIgnoreCase) ||
+        Path.GetFileName(ExtractSourcePath(action.Detail)).Equals(
+            AccountingAutomationHub.Desktop.Services.ClientBranchAutoImportLayout.Marker,
+            StringComparison.OrdinalIgnoreCase);
 
     private void ClearAll()
     {

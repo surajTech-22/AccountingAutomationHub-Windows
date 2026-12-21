@@ -211,15 +211,40 @@
                         </Style>
                     </Button.Style>
                 </Button>
+                <Button Command="{Binding SetStatusFilterCommand}"
+                        CommandParameter="Attention"
+                        Visibility="{Binding HasOrphanedOrDrifted, Converter={StaticResource BoolToVis}}">
+                    <Button.Content>
+                        <TextBlock Text="{Binding OrphanedOrDriftedCount, StringFormat=Orphan / Drift ({0})}" />
+                    </Button.Content>
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource FilterChipStyle}">
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsFilterAttention}" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}" />
+                                    <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource ActionRequiredTextBrush}" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                </Button>
 
-                <ComboBox Width="160"
+                <ComboBox Width="145"
                           Height="30"
                           ItemsSource="{Binding BranchFilterOptions}"
                           SelectedItem="{Binding SelectedBranchFilter}"
-                          Margin="8,0,8,0"
+                          Margin="4,0,6,0"
                           VerticalContentAlignment="Center" />
 
-                <Grid Width="240">
+                <ComboBox Width="135"
+                          Height="30"
+                          ItemsSource="{Binding KindFilterOptions}"
+                          SelectedItem="{Binding SelectedKindFilter}"
+                          Margin="0,0,6,0"
+                          VerticalContentAlignment="Center" />
+
+                <Grid Width="215" Margin="0,0,8,0">
                     <TextBox x:Name="SearchBox"
                              Height="30"
                              Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}"
@@ -244,30 +269,64 @@
                         </TextBlock.Style>
                     </TextBlock>
                 </Grid>
+
+                <Button Content="Select Pending"
+                        Height="30"
+                        Padding="10,4"
+                        Margin="0,0,6,0"
+                        FontSize="11.5"
+                        Command="{Binding SelectAllPendingCommand}"
+                        Style="{StaticResource SecondaryButtonStyle}" />
+                <Button Content="Clear Selection"
+                        Height="30"
+                        Padding="10,4"
+                        Margin="0,0,6,0"
+                        FontSize="11.5"
+                        Command="{Binding ClearSelectionCommand}"
+                        Visibility="{Binding HasSelectedRows, Converter={StaticResource BoolToVis}}"
+                        Style="{StaticResource SecondaryButtonStyle}" />
+                <Button Content="{Binding BulkMapButtonText}"
+                        Height="30"
+                        Padding="12,4"
+                        FontSize="11.5"
+                        Command="{Binding OpenBulkMapModalCommand}"
+                        Visibility="{Binding CanBulkMapSelected, Converter={StaticResource BoolToVis}}"
+                        Style="{StaticResource PrimaryButtonStyle}" />
             </WrapPanel>
 
             <!-- Row 4: Inter-Branch Transactions Grid -->
             <Border Grid.Row="4" Style="{StaticResource CardBorderStyle}" Padding="0">
                 <Grid>
-                    <DataGrid ItemsSource="{Binding FilteredRows}"
+                    <DataGrid x:Name="TransactionsGrid"
+                              ItemsSource="{Binding FilteredRows}"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               CanUserAddRows="False"
                               CanUserDeleteRows="False"
                               BorderThickness="0"
                               GridLinesVisibility="Horizontal"
+                              MouseDoubleClick="TransactionsGrid_MouseDoubleClick"
                               behaviors:DataGridColumnFilterBehavior.ShowTotals="False">
                         <DataGrid.Columns>
-                            <DataGridTextColumn Header="Date" Binding="{Binding DateText}" Width="92" />
-                            <DataGridTextColumn Header="Type" Binding="{Binding KindLabel}" Width="112" />
-                            <DataGridTextColumn Header="Flow" Binding="{Binding FlowLabel}" Width="150" ElementStyle="{StaticResource EllipsisCell}" />
-                            <DataGridTextColumn Header="Source Account / Voucher" Binding="{Binding SourceAccountOrVoucher}" Width="180" ElementStyle="{StaticResource EllipsisCell}" />
-                            <DataGridTextColumn Header="Source Branch Ledger" Binding="{Binding SourceLedgerDisplay}" Width="155" ElementStyle="{StaticResource EllipsisCell}" />
-                            <DataGridTextColumn Header="Amount" Binding="{Binding AmountText}" Width="115" ElementStyle="{StaticResource RightTextCell}" />
-                            <DataGridTextColumn Header="Ref / UTR" Binding="{Binding ReferenceNumber}" Width="140" ElementStyle="{StaticResource EllipsisCell}" />
-                            <DataGridTextColumn Header="Counterpart Ledger / Match" Binding="{Binding CounterpartDisplay}" Width="195" ElementStyle="{StaticResource EllipsisCell}" />
-                            <DataGridTextColumn Header="Narration" Binding="{Binding Narration}" Width="*" MinWidth="180" ElementStyle="{StaticResource EllipsisCell}" />
-                            <DataGridTemplateColumn Header="Status" Width="150">
+                            <DataGridTemplateColumn Width="38" CanUserResize="False">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                  HorizontalAlignment="Center"
+                                                  VerticalAlignment="Center" />
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTextColumn Header="Date" Binding="{Binding DateText}" Width="90" />
+                            <DataGridTextColumn Header="Type" Binding="{Binding KindLabel}" Width="108" />
+                            <DataGridTextColumn Header="Flow" Binding="{Binding FlowLabel}" Width="145" ElementStyle="{StaticResource EllipsisCell}" />
+                            <DataGridTextColumn Header="Source Account / Voucher" Binding="{Binding SourceAccountOrVoucher}" Width="170" ElementStyle="{StaticResource EllipsisCell}" />
+                            <DataGridTextColumn Header="Source Branch Ledger" Binding="{Binding SourceLedgerDisplay}" Width="150" ElementStyle="{StaticResource EllipsisCell}" />
+                            <DataGridTextColumn Header="Amount" Binding="{Binding AmountText}" Width="110" ElementStyle="{StaticResource RightTextCell}" />
+                            <DataGridTextColumn Header="Ref / UTR" Binding="{Binding ReferenceNumber}" Width="125" ElementStyle="{StaticResource EllipsisCell}" />
+                            <DataGridTextColumn Header="Counterpart Ledger / Match" Binding="{Binding CounterpartDisplay}" Width="185" ElementStyle="{StaticResource EllipsisCell}" />
+                            <DataGridTextColumn Header="Narration" Binding="{Binding Narration}" Width="*" MinWidth="160" ElementStyle="{StaticResource EllipsisCell}" />
+                            <DataGridTemplateColumn Header="Status" Width="142">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
                                         <Border CornerRadius="5" Padding="7,2" HorizontalAlignment="Left" VerticalAlignment="Center" ToolTip="{Binding MatchReason}">
@@ -280,6 +339,9 @@
                                                         </DataTrigger>
                                                         <DataTrigger Binding="{Binding StatusCategory}" Value="Journal">
                                                             <Setter Property="Background" Value="{DynamicResource InfoSoftBrush}" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding StatusCategory}" Value="Attention">
+                                                            <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}" />
                                                         </DataTrigger>
                                                     </Style.Triggers>
                                                 </Style>
@@ -295,6 +357,9 @@
                                                             <DataTrigger Binding="{Binding StatusCategory}" Value="Journal">
                                                                 <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
                                                             </DataTrigger>
+                                                            <DataTrigger Binding="{Binding StatusCategory}" Value="Attention">
+                                                                <Setter Property="Foreground" Value="{DynamicResource ActionRequiredTextBrush}" />
+                                                            </DataTrigger>
                                                         </Style.Triggers>
                                                     </Style>
                                                 </TextBlock.Style>
@@ -303,17 +368,67 @@
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
-                            <DataGridTemplateColumn Header="Action" Width="130">
+                            <DataGridTemplateColumn Header="Tally Sync" Width="125">
                                 <DataGridTemplateColumn.CellTemplate>
                                     <DataTemplate>
-                                        <Button Content="{Binding ActionButtonLabel}"
-                                                Padding="10,3"
-                                                FontSize="11.5"
-                                                HorizontalAlignment="Center"
-                                                Visibility="{Binding CanMapCounterpart, Converter={StaticResource BoolToVis}}"
-                                                Command="{Binding DataContext.OpenMapModalCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
-                                                CommandParameter="{Binding}"
-                                                Style="{StaticResource SecondaryButtonStyle}" />
+                                        <Border CornerRadius="5" Padding="6,2" HorizontalAlignment="Left" VerticalAlignment="Center" ToolTip="{Binding TallySyncToolTip}">
+                                            <Border.Style>
+                                                <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="Transparent" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding TallySyncCategory}" Value="Synced">
+                                                            <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding TallySyncCategory}" Value="PendingTally">
+                                                            <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}" />
+                                                        </DataTrigger>
+                                                        <DataTrigger Binding="{Binding TallySyncCategory}" Value="Matched">
+                                                            <Setter Property="Background" Value="{DynamicResource InfoSoftBrush}" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </Border.Style>
+                                            <TextBlock Text="{Binding TallySyncLabel}" FontSize="11" FontWeight="Medium">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding TallySyncCategory}" Value="Synced">
+                                                                <Setter Property="Foreground" Value="{DynamicResource SuccessTextBrush}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding TallySyncCategory}" Value="PendingTally">
+                                                                <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}" />
+                                                            </DataTrigger>
+                                                            <DataTrigger Binding="{Binding TallySyncCategory}" Value="Matched">
+                                                                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </Border>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                            <DataGridTemplateColumn Header="Actions" Width="195">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+                                            <Button Content="{Binding ViewButtonLabel}"
+                                                    Padding="9,3"
+                                                    FontSize="11.5"
+                                                    Command="{Binding DataContext.OpenViewDetailCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"
+                                                    Style="{StaticResource SecondaryButtonStyle}" />
+                                            <Button Content="{Binding ActionButtonLabel}"
+                                                    Padding="9,3"
+                                                    FontSize="11.5"
+                                                    Margin="6,0,0,0"
+                                                    Visibility="{Binding CanMapCounterpart, Converter={StaticResource BoolToVis}}"
+                                                    Command="{Binding DataContext.OpenMapModalCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"
+                                                    Style="{StaticResource SecondaryButtonStyle}" />
+                                        </StackPanel>
                                     </DataTemplate>
                                 </DataGridTemplateColumn.CellTemplate>
                             </DataGridTemplateColumn>
@@ -390,23 +505,52 @@
                                     </StackPanel.Style>
                                     <Grid Margin="0,0,0,6">
                                         <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="170" />
+                                            <ColumnDefinition Width="180" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
-                                        <TextBox Grid.Column="0"
-                                                 Height="30"
-                                                 Margin="0,0,8,0"
-                                                 Text="{Binding ModalLedgerSearch, UpdateSourceTrigger=PropertyChanged}"
-                                                 ToolTip="Filter target branch ledgers"
-                                                 VerticalContentAlignment="Center"
-                                                 Padding="8,4" />
+                                        <Grid Grid.Column="0" Margin="0,0,8,0">
+                                            <TextBox x:Name="ModalLedgerSearchBox"
+                                                     Height="30"
+                                                     Text="{Binding ModalLedgerSearch, UpdateSourceTrigger=PropertyChanged}"
+                                                     ToolTip="Filter target branch ledgers by name or Tally group"
+                                                     VerticalContentAlignment="Center"
+                                                     Padding="8,4" />
+                                            <TextBlock Text="Filter ledger / group…"
+                                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                                       Opacity="0.65"
+                                                       FontSize="11.5"
+                                                       Margin="10,0,8,0"
+                                                       VerticalAlignment="Center"
+                                                       IsHitTestVisible="False">
+                                                <TextBlock.Style>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding Text, ElementName=ModalLedgerSearchBox}" Value="">
+                                                                <Setter Property="Visibility" Value="Visible" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </TextBlock.Style>
+                                            </TextBlock>
+                                        </Grid>
                                         <ComboBox Grid.Column="1"
                                                   Height="30"
                                                   ItemsSource="{Binding ModalLedgerOptions}"
-                                                  SelectedItem="{Binding ModalSelectedLedgerName}"
+                                                  SelectedValue="{Binding ModalSelectedLedgerName, Mode=TwoWay}"
+                                                  SelectedValuePath="Name"
                                                   IsEditable="False"
                                                   VerticalContentAlignment="Center"
-                                                  Padding="6,4" />
+                                                  Padding="6,4">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate>
+                                                    <StackPanel Orientation="Horizontal">
+                                                        <TextBlock Text="{Binding Name}" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}" />
+                                                        <TextBlock Text="{Binding ParentGroup, StringFormat= [{0}]}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11" Margin="4,0,0,0" VerticalAlignment="Center" />
+                                                    </StackPanel>
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
                                     </Grid>
                                     <TextBlock Text="Branch ledger side is auto-filled. Only select the opposite party / expense / income ledger."
                                                FontSize="11"
@@ -438,30 +582,51 @@
                             </StackPanel>
                         </Border>
 
-                        <!-- Date & Narration -->
-                        <Grid Margin="0,0,0,10">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="165" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Grid.Column="0" Margin="0,0,10,0">
-                                <TextBlock Text="Journal Date" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,3" />
-                                <DatePicker Height="30" SelectedDate="{Binding ModalVoucherDate}" />
-                            </StackPanel>
-                            <StackPanel Grid.Column="1">
-                                <TextBlock Text="Narration (original preserved verbatim)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,3" />
-                                <TextBox Height="30"
-                                         Text="{Binding ModalNarration, UpdateSourceTrigger=PropertyChanged}"
-                                         VerticalContentAlignment="Center"
-                                         Padding="8,4" />
-                            </StackPanel>
-                        </Grid>
-                        <TextBlock Text="{Binding ModalEffectiveNarration, StringFormat=Effective Narration: {0}}"
-                                   FontSize="11"
-                                   FontStyle="Italic"
-                                   Foreground="{DynamicResource TextSecondaryBrush}"
-                                   TextWrapping="Wrap"
-                                   Margin="0,-4,0,10" />
+                        <!-- Date & Narration (single transaction edit mode) -->
+                        <StackPanel Visibility="{Binding IsSingleMappingModal, Converter={StaticResource BoolToVis}}">
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="165" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,10,0">
+                                    <TextBlock Text="Journal Date" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,3" />
+                                    <DatePicker Height="30" SelectedDate="{Binding ModalVoucherDate}" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1">
+                                    <TextBlock Text="Narration (original preserved verbatim)" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,3" />
+                                    <TextBox Height="30"
+                                             Text="{Binding ModalNarration, UpdateSourceTrigger=PropertyChanged}"
+                                             VerticalContentAlignment="Center"
+                                             Padding="8,4" />
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Text="{Binding ModalEffectiveNarration, StringFormat=Effective Narration: {0}}"
+                                       FontSize="11"
+                                       FontStyle="Italic"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,-4,0,8" />
+                            <CheckBox Content="{Binding ModalSimilarRowsLabel}"
+                                      IsChecked="{Binding ModalApplyToSimilarRows}"
+                                      Visibility="{Binding HasModalSimilarRows, Converter={StaticResource BoolToVis}}"
+                                      Foreground="{DynamicResource TextPrimaryBrush}"
+                                      FontSize="12"
+                                      Margin="0,0,0,10" />
+                        </StackPanel>
+
+                        <Border Visibility="{Binding IsBulkMappingModal, Converter={StaticResource BoolToVis}}"
+                                Background="{DynamicResource InfoSoftBrush}"
+                                BorderBrush="{DynamicResource AccentBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="10,6"
+                                Margin="0,0,0,10">
+                            <TextBlock Text="Bulk mode: each selected transaction will create/update its counterpart Journal keeping its own original Date and Narration."
+                                       FontSize="11.5"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       TextWrapping="Wrap" />
+                        </Border>
 
                         <!-- Live Double-Entry Preview -->
                         <TextBlock Text="Auto-Filled Journal Preview (Target Branch)" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,5" />
@@ -506,6 +671,98 @@
                                         Margin="0,0,8,0" />
                                 <Button Content="{Binding ModalSaveButtonText}"
                                         Command="{Binding SaveCounterpartCommand}"
+                                        Style="{StaticResource PrimaryButtonStyle}" />
+                            </StackPanel>
+                        </DockPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+
+        <!-- Modal Overlay 2: View Branch Journal / Inter-Branch Match Detail -->
+        <Grid Visibility="{Binding IsViewDetailModalOpen, Converter={StaticResource BoolToVis}}"
+              Background="#77000000">
+            <Border Style="{StaticResource CardBorderStyle}"
+                    Background="{DynamicResource SurfaceBrush}"
+                    Width="680"
+                    MaxHeight="660"
+                    Padding="20"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center">
+                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,10">
+                            <Button DockPanel.Dock="Right"
+                                    Content="Close"
+                                    Command="{Binding CloseViewDetailCommand}"
+                                    Style="{StaticResource SecondaryButtonStyle}"
+                                    Padding="10,4" />
+                            <StackPanel>
+                                <TextBlock Text="{Binding ViewModalTitle}" FontSize="17" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding ViewModalSubtitle}" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,0" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </DockPanel>
+
+                        <Border Visibility="{Binding HasViewTallySyncBanner, Converter={StaticResource BoolToVis}}"
+                                Background="{DynamicResource InfoSoftBrush}"
+                                BorderBrush="{DynamicResource AccentBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="10,6"
+                                Margin="0,0,0,10">
+                            <TextBlock Text="{Binding ViewTallySyncBanner}" FontSize="12" FontWeight="Medium" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" />
+                        </Border>
+
+                        <Border Visibility="{Binding HasViewMatchTransferBanner, Converter={StaticResource BoolToVis}}"
+                                Background="{DynamicResource SuccessSoftBrush}"
+                                BorderBrush="{DynamicResource SuccessBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="10,6"
+                                Margin="0,0,0,10">
+                            <TextBlock Text="{Binding ViewMatchTransferBanner}" FontSize="12" FontWeight="Medium" Foreground="{DynamicResource SuccessTextBrush}" TextWrapping="Wrap" />
+                        </Border>
+
+                        <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="10,8" Margin="0,0,0,10">
+                            <StackPanel>
+                                <TextBlock Text="Narration" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" />
+                                <TextBlock Text="{Binding ViewNarration}" FontSize="12" Foreground="{DynamicResource TextPrimaryBrush}" TextWrapping="Wrap" Margin="0,2,0,4" />
+                                <TextBlock Text="{Binding ViewMatchReason}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+
+                        <StackPanel Visibility="{Binding HasViewJournalLines, Converter={StaticResource BoolToVis}}" Margin="0,0,0,12">
+                            <TextBlock Text="{Binding ViewJournalHeader}" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}" Margin="0,0,0,6" TextWrapping="Wrap" />
+                            <DataGrid ItemsSource="{Binding ViewJournalLines}"
+                                      AutoGenerateColumns="False"
+                                      IsReadOnly="True"
+                                      CanUserAddRows="False"
+                                      HeadersVisibility="Column"
+                                      GridLinesVisibility="Horizontal"
+                                      behaviors:DataGridColumnFilterBehavior.ShowTotals="False">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="Dr/Cr" Binding="{Binding DrCr}" Width="65" />
+                                    <DataGridTextColumn Header="Ledger Name" Binding="{Binding LedgerName}" Width="*" />
+                                    <DataGridTextColumn Header="Role" Binding="{Binding Tag}" Width="145" />
+                                    <DataGridTextColumn Header="Amount" Binding="{Binding AmountText}" Width="130" ElementStyle="{StaticResource RightTextCell}" />
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </StackPanel>
+
+                        <DockPanel>
+                            <Button DockPanel.Dock="Left"
+                                    Content="Edit / Remap Journal"
+                                    Visibility="{Binding CanEditFromViewDetail, Converter={StaticResource BoolToVis}}"
+                                    Command="{Binding OpenEditFromViewDetailCommand}"
+                                    Style="{StaticResource SecondaryButtonStyle}" />
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button Content="Close"
+                                        Command="{Binding CloseViewDetailCommand}"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Margin="0,0,8,0" />
+                                <Button Content="{Binding OpenInBranchJournalButtonText}"
+                                        Visibility="{Binding CanOpenInBranchJournal, Converter={StaticResource BoolToVis}}"
+                                        Command="{Binding OpenInBranchJournalCommand}"
                                         Style="{StaticResource PrimaryButtonStyle}" />
                             </StackPanel>
                         </DockPanel>

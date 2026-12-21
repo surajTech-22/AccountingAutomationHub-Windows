@@ -47,6 +47,16 @@
                         <Border Background="{DynamicResource InfoSoftBrush}" CornerRadius="6" Padding="8,3" Margin="10,2,0,2" VerticalAlignment="Center">
                             <TextBlock Text="3-Way: Statement ↔ AAH Books ↔ Tally XML" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" />
                         </Border>
+                        <Border Background="{DynamicResource WarningSoftBrush}"
+                                BorderBrush="{DynamicResource WarningBrush}"
+                                BorderThickness="1"
+                                CornerRadius="6"
+                                Padding="8,3"
+                                Margin="8,2,0,2"
+                                VerticalAlignment="Center"
+                                Visibility="{Binding IsBackgroundTallySyncRunning, Converter={StaticResource BooleanToVisibilityConverter}}">
+                            <TextBlock Text="{Binding BackgroundTallySyncText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource WarningTextBrush}" />
+                        </Border>
                     </WrapPanel>
                     <TextBlock Grid.Row="1"
                                Text="{Binding CompanyCaption}"
@@ -118,6 +128,13 @@
                             Command="{Binding ReVerifyCommand}"
                             Style="{StaticResource SecondaryButtonStyle}"
                             Margin="0,0,8,6" />
+                    <Button Content="Open PDF / Statement"
+                            Height="32"
+                            Command="{Binding OpenStatementFileCommand}"
+                            IsEnabled="{Binding CanOpenStatementFile}"
+                            ToolTip="{Binding StatementFilePath}"
+                            Style="{StaticResource SecondaryButtonStyle}"
+                            Margin="0,0,8,6" />
                     <Button Content="Export 5-Sheet Excel"
                             Height="32"
                             Command="{Binding ExportWorkbookCommand}"
@@ -133,26 +150,61 @@
 
             <!-- Row 1: KPI Cards -->
             <UniformGrid Grid.Row="1" Columns="5" Margin="0,0,0,10">
-                <Border Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,0,8,0">
+                <Border Style="{StaticResource CardBorderStyle}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1,3,1,1" Padding="12" Margin="0,0,8,0">
                     <StackPanel>
-                        <TextBlock Text="PARTY STATEMENT CLOSING" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" ToolTip="Party Statement Closing Balance" />
+                        <TextBlock Text="CLIENT STATEMENT (PDF / EXCEL)" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" TextTrimming="CharacterEllipsis" ToolTip="Party Statement Closing Balance" />
                         <TextBlock Text="{Binding StatementClosingText}" ToolTip="{Binding StatementClosingText}" FontSize="18" FontWeight="Bold" TextTrimming="CharacterEllipsis" Margin="0,4,0,2" />
-                        <TextBlock Text="{Binding StatementFileName}" ToolTip="{Binding StatementFilePath}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                        <DockPanel LastChildFill="True">
+                            <Button DockPanel.Dock="Right"
+                                    Content="Open File"
+                                    Command="{Binding OpenStatementFileCommand}"
+                                    Visibility="{Binding CanOpenStatementFile, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                    ToolTip="{Binding StatementFilePath}"
+                                    Padding="7,2"
+                                    FontSize="10.5"
+                                    Margin="6,0,0,0"
+                                    Style="{StaticResource SecondaryButtonStyle}" />
+                            <TextBlock Text="{Binding StatementFileName}" ToolTip="{Binding StatementFilePath}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                        </DockPanel>
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,0,8,0">
+                <Border Style="{StaticResource CardBorderStyle}" BorderBrush="{DynamicResource SuccessBrush}" BorderThickness="1,3,1,1" Padding="12" Margin="0,0,8,0">
                     <StackPanel>
-                        <TextBlock Text="AAH BOOKS CLOSING" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" ToolTip="AAH Books Closing Balance" />
+                        <TextBlock Text="AAH BOOKS LEDGER CLOSING" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource SuccessTextBrush}" TextTrimming="CharacterEllipsis" ToolTip="AAH Books Closing Balance" />
                         <TextBlock Text="{Binding AahClosingText}" ToolTip="{Binding AahClosingText}" FontSize="18" FontWeight="Bold" TextTrimming="CharacterEllipsis" Margin="0,4,0,2" />
-                        <TextBlock Text="{Binding SecurityDepositCompareText}" ToolTip="{Binding SecurityDepositCompareText}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{Binding StatementVsAahDiffText}" ToolTip="{Binding StatementVsAahDiffText}" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{DynamicResource SuccessTextBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasStatementVsAahDiff}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock Text="{Binding SecurityDepositCompareText}" ToolTip="{Binding SecurityDepositCompareText}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
                     </StackPanel>
                 </Border>
-                <Border Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,0,8,0">
+                <Border Style="{StaticResource CardBorderStyle}" BorderBrush="{DynamicResource InfoBrush}" BorderThickness="1,3,1,1" Padding="12" Margin="0,0,8,0">
                     <StackPanel>
-                        <TextBlock Text="TALLY LIVE / SYNC CLOSING" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" ToolTip="Tally Live / Synced Closing Balance" />
+                        <TextBlock Text="TALLY LIVE / XML LEDGER CLOSING" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" ToolTip="Tally Live / Synced Closing Balance" />
                         <TextBlock Text="{Binding TallyClosingText}" ToolTip="{Binding TallyClosingText}" FontSize="18" FontWeight="Bold" TextTrimming="CharacterEllipsis" Margin="0,4,0,2" />
-                        <TextBlock Text="{Binding TallyVsAahStatusText}" ToolTip="{Binding TallyVsAahStatusText}" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Text="{Binding TallyLiveStatusText}" ToolTip="{Binding TallyLiveStatusText}" FontSize="10.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,2,0,0">
+                        <TextBlock Text="{Binding StatementVsTallyDiffText}" ToolTip="{Binding StatementVsTallyDiffText}" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{DynamicResource SuccessTextBrush}" />
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasStatementVsTallyDiff}" Value="True">
+                                            <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}" />
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock Text="{Binding TallyVsAahStatusText}" ToolTip="{Binding TallyVsAahStatusText}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,2,0,0" />
+                        <TextBlock Text="{Binding TallyLiveStatusText}" ToolTip="{Binding TallyLiveStatusText}" FontSize="10" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,1,0,0">
                             <TextBlock.Style>
                                 <Style TargetType="TextBlock">
                                     <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
@@ -283,6 +335,20 @@
                                         </Style>
                                     </Button.Style>
                                 </Button>
+                                <Button Content="Non-Matched" Command="{Binding SetLineFilterCommand}" CommandParameter="NonMatched">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource LineFilterChipButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding LineFilterMode}" Value="NonMatched">
+                                                    <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}" />
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}" />
+                                                    <Setter Property="FontWeight" Value="Bold" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
                                 <Button Content="Matched (Green)" Command="{Binding SetLineFilterCommand}" CommandParameter="Matched">
                                     <Button.Style>
                                         <Style TargetType="Button" BasedOn="{StaticResource LineFilterChipButtonStyle}">
@@ -302,6 +368,48 @@
                                         <Style TargetType="Button" BasedOn="{StaticResource LineFilterChipButtonStyle}">
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding LineFilterMode}" Value="ActionRequired">
+                                                    <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}" />
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource ActionRequiredTextBrush}" />
+                                                    <Setter Property="FontWeight" Value="Bold" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button Content="Missing in Books" Command="{Binding SetLineFilterCommand}" CommandParameter="MissingInBooks">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource LineFilterChipButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding LineFilterMode}" Value="MissingInBooks">
+                                                    <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}" />
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource ActionRequiredTextBrush}" />
+                                                    <Setter Property="FontWeight" Value="Bold" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button Content="Missing in Tally" Command="{Binding SetLineFilterCommand}" CommandParameter="MissingInTally">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource LineFilterChipButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding LineFilterMode}" Value="MissingInTally">
+                                                    <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}" />
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}" />
+                                                    <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}" />
+                                                    <Setter Property="FontWeight" Value="Bold" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                </Button>
+                                <Button Content="Missing in Stmt" Command="{Binding SetLineFilterCommand}" CommandParameter="MissingInStatement">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource LineFilterChipButtonStyle}">
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding LineFilterMode}" Value="MissingInStatement">
                                                     <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}" />
                                                     <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}" />
                                                     <Setter Property="Foreground" Value="{DynamicResource ActionRequiredTextBrush}" />
@@ -354,33 +462,52 @@
                                     </Button.Style>
                                 </Button>
                             </WrapPanel>
-                            <Grid Grid.Column="1" Width="300" Margin="8,0,0,6" VerticalAlignment="Center">
-                                <TextBox x:Name="LineSearchBox"
-                                         Height="32"
-                                         Text="{Binding LineSearchText, UpdateSourceTrigger=PropertyChanged}"
-                                         ToolTip="Search invoice, ODN, UTR, voucher, amount, rule, note or narration"
-                                         Padding="8,4"
-                                         VerticalContentAlignment="Center" />
-                                <TextBlock Text="Search invoice, ODN, UTR, amount, narration..."
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,6">
+                                <ComboBox Width="110"
+                                          Height="32"
+                                          ItemsSource="{Binding LineSideFilterOptions}"
+                                          SelectedItem="{Binding LineSideFilter}"
+                                          VerticalContentAlignment="Center"
+                                          Margin="0,0,6,0" />
+                                <Grid Width="245" Margin="0,0,6,0">
+                                    <TextBox x:Name="LineSearchBox"
+                                             Height="32"
+                                             Text="{Binding LineSearchText, UpdateSourceTrigger=PropertyChanged}"
+                                             ToolTip="Search invoice, ODN, UTR, voucher, amount, rule, note or narration"
+                                             Padding="8,4"
+                                             VerticalContentAlignment="Center" />
+                                    <TextBlock Text="Search invoice, ODN, UTR, amount..."
+                                               Foreground="{DynamicResource TextSecondaryBrush}"
+                                               Opacity="0.65"
+                                               FontSize="12"
+                                               Margin="10,0,8,0"
+                                               VerticalAlignment="Center"
+                                               TextTrimming="CharacterEllipsis"
+                                               IsHitTestVisible="False">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding Text, ElementName=LineSearchBox}" Value="">
+                                                        <Setter Property="Visibility" Value="Visible" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                </Grid>
+                                <Button Content="Clear"
+                                        Height="32"
+                                        Padding="10,4"
+                                        Command="{Binding ClearLineFiltersCommand}"
+                                        Style="{StaticResource SecondaryButtonStyle}"
+                                        Margin="0,0,8,0" />
+                                <TextBlock Text="{Binding FilteredLineCountText}"
+                                           FontSize="11.5"
+                                           FontWeight="SemiBold"
                                            Foreground="{DynamicResource TextSecondaryBrush}"
-                                           Opacity="0.65"
-                                           FontSize="12"
-                                           Margin="10,0,8,0"
-                                           VerticalAlignment="Center"
-                                           TextTrimming="CharacterEllipsis"
-                                           IsHitTestVisible="False">
-                                    <TextBlock.Style>
-                                        <Style TargetType="TextBlock">
-                                            <Setter Property="Visibility" Value="Collapsed" />
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding Text, ElementName=LineSearchBox}" Value="">
-                                                    <Setter Property="Visibility" Value="Visible" />
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
-                            </Grid>
+                                           VerticalAlignment="Center" />
+                            </StackPanel>
                         </Grid>
 
                         <DataGrid Grid.Row="1"
@@ -411,17 +538,17 @@
                             </DataGrid.RowStyle>
                             <DataGrid.Columns>
                                 <DataGridTextColumn Header="Date" Binding="{Binding DateText}" SortMemberPath="SortDate" Width="95" />
-                                <DataGridTextColumn Header="Stmt Ref / ODN" Binding="{Binding StatementRefText}" SortMemberPath="StatementRefText" Width="145" />
-                                <DataGridTextColumn Header="Statement Particulars" Binding="{Binding StatementParticulars}" SortMemberPath="StatementParticulars" ElementStyle="{StaticResource EllipsisGridCellTextStyle}" Width="240" />
-                                <DataGridTextColumn Header="Stmt Book Dr" Binding="{Binding StatementBookDrText}" SortMemberPath="StatementBookDebit" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.StatementLine.BookDebit" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="115" />
-                                <DataGridTextColumn Header="Stmt Book Cr" Binding="{Binding StatementBookCrText}" SortMemberPath="StatementBookCredit" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.StatementLine.BookCredit" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="115" />
-                                <DataGridTextColumn Header="AAH Books Voucher" Binding="{Binding AahVoucherText}" SortMemberPath="AahVoucherText" Width="150" />
-                                <DataGridTextColumn Header="AAH Dr" Binding="{Binding AahDrText}" SortMemberPath="Model.AahDebitTotal" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.AahDebitTotal" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="110" />
-                                <DataGridTextColumn Header="AAH Cr" Binding="{Binding AahCrText}" SortMemberPath="Model.AahCreditTotal" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.AahCreditTotal" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="110" />
-                                <DataGridTextColumn Header="Tally XML Voucher" Binding="{Binding TallyVoucherText}" SortMemberPath="TallyVoucherText" Width="150" />
-                                <DataGridTextColumn Header="Tally Dr" Binding="{Binding TallyDrText}" SortMemberPath="Model.TallyDebitTotal" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.TallyDebitTotal" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="110" />
-                                <DataGridTextColumn Header="Tally Cr" Binding="{Binding TallyCrText}" SortMemberPath="Model.TallyCreditTotal" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.TallyCreditTotal" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="110" />
-                                <DataGridTextColumn Header="Diff" Binding="{Binding SignedDiffText}" SortMemberPath="Model.SignedDifference" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.SignedDifference" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="115" />
+                                <DataGridTextColumn Header="Client Stmt: Ref / ODN" Binding="{Binding StatementRefText}" SortMemberPath="StatementRefText" Width="150" />
+                                <DataGridTextColumn Header="Client Stmt: Particulars" Binding="{Binding StatementParticulars}" SortMemberPath="StatementParticulars" ElementStyle="{StaticResource EllipsisGridCellTextStyle}" Width="240" />
+                                <DataGridTextColumn Header="Client Stmt: Dr" Binding="{Binding StatementBookDrText}" SortMemberPath="StatementBookDebit" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.StatementLine.BookDebit" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="115" />
+                                <DataGridTextColumn Header="Client Stmt: Cr" Binding="{Binding StatementBookCrText}" SortMemberPath="StatementBookCredit" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.StatementLine.BookCredit" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="115" />
+                                <DataGridTextColumn Header="AAH Books: Voucher" Binding="{Binding AahVoucherText}" SortMemberPath="AahVoucherText" Width="150" />
+                                <DataGridTextColumn Header="AAH Books: Dr" Binding="{Binding AahDrText}" SortMemberPath="Model.AahDebitTotal" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.AahDebitTotal" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="110" />
+                                <DataGridTextColumn Header="AAH Books: Cr" Binding="{Binding AahCrText}" SortMemberPath="Model.AahCreditTotal" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.AahCreditTotal" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="110" />
+                                <DataGridTextColumn Header="Tally XML: Voucher" Binding="{Binding TallyVoucherText}" SortMemberPath="TallyVoucherText" Width="150" />
+                                <DataGridTextColumn Header="Tally XML: Dr" Binding="{Binding TallyDrText}" SortMemberPath="Model.TallyDebitTotal" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.TallyDebitTotal" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="110" />
+                                <DataGridTextColumn Header="Tally XML: Cr" Binding="{Binding TallyCrText}" SortMemberPath="Model.TallyCreditTotal" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.TallyCreditTotal" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="110" />
+                                <DataGridTextColumn Header="Diff (Stmt - AAH)" Binding="{Binding SignedDiffText}" SortMemberPath="Model.SignedDifference" behaviors:DataGridColumnFilterBehavior.TotalPath="Model.SignedDifference" ElementStyle="{StaticResource RightAlignedGridCellTextStyle}" Width="125" />
                                 <DataGridTemplateColumn Header="Match Status" SortMemberPath="StatusBadge" Width="175">
                                     <DataGridTemplateColumn.CellTemplate>
                                         <DataTemplate>
@@ -869,15 +996,20 @@
                                                          IsChecked="{Binding CounterIsCredit}"
                                                          FontWeight="SemiBold" />
                                         </WrapPanel>
-                                        <CheckBox Grid.Column="1"
-                                                  Content="Allow Cross-Side Ledgers"
-                                                  IsChecked="{Binding AllowCrossSideLedgers}"
-                                                  Margin="16,0,0,0"
-                                                  VerticalAlignment="Center"
-                                                  FontWeight="SemiBold" />
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+                                            <CheckBox Content="+ Create New Ledger"
+                                                      IsChecked="{Binding CreateNewCounterLedger}"
+                                                      Margin="0,0,14,0"
+                                                      VerticalAlignment="Center"
+                                                      FontWeight="SemiBold" />
+                                            <CheckBox Content="Allow Cross-Side Ledgers"
+                                                      IsChecked="{Binding AllowCrossSideLedgers}"
+                                                      VerticalAlignment="Center"
+                                                      FontWeight="SemiBold" />
+                                        </StackPanel>
                                     </Grid>
                                     <TextBlock Text="{Binding DrCrSideBanner}" FontSize="11" Foreground="{DynamicResource AccentBrush}" Margin="0,0,0,8" TextWrapping="Wrap" />
-                                    <Grid>
+                                    <Grid Visibility="{Binding IsExistingCounterLedgerPickerVisible, Converter={StaticResource BooleanToVisibilityConverter}}">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="200" />
                                             <ColumnDefinition Width="10" />
@@ -952,6 +1084,29 @@
                                             </Grid>
                                         </StackPanel>
                                     </Grid>
+                                    <Grid Visibility="{Binding CreateNewCounterLedger, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="10" />
+                                            <ColumnDefinition Width="230" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="New Counter Ledger Name" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,3" />
+                                            <TextBox Height="32"
+                                                     Text="{Binding NewCounterLedgerName, UpdateSourceTrigger=PropertyChanged}"
+                                                     ToolTip="Creates this ledger in AAH Masters under the chosen Tally Group"
+                                                     VerticalContentAlignment="Center"
+                                                     Padding="8,4" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Under Tally Group" FontSize="11" FontWeight="SemiBold" Margin="0,0,0,3" />
+                                            <ComboBox Height="32"
+                                                      ItemsSource="{Binding NewLedgerGroupOptions}"
+                                                      SelectedItem="{Binding NewCounterLedgerGroup}"
+                                                      VerticalContentAlignment="Center"
+                                                      Padding="8,4" />
+                                        </StackPanel>
+                                    </Grid>
                                     <TextBlock Text="{Binding CounterLedgerSelectionHint}"
                                                Visibility="{Binding HasCounterLedgerSelectionHint, Converter={StaticResource BooleanToVisibilityConverter}}"
                                                FontSize="11"
@@ -1008,7 +1163,7 @@
                                                   IsChecked="{Binding LearnRuleOnApply}"
                                                   Visibility="{Binding IsVoucherFieldsVisible, Converter={StaticResource BooleanToVisibilityConverter}}"
                                                   Margin="0,0,16,4" />
-                                        <CheckBox Content="Sync / Queue to Tally"
+                                        <CheckBox Content="Sync to Tally in background (optional)"
                                                   IsChecked="{Binding QueueOrExportToTally}"
                                                   Visibility="{Binding ShowQueueToTallyOption, Converter={StaticResource BooleanToVisibilityConverter}}"
                                                   Margin="0,0,0,4" />

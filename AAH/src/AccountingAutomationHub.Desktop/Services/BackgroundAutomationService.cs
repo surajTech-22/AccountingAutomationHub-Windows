@@ -1647,6 +1647,17 @@ public sealed class BackgroundAutomationService : IDisposable
                     if (entry.Gstin.Length != 15) continue;
                     var branchProfile = _privateBranchAccounts.GetOrCreate(
                         client.Id, entry.BranchId, entry.Name, entry.Gstin);
+                    // Self-heal any stale Action Required rows from older builds that scanned
+                    // AAH's internal .aah-branch.json metadata marker as an Unknown Format file.
+                    try
+                    {
+                        var markerFile = Path.Combine(entry.FolderPath, ClientBranchAutoImportLayout.Marker);
+                        ResolveGeneratedWorkbookActionsForPath(
+                            new AutomationFolderRegistration { ClientId = branchProfile.Id, FinancialYear = branchProfile.FinancialYear },
+                            markerFile,
+                            "Automation");
+                    }
+                    catch { }
                     var owner = _automationRepository.GetByPath(entry.FolderPath);
                     if (owner is not null && owner.ClientId != branchProfile.Id)
                         throw new InvalidOperationException(
@@ -4708,7 +4719,8 @@ public sealed class BackgroundAutomationService : IDisposable
         // before the generic Sales/Purchase classifier opens them. Business filenames and
         // arbitrary Winman/GST workbooks remain eligible exactly as before.
         var fileName = Path.GetFileName(path);
-        if (fileName.Equals("appsettings.json", StringComparison.OrdinalIgnoreCase) ||
+        if (fileName.Equals(ClientBranchAutoImportLayout.Marker, StringComparison.OrdinalIgnoreCase) ||
+            fileName.Equals("appsettings.json", StringComparison.OrdinalIgnoreCase) ||
             fileName.Equals("project.assets.json", StringComparison.OrdinalIgnoreCase) ||
             fileName.EndsWith(".deps.json", StringComparison.OrdinalIgnoreCase) ||
             fileName.EndsWith(".runtimeconfig.json", StringComparison.OrdinalIgnoreCase) ||
@@ -7082,8 +7094,17 @@ public sealed class BackgroundAutomationService : IDisposable
                 if (result.CreatedMasters > 0)
                     RaiseAccountingDataChanged(folder, "Masters", result.CreatedMasters, path);
 
-                if (result.Updated > 0 || result.CreatedMasters > 0 || result.RoutedToLedgerMapping > 0 || result.InterBranchJournalsCreated > 0)
-                    RaiseAccountingDataChanged(folder, "Banking", Math.Max(1, result.Updated + result.RoutedToLedgerMapping + result.InterBranchJournalsCreated), path);
+                if (result.Updated > 0 || result.CreatedMasters > 0 || result.RoutedToLedgerMapping > 0 || result.InterBranchJournalsTotal > 0)
+                    RaiseAccountingDataChanged(folder, "Banking", Math.Max(1, result.Updated + result.RoutedToLedgerMapping + result.InterBranchJournalsTotal), path);
+
+                if (result.InterBranchJournalsTotal > 0 && result.InterBranchTargetClients.Count > 0)
+                {
+                    var origin = folder.FolderId.StartsWith("SYSTEM-DUMP-", StringComparison.OrdinalIgnoreCase) ? "Universal Dump" : "Auto Import";
+                    foreach (var targetClientId in result.InterBranchTargetClients)
+                    {
+                        PublishCommittedAccountingImport(targetClientId, folder.FinancialYear, "Journal", result.InterBranchJournalsTotal, path, origin);
+                    }
+                }
 
                 // Conflicts/errors are normal mapping review unless the workbook itself
                 // was invalid. They remain visible in Auto Import history rather than
@@ -10316,6 +10337,7 @@ public sealed class BackgroundAutomationService : IDisposable
     {
         var fileName = Path.GetFileName(path);
         if (fileName.Equals(MarkerFileName, StringComparison.OrdinalIgnoreCase)) return false;
+        if (fileName.Equals(ClientBranchAutoImportLayout.Marker, StringComparison.OrdinalIgnoreCase)) return false;
         if (AutomationFolderProtectionService.IsProtectionGuardFile(path)) return false;
         if (fileName.StartsWith("~$", StringComparison.OrdinalIgnoreCase)) return false;
         // Hub-generated client review exports are round-trip review artifacts, not

@@ -6837,12 +6837,12 @@ public sealed class BankingViewModel : PageViewModel
                 branchEngine);
             var result = service.Import(dialog.FileName, client.Id, client.FinancialYear, syncLedgerMasterSheetInWorkbook: true);
 
-            if (result.InterBranchJournalsCreated > 0)
+            if (result.InterBranchJournalsTotal > 0)
             {
                 foreach (var targetClientId in result.InterBranchTargetClients)
                 {
                     _ledgerTotalService.Invalidate(targetClientId, client.FinancialYear);
-                    _liveChangeHub.Publish(targetClientId, client.FinancialYear, AccountingLiveArea.Journal, "Suspense inter-branch counterpart Journal created");
+                    _liveChangeHub.Publish(targetClientId, client.FinancialYear, AccountingLiveArea.Journal, "Suspense inter-branch counterpart Journal synced");
                 }
             }
 
@@ -6857,7 +6857,7 @@ public sealed class BankingViewModel : PageViewModel
                 _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Masters, "Suspense Ledger Master created");
             }
 
-            if (result.Updated > 0 || result.CreatedMasters > 0 || result.RoutedToLedgerMapping > 0 || result.InterBranchJournalsCreated > 0)
+            if (result.Updated > 0 || result.CreatedMasters > 0 || result.RoutedToLedgerMapping > 0 || result.InterBranchJournalsTotal > 0)
             {
                 LedgerMappings.ReplaceRange(_repository.GetLedgerMappings(client.Id, client.FinancialYear));
                 _ledgerMappingsLoaded = true;

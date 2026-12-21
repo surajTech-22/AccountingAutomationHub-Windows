@@ -2886,14 +2886,17 @@ public sealed class TallyHttpService : IDisposable
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(company);
-        // TallyPrime 1.1.x returns an empty <AAHAUTHORITYPULSE></AAHAUTHORITYPULSE> for the legacy
-        // DATA report request. Querying the Company collection exposes AltVchId/AltMstId and exact
-        // object counts cleanly; keep the legacy report as a fallback when no <COMPANY> object comes back.
-        var markerTimeout = ShouldUseErp9CompatibilityProbe() ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(5);
+        // TallyPrime 1.1.x crashes (c0000005 in legacy report evaluator) or returns empty for the legacy
+        // DATA report request (AAH Authority Pulse) on new/empty companies. Detect the runtime family first
+        // and restrict the legacy DATA report fallback strictly to Tally.ERP 9.
+        await Task.CompletedTask.ConfigureAwait(false);
+        var isErp9 = ShouldUseErp9CompatibilityProbe();
+        var markerTimeout = isErp9 ? Timeout.InfiniteTimeSpan : TimeSpan.FromSeconds(5);
         var response = await PostAsync(
             BuildCompanyCollectionAuthorityPulseRequest(company.Name), cancellationToken, markerTimeout).ConfigureAwait(false);
         var marker = ParseAuthorityPulseMarker(company.CompanyKey, response, company.Name);
-        if (!marker.HasReliableAlterId &&
+        if (isErp9 &&
+            !marker.HasReliableAlterId &&
             marker.VoucherCount == 0 &&
             marker.LedgerCount == 0 &&
             marker.GroupCount == 0)

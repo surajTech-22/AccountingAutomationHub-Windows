@@ -353,6 +353,7 @@ public sealed class BankSuspenseWorkbookService
 
         var interBranchSynced = 0;
         var interBranchJournalsCreated = 0;
+        var interBranchJournalsUpdated = 0;
         var interBranchTargetClients = new HashSet<long>();
         if (_branchEngine is not null && branchFamily is not null && branchFamily.HasBranches &&
             (touchedInterBranch || interBranchCounterparts.Count > 0))
@@ -372,11 +373,17 @@ public sealed class BankSuspenseWorkbookService
                 }
                 if (link.Status == InterBranchMatchStatus.AutoMatchedBankTransfer)
                     continue;
+                var hadExistingJournal = link.CounterpartJournalId.HasValue && link.CounterpartJournalId.Value > 0;
+                if (hadExistingJournal &&
+                    link.Status == InterBranchMatchStatus.CounterpartJournalCreated &&
+                    TallyMasterIdentity.Equivalent(link.CounterpartLedgerName, counterpartName))
+                    continue;
 
                 try
                 {
                     _branchEngine.CreateOrUpdateCounterpartJournal(new InterBranchCounterpartRequest(link.Id, counterpartName));
-                    interBranchJournalsCreated++;
+                    if (hadExistingJournal) interBranchJournalsUpdated++;
+                    else interBranchJournalsCreated++;
                     interBranchTargetClients.Add(link.TargetClientId);
                 }
                 catch (Exception ex)
@@ -441,7 +448,8 @@ public sealed class BankSuspenseWorkbookService
             workbookUpdatedWithLedgerMaster,
             interBranchSynced,
             interBranchJournalsCreated,
-            interBranchTargetClients.ToArray());
+            interBranchTargetClients.ToArray(),
+            interBranchJournalsUpdated);
     }
 
     private void ProcessLedgerMasterSheet(
@@ -1096,10 +1104,12 @@ public sealed record BankSuspenseImportResult(
     bool WorkbookUpdatedWithLedgerMaster = false,
     int InterBranchSynced = 0,
     int InterBranchJournalsCreated = 0,
-    IReadOnlyList<long>? InterBranchTargetClientIds = null)
+    IReadOnlyList<long>? InterBranchTargetClientIds = null,
+    int InterBranchJournalsUpdated = 0)
 {
     public IReadOnlyList<string> UnknownLedgerList => UnknownLedgers ?? [];
     public IReadOnlyList<long> InterBranchTargetClients => InterBranchTargetClientIds ?? [];
+    public int InterBranchJournalsTotal => InterBranchJournalsCreated + InterBranchJournalsUpdated;
     public bool HasReview => Conflicts > 0 || Errors.Count > 0 || UnknownLedgerList.Count > 0;
 
     public string Summary
@@ -1110,6 +1120,7 @@ public sealed record BankSuspenseImportResult(
             if (CreatedMasters > 0) extras.Add($"created {CreatedMasters:N0} master(s)");
             if (AliasesLearned > 0) extras.Add($"learned {AliasesLearned:N0} alias(es)");
             if (InterBranchJournalsCreated > 0) extras.Add($"created {InterBranchJournalsCreated:N0} inter-branch Journal(s)");
+            if (InterBranchJournalsUpdated > 0) extras.Add($"updated {InterBranchJournalsUpdated:N0} inter-branch Journal(s)");
             if (UnknownLedgerList.Count > 0) extras.Add($"routed {UnknownLedgerList.Count:N0} unknown ledger(s) to Ledger Mapping");
             var extraText = extras.Count > 0 ? ", " + string.Join(", ", extras) : string.Empty;
             return $"Suspense import • mapped {Updated:N0}, unchanged {Unchanged:N0}, conflicts {Conflicts:N0}, errors {Errors.Count:N0}{extraText}.";

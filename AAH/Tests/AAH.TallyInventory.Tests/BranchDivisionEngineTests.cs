@@ -1,14 +1,19 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using AccountingAutomationHub.Domain.Banking;
 using AccountingAutomationHub.Domain.Branches;
 using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Journals;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Reconciliation;
+using AccountingAutomationHub.Domain.Tally;
 using AccountingAutomationHub.Infrastructure.Banking;
 using AccountingAutomationHub.Infrastructure.Branches;
 using AccountingAutomationHub.Infrastructure.Clients;
 using AccountingAutomationHub.Infrastructure.Journals;
 using AccountingAutomationHub.Infrastructure.Masters;
+using AccountingAutomationHub.Infrastructure.Tally;
 using Microsoft.Data.Sqlite;
 
 internal static class BranchDivisionEngineTests
@@ -89,7 +94,31 @@ internal static class BranchDivisionEngineTests
             ]);
 
             var invalidated = new List<(long ClientId, string Fy)>();
-            var engine = new BranchDivisionEngine(branchAccounts, clients, masters, banking, journals, branchLinks, (cid, fy) => invalidated.Add((cid, fy)));
+            var deletedCallbacks = new List<(long ClientId, string Fy, long VoucherId, string VoucherNumber)>();
+            var engine = new BranchDivisionEngine(
+                branchAccounts,
+                clients,
+                masters,
+                banking,
+                journals,
+                branchLinks,
+                (cid, fy) => invalidated.Add((cid, fy)),
+                (cid, fy, vid, vnum) => deletedCallbacks.Add((cid, fy, vid, vnum)),
+                databasePath: tempDb);
+
+            var consolidationPlan = TallyBranchConsolidationMasterPlanner.Build(
+                "Mitansh Consolidated",
+                "mitansh-consolidated",
+                "2025-26",
+                [
+                    new TallyBranchMasterIdentity(ka.Id, "B-KA", "Karnataka", "AAQCM7513B", "29AAQCM7513B1ZC", "2025-26"),
+                    new TallyBranchMasterIdentity(gj.Id, "B-GJ", "Gujarat", "AAQCM7513B", "24AAQCM7513B1ZM", "2025-26")
+                ],
+                [],
+                freshDestinationMasterAuthorityVerified: true);
+            Check(consolidationPlan.Groups.Any(g =>
+                g.Parent.Equals(BranchDivisionDefaults.GroupName, StringComparison.OrdinalIgnoreCase)),
+                "TallyBranchConsolidationMasterPlanner.Build must include Branch / Divisions subgroups.");
 
             // Rule 2: Conditional visibility
             Check(!engine.HasBranches(standalone.Id), "Standalone client must not have branches.");
@@ -205,10 +234,10 @@ internal static class BranchDivisionEngineTests
 
             var kaTransferTx = banking.GetTransactions(ka.Id, "2025-26").Single(t => t.TransactionId == "T-KA-TRF");
             var gjTransferTx = banking.GetTransactions(gj.Id, "2025-26").Single(t => t.TransactionId == "T-GJ-TRF");
-            Check(kaTransferTx.LedgerName == "Gujarat Branch" && kaTransferTx.Mode == "Contra" && kaTransferTx.MatchId.StartsWith("IBTRF-", StringComparison.Ordinal),
-                "KA side of matched inter-branch bank transfer was not updated to Gujarat Branch Contra.");
-            Check(gjTransferTx.LedgerName == "Karnataka Branch" && gjTransferTx.Mode == "Contra" && gjTransferTx.MatchId == kaTransferTx.MatchId,
-                "GJ side of matched inter-branch bank transfer was not updated to Karnataka Branch Contra.");
+            Check(kaTransferTx.LedgerName == "Gujarat Branch" && kaTransferTx.Mode == "Payment" && kaTransferTx.MatchId.StartsWith("IBTRF-", StringComparison.Ordinal),
+                $"KA outgoing side of matched inter-branch bank transfer must use Gujarat Branch / Payment, got {kaTransferTx.LedgerName}/{kaTransferTx.Mode}.");
+            Check(gjTransferTx.LedgerName == "Karnataka Branch" && gjTransferTx.Mode == "Receipt" && gjTransferTx.MatchId == kaTransferTx.MatchId,
+                $"GJ incoming side of matched inter-branch bank transfer must use Karnataka Branch / Receipt, got {gjTransferTx.LedgerName}/{gjTransferTx.Mode}.");
 
             // Rule 4: Counterpart Journals with auto-filled opposite branch side
             var tatvamLink = sync2.Transactions.Single(t => t.SourceDocumentKey == "T-KA-TATVAM");
@@ -256,8 +285,17 @@ internal static class BranchDivisionEngineTests
             Check(Math.Abs(kaToGj.NetBalance + gjToKa.NetBalance) < 0.01m,
                 $"KA↔GJ mirror variance must be 0.00! KA={kaToGj.NetBalance}, GJ={gjToKa.NetBalance}");
 
-            // Unlink & delete counterpart journal cleanly
+            var tatvamDetail = engine.GetCounterpartDetail(tatvamLink.Id);
+            Check(tatvamDetail is { HasJournalVoucher: true } &&
+                  tatvamDetail.JournalVoucherId == tatvamResult.JournalVoucher.PersistentId &&
+                  tatvamDetail.JournalLines.Count == 2 &&
+                  tatvamDetail.JournalNarration == tatvamLink.Narration,
+                "GetCounterpartDetail must return saved Journal voucher lines and metadata.");
+
+            // Unlink & delete counterpart journal cleanly + notify Tally deletion callback
             var unlinked = engine.UnlinkCounterpartJournal(cashLink.Id, deleteJournal: true);
+            Check(deletedCallbacks.Any(d => d.ClientId == gj.Id && d.VoucherId == cashResult.JournalVoucher.PersistentId),
+                "UnlinkCounterpartJournal must notify onCounterpartJournalDeleted callback.");
             Check(unlinked.Status == InterBranchMatchStatus.PendingCounterpart && journals.GetVouchers(gj.Id, "2025-26").Count == 2,
                 "Unlink should delete engine-created journal and reset status to PendingCounterpart.");
 
@@ -351,15 +389,58 @@ internal static class BranchDivisionEngineTests
                     sw.Write(xml);
                 }
                 var suspRes2 = suspenseService.Import(suspensePath, ka.Id, "2025-26", syncLedgerMasterSheetInWorkbook: false);
-                Check(suspRes2.Errors.Count == 0 && suspRes2.Conflicts == 0 && suspRes2.InterBranchJournalsCreated == 2,
+                Check(suspRes2.Errors.Count == 0 && suspRes2.Conflicts == 0 && suspRes2.InterBranchJournalsCreated == 1 && suspRes2.InterBranchJournalsUpdated == 0,
                     $"Re-import with newly filled Branch Counterpart Ledger failed: {suspRes2.Summary} | {string.Join("; ", suspRes2.Errors)}");
+
+                // Change row 2 counterpart ledger via Suspense re-import -> must increment InterBranchJournalsUpdated!
+                using (var zip = System.IO.Compression.ZipFile.Open(suspensePath, System.IO.Compression.ZipArchiveMode.Update))
+                {
+                    var sEntry = zip.GetEntry("xl/worksheets/sheet1.xml")!;
+                    string xml;
+                    using (var sr = new StreamReader(sEntry.Open())) xml = sr.ReadToEnd();
+                    xml = xml.Replace("<c r=\"G2\" t=\"inlineStr\" s=\"2\"><is><t xml:space=\"preserve\">Tatvam Healthcare Private Limited</t></is></c>",
+                                      "<c r=\"G2\" t=\"inlineStr\" s=\"2\"><is><t xml:space=\"preserve\">Amazon Seller Services Pvt Ltd</t></is></c>");
+                    sEntry.Delete();
+                    var newEntry = zip.CreateEntry("xl/worksheets/sheet1.xml");
+                    using var sw = new StreamWriter(newEntry.Open());
+                    sw.Write(xml);
+                }
+                var suspRes3 = suspenseService.Import(suspensePath, ka.Id, "2025-26", syncLedgerMasterSheetInWorkbook: false);
+                Check(suspRes3.Errors.Count == 0 && suspRes3.InterBranchJournalsUpdated >= 1,
+                    $"Expected InterBranchJournalsUpdated >= 1 on counterpart change, got Updated={suspRes3.InterBranchJournalsUpdated}, Errors={string.Join("; ", suspRes3.Errors)}");
             }
             finally
             {
                 try { if (File.Exists(suspensePath)) File.Delete(suspensePath); } catch { }
             }
 
-            Console.WriteLine("PASS: BranchDivisionEngineTests (all 4 rules, 3-branch family, transfer auto-match, counterpart journals, inline ledger create, unlink, deletion recovery, inter-branch Suspense round-trip & zero mirror variance).");
+            // Summary OpeningBalance inclusion + CounterpartDrifted + SourceUnmappedOrphan detection
+            masters.Upsert(ka.Id, "2025-26",
+            [
+                new MasterRecord { ClientId = ka.Id, FinancialYear = "2025-26", Name = "Gujarat Branch", Parent = BranchDivisionDefaults.GroupName, Type = "Ledger", OpeningBalance = 1500m, Source = "Manual" }
+            ]);
+            using (var rawConn = new SqliteConnection(cs))
+            {
+                rawConn.Open();
+                using var cmd = rawConn.CreateCommand();
+                cmd.CommandText = "UPDATE BankTransactions SET Debit = 55000 WHERE ClientId = @cid AND TransactionId = 'T-KA-TATVAM'; UPDATE BankTransactions SET LedgerName = '', MappingStatus = 'Mapping Required' WHERE ClientId = @cid AND TransactionId = 'T-KA-IB-SUSP-2';";
+                cmd.Parameters.AddWithValue("@cid", ka.Id);
+                cmd.ExecuteNonQuery();
+            }
+            var driftSync = engine.DetectAndSyncInterBranchTransactions(ka.Id, runBankTransferAutoMatch: false);
+            var obSummary = driftSync.Summaries.Single(s => s.BranchClientId == ka.Id && s.SiblingClientId == gj.Id);
+            Check(obSummary.OpeningBalance == 1500m, $"Expected summary OpeningBalance 1500, got {obSummary.OpeningBalance}.");
+            var driftedRow = driftSync.Transactions.Single(t => t.SourceDocumentKey == "T-KA-TATVAM");
+            var orphanRow = driftSync.Transactions.Single(t => t.SourceDocumentKey == "T-KA-IB-SUSP-2");
+            Check(driftedRow.Status == InterBranchMatchStatus.CounterpartDrifted && driftSync.OrphanedOrDriftedCount >= 2,
+                $"Expected CounterpartDrifted for T-KA-TATVAM and OrphanedOrDriftedCount>=2, got {driftedRow.Status}/{driftSync.OrphanedOrDriftedCount}.");
+            Check(orphanRow.Status == InterBranchMatchStatus.SourceUnmappedOrphan,
+                $"Expected SourceUnmappedOrphan for unmapped T-KA-IB-SUSP-2, got {orphanRow.Status}.");
+
+            // TallyHttpService TallyPrime non-fallback test: empty 0-voucher company MUST NOT call legacy AAH Authority Pulse
+            TestTallyPrimeAuthorityPulseDoesNotFallback();
+
+            Console.WriteLine("PASS: BranchDivisionEngineTests (all 4 rules, Payment/Receipt bank tags, planner Branch/Divisions, GetCounterpartDetail, OpeningBalance, CounterpartDrifted, SourceUnmappedOrphan, unlink callback, Suspense create/update & TallyPrime pulse guard).");
         }
         finally
         {
@@ -368,6 +449,89 @@ internal static class BranchDivisionEngineTests
             try { if (File.Exists(tempDb)) File.Delete(tempDb); } catch { }
             try { if (File.Exists(tempDb + "-wal")) File.Delete(tempDb + "-wal"); } catch { }
             try { if (File.Exists(tempDb + "-shm")) File.Delete(tempDb + "-shm"); } catch { }
+        }
+    }
+
+    private static void TestTallyPrimeAuthorityPulseDoesNotFallback()
+    {
+        var capturedBodies = new List<string>();
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var serverTask = Task.Run(async () =>
+        {
+            while (!cts.IsCancellationRequested)
+            {
+                TcpClient client;
+                try { client = await listener.AcceptTcpClientAsync(cts.Token); }
+                catch { break; }
+
+                using (client)
+                {
+                    var stream = client.GetStream();
+                    var buffer = new byte[16384];
+                    var headerEnd = -1;
+                    var acc = new MemoryStream();
+                    while (headerEnd < 0)
+                    {
+                        var read = await stream.ReadAsync(buffer, cts.Token);
+                        if (read <= 0) break;
+                        acc.Write(buffer, 0, read);
+                        var soFar = Encoding.UTF8.GetString(acc.ToArray());
+                        headerEnd = soFar.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+                        if (headerEnd >= 0)
+                        {
+                            var headers = soFar[..headerEnd];
+                            var contentLen = 0;
+                            foreach (var line in headers.Split("\r\n"))
+                            {
+                                if (line.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase) &&
+                                    int.TryParse(line["Content-Length:".Length..].Trim(), out var cl))
+                                    contentLen = cl;
+                            }
+                            var alreadyBody = acc.Length - (headerEnd + 4);
+                            while (alreadyBody < contentLen)
+                            {
+                                var more = await stream.ReadAsync(buffer, cts.Token);
+                                if (more <= 0) break;
+                                acc.Write(buffer, 0, more);
+                                alreadyBody = acc.Length - (headerEnd + 4);
+                            }
+                            var allBytes = acc.ToArray();
+                            var bodyText = Encoding.UTF8.GetString(allBytes, headerEnd + 4, (int)(allBytes.Length - (headerEnd + 4)));
+                            lock (capturedBodies) capturedBodies.Add(bodyText);
+                            break;
+                        }
+                    }
+
+                    const string xmlReply = "<ENVELOPE><HEADER><VERSION>1</VERSION><STATUS>1</STATUS></HEADER><BODY><DATA><LICENSEINFO><APPLICATION>TallyPrime</APPLICATION><PRODUCTNAME>TallyPrime</PRODUCTNAME></LICENSEINFO><COLLECTION><COMPANY><NAME>Empty Prime Co</NAME></COMPANY></COLLECTION></DATA></BODY></ENVELOPE>";
+                    var replyBytes = Encoding.UTF8.GetBytes(xmlReply);
+                    var httpReply = $"HTTP/1.1 200 OK\r\nContent-Type: text/xml; charset=utf-8\r\nContent-Length: {replyBytes.Length}\r\nConnection: close\r\n\r\n";
+                    await stream.WriteAsync(Encoding.ASCII.GetBytes(httpReply), cts.Token);
+                    await stream.WriteAsync(replyBytes, cts.Token);
+                }
+            }
+        });
+
+        try
+        {
+            using var tally = new TallyHttpService("127.0.0.1", port, TimeSpan.FromSeconds(4));
+            var marker = tally.GetVoucherChangeMarkerAsync(
+                new TallyCompanyInfo { Name = "Empty Prime Co", CompanyKey = "K-EMPTY" },
+                cts.Token).GetAwaiter().GetResult();
+
+            Check(marker.VoucherCount == 0 && !marker.HasReliableAlterId,
+                "Expected empty company marker with 0 vouchers.");
+            Check(capturedBodies.Count >= 1 && !capturedBodies.Any(b => b.Contains("AAH Authority Pulse", StringComparison.Ordinal)),
+                $"TallyPrime runtime must NEVER fall back to legacy 'AAH Authority Pulse' DATA report (captured {capturedBodies.Count} request(s)).");
+        }
+        finally
+        {
+            cts.Cancel();
+            listener.Stop();
+            try { serverTask.Wait(TimeSpan.FromSeconds(2)); } catch { }
         }
     }
 }

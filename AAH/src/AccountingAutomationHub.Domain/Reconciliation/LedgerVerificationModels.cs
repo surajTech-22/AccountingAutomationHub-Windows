@@ -629,7 +629,10 @@ public sealed class DirectVoucherDraftRequest
     public string SampleRemarks { get; set; } = string.Empty;
     public bool LearnNarrationRule { get; set; } = true;
     public bool CrossSideConfirmed { get; set; }
-    public bool QueueOrExportToTally { get; set; } = true;
+    public bool QueueOrExportToTally { get; set; }
+    public bool DeferTallySyncToCaller { get; set; }
+    public bool CreateCounterLedgerIfMissing { get; set; }
+    public string NewCounterLedgerParentGroup { get; set; } = string.Empty;
     public DiscrepancyBucketKind Bucket { get; set; } = DiscrepancyBucketKind.OtherDifference;
     public CrossLedgerCandidateEntry? BankRemapTarget { get; set; }
     public List<LedgerVerificationLineMatch> TargetLines { get; set; } = [];
@@ -644,6 +647,16 @@ public sealed class DirectVoucherExecutionResult
     public int CreatedVoucherCount { get; set; }
     public int RemappedBankCount { get; set; }
     public int ExportedOrQueuedToTallyCount { get; set; }
+    public bool CreatedNewCounterLedger { get; set; }
+    public bool TallySyncDeferredToBackground { get; set; }
+    public DateTime? SyncMinDate { get; set; }
+    public DateTime? SyncMaxDate { get; set; }
+    public DateTime? BankSyncMinDate { get; set; }
+    public DateTime? BankSyncMaxDate { get; set; }
+    public DateTime? CashSyncMinDate { get; set; }
+    public DateTime? CashSyncMaxDate { get; set; }
+    public int RemappedBankOnlyCount { get; set; }
+    public int RemappedCashOnlyCount { get; set; }
     public string Message { get; set; } = string.Empty;
 }
 

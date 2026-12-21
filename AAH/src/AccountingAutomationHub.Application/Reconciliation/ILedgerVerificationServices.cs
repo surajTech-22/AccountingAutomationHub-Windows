@@ -87,6 +87,12 @@ public interface IPartyVoucherActionService
         bool counterIsDebit,
         bool includeCrossSide);
 
+    IReadOnlyList<string> GetAvailableLedgerGroups(
+        long clientId,
+        string financialYear);
+
+    LedgerNaturalSide ClassifyGroupNaturalSide(string? parentGroup);
+
     string ValidateCrossSide(
         long clientId,
         string financialYear,
@@ -94,6 +100,20 @@ public interface IPartyVoucherActionService
 
     Task<DirectVoucherExecutionResult> ExecuteAsync(
         DirectVoucherDraftRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<int> SyncSavedActionToTallyAsync(
+        long clientId,
+        string financialYear,
+        DirectVoucherActionKind actionKind,
+        DateTime? minDate,
+        DateTime? maxDate,
+        bool includeBankRemap,
+        DateTime? bankMinDate,
+        DateTime? bankMaxDate,
+        bool includeCashRemap,
+        DateTime? cashMinDate,
+        DateTime? cashMaxDate,
         CancellationToken cancellationToken = default);
 }
 

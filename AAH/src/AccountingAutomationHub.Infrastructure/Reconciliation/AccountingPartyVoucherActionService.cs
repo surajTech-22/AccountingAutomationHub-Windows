@@ -69,6 +69,69 @@ public sealed class AccountingPartyVoucherActionService(
             .ToArray();
     }
 
+    public IReadOnlyList<string> GetAvailableLedgerGroups(
+        long clientId,
+        string financialYear)
+    {
+        string[] standardGroups =
+        [
+            "Indirect Expenses",
+            "Direct Expenses",
+            "Indirect Incomes",
+            "Direct Incomes",
+            "Current Assets",
+            "Current Liabilities",
+            "Sundry Debtors",
+            "Sundry Creditors",
+            "Deposits (Asset)",
+            "Duties & Taxes",
+            "Cash-in-Hand",
+            "Bank Accounts",
+            "Purchase Accounts",
+            "Sales Accounts",
+            "Fixed Assets",
+            "Loans (Liability)",
+            "Provisions",
+            "Branch / Divisions",
+            "Suspense A/c"
+        ];
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var ordered = new List<string>(32);
+
+        foreach (var g in standardGroups)
+        {
+            if (seen.Add(g))
+                ordered.Add(g);
+        }
+
+        if (clientId > 0 && !string.IsNullOrWhiteSpace(financialYear))
+        {
+            var masters = masterRepository.Get(clientId, financialYear, includeArchived: false) ?? [];
+            foreach (var name in masters
+                .Where(m => m.Type.Equals("Group", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(m.Name))
+                .Select(m => m.Name.Trim())
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+            {
+                if (seen.Add(name))
+                    ordered.Add(name);
+            }
+            foreach (var parent in masters
+                .Where(m => m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(m.Parent))
+                .Select(m => m.Parent.Trim())
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+            {
+                if (seen.Add(parent))
+                    ordered.Add(parent);
+            }
+        }
+
+        return ordered;
+    }
+
+    public LedgerNaturalSide ClassifyGroupNaturalSide(string? parentGroup) =>
+        AccountingPartyLedgerBookSource.ClassifyNaturalSide(parentGroup);
+
     public string ValidateCrossSide(long clientId, string financialYear, DirectVoucherDraftRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -95,6 +158,12 @@ public sealed class AccountingPartyVoucherActionService(
             if (counterName.Length > 0)
             {
                 var counterMeta = catalog.GetValueOrDefault(TallyMasterIdentity.Key(counterName));
+                var fallbackGroup = counterMeta?.ParentGroup
+                    ?? (request.CreateCounterLedgerIfMissing ? request.NewCounterLedgerParentGroup.Trim() : string.Empty);
+                var fallbackSide = counterMeta?.NaturalSide
+                    ?? (fallbackGroup.Length > 0
+                        ? AccountingPartyLedgerBookSource.ClassifyNaturalSide(fallbackGroup)
+                        : LedgerNaturalSide.Unknown);
                 var batchItems = ExtractEligibleBatchItems(request);
                 var distinctCounterPolarities = batchItems
                     .Select(item => !item.PartyIsDebit)
@@ -114,8 +183,8 @@ public sealed class AccountingPartyVoucherActionService(
                         {
                             DrCr = drCr,
                             LedgerName = counterName,
-                            ParentGroup = counterMeta?.ParentGroup ?? string.Empty,
-                            LedgerNaturalSide = counterMeta?.NaturalSide ?? LedgerNaturalSide.Unknown,
+                            ParentGroup = fallbackGroup,
+                            LedgerNaturalSide = fallbackSide,
                             Amount = request.Amount,
                             IsAnchorParty = false
                         });
@@ -139,6 +208,13 @@ public sealed class AccountingPartyVoucherActionService(
                 side = meta.NaturalSide;
                 group = meta.ParentGroup;
                 rootCat = meta.RootCategory;
+            }
+            else if (request.CreateCounterLedgerIfMissing &&
+                     !string.IsNullOrWhiteSpace(request.NewCounterLedgerParentGroup) &&
+                     TallyMasterIdentity.Key(line.LedgerName).Equals(TallyMasterIdentity.Key(request.CounterLedgerName), StringComparison.OrdinalIgnoreCase))
+            {
+                group = request.NewCounterLedgerParentGroup.Trim();
+                side = AccountingPartyLedgerBookSource.ClassifyNaturalSide(group);
             }
 
             var isDr = line.DrCr.Equals("Dr", StringComparison.OrdinalIgnoreCase);
@@ -229,6 +305,10 @@ public sealed class AccountingPartyVoucherActionService(
         var remappedBankOnly = 0;
         var remappedCashOnly = 0;
         var syncedCount = 0;
+        var createdNewCounterLedger = false;
+        var explicitNewParentGroup = request.CreateCounterLedgerIfMissing
+            ? request.NewCounterLedgerParentGroup?.Trim()
+            : null;
         var effectiveVoucherTypeLabel = string.IsNullOrWhiteSpace(request.VoucherType) ? request.ActionKind.ToString() : request.VoucherType.Trim();
 
         DateTime? minDate = null;
@@ -406,7 +486,8 @@ public sealed class AccountingPartyVoucherActionService(
             case DirectVoucherActionKind.JournalVoucher:
             {
                 effectiveVoucherTypeLabel = "Journal";
-                EnsureCounterMasterExists(clientId, fy, counterLedger, request.CounterIsDebit, request.ActionKind, request.Bucket);
+                createdNewCounterLedger |= EnsureCounterMasterExists(
+                    clientId, fy, counterLedger, request.CounterIsDebit, request.ActionKind, request.Bucket, explicitNewParentGroup);
 
                 var existingLvKeys = BuildExistingLvJournalDupKeys(clientId, fy, partyLedger);
                 var items = BuildActionItems(request);
@@ -435,7 +516,8 @@ public sealed class AccountingPartyVoucherActionService(
 
             case DirectVoucherActionKind.CashOrPaymentReceipt:
             {
-                EnsureCounterMasterExists(clientId, fy, counterLedger, request.CounterIsDebit, request.ActionKind, request.Bucket);
+                createdNewCounterLedger |= EnsureCounterMasterExists(
+                    clientId, fy, counterLedger, request.CounterIsDebit, request.ActionKind, request.Bucket, explicitNewParentGroup);
 
                 var existingCashKeys = BuildExistingCashDupKeys(clientId, fy, partyLedger);
                 var items = BuildActionItems(request);
@@ -495,7 +577,8 @@ public sealed class AccountingPartyVoucherActionService(
 
             case DirectVoucherActionKind.PurchaseOrDebitNote:
             {
-                EnsureCounterMasterExists(clientId, fy, counterLedger, request.CounterIsDebit, request.ActionKind, request.Bucket);
+                createdNewCounterLedger |= EnsureCounterMasterExists(
+                    clientId, fy, counterLedger, request.CounterIsDebit, request.ActionKind, request.Bucket, explicitNewParentGroup);
 
                 var existingPurchaseKeys = BuildExistingPurchaseDupKeys(clientId, fy, partyLedger);
                 var items = BuildActionItems(request);
@@ -566,7 +649,8 @@ public sealed class AccountingPartyVoucherActionService(
 
             case DirectVoucherActionKind.SalesOrCreditNote:
             {
-                EnsureCounterMasterExists(clientId, fy, counterLedger, request.CounterIsDebit, request.ActionKind, request.Bucket);
+                createdNewCounterLedger |= EnsureCounterMasterExists(
+                    clientId, fy, counterLedger, request.CounterIsDebit, request.ActionKind, request.Bucket, explicitNewParentGroup);
 
                 var existingSalesKeys = BuildExistingSalesDupKeys(clientId, fy, partyLedger);
                 var items = BuildActionItems(request);
@@ -692,26 +776,22 @@ public sealed class AccountingPartyVoucherActionService(
 
         ledgerTotalService.Invalidate(clientId, fy);
 
-        if (request.QueueOrExportToTally && syncNewVouchersToTallyAsync is not null)
+        var deferToBackground = request.QueueOrExportToTally && request.DeferTallySyncToCaller && syncNewVouchersToTallyAsync is not null;
+        if (request.QueueOrExportToTally && !deferToBackground && syncNewVouchersToTallyAsync is not null)
         {
-            try
-            {
-                if (request.ActionKind == DirectVoucherActionKind.BankLedgerRemap)
-                {
-                    if (remappedBankOnly > 0)
-                        syncedCount += await syncNewVouchersToTallyAsync(clientId, fy, DirectVoucherActionKind.BankLedgerRemap, bankMinDate, bankMaxDate, cancellationToken).ConfigureAwait(false);
-                    if (remappedCashOnly > 0)
-                        syncedCount += await syncNewVouchersToTallyAsync(clientId, fy, DirectVoucherActionKind.CashOrPaymentReceipt, cashMinDate, cashMaxDate, cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    syncedCount = await syncNewVouchersToTallyAsync(clientId, fy, request.ActionKind, minDate, maxDate, cancellationToken).ConfigureAwait(false);
-                }
-            }
-            catch
-            {
-                syncedCount = 0;
-            }
+            syncedCount = await SyncSavedActionToTallyAsync(
+                clientId,
+                fy,
+                request.ActionKind,
+                minDate,
+                maxDate,
+                remappedBankOnly > 0,
+                bankMinDate,
+                bankMaxDate,
+                remappedCashOnly > 0,
+                cashMinDate,
+                cashMaxDate,
+                cancellationToken).ConfigureAwait(false);
         }
 
         string message;
@@ -723,20 +803,26 @@ public sealed class AccountingPartyVoucherActionService(
                     ? $"Re-mapped {remappedCashOnly} cash entry(ies) to '{partyLedger}'."
                     : $"Re-mapped {remappedBankOnly} bank row(s) to '{partyLedger}'.";
 
-            message = syncedCount > 0
-                ? $"{remapBase} Synced {syncedCount} item(s) to Tally."
-                : request.QueueOrExportToTally
-                    ? $"{remapBase} (Saved in AAH; Tally offline/not synced — queued for export)"
-                    : remapBase;
+            message = deferToBackground
+                ? $"{remapBase} (Saved in AAH; syncing to Tally in background…)"
+                : syncedCount > 0
+                    ? $"{remapBase} Synced {syncedCount} item(s) to Tally."
+                    : request.QueueOrExportToTally
+                        ? $"{remapBase} (Saved in AAH; Tally offline/not synced — queued for export)"
+                        : remapBase;
         }
         else
         {
             var createdBase = $"Created {createdCount} {effectiveVoucherTypeLabel} voucher(s) cleanly";
-            message = syncedCount > 0
-                ? $"{createdBase} and synced {syncedCount} item(s) to Tally."
-                : request.QueueOrExportToTally
-                    ? $"{createdBase}. (Saved in AAH; Tally offline/not synced — queued for export)"
-                    : $"{createdBase}.";
+            if (createdNewCounterLedger)
+                createdBase += $" + new ledger '{counterLedger}'";
+            message = deferToBackground
+                ? $"{createdBase}. (Saved in AAH; syncing to Tally in background…)"
+                : syncedCount > 0
+                    ? $"{createdBase} and synced {syncedCount} item(s) to Tally."
+                    : request.QueueOrExportToTally
+                        ? $"{createdBase}. (Saved in AAH; Tally offline/not synced — queued for export)"
+                        : $"{createdBase}.";
         }
 
         return new DirectVoucherExecutionResult
@@ -745,8 +831,58 @@ public sealed class AccountingPartyVoucherActionService(
             CreatedVoucherCount = createdCount,
             RemappedBankCount = totalRemapped,
             ExportedOrQueuedToTallyCount = syncedCount,
+            CreatedNewCounterLedger = createdNewCounterLedger,
+            TallySyncDeferredToBackground = deferToBackground,
+            SyncMinDate = minDate,
+            SyncMaxDate = maxDate,
+            BankSyncMinDate = bankMinDate,
+            BankSyncMaxDate = bankMaxDate,
+            CashSyncMinDate = cashMinDate,
+            CashSyncMaxDate = cashMaxDate,
+            RemappedBankOnlyCount = remappedBankOnly,
+            RemappedCashOnlyCount = remappedCashOnly,
             Message = message
         };
+    }
+
+    public async Task<int> SyncSavedActionToTallyAsync(
+        long clientId,
+        string financialYear,
+        DirectVoucherActionKind actionKind,
+        DateTime? minDate,
+        DateTime? maxDate,
+        bool includeBankRemap,
+        DateTime? bankMinDate,
+        DateTime? bankMaxDate,
+        bool includeCashRemap,
+        DateTime? cashMinDate,
+        DateTime? cashMaxDate,
+        CancellationToken cancellationToken = default)
+    {
+        if (syncNewVouchersToTallyAsync is null)
+            return 0;
+
+        var syncedCount = 0;
+        try
+        {
+            if (actionKind == DirectVoucherActionKind.BankLedgerRemap)
+            {
+                if (includeBankRemap)
+                    syncedCount += await syncNewVouchersToTallyAsync(clientId, financialYear, DirectVoucherActionKind.BankLedgerRemap, bankMinDate, bankMaxDate, cancellationToken).ConfigureAwait(false);
+                if (includeCashRemap)
+                    syncedCount += await syncNewVouchersToTallyAsync(clientId, financialYear, DirectVoucherActionKind.CashOrPaymentReceipt, cashMinDate, cashMaxDate, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                syncedCount = await syncNewVouchersToTallyAsync(clientId, financialYear, actionKind, minDate, maxDate, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            return 0;
+        }
+
+        return syncedCount;
     }
 
     private async Task<DirectVoucherExecutionResult> ExecuteSyncToTallyAsync(
@@ -1036,6 +1172,9 @@ public sealed class AccountingPartyVoucherActionService(
             LearnNarrationRule = src.LearnNarrationRule,
             CrossSideConfirmed = src.CrossSideConfirmed,
             QueueOrExportToTally = src.QueueOrExportToTally,
+            DeferTallySyncToCaller = src.DeferTallySyncToCaller,
+            CreateCounterLedgerIfMissing = src.CreateCounterLedgerIfMissing,
+            NewCounterLedgerParentGroup = src.NewCounterLedgerParentGroup,
             Bucket = src.Bucket,
             BankRemapTarget = src.BankRemapTarget,
             TargetLines = src.TargetLines,
@@ -1093,27 +1232,30 @@ public sealed class AccountingPartyVoucherActionService(
         journalRepository.SaveVoucher(voucher);
     }
 
-    private void EnsureCounterMasterExists(
+    private bool EnsureCounterMasterExists(
         long clientId,
         string fy,
         string ledgerName,
         bool naturalIsDebit,
         DirectVoucherActionKind actionKind,
-        DiscrepancyBucketKind bucket)
+        DiscrepancyBucketKind bucket,
+        string? explicitParentGroup = null)
     {
         var name = (ledgerName ?? string.Empty).Trim();
-        if (name.Length == 0) return;
+        if (name.Length == 0) return false;
 
         var masters = masterRepository.Get(clientId, fy, includeArchived: true);
         var exists = masters.Any(m =>
             m.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) &&
             TallyMasterIdentity.Key(m.Name).Equals(TallyMasterIdentity.Key(name), StringComparison.OrdinalIgnoreCase));
-        if (exists) return;
+        if (exists) return false;
 
         if (name.Contains(','))
             throw new InvalidOperationException($"Counter ledger '{name}' appears to be a comma-joined list and does not exist in Masters. Select a single valid ledger.");
 
-        var parentGroup = ResolveNewCounterParentGroup(name, naturalIsDebit, actionKind, bucket);
+        var parentGroup = !string.IsNullOrWhiteSpace(explicitParentGroup)
+            ? explicitParentGroup.Trim()
+            : ResolveNewCounterParentGroup(name, naturalIsDebit, actionKind, bucket);
         masterRepository.Upsert(
             clientId,
             fy,
@@ -1126,6 +1268,7 @@ public sealed class AccountingPartyVoucherActionService(
                 IsUserEdited = true
             }],
             markUserEdited: true);
+        return true;
     }
 
     private static string ResolveNewCounterParentGroup(

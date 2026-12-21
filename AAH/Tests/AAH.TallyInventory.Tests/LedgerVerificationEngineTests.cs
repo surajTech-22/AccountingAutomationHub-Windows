@@ -52,6 +52,9 @@ internal static class LedgerVerificationEngineTests
         TestAuditFixesEngineBooksActionsAndExport();
         Console.WriteLine("PASS: Full audit fixes (TRF_TO_SSD, TDS priority, honest OB variance, multi-cluster/Dr-Cr bridge split, counter-ledger sort, Cash remap isolation, SyncToTally, repo deletes, duplicate narration collapse) verified.");
 
+        TestInlineNewLedgerAndDeferredBackgroundSync();
+        Console.WriteLine("PASS: Inline new counter ledger creation (explicit Tally group + cross-side gate) and deferred background Tally sync verified.");
+
         TestUploadedCl017RealPdfsIfPresent();
     }
 
@@ -1879,6 +1882,112 @@ internal static class LedgerVerificationEngineTests
         {
             try { if (File.Exists(csvPath)) File.Delete(csvPath); } catch { }
         }
+    }
+
+    private static void TestInlineNewLedgerAndDeferredBackgroundSync()
+    {
+        using var env = new RepoBundle();
+        var cid = 17L;
+        var fy = "2025-26";
+        var party = "Test Supply Co";
+        env.Masters.Upsert(cid, fy,
+        [
+            new MasterRecord { Name = party, Parent = "Sundry Creditors", Type = "Ledger" },
+            new MasterRecord { Name = "Sundry Creditors", Parent = "Current Liabilities", Type = "Group" },
+            new MasterRecord { Name = "Indirect Expenses", Parent = "Primary", Type = "Group" },
+            new MasterRecord { Name = "Indirect Incomes", Parent = "Primary", Type = "Group" }
+        ]);
+
+        var syncCalls = 0;
+        DateTime? lastSyncMin = null;
+        DateTime? lastSyncMax = null;
+        var bookSource = new AccountingPartyLedgerBookSource(env.LedgerTotals, env.Masters, env.Banking, env.Tally, env.VerificationRepo);
+        var actionService = new AccountingPartyVoucherActionService(
+            bookSource, env.VerificationRepo, env.Journals, env.Banking, env.Purchases, env.Sales, env.Masters, env.LedgerTotals,
+            (_, _, _, minDt, maxDt, _) =>
+            {
+                syncCalls++;
+                lastSyncMin = minDt;
+                lastSyncMax = maxDt;
+                return Task.FromResult(1);
+            });
+
+        // 1) Cross-side check applies to inline new ledgers too (Income group on Dr side must halt unless confirmed)
+        var crossNew = actionService.ExecuteAsync(new DirectVoucherDraftRequest
+        {
+            ClientId = cid,
+            FinancialYear = fy,
+            PartyLedgerName = party,
+            ActionKind = DirectVoucherActionKind.JournalVoucher,
+            VoucherType = "Journal",
+            VoucherDate = new DateTime(2025, 10, 12),
+            CounterLedgerName = "Brand New Income Ledger",
+            CreateCounterLedgerIfMissing = true,
+            NewCounterLedgerParentGroup = "Indirect Incomes",
+            CounterIsDebit = true,
+            Amount = 750m,
+            Narration = "Cross-side inline ledger test",
+            CrossSideConfirmed = false
+        }).GetAwaiter().GetResult();
+        Check(!crossNew.Success && crossNew.RequiresCrossSideConfirmation,
+            "Inline new ledger under Indirect Incomes on Dr side must require cross-side confirmation.");
+
+        // 2) Natural Dr group ("Indirect Expenses") with QueueOrExportToTally=false creates master & skips Tally
+        var createRes = actionService.ExecuteAsync(new DirectVoucherDraftRequest
+        {
+            ClientId = cid,
+            FinancialYear = fy,
+            PartyLedgerName = party,
+            ActionKind = DirectVoucherActionKind.JournalVoucher,
+            VoucherType = "Journal",
+            VoucherDate = new DateTime(2025, 10, 12),
+            CounterLedgerName = "Freight & Coolie Charges",
+            CreateCounterLedgerIfMissing = true,
+            NewCounterLedgerParentGroup = "Indirect Expenses",
+            CounterIsDebit = true,
+            Amount = 750m,
+            Narration = "Freight reimbursement",
+            QueueOrExportToTally = false,
+            DeferTallySyncToCaller = true
+        }).GetAwaiter().GetResult();
+
+        Check(createRes.Success && createRes.CreatedVoucherCount == 1 && createRes.CreatedNewCounterLedger && !createRes.TallySyncDeferredToBackground && syncCalls == 0,
+            $"Expected inline master creation without Tally blocking, got success={createRes.Success}, newLedger={createRes.CreatedNewCounterLedger}, deferred={createRes.TallySyncDeferredToBackground}, syncCalls={syncCalls}.");
+        var createdMaster = env.Masters.Get(cid, fy, includeArchived: false).FirstOrDefault(m => m.Name == "Freight & Coolie Charges");
+        Check(createdMaster is not null && createdMaster.Parent == "Indirect Expenses",
+            $"Expected new ledger parent 'Indirect Expenses', got '{createdMaster?.Parent ?? "null"}'.");
+
+        // 3) Optional Tally sync + DeferTallySyncToCaller=true returns immediately and leaves actual sync to background runner
+        var groups = actionService.GetAvailableLedgerGroups(cid, fy);
+        Check(groups.Contains("Indirect Expenses", StringComparer.OrdinalIgnoreCase) && groups.Contains("Sundry Creditors", StringComparer.OrdinalIgnoreCase),
+            "GetAvailableLedgerGroups must return standard + client Tally groups.");
+
+        var deferRes = actionService.ExecuteAsync(new DirectVoucherDraftRequest
+        {
+            ClientId = cid,
+            FinancialYear = fy,
+            PartyLedgerName = party,
+            ActionKind = DirectVoucherActionKind.JournalVoucher,
+            VoucherType = "Journal",
+            VoucherDate = new DateTime(2025, 11, 5),
+            CounterLedgerName = "Freight & Coolie Charges",
+            CounterIsDebit = true,
+            Amount = 1250m,
+            ReferenceNumber = "FR-1105",
+            Narration = "Deferred background sync check",
+            QueueOrExportToTally = true,
+            DeferTallySyncToCaller = true
+        }).GetAwaiter().GetResult();
+
+        Check(deferRes.Success && deferRes.CreatedVoucherCount == 1 && deferRes.TallySyncDeferredToBackground && syncCalls == 0,
+            $"Expected deferred sync without blocking ExecuteAsync, got deferred={deferRes.TallySyncDeferredToBackground}, syncCalls={syncCalls}.");
+
+        var bgSynced = actionService.SyncSavedActionToTallyAsync(
+            cid, fy, DirectVoucherActionKind.JournalVoucher,
+            deferRes.SyncMinDate, deferRes.SyncMaxDate,
+            false, null, null, false, null, null).GetAwaiter().GetResult();
+        Check(bgSynced == 1 && syncCalls == 1 && lastSyncMin == new DateTime(2025, 11, 5) && lastSyncMax == new DateTime(2025, 11, 5),
+            $"SyncSavedActionToTallyAsync must run scoped background sync cleanly (synced={bgSynced}, calls={syncCalls}).");
     }
 
     // Minimal valid single-page PDF 1.4 generator with explicit Tm text positioning so PdfPig reads column words natively.

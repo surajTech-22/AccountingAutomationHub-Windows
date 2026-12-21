@@ -1489,6 +1489,10 @@ public partial class MainWindow : Window
             case BranchDivisionsViewModel bd when bd.IsCounterpartModalOpen:
                 Execute(bd.CloseModalCommand);
                 break;
+
+            case BranchDivisionsViewModel bd when bd.IsViewDetailModalOpen:
+                Execute(bd.CloseViewDetailCommand);
+                break;
         }
     }
 

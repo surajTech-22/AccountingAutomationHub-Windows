@@ -19,6 +19,7 @@ public sealed class BranchDivisionEngine
     private const decimal AmountTolerance = 0.01m;
     private const int MaxClearingLagDays = 3;
 
+    private readonly string _databasePath;
     private readonly SqliteInternalBranchAccountRepository _branchAccounts;
     private readonly SqliteClientRepository _clients;
     private readonly SqliteMasterRepository _masters;
@@ -26,11 +27,16 @@ public sealed class BranchDivisionEngine
     private readonly SqliteJournalRepository _journals;
     private readonly SqliteBranchDivisionRepository _links;
     private readonly Action<long, string>? _onBooksChanged;
+    private readonly Action<long, string, long, string>? _onCounterpartJournalDeleted;
 
-    public BranchDivisionEngine(string databasePath, Action<long, string>? onBooksChanged = null)
+    public BranchDivisionEngine(
+        string databasePath,
+        Action<long, string>? onBooksChanged = null,
+        Action<long, string, long, string>? onCounterpartJournalDeleted = null)
     {
         if (string.IsNullOrWhiteSpace(databasePath))
             throw new ArgumentException("Database path is required.", nameof(databasePath));
+        _databasePath = databasePath;
         var connectionString = new SqliteConnectionStringBuilder
         {
             DataSource = databasePath,
@@ -44,6 +50,7 @@ public sealed class BranchDivisionEngine
         _journals = new SqliteJournalRepository(connectionString);
         _links = new SqliteBranchDivisionRepository(databasePath);
         _onBooksChanged = onBooksChanged;
+        _onCounterpartJournalDeleted = onCounterpartJournalDeleted;
     }
 
     public BranchDivisionEngine(
@@ -53,8 +60,11 @@ public sealed class BranchDivisionEngine
         SqliteBankingRepository banking,
         SqliteJournalRepository journals,
         SqliteBranchDivisionRepository links,
-        Action<long, string>? onBooksChanged = null)
+        Action<long, string>? onBooksChanged = null,
+        Action<long, string, long, string>? onCounterpartJournalDeleted = null,
+        string databasePath = "")
     {
+        _databasePath = databasePath;
         _branchAccounts = branchAccounts ?? throw new ArgumentNullException(nameof(branchAccounts));
         _clients = clients ?? throw new ArgumentNullException(nameof(clients));
         _masters = masters ?? throw new ArgumentNullException(nameof(masters));
@@ -62,6 +72,7 @@ public sealed class BranchDivisionEngine
         _journals = journals ?? throw new ArgumentNullException(nameof(journals));
         _links = links ?? throw new ArgumentNullException(nameof(links));
         _onBooksChanged = onBooksChanged;
+        _onCounterpartJournalDeleted = onCounterpartJournalDeleted;
     }
 
     public bool HasBranches(long clientId) => GetBranchFamily(clientId) is not null;
@@ -247,7 +258,10 @@ public sealed class BranchDivisionEngine
         var bankRowsWithLiveCounterpart = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var link in existingLinks)
         {
-            if (link.Status != InterBranchMatchStatus.CounterpartJournalCreated) continue;
+            if (link.Status is not (InterBranchMatchStatus.CounterpartJournalCreated
+                or InterBranchMatchStatus.CounterpartDrifted
+                or InterBranchMatchStatus.SourceUnmappedOrphan))
+                continue;
             var hasLiveJournal = link.CounterpartJournalId.HasValue &&
                                  liveEngineJournalIdsByBranch.TryGetValue(link.TargetClientId, out var targetJournals) &&
                                  targetJournals.ContainsKey(link.CounterpartJournalId.Value);
@@ -449,8 +463,8 @@ public sealed class BranchDivisionEngine
                 var sibling = ResolveMappedSibling(branch.ClientId, tx.LedgerName, family, ensured.LedgerMap, ledgers);
                 if (sibling is null) continue;
 
-                var isDebit = tx.Debit > AmountTolerance;
-                var amount = isDebit ? tx.Debit : tx.Credit;
+                var isDebit = ResolveBankCounterpartIsDebit(tx);
+                var amount = tx.Debit > AmountTolerance ? tx.Debit : tx.Credit;
                 if (amount <= AmountTolerance) continue;
 
                 var accountLabel = accounts.TryGetValue(tx.BankAccountId, out var acc)
@@ -480,7 +494,7 @@ public sealed class BranchDivisionEngine
                     Status = InterBranchMatchStatus.PendingCounterpart,
                     MatchReason = $"Inter-branch {(isDebit ? "bank payment" : "bank receipt")}; map counterpart ledger in {sibling.BranchName} to create Journal."
                 };
-                PreserveExistingCounterpartLink(candidate, existingByKey);
+                PreserveExistingCounterpartLink(candidate, existingByKey, liveEngineJournalIdsByBranch);
                 _links.Upsert(candidate);
                 activeLinkKeys.Add(BuildLinkKey(candidate));
             }
@@ -522,7 +536,7 @@ public sealed class BranchDivisionEngine
                     Status = InterBranchMatchStatus.PendingCounterpart,
                     MatchReason = $"Inter-branch {(isDebit ? "cash payment" : "cash receipt")}; map counterpart ledger in {sibling.BranchName} to create Journal."
                 };
-                PreserveExistingCounterpartLink(candidate, existingByKey);
+                PreserveExistingCounterpartLink(candidate, existingByKey, liveEngineJournalIdsByBranch);
                 _links.Upsert(candidate);
                 activeLinkKeys.Add(BuildLinkKey(candidate));
             }
@@ -570,21 +584,32 @@ public sealed class BranchDivisionEngine
                         Status = InterBranchMatchStatus.PendingCounterpart,
                         MatchReason = $"Inter-branch Journal; map counterpart ledger in {sibling.BranchName} to create counterpart Journal."
                     };
-                    PreserveExistingCounterpartLink(candidate, existingByKey);
+                    PreserveExistingCounterpartLink(candidate, existingByKey, liveEngineJournalIdsByBranch);
                     _links.Upsert(candidate);
                     activeLinkKeys.Add(BuildLinkKey(candidate));
                 }
             }
         }
 
-        // Remove stale pending / bank-transfer links whose source row is no longer inter-branch.
-        // Never silently remove a link that owns a live counterpart journal.
+        // Handle stale links whose source row is no longer mapped to a sibling branch.
+        // Never silently delete a live counterpart journal without operator awareness:
+        // flag it explicitly as SourceUnmappedOrphan so the user can Unlink & Delete cleanly.
         foreach (var stale in existingLinks)
         {
             var key = BuildLinkKey(stale);
             if (activeLinkKeys.Contains(key)) continue;
-            if (stale.Status == InterBranchMatchStatus.CounterpartJournalCreated && stale.CounterpartJournalId.HasValue)
+            if (stale.CounterpartJournalId.HasValue &&
+                liveEngineJournalIdsByBranch.TryGetValue(stale.TargetClientId, out var tgtJournals) &&
+                tgtJournals.ContainsKey(stale.CounterpartJournalId.Value))
+            {
+                if (stale.Status != InterBranchMatchStatus.SourceUnmappedOrphan)
+                {
+                    stale.Status = InterBranchMatchStatus.SourceUnmappedOrphan;
+                    stale.MatchReason = $"Source transaction in {stale.SourceBranchName} is no longer mapped to {stale.SourceLedgerName}; Unlink & Delete Journal #{stale.CounterpartJournalNumber} in {stale.TargetBranchName} to clear mirror variance.";
+                    _links.Upsert(stale);
+                }
                 continue;
+            }
             _links.Delete(stale.Id);
         }
 
@@ -593,6 +618,7 @@ public sealed class BranchDivisionEngine
 
         var finalLinks = _links.GetByParent(family.ParentClientId, family.FinancialYear);
         var summaries = ComputeBranchSummaries(family, ensured.LedgerMap, bankRowsByBranch, cashRowsByBranch, journalRowsByBranch, branchMastersByBranch);
+        var tallySyncMap = BuildTallySyncMap(family, finalLinks, liveEngineJournalIdsByBranch);
 
         return new InterBranchSyncResult(
             true,
@@ -602,10 +628,12 @@ public sealed class BranchDivisionEngine
             finalLinks.Count,
             finalLinks.Count(l => l.Status == InterBranchMatchStatus.AutoMatchedBankTransfer),
             finalLinks.Count(l => l.Status == InterBranchMatchStatus.PendingCounterpart),
-            finalLinks.Count(l => l.Status == InterBranchMatchStatus.CounterpartJournalCreated),
+            finalLinks.Count(l => l.Status is InterBranchMatchStatus.CounterpartJournalCreated or InterBranchMatchStatus.CounterpartDrifted),
             finalLinks,
             summaries,
-            ensured.Descriptions);
+            ensured.Descriptions,
+            tallySyncMap,
+            finalLinks.Count(l => l.Status is InterBranchMatchStatus.SourceUnmappedOrphan or InterBranchMatchStatus.CounterpartDrifted));
     }
 
     public InterBranchCounterpartResult CreateOrUpdateCounterpartJournal(InterBranchCounterpartRequest request)
@@ -683,6 +711,7 @@ public sealed class BranchDivisionEngine
                                      (v.SourceRunId ?? string.Empty).Equals(BranchDivisionDefaults.CounterpartJournalSourceRunId, StringComparison.OrdinalIgnoreCase));
         }
 
+        var wasUpdated = existingVoucher is not null;
         var voucher = existingVoucher ?? new JournalVoucher
         {
             ClientId = link.TargetClientId,
@@ -738,7 +767,30 @@ public sealed class BranchDivisionEngine
         _onBooksChanged?.Invoke(link.SourceClientId, link.FinancialYear);
         _onBooksChanged?.Invoke(link.TargetClientId, link.FinancialYear);
 
-        return new InterBranchCounterpartResult(link, voucher, createdNewLedger);
+        return new InterBranchCounterpartResult(link, voucher, createdNewLedger, wasUpdated);
+    }
+
+    public IReadOnlyList<InterBranchCounterpartResult> BatchCreateOrUpdateCounterparts(
+        IReadOnlyList<long> linkIds,
+        string counterpartLedgerName,
+        bool createLedgerIfMissing = false,
+        string newLedgerParentGroup = "")
+    {
+        ArgumentNullException.ThrowIfNull(linkIds);
+        var results = new List<InterBranchCounterpartResult>();
+        var pendingCreate = createLedgerIfMissing;
+        foreach (var id in linkIds.Where(x => x > 0).Distinct())
+        {
+            var outcome = CreateOrUpdateCounterpartJournal(new InterBranchCounterpartRequest(
+                id,
+                counterpartLedgerName,
+                CreateLedgerIfMissing: pendingCreate,
+                NewLedgerParentGroup: newLedgerParentGroup));
+            results.Add(outcome);
+            if (outcome.CreatedNewLedger)
+                pendingCreate = false;
+        }
+        return results;
     }
 
     public InterBranchLinkRecord UnlinkCounterpartJournal(long linkId, bool deleteJournal = true)
@@ -748,6 +800,9 @@ public sealed class BranchDivisionEngine
         if (link.Status == InterBranchMatchStatus.AutoMatchedBankTransfer)
             throw new InvalidOperationException("Auto-matched bank transfers cannot be unlinked as a counterpart Journal.");
 
+        var wasOrphan = link.Status == InterBranchMatchStatus.SourceUnmappedOrphan;
+        long deletedVoucherId = 0;
+        var deletedVoucherNumber = string.Empty;
         if (deleteJournal && link.CounterpartJournalId.HasValue && link.CounterpartJournalId.Value > 0)
         {
             var targetVoucher = _journals.GetVouchers(link.TargetClientId, link.FinancialYear)
@@ -755,20 +810,113 @@ public sealed class BranchDivisionEngine
             if (targetVoucher is not null &&
                 (targetVoucher.SourceRunId ?? string.Empty).Equals(BranchDivisionDefaults.CounterpartJournalSourceRunId, StringComparison.OrdinalIgnoreCase))
             {
+                deletedVoucherId = targetVoucher.PersistentId;
+                deletedVoucherNumber = targetVoucher.VoucherNumber ?? string.Empty;
                 _journals.DeleteVoucher(targetVoucher.PersistentId);
             }
         }
 
-        link.CounterpartJournalId = null;
-        link.CounterpartJournalNumber = string.Empty;
-        link.CounterpartLedgerName = string.Empty;
-        link.Status = InterBranchMatchStatus.PendingCounterpart;
-        link.MatchReason = $"Unlinked; map counterpart ledger in {link.TargetBranchName} to recreate Journal.";
-        _links.Upsert(link);
+        if (deletedVoucherId > 0)
+            _onCounterpartJournalDeleted?.Invoke(link.TargetClientId, link.FinancialYear, deletedVoucherId, deletedVoucherNumber);
+
+        if (wasOrphan)
+        {
+            _links.Delete(link.Id);
+            link.CounterpartJournalId = null;
+            link.CounterpartJournalNumber = string.Empty;
+            link.CounterpartLedgerName = string.Empty;
+            link.Status = InterBranchMatchStatus.PendingCounterpart;
+            link.MatchReason = "Orphaned counterpart Journal deleted and removed.";
+        }
+        else
+        {
+            link.CounterpartJournalId = null;
+            link.CounterpartJournalNumber = string.Empty;
+            link.CounterpartLedgerName = string.Empty;
+            link.Status = InterBranchMatchStatus.PendingCounterpart;
+            link.MatchReason = $"Unlinked; map counterpart ledger in {link.TargetBranchName} to recreate Journal.";
+            _links.Upsert(link);
+        }
 
         _onBooksChanged?.Invoke(link.SourceClientId, link.FinancialYear);
         _onBooksChanged?.Invoke(link.TargetClientId, link.FinancialYear);
         return link;
+    }
+
+    public InterBranchCounterpartDetail? GetCounterpartDetail(long linkId)
+    {
+        var link = _links.GetById(linkId);
+        if (link is null) return null;
+
+        JournalVoucher? voucher = null;
+        if (link.CounterpartJournalId.HasValue && link.CounterpartJournalId.Value > 0)
+        {
+            voucher = _journals.GetVouchers(link.TargetClientId, link.FinancialYear)
+                .FirstOrDefault(v => v.PersistentId == link.CounterpartJournalId.Value);
+        }
+
+        string? matchedBankAccount = null;
+        DateTime? matchedDate = null;
+        string? matchedNarration = null;
+        if (link.Status == InterBranchMatchStatus.AutoMatchedBankTransfer &&
+            link.MatchedBankTransactionId.HasValue && link.MatchedBankTransactionId.Value > 0)
+        {
+            var tgtBank = _banking.GetTransactions(link.TargetClientId, link.FinancialYear, includeArchived: false)
+                .FirstOrDefault(t => t.Id == link.MatchedBankTransactionId.Value);
+            if (tgtBank is not null)
+            {
+                var acc = _banking.GetAccounts(link.TargetClientId, link.FinancialYear)
+                    .FirstOrDefault(a => a.Id == tgtBank.BankAccountId);
+                matchedBankAccount = acc?.AuthorityName ?? tgtBank.BankAccountName;
+                matchedDate = tgtBank.TransactionDate;
+                matchedNarration = tgtBank.Narration;
+            }
+        }
+
+        InterBranchTallySyncStatus? cpSync = null;
+        if (voucher is not null)
+        {
+            var fam = GetBranchFamily(link.SourceClientId);
+            if (fam is not null)
+            {
+                var map = BuildTallySyncMap(
+                    fam,
+                    [link],
+                    new Dictionary<long, Dictionary<long, JournalVoucher>>
+                    {
+                        [link.TargetClientId] = new() { [voucher.PersistentId] = voucher }
+                    });
+                map.TryGetValue(link.Id, out cpSync);
+            }
+        }
+
+        var lines = voucher is null
+            ? Array.Empty<InterBranchJournalLineSummary>()
+            : voucher.Lines
+                .OrderBy(l => l.LineNumber)
+                .Select(l => new InterBranchJournalLineSummary(
+                    l.LineNumber,
+                    l.DrCr,
+                    l.LedgerName,
+                    l.Amount,
+                    l.LineRole))
+                .ToArray();
+
+        return new InterBranchCounterpartDetail(
+            link,
+            voucher is not null,
+            voucher?.PersistentId ?? 0,
+            voucher?.VoucherNumber ?? link.CounterpartJournalNumber,
+            voucher?.VoucherDate ?? link.TransactionDate,
+            voucher?.VoucherType ?? "Journal",
+            voucher?.WorkflowStatus ?? string.Empty,
+            voucher?.Narration ?? link.Narration,
+            voucher?.ReferenceNumber ?? link.ReferenceNumber,
+            lines,
+            cpSync,
+            matchedBankAccount,
+            matchedDate,
+            matchedNarration);
     }
 
     public IReadOnlyList<MasterRecord> GetTargetLedgerOptions(long targetClientId, string financialYear, string excludeLedgerName)
@@ -810,9 +958,16 @@ public sealed class BranchDivisionEngine
             row.MappingStatus = "Mapped";
             changed = true;
         }
-        if (!row.Mode.Equals("Contra", StringComparison.OrdinalIgnoreCase))
+        // In separate branch books, a sibling branch ledger lives under 'Branch / Divisions'
+        // (not Bank Accounts / Cash-in-Hand). Tally rejects Contra vouchers referencing a
+        // Branch / Divisions ledger, so outflow stays Payment (Dr Sibling Branch / Cr Bank)
+        // and inflow stays Receipt (Dr Bank / Cr Sibling Branch).
+        var expectedMode = row.Credit > AmountTolerance && row.Debit <= AmountTolerance
+            ? "Receipt"
+            : "Payment";
+        if (!row.Mode.Equals(expectedMode, StringComparison.OrdinalIgnoreCase))
         {
-            row.Mode = "Contra";
+            row.Mode = expectedMode;
             changed = true;
         }
         if (!row.MatchId.Equals(matchId, StringComparison.OrdinalIgnoreCase))
@@ -823,6 +978,14 @@ public sealed class BranchDivisionEngine
         if (changed)
             _banking.SaveTransaction(row);
         return changed;
+    }
+
+    private static bool ResolveBankCounterpartIsDebit(BankTransactionRecord tx)
+    {
+        var mode = (tx.Mode ?? string.Empty).Trim().ToUpperInvariant();
+        if (mode == "PAYMENT") return true;
+        if (mode == "RECEIPT") return false;
+        return tx.Debit > AmountTolerance;
     }
 
     private static IReadOnlyList<InterBranchLedgerSummary> ComputeBranchSummaries(
@@ -844,14 +1007,23 @@ public sealed class BranchDivisionEngine
             {
                 if (sibling.ClientId == branch.ClientId) continue;
                 var ledgerName = ledgerMap[branch.ClientId][sibling.ClientId];
+                var opening = activeLedgers
+                    .Where(m => m.Name.Trim().Equals(ledgerName, StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(m => (m.Source ?? string.Empty).Contains("Tally", StringComparison.OrdinalIgnoreCase))
+                    .ThenByDescending(m => m.OpeningBalance.HasValue)
+                    .Select(m => m.OpeningBalance ?? 0m)
+                    .FirstOrDefault();
+
                 decimal dr = 0m, cr = 0m;
                 var count = 0;
 
                 foreach (var tx in bankRowsByBranch[branch.ClientId])
                 {
                     if (!MatchesSiblingLedgerName(tx.LedgerName, sibling, ledgerName, activeLedgers)) continue;
-                    if (tx.Debit > AmountTolerance) { dr += tx.Debit; count++; }
-                    else if (tx.Credit > AmountTolerance) { cr += tx.Credit; count++; }
+                    var amount = tx.Debit > AmountTolerance ? tx.Debit : tx.Credit;
+                    if (amount <= AmountTolerance) continue;
+                    if (ResolveBankCounterpartIsDebit(tx)) { dr += amount; count++; }
+                    else { cr += amount; count++; }
                 }
 
                 foreach (var entry in cashRowsByBranch[branch.ClientId])
@@ -860,6 +1032,11 @@ public sealed class BranchDivisionEngine
                     if (!MatchesSiblingLedgerName(effective, sibling, ledgerName, activeLedgers)) continue;
                     if (entry.Debit > AmountTolerance) { dr += entry.Debit; count++; }
                     else if (entry.Credit > AmountTolerance) { cr += entry.Credit; count++; }
+                    else if (entry.Amount > AmountTolerance)
+                    {
+                        if (entry.SingleDrCr.StartsWith("D", StringComparison.OrdinalIgnoreCase)) { dr += entry.Amount; count++; }
+                        else if (entry.SingleDrCr.StartsWith("C", StringComparison.OrdinalIgnoreCase)) { cr += entry.Amount; count++; }
+                    }
                 }
 
                 foreach (var voucher in journalRowsByBranch[branch.ClientId])
@@ -882,8 +1059,9 @@ public sealed class BranchDivisionEngine
                     ledgerName,
                     Math.Round(dr, 2),
                     Math.Round(cr, 2),
-                    Math.Round(dr - cr, 2),
-                    count));
+                    Math.Round(opening + dr - cr, 2),
+                    count,
+                    Math.Round(opening, 2)));
             }
         }
         return summaries;
@@ -891,17 +1069,139 @@ public sealed class BranchDivisionEngine
 
     private static void PreserveExistingCounterpartLink(
         InterBranchLinkRecord candidate,
-        Dictionary<string, InterBranchLinkRecord> existingByKey)
+        Dictionary<string, InterBranchLinkRecord> existingByKey,
+        Dictionary<long, Dictionary<long, JournalVoucher>> liveJournalsByBranch)
     {
         if (!existingByKey.TryGetValue(BuildLinkKey(candidate), out var prior)) return;
-        if (prior.Status == InterBranchMatchStatus.CounterpartJournalCreated && prior.CounterpartJournalId.HasValue)
+        if (prior.Status is not (InterBranchMatchStatus.CounterpartJournalCreated
+                or InterBranchMatchStatus.CounterpartDrifted
+                or InterBranchMatchStatus.SourceUnmappedOrphan) ||
+            !prior.CounterpartJournalId.HasValue)
+            return;
+
+        candidate.CounterpartJournalId = prior.CounterpartJournalId;
+        candidate.CounterpartJournalNumber = prior.CounterpartJournalNumber;
+        candidate.CounterpartLedgerName = prior.CounterpartLedgerName;
+
+        if (liveJournalsByBranch.TryGetValue(candidate.TargetClientId, out var tgtJournals) &&
+            tgtJournals.TryGetValue(prior.CounterpartJournalId.Value, out var liveVoucher))
         {
-            candidate.Status = prior.Status;
-            candidate.CounterpartJournalId = prior.CounterpartJournalId;
-            candidate.CounterpartJournalNumber = prior.CounterpartJournalNumber;
-            candidate.CounterpartLedgerName = prior.CounterpartLedgerName;
-            candidate.MatchReason = prior.MatchReason;
+            var mirrorLine = liveVoucher.Lines.FirstOrDefault(l =>
+                l.LedgerName.Trim().Equals(candidate.TargetMirrorBranchLedgerName.Trim(), StringComparison.OrdinalIgnoreCase));
+            var drifted = mirrorLine is null ||
+                          Math.Abs(mirrorLine.Amount - candidate.Amount) > AmountTolerance ||
+                          !mirrorLine.DrCr.Equals(candidate.TargetMirrorDrCr, StringComparison.OrdinalIgnoreCase);
+            if (drifted)
+            {
+                candidate.Status = InterBranchMatchStatus.CounterpartDrifted;
+                var actualDesc = mirrorLine is null
+                    ? "branch mirror line missing"
+                    : $"{mirrorLine.DrCr} {mirrorLine.Amount:N2}";
+                candidate.MatchReason = $"Drift detected on {candidate.TargetBranchName} Journal #{liveVoucher.VoucherNumber}: expected {candidate.TargetMirrorDrCr} {candidate.Amount:N2} on {candidate.TargetMirrorBranchLedgerName}, found {actualDesc}. Open Edit & Update to re-sync.";
+                return;
+            }
         }
+
+        candidate.Status = InterBranchMatchStatus.CounterpartJournalCreated;
+        candidate.MatchReason = prior.MatchReason;
+    }
+
+    private Dictionary<long, InterBranchTallySyncStatus> BuildTallySyncMap(
+        BranchFamily family,
+        IReadOnlyList<InterBranchLinkRecord> links,
+        Dictionary<long, Dictionary<long, JournalVoucher>> liveJournalsByBranch)
+    {
+        var map = new Dictionary<long, InterBranchTallySyncStatus>();
+        if (string.IsNullOrWhiteSpace(_databasePath) || !File.Exists(_databasePath) || links.Count == 0)
+            return map;
+
+        try
+        {
+            var roConn = new SqliteConnectionStringBuilder
+            {
+                DataSource = _databasePath,
+                Mode = SqliteOpenMode.ReadOnly,
+                Cache = SqliteCacheMode.Private
+            }.ToString();
+            using var connection = SqliteConnectionPolicy.Open(roConn);
+
+            var companyKeyByClient = new Dictionary<long, string>();
+            using (var linkCmd = connection.CreateCommand())
+            {
+                var ids = string.Join(",", family.Branches.Select(b => b.ClientId));
+                linkCmd.CommandText = $"SELECT ClientId, CompanyKey FROM TallyClientLinks WHERE ClientId IN ({ids}) AND TRIM(COALESCE(CompanyKey,'')) <> '';";
+                using var r = linkCmd.ExecuteReader();
+                while (r.Read())
+                    companyKeyByClient[r.GetInt64(0)] = r.GetString(1).Trim();
+            }
+
+            if (companyKeyByClient.Count == 0)
+                return map;
+
+            var indexedByClient = new Dictionary<long, List<(string Date, string VchNo, string VchType, string MasterId, string Dr, string Cr, decimal Amt)>>();
+            foreach (var (branchClientId, companyKey) in companyKeyByClient)
+            {
+                var rows = new List<(string, string, string, string, string, string, decimal)>();
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = """
+                    SELECT VoucherDate, VoucherNumber, VoucherType, MasterId, DebitLedgers, CreditLedgers, Amount
+                    FROM TallyVoucherIndex
+                    WHERE CompanyKey = $Key AND FinancialYear = $Fy;
+                    """;
+                cmd.Parameters.AddWithValue("$Key", companyKey);
+                cmd.Parameters.AddWithValue("$Fy", family.FinancialYear);
+                using var r = cmd.ExecuteReader();
+                while (r.Read())
+                {
+                    rows.Add((
+                        r.IsDBNull(0) ? string.Empty : r.GetString(0),
+                        r.IsDBNull(1) ? string.Empty : r.GetString(1),
+                        r.IsDBNull(2) ? string.Empty : r.GetString(2),
+                        r.IsDBNull(3) ? string.Empty : r.GetString(3),
+                        r.IsDBNull(4) ? string.Empty : r.GetString(4),
+                        r.IsDBNull(5) ? string.Empty : r.GetString(5),
+                        r.IsDBNull(6) ? 0m : Convert.ToDecimal(r.GetValue(6), System.Globalization.CultureInfo.InvariantCulture)));
+                }
+                indexedByClient[branchClientId] = rows;
+            }
+
+            foreach (var link in links)
+            {
+                if (!link.CounterpartJournalId.HasValue || link.CounterpartJournalId.Value <= 0)
+                    continue;
+                if (!indexedByClient.TryGetValue(link.TargetClientId, out var tallyRows))
+                {
+                    map[link.Id] = new InterBranchTallySyncStatus(false, string.Empty, "Journal", string.Empty);
+                    continue;
+                }
+
+                liveJournalsByBranch.TryGetValue(link.TargetClientId, out var targetJ);
+                JournalVoucher? voucher = null;
+                targetJ?.TryGetValue(link.CounterpartJournalId.Value, out voucher);
+                var expectedDate = (voucher?.VoucherDate ?? link.TransactionDate).ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+                var mirrorName = link.TargetMirrorBranchLedgerName.Trim();
+                var cpName = link.CounterpartLedgerName.Trim();
+                var amt = Math.Round(link.Amount, 2);
+
+                var hit = tallyRows.FirstOrDefault(t =>
+                    t.VchType.Contains("Journal", StringComparison.OrdinalIgnoreCase) &&
+                    t.Date.Equals(expectedDate, StringComparison.OrdinalIgnoreCase) &&
+                    Math.Abs(Math.Abs(t.Amt) - amt) <= AmountTolerance &&
+                    (t.Dr.Contains(mirrorName, StringComparison.OrdinalIgnoreCase) || t.Cr.Contains(mirrorName, StringComparison.OrdinalIgnoreCase)) &&
+                    (cpName.Length == 0 || t.Dr.Contains(cpName, StringComparison.OrdinalIgnoreCase) || t.Cr.Contains(cpName, StringComparison.OrdinalIgnoreCase)));
+
+                if (!string.IsNullOrEmpty(hit.MasterId) || !string.IsNullOrEmpty(hit.VchNo))
+                    map[link.Id] = new InterBranchTallySyncStatus(true, hit.VchNo, hit.VchType, hit.MasterId);
+                else
+                    map[link.Id] = new InterBranchTallySyncStatus(false, string.Empty, "Journal", string.Empty);
+            }
+        }
+        catch
+        {
+            // Non-fatal read-only enrichment; never block branch sync if Tally tables aren't present yet.
+        }
+
+        return map;
     }
 
     private static bool MatchesSiblingLedgerName(
@@ -1049,4 +1349,5 @@ public sealed class BranchDivisionEngine
 public sealed record InterBranchCounterpartResult(
     InterBranchLinkRecord Link,
     JournalVoucher JournalVoucher,
-    bool CreatedNewLedger);
+    bool CreatedNewLedger,
+    bool WasUpdated = false);

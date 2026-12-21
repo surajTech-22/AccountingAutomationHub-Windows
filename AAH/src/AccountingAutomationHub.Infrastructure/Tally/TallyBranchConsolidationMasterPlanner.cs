@@ -40,7 +40,11 @@ public static class TallyBranchConsolidationMasterPlanner
         ("Loans (Liability)", "Loans"),
         ("Capital Account", "Capital"),
         ("Investments", "Investments"),
-        ("Stock-in-Hand", "Stock")
+        ("Stock-in-Hand", "Stock"),
+        // Inter-branch current accounts live under Tally's built-in Primary group
+        // 'Branch / Divisions'. Mapping them to per-branch subgroups keeps consolidated
+        // Tally export working cleanly whenever sibling branch ledgers are posted.
+        ("Branch / Divisions", "Branch / Divisions")
     ];
 
     /// <summary>
