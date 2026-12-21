@@ -20,6 +20,39 @@ using AccountingAutomationHub.Infrastructure.Tally;
 
 namespace AccountingAutomationHub.Desktop.Services;
 
+public sealed class TallyAuthoritySyncedEventArgs : EventArgs
+{
+    public long ClientId { get; init; }
+    public string FinancialYear { get; init; } = string.Empty;
+    public string CompanyKey { get; init; } = string.Empty;
+    public string CompanyName { get; init; } = string.Empty;
+    public long AlterId { get; init; }
+    public string ChangeToken { get; init; } = string.Empty;
+    public int FyVoucherCount { get; init; }
+    public int VoucherCount { get; init; }
+    public DateTime SyncedUtc { get; init; }
+    public string Reason { get; init; } = string.Empty;
+    public bool MastersChanged { get; init; }
+    public bool VouchersChanged { get; init; }
+}
+
+public sealed record TallyClientAuthoritySnapshot(
+    long ClientId,
+    string FinancialYear,
+    string CompanyKey,
+    string CompanyName,
+    bool IsConnected,
+    bool IsLinkedCompanyOpen,
+    bool IsBusy,
+    bool IsAutoTallyImportEnabled,
+    long LastAlterId,
+    string LastTallyChangeToken,
+    int LastFyVoucherCount,
+    int LastVoucherCount,
+    int MasterCount,
+    DateTime LastSyncUtc,
+    string LastStatus);
+
 public sealed class TallyLiveConnectionCoordinator :
     ViewModelBase,
     IDisposable
@@ -292,6 +325,7 @@ public sealed class TallyLiveConnectionCoordinator :
     public ObservableCollection<TallyCompanyInfo> OpenCompanies { get; } = [];
 
     public event EventHandler? Changed;
+    public event EventHandler<TallyAuthoritySyncedEventArgs>? AuthoritySynchronized;
 
     public TallyCompanyInfo? SelectedCompany
     {
@@ -2883,6 +2917,134 @@ Tally-style report availability
             : _repository.GetLinkForClient(client.Id);
     }
 
+    public TallyClientAuthoritySnapshot? GetCurrentAuthoritySnapshot()
+    {
+        var client = _clientContext.CurrentClient;
+        return client is null
+            ? null
+            : GetAuthoritySnapshotForClient(client.Id, client.FinancialYear);
+    }
+
+    public TallyClientAuthoritySnapshot? GetAuthoritySnapshotForClient(
+        long clientId,
+        string? financialYear = null)
+    {
+        if (_disposed || clientId <= 0)
+            return null;
+
+        var client = _clientContext.CurrentClient is { } active && active.Id == clientId
+            ? active
+            : _clientRepository.GetById(clientId);
+        var fy = !string.IsNullOrWhiteSpace(financialYear)
+            ? financialYear.Trim()
+            : (client?.FinancialYear ?? string.Empty).Trim();
+        var link = _repository.GetLinkForClient(clientId);
+        if (link is null || string.IsNullOrWhiteSpace(link.CompanyKey))
+            return null;
+
+        var state = fy.Length > 0
+            ? _repository.GetBankSyncState(clientId, fy, link.CompanyKey)
+            : null;
+        var isOpen = IsCompanyOpenInCoordinator(link.CompanyKey);
+        var autoImportEnabled = client is null ||
+            AutoTallyImportPreference.IsEnabled(_clientPreferenceRepository, client);
+
+        var lastSyncUtc = DateTime.MinValue;
+        if (state is not null)
+        {
+            if (state.LastIncrementalSyncUtc > lastSyncUtc)
+                lastSyncUtc = state.LastIncrementalSyncUtc;
+            if (state.LastFullSyncUtc > lastSyncUtc)
+                lastSyncUtc = state.LastFullSyncUtc;
+        }
+        if (link.LastMasterSyncUtc > lastSyncUtc)
+            lastSyncUtc = link.LastMasterSyncUtc;
+        if (link.LastSeenUtc > lastSyncUtc)
+            lastSyncUtc = link.LastSeenUtc;
+
+        var changeToken = !string.IsNullOrWhiteSpace(state?.LastTallyChangeToken)
+            ? state!.LastTallyChangeToken
+            : link.LastChangeToken;
+        var voucherCount = state is { LastVoucherCount: > 0 }
+            ? state.LastVoucherCount
+            : link.VoucherCount;
+        var lastStatus = !string.IsNullOrWhiteSpace(state?.LastStatus)
+            ? state!.LastStatus
+            : link.LastSyncStatus;
+
+        return new TallyClientAuthoritySnapshot(
+            ClientId: clientId,
+            FinancialYear: fy,
+            CompanyKey: link.CompanyKey,
+            CompanyName: link.CompanyName,
+            IsConnected: IsConnected,
+            IsLinkedCompanyOpen: isOpen,
+            IsBusy: IsBusy,
+            IsAutoTallyImportEnabled: autoImportEnabled,
+            LastAlterId: state?.LastAlterId ?? 0L,
+            LastTallyChangeToken: changeToken,
+            LastFyVoucherCount: state?.LastFyVoucherCount ?? 0,
+            LastVoucherCount: voucherCount,
+            MasterCount: link.MasterCount,
+            LastSyncUtc: lastSyncUtc,
+            LastStatus: lastStatus);
+    }
+
+    private bool IsCompanyOpenInCoordinator(string companyKey)
+    {
+        if (string.IsNullOrWhiteSpace(companyKey))
+            return false;
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                return OpenCompanies.Any(company =>
+                    company.CompanyKey.Equals(companyKey, StringComparison.OrdinalIgnoreCase));
+            }
+            catch (InvalidOperationException)
+            {
+                // Retry if OpenCompanies is modified concurrently on the UI dispatcher.
+            }
+        }
+        return false;
+    }
+
+    private void RaiseAuthoritySynchronized(
+        ClientProfile client,
+        TallyCompanyInfo company,
+        TallyBankSyncState? committedState,
+        string reason,
+        bool mastersChanged,
+        bool vouchersChanged)
+    {
+        try
+        {
+            var syncedUtc = committedState is { LastIncrementalSyncUtc: var inc } && inc > DateTime.MinValue
+                ? inc
+                : DateTime.UtcNow;
+            AuthoritySynchronized?.Invoke(this, new TallyAuthoritySyncedEventArgs
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                CompanyKey = company.CompanyKey,
+                CompanyName = company.Name,
+                AlterId = committedState?.LastAlterId ?? 0L,
+                ChangeToken = committedState?.LastTallyChangeToken ?? string.Empty,
+                FyVoucherCount = committedState?.LastFyVoucherCount ?? 0,
+                VoucherCount = committedState?.LastVoucherCount ?? 0,
+                SyncedUtc = syncedUtc,
+                Reason = reason,
+                MastersChanged = mastersChanged,
+                VouchersChanged = vouchersChanged
+            });
+        }
+        catch
+        {
+            // Subscriber notifications must never fail Tally authority synchronization.
+        }
+    }
+
     public bool IsCurrentSelectionPending()
     {
         var selected = SelectedCompany;
@@ -3413,6 +3575,10 @@ Tally-style report availability
                     postImportIndex = nativeIndex.ToArray();
             }
 
+            var authorityCommitted = false;
+            var mastersChanged = false;
+            var vouchersChanged = false;
+
             if (needBaseline)
             {
                 LastOperationStatus = forceFullBaseline
@@ -3529,6 +3695,9 @@ Tally-style report availability
                     _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Journal,
                         $"{reason}: live Tally Voucher authority synchronized");
                 LastOperationStatus = $"{reason}: complete baseline ready • ALTERID {baselineAlterId:N0} • {vouchers.Count:N0} FY Voucher indexes + {fullVouchers.Count:N0} complete Voucher object(s) • missing bound {missingVoucherBindings.Missing:N0} (delete-candidate {missingVoucherBindings.MissingCandidates:N0}, rebind {missingVoucherBindings.RebindRequired:N0}).";
+                authorityCommitted = true;
+                mastersChanged = masterResult.UpsertedObjects > 0;
+                vouchersChanged = vouchers.Count > 0 || fullVouchers.Count > 0;
             }
             else if (marker.HasReliableAlterId &&
                      marker.LastAlterId <= state!.LastAlterId &&
@@ -3632,6 +3801,9 @@ Tally-style report availability
                 if (delta.Vouchers.Count > 0 || delta.FullVouchers.Count > 0)
                     _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Journal, currentState.LastStatus);
                 LastOperationStatus = currentState.LastStatus;
+                authorityCommitted = true;
+                mastersChanged = masterDelta.UpsertedObjects > 0;
+                vouchersChanged = delta.Vouchers.Count > 0 || delta.FullVouchers.Count > 0;
             }
 
             // Link duplicate detection + cleanup right after baseline/delta authority sync and BEFORE
@@ -3678,8 +3850,22 @@ Tally-style report availability
                 QueueReportAuthorityWarmup(client, company, fromDate, toDate, reportAuthorityState.LastAlterId);
             }
 
+            if (autoDuplicatesDeleted > 0 || aahVouchersDeleted > 0 || mergeWroteToTally)
+            {
+                authorityCommitted = true;
+                vouchersChanged = true;
+            }
+
             IsConnected = true;
             ConnectionStatus = "Tally connected • authority current";
+
+            if (authorityCommitted)
+            {
+                var committedState = _repository.GetBankSyncState(
+                    client.Id, client.FinancialYear, company.CompanyKey);
+                RaiseAuthoritySynchronized(
+                    client, company, committedState, reason, mastersChanged, vouchersChanged);
+            }
         }
         catch (Exception exception)
         {

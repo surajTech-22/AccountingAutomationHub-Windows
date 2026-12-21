@@ -2,12 +2,19 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using AccountingAutomationHub.Application.Banking;
+using AccountingAutomationHub.Application.Journals;
 using AccountingAutomationHub.Application.Masters;
+using AccountingAutomationHub.Application.Purchases;
 using AccountingAutomationHub.Application.Reconciliation;
+using AccountingAutomationHub.Application.Sales;
+using AccountingAutomationHub.Domain.Accounting;
 using AccountingAutomationHub.Domain.Banking;
 using AccountingAutomationHub.Domain.Common;
+using AccountingAutomationHub.Domain.Journals;
 using AccountingAutomationHub.Domain.Masters;
+using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Domain.Reconciliation;
+using AccountingAutomationHub.Domain.Sales;
 using AccountingAutomationHub.Domain.Tally;
 using AccountingAutomationHub.Infrastructure.Accounting;
 using AccountingAutomationHub.Infrastructure.Tally;
@@ -26,7 +33,10 @@ public sealed class AccountingPartyLedgerBookSource(
     IBankingRepository bankingRepository,
     SqliteTallyRepository tallyRepository,
     ILedgerVerificationRepository verificationRepository,
-    Func<long, (bool IsLive, string StatusText)>? liveTallyStatusProvider = null) : IPartyLedgerBookSource
+    Func<long, (bool IsLive, string StatusText)>? liveTallyStatusProvider = null,
+    IJournalRepository? journalRepository = null,
+    IPurchaseRecordRepository? purchaseRepository = null,
+    ISalesRecordRepository? salesRepository = null) : IPartyLedgerBookSource
 {
     private static readonly HashSet<string> ExpenseOrAssetRoots = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -226,15 +236,80 @@ public sealed class AccountingPartyLedgerBookSource(
                 ledgerTotalService.Get(clientId, fy, d.Name)?.ClosingBalance ?? d.OpeningBalance ?? 0m);
         }
 
-        // Convert AAH movements
+        // Pre-index source records so every AAH movement carries its exact PersistentRecordId, clean SourceModule & stable EntryId
+        var cashByEntryId = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var cashIds = new HashSet<long>();
+        try
+        {
+            foreach (var ce in bankingRepository.GetCashEntries(clientId, fy) ?? [])
+            {
+                if (ce.Id > 0) cashIds.Add(ce.Id);
+                if (!string.IsNullOrWhiteSpace(ce.EntryId) && ce.Id > 0)
+                    cashByEntryId.TryAdd(ce.EntryId.Trim(), ce.Id);
+            }
+        }
+        catch { /* non-fatal */ }
+
+        var journalByNumber = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var journalIds = new HashSet<long>();
+        try
+        {
+            foreach (var jv in journalRepository?.GetVouchers(clientId, fy) ?? [])
+            {
+                if (jv.PersistentId > 0) journalIds.Add(jv.PersistentId);
+                if (!string.IsNullOrWhiteSpace(jv.VoucherNumber) && jv.PersistentId > 0)
+                    journalByNumber.TryAdd(jv.VoucherNumber.Trim(), jv.PersistentId);
+            }
+        }
+        catch { /* non-fatal */ }
+
+        var purchaseByDocDate = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var pr in purchaseRepository?.GetRecords(clientId, fy) ?? [])
+            {
+                if (pr.PersistentId <= 0 || string.IsNullOrWhiteSpace(pr.DocumentNumber)) continue;
+                var d = (pr.GstDate ?? pr.DocumentDate ?? default).Date;
+                var key = $"{d:yyyyMMdd}|{NormalizeDocKey(pr.DocumentNumber)}|{TallyMasterIdentity.Key(pr.SupplierName)}";
+                purchaseByDocDate.TryAdd(key, pr.PersistentId);
+            }
+        }
+        catch { /* non-fatal */ }
+
+        var salesByDocDate = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var sr in salesRepository?.GetRecords(clientId, fy) ?? [])
+            {
+                if (sr.PersistentId <= 0 || string.IsNullOrWhiteSpace(sr.DocumentNumber)) continue;
+                var d = (sr.GstDate ?? sr.DocumentDate ?? default).Date;
+                var key = $"{d:yyyyMMdd}|{NormalizeDocKey(sr.DocumentNumber)}|{TallyMasterIdentity.Key(sr.CustomerName)}";
+                salesByDocDate.TryAdd(key, sr.PersistentId);
+            }
+        }
+        catch { /* non-fatal */ }
+
+        // Convert AAH movements with stable EntryId + PersistentRecordId + Clean SourceModule
+        var usedEntryIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var seq = 1;
         foreach (var mv in aahMovements)
         {
+            var rawSource = (mv.Source ?? string.Empty).Trim();
+            var (cleanModule, recordId, baseEntryId) = ResolveAahMovementIdentity(
+                rawSource, mv, partyKey, cashByEntryId, cashIds, journalByNumber, journalIds, purchaseByDocDate, salesByDocDate, seq++);
+
+            var finalEntryId = baseEntryId;
+            var dupSuffix = 2;
+            while (!usedEntryIds.Add(finalEntryId))
+                finalEntryId = $"{baseEntryId}#{dupSuffix++}";
+
             snapshot.AahEntries.Add(new PartyLedgerBookEntry
             {
-                EntryId = $"AAH-{seq++}",
+                EntryId = finalEntryId,
                 SourceSystem = "AAH",
-                SourceModule = mv.Source,
+                SourceModule = cleanModule,
+                SourceKey = rawSource,
+                PersistentRecordId = recordId,
                 Date = mv.Date.Date,
                 VoucherType = mv.VoucherType,
                 VoucherNumber = mv.VoucherNumber,
@@ -243,7 +318,8 @@ public sealed class AccountingPartyLedgerBookSource(
                 Narration = mv.Narration,
                 OtherLedgers = mv.Particulars,
                 Debit = mv.Debit,
-                Credit = mv.Credit
+                Credit = mv.Credit,
+                CreatedByAah = true
             });
         }
 
@@ -359,6 +435,661 @@ public sealed class AccountingPartyLedgerBookSource(
         }
 
         return result.OrderBy(x => x.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+    }
+
+    public VoucherInspectionDetail? LoadAahVoucherDetail(
+        long clientId,
+        string financialYear,
+        PartyLedgerBookEntry entry)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || entry is null)
+            return null;
+
+        var fy = financialYear.Trim();
+        var module = entry.CleanModuleName;
+        var masters = masterRepository.Get(clientId, fy, includeArchived: false) ?? [];
+        var groupByLedger = SelectAuthoritativeLedgers(masters)
+            .ToDictionary(m => TallyMasterIdentity.Key(m.Name), m => (m.Parent ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase);
+
+        string LookupGroup(string? ledgerName) =>
+            string.IsNullOrWhiteSpace(ledgerName)
+                ? string.Empty
+                : groupByLedger.GetValueOrDefault(TallyMasterIdentity.Key(ledgerName), string.Empty);
+
+        if (module.Equals("Journal", StringComparison.OrdinalIgnoreCase))
+        {
+            var vouchers = journalRepository?.GetVouchers(clientId, fy) ?? [];
+            JournalVoucher? jv = null;
+            if (entry.PersistentRecordId > 0)
+                jv = vouchers.FirstOrDefault(v => v.PersistentId == entry.PersistentRecordId);
+            if (jv is null && !string.IsNullOrWhiteSpace(entry.VoucherNumber))
+                jv = vouchers.FirstOrDefault(v =>
+                    v.VoucherNumber.Equals(entry.VoucherNumber.Trim(), StringComparison.OrdinalIgnoreCase) &&
+                    v.VoucherDate.Date == entry.Date.Date);
+            if (jv is null)
+                jv = vouchers.FirstOrDefault(v =>
+                    v.VoucherDate.Date == entry.Date.Date &&
+                    (v.Lines ?? []).Any(l => Math.Abs(l.Amount - Math.Max(entry.Debit, entry.Credit)) <= 0.01m));
+
+            if (jv is not null)
+            {
+                return new VoucherInspectionDetail
+                {
+                    SourceSystem = "AAH",
+                    SourceModule = "Journal",
+                    PersistentRecordId = jv.PersistentId,
+                    VoucherType = string.IsNullOrWhiteSpace(jv.VoucherType) ? "Journal" : jv.VoucherType,
+                    VoucherNumber = jv.VoucherNumber ?? string.Empty,
+                    ReferenceNumber = jv.ReferenceNumber ?? string.Empty,
+                    Date = jv.VoucherDate.Date,
+                    Narration = jv.Narration ?? string.Empty,
+                    CanAlterInline = jv.PersistentId > 0,
+                    CanDeleteInAah = jv.PersistentId > 0,
+                    Lines = (jv.Lines ?? [])
+                        .OrderBy(l => l.LineNumber)
+                        .Select(l => new VoucherDetailLine
+                        {
+                            DrCr = l.DrCr.Equals("Cr", StringComparison.OrdinalIgnoreCase) ? "Cr" : "Dr",
+                            LedgerName = l.LedgerName ?? string.Empty,
+                            ParentGroup = LookupGroup(l.LedgerName),
+                            Amount = Math.Abs(l.Amount),
+                            LineRole = l.LineRole ?? string.Empty
+                        })
+                        .ToList()
+                };
+            }
+        }
+        else if (module.Equals("Cash", StringComparison.OrdinalIgnoreCase))
+        {
+            var cashEntries = bankingRepository.GetCashEntries(clientId, fy) ?? [];
+            CashEntryRecord? ce = null;
+            if (entry.PersistentRecordId > 0)
+                ce = cashEntries.FirstOrDefault(c => c.Id == entry.PersistentRecordId);
+            if (ce is null && !string.IsNullOrWhiteSpace(entry.VoucherNumber))
+                ce = cashEntries.FirstOrDefault(c =>
+                    c.EntryId.Equals(entry.VoucherNumber.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    c.ReferenceNumber.Equals(entry.VoucherNumber.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (ce is null)
+                ce = cashEntries.FirstOrDefault(c =>
+                    c.EntryDate.Date == entry.Date.Date &&
+                    Math.Abs(c.Amount - Math.Max(entry.Debit, entry.Credit)) <= 0.01m);
+
+            if (ce is not null)
+            {
+                var partyName = !string.IsNullOrWhiteSpace(ce.MappedMasterLedger) ? ce.MappedMasterLedger.Trim() : (ce.EntryLedger ?? string.Empty).Trim();
+                var commonName = (ce.CommonLedger ?? string.Empty).Trim();
+                var isPartyDr = ce.Debit > 0m;
+                var amt = Math.Abs(ce.Amount);
+                return new VoucherInspectionDetail
+                {
+                    SourceSystem = "AAH",
+                    SourceModule = "Cash",
+                    PersistentRecordId = ce.Id,
+                    VoucherType = string.IsNullOrWhiteSpace(ce.VoucherType) ? (isPartyDr ? "Payment" : "Receipt") : ce.VoucherType,
+                    VoucherNumber = !string.IsNullOrWhiteSpace(ce.EntryId) ? ce.EntryId : ce.Id.ToString(CultureInfo.InvariantCulture),
+                    ReferenceNumber = ce.ReferenceNumber ?? string.Empty,
+                    Date = ce.EntryDate.Date,
+                    Narration = ce.Narration ?? string.Empty,
+                    CommonLedger = commonName,
+                    PartyLedgerName = partyName,
+                    CanAlterInline = ce.Id > 0,
+                    CanDeleteInAah = ce.Id > 0,
+                    Lines =
+                    [
+                        new VoucherDetailLine
+                        {
+                            DrCr = isPartyDr ? "Dr" : "Cr",
+                            LedgerName = partyName,
+                            ParentGroup = LookupGroup(partyName),
+                            Amount = amt,
+                            LineRole = "Party"
+                        },
+                        new VoucherDetailLine
+                        {
+                            DrCr = isPartyDr ? "Cr" : "Dr",
+                            LedgerName = commonName,
+                            ParentGroup = LookupGroup(commonName),
+                            Amount = amt,
+                            LineRole = "Cash"
+                        }
+                    ]
+                };
+            }
+        }
+        else if (module.Equals("Banking", StringComparison.OrdinalIgnoreCase))
+        {
+            var accounts = (bankingRepository.GetAccounts(clientId, fy) ?? [])
+                .GroupBy(a => a.Id)
+                .ToDictionary(g => g.Key, g => g.First());
+            var txs = bankingRepository.GetTransactions(clientId, fy, includeArchived: false) ?? [];
+            BankTransactionRecord? tx = null;
+            if (entry.PersistentRecordId > 0)
+                tx = txs.FirstOrDefault(t => t.Id == entry.PersistentRecordId);
+            if (tx is null)
+                tx = txs.FirstOrDefault(t =>
+                    t.TransactionDate.Date == entry.Date.Date &&
+                    Math.Abs(t.Amount - Math.Max(entry.Debit, entry.Credit)) <= 0.01m &&
+                    (string.IsNullOrWhiteSpace(entry.ReferenceNumber) ||
+                     (t.ReferenceNumber ?? string.Empty).Equals(entry.ReferenceNumber.Trim(), StringComparison.OrdinalIgnoreCase)));
+
+            if (tx is not null)
+            {
+                var bankLedger = accounts.TryGetValue(tx.BankAccountId, out var acc)
+                    ? acc.AuthorityName
+                    : (!string.IsNullOrWhiteSpace(tx.BankAccountName) ? tx.BankAccountName.Trim() : "Bank Account");
+                var mappedLedger = string.IsNullOrWhiteSpace(tx.LedgerName) ? "(Unmapped)" : tx.LedgerName.Trim();
+                var isPayment = (tx.Mode ?? string.Empty).Equals("PAYMENT", StringComparison.OrdinalIgnoreCase) || tx.Debit > 0m;
+                var amt = Math.Abs(tx.Amount);
+                return new VoucherInspectionDetail
+                {
+                    SourceSystem = "AAH",
+                    SourceModule = "Banking",
+                    PersistentRecordId = tx.Id,
+                    VoucherType = string.IsNullOrWhiteSpace(tx.Mode) ? (isPayment ? "Payment" : "Receipt") : tx.Mode,
+                    VoucherNumber = !string.IsNullOrWhiteSpace(tx.ReferenceNumber) ? tx.ReferenceNumber : $"BANK-{tx.Id}",
+                    ReferenceNumber = tx.ReferenceNumber ?? string.Empty,
+                    Date = tx.TransactionDate.Date,
+                    Narration = tx.Narration ?? string.Empty,
+                    CommonLedger = bankLedger,
+                    PartyLedgerName = mappedLedger,
+                    CanAlterInline = tx.Id > 0,
+                    CanDeleteInAah = false,
+                    Lines =
+                    [
+                        new VoucherDetailLine
+                        {
+                            DrCr = isPayment ? "Dr" : "Cr",
+                            LedgerName = mappedLedger,
+                            ParentGroup = LookupGroup(mappedLedger),
+                            Amount = amt,
+                            LineRole = "Mapped Ledger"
+                        },
+                        new VoucherDetailLine
+                        {
+                            DrCr = isPayment ? "Cr" : "Dr",
+                            LedgerName = bankLedger,
+                            ParentGroup = LookupGroup(bankLedger),
+                            Amount = amt,
+                            LineRole = "Bank Account"
+                        }
+                    ]
+                };
+            }
+        }
+        else if (module.Equals("Purchase", StringComparison.OrdinalIgnoreCase))
+        {
+            var records = purchaseRepository?.GetRecords(clientId, fy) ?? [];
+            var docKey = NormalizeDocKey(entry.VoucherNumber.Length > 0 ? entry.VoucherNumber : entry.DocumentKey);
+            var matched = records.Where(r =>
+                (entry.PersistentRecordId > 0 && r.PersistentId == entry.PersistentRecordId) ||
+                (docKey.Length > 0 &&
+                 NormalizeDocKey(r.DocumentNumber).Equals(docKey, StringComparison.OrdinalIgnoreCase) &&
+                 ((r.GstDate ?? r.DocumentDate ?? default).Date == entry.Date.Date))).ToList();
+            if (matched.Count > 0)
+            {
+                var first = matched[0];
+                var isDebitNote = (first.Destination ?? string.Empty).Contains("Debit", StringComparison.OrdinalIgnoreCase);
+                var lines = new List<VoucherDetailLine>();
+                var partyTotal = matched.Sum(r => Math.Abs(r.DocumentValue));
+                lines.Add(new VoucherDetailLine
+                {
+                    DrCr = isDebitNote ? "Dr" : "Cr",
+                    LedgerName = first.SupplierName ?? string.Empty,
+                    ParentGroup = LookupGroup(first.SupplierName),
+                    Amount = partyTotal,
+                    LineRole = "Supplier"
+                });
+                foreach (var r in matched)
+                {
+                    if (Math.Abs(r.TaxableValue) > 0.005m)
+                    {
+                        lines.Add(new VoucherDetailLine
+                        {
+                            DrCr = isDebitNote ? "Cr" : "Dr",
+                            LedgerName = string.IsNullOrWhiteSpace(r.PurchaseLedger) ? "Purchase Accounts" : r.PurchaseLedger,
+                            ParentGroup = LookupGroup(r.PurchaseLedger),
+                            Amount = Math.Abs(r.TaxableValue),
+                            LineRole = "Taxable"
+                        });
+                    }
+                    if (Math.Abs(r.Igst) > 0.005m) lines.Add(new VoucherDetailLine { DrCr = isDebitNote ? "Cr" : "Dr", LedgerName = "Input IGST", Amount = Math.Abs(r.Igst), LineRole = "Tax" });
+                    if (Math.Abs(r.Cgst) > 0.005m) lines.Add(new VoucherDetailLine { DrCr = isDebitNote ? "Cr" : "Dr", LedgerName = "Input CGST", Amount = Math.Abs(r.Cgst), LineRole = "Tax" });
+                    if (Math.Abs(r.Sgst) > 0.005m) lines.Add(new VoucherDetailLine { DrCr = isDebitNote ? "Cr" : "Dr", LedgerName = "Input SGST", Amount = Math.Abs(r.Sgst), LineRole = "Tax" });
+                }
+                return new VoucherInspectionDetail
+                {
+                    SourceSystem = "AAH",
+                    SourceModule = "Purchase",
+                    PersistentRecordId = first.PersistentId,
+                    VoucherType = string.IsNullOrWhiteSpace(entry.VoucherType) ? (first.Destination ?? "Purchase") : entry.VoucherType,
+                    VoucherNumber = first.DocumentNumber ?? string.Empty,
+                    ReferenceNumber = first.DocumentNumber ?? string.Empty,
+                    Date = (first.GstDate ?? first.DocumentDate ?? entry.Date).Date,
+                    Narration = first.DifferenceDetails ?? entry.Narration ?? string.Empty,
+                    PartyLedgerName = first.SupplierName ?? string.Empty,
+                    CanAlterInline = false,
+                    CanDeleteInAah = first.PersistentId > 0,
+                    Lines = lines
+                };
+            }
+        }
+        else if (module.Equals("Sales", StringComparison.OrdinalIgnoreCase))
+        {
+            var records = salesRepository?.GetRecords(clientId, fy) ?? [];
+            var docKey = NormalizeDocKey(entry.VoucherNumber.Length > 0 ? entry.VoucherNumber : entry.DocumentKey);
+            var matched = records.Where(r =>
+                (entry.PersistentRecordId > 0 && r.PersistentId == entry.PersistentRecordId) ||
+                (docKey.Length > 0 &&
+                 NormalizeDocKey(r.DocumentNumber).Equals(docKey, StringComparison.OrdinalIgnoreCase) &&
+                 ((r.GstDate ?? r.DocumentDate ?? default).Date == entry.Date.Date))).ToList();
+            if (matched.Count > 0)
+            {
+                var first = matched[0];
+                var isCreditNote = (first.Destination ?? string.Empty).Contains("Credit", StringComparison.OrdinalIgnoreCase);
+                var lines = new List<VoucherDetailLine>();
+                var partyTotal = matched.Sum(r => Math.Abs(r.DocumentValue));
+                lines.Add(new VoucherDetailLine
+                {
+                    DrCr = isCreditNote ? "Cr" : "Dr",
+                    LedgerName = first.CustomerName ?? string.Empty,
+                    ParentGroup = LookupGroup(first.CustomerName),
+                    Amount = partyTotal,
+                    LineRole = "Customer"
+                });
+                foreach (var r in matched)
+                {
+                    if (Math.Abs(r.TaxableValue) > 0.005m)
+                    {
+                        lines.Add(new VoucherDetailLine
+                        {
+                            DrCr = isCreditNote ? "Dr" : "Cr",
+                            LedgerName = string.IsNullOrWhiteSpace(r.SalesLedger) ? "Sales Accounts" : r.SalesLedger,
+                            ParentGroup = LookupGroup(r.SalesLedger),
+                            Amount = Math.Abs(r.TaxableValue),
+                            LineRole = "Taxable"
+                        });
+                    }
+                    if (Math.Abs(r.Igst) > 0.005m) lines.Add(new VoucherDetailLine { DrCr = isCreditNote ? "Dr" : "Cr", LedgerName = "Output IGST", Amount = Math.Abs(r.Igst), LineRole = "Tax" });
+                    if (Math.Abs(r.Cgst) > 0.005m) lines.Add(new VoucherDetailLine { DrCr = isCreditNote ? "Dr" : "Cr", LedgerName = "Output CGST", Amount = Math.Abs(r.Cgst), LineRole = "Tax" });
+                    if (Math.Abs(r.Sgst) > 0.005m) lines.Add(new VoucherDetailLine { DrCr = isCreditNote ? "Dr" : "Cr", LedgerName = "Output SGST", Amount = Math.Abs(r.Sgst), LineRole = "Tax" });
+                }
+                return new VoucherInspectionDetail
+                {
+                    SourceSystem = "AAH",
+                    SourceModule = "Sales",
+                    PersistentRecordId = first.PersistentId,
+                    VoucherType = string.IsNullOrWhiteSpace(entry.VoucherType) ? (first.Destination ?? "Sales") : entry.VoucherType,
+                    VoucherNumber = first.DocumentNumber ?? string.Empty,
+                    ReferenceNumber = first.DocumentNumber ?? string.Empty,
+                    Date = (first.GstDate ?? first.DocumentDate ?? entry.Date).Date,
+                    Narration = first.Narration ?? entry.Narration ?? string.Empty,
+                    PartyLedgerName = first.CustomerName ?? string.Empty,
+                    CanAlterInline = false,
+                    CanDeleteInAah = false,
+                    Lines = lines
+                };
+            }
+        }
+
+        // Fallback summary detail from entry snapshot itself
+        var fallbackAmt = Math.Max(entry.Debit, entry.Credit);
+        var fallbackLines = new List<VoucherDetailLine>();
+        if (fallbackAmt > 0m)
+        {
+            fallbackLines.Add(new VoucherDetailLine
+            {
+                DrCr = entry.Debit >= entry.Credit ? "Dr" : "Cr",
+                LedgerName = !string.IsNullOrWhiteSpace(entry.OtherLedgers) ? entry.OtherLedgers : entry.DisplayDoc,
+                Amount = fallbackAmt
+            });
+        }
+        return new VoucherInspectionDetail
+        {
+            SourceSystem = "AAH",
+            SourceModule = module,
+            PersistentRecordId = entry.PersistentRecordId,
+            VoucherType = entry.VoucherType,
+            VoucherNumber = entry.VoucherNumber,
+            ReferenceNumber = entry.ReferenceNumber,
+            Date = entry.Date,
+            Narration = entry.Narration,
+            CanAlterInline = false,
+            CanDeleteInAah = false,
+            Lines = fallbackLines
+        };
+    }
+
+    public VoucherInspectionDetail? LoadTallyVoucherDetail(
+        long clientId,
+        string financialYear,
+        string masterId)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || string.IsNullOrWhiteSpace(masterId))
+            return null;
+
+        var fy = financialYear.Trim();
+        var cleanMasterId = masterId.Trim();
+        var link = tallyRepository.GetLinkForClient(clientId);
+        if (link is null || string.IsNullOrWhiteSpace(link.CompanyKey))
+            return null;
+
+        var (fromDate, toDate) = ResolveFyBounds(fy);
+        var idx = tallyRepository.GetVoucherIndexRange(link.CompanyKey, fy, fromDate, toDate)
+            .FirstOrDefault(v => v.MasterId.Equals(cleanMasterId, StringComparison.OrdinalIgnoreCase));
+        var xmlSnap = tallyRepository
+            .GetVoucherXmlAuthorityByMasterIds(link.CompanyKey, fy, [cleanMasterId])
+            .FirstOrDefault();
+
+        var masters = masterRepository.Get(clientId, fy, includeArchived: false) ?? [];
+        var groupByLedger = SelectAuthoritativeLedgers(masters)
+            .ToDictionary(m => TallyMasterIdentity.Key(m.Name), m => (m.Parent ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase);
+
+        var lines = new List<VoucherDetailLine>();
+        var voucherType = idx?.VoucherType ?? string.Empty;
+        var voucherNumber = idx?.VoucherNumber ?? string.Empty;
+        var reference = idx?.Reference ?? string.Empty;
+        var narration = idx?.Narration ?? string.Empty;
+        var guid = idx?.Guid ?? xmlSnap?.Guid ?? string.Empty;
+        var alterId = idx?.AlterId ?? string.Empty;
+        var voucherDate = (idx?.VoucherDate ?? xmlSnap?.VoucherDate ?? fromDate).Date;
+        var rawXml = xmlSnap?.OriginalXml ?? string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(rawXml))
+        {
+            try
+            {
+                var voucherElem = ParseTallyVoucherRoot(rawXml);
+                if (voucherElem is not null)
+                {
+                    var vt = voucherElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("VOUCHERTYPENAME", StringComparison.OrdinalIgnoreCase))?.Value?.Trim();
+                    var vn = voucherElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("VOUCHERNUMBER", StringComparison.OrdinalIgnoreCase))?.Value?.Trim();
+                    var rf = voucherElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("REFERENCE", StringComparison.OrdinalIgnoreCase))?.Value?.Trim();
+                    var nr = voucherElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("NARRATION", StringComparison.OrdinalIgnoreCase))?.Value?.Trim();
+                    var al = voucherElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("ALTERID", StringComparison.OrdinalIgnoreCase))?.Value?.Trim();
+                    var gd = voucherElem.Elements().FirstOrDefault(e => e.Name.LocalName.Equals("GUID", StringComparison.OrdinalIgnoreCase))?.Value?.Trim();
+                    if (!string.IsNullOrWhiteSpace(vt)) voucherType = vt;
+                    if (!string.IsNullOrWhiteSpace(vn)) voucherNumber = vn;
+                    if (!string.IsNullOrWhiteSpace(rf)) reference = rf;
+                    if (!string.IsNullOrWhiteSpace(nr)) narration = nr;
+                    if (!string.IsNullOrWhiteSpace(al)) alterId = al;
+                    if (!string.IsNullOrWhiteSpace(gd)) guid = gd;
+
+                    foreach (var le in SelectVoucherLedgerEntryElements(voucherElem))
+                    {
+                        var name = le.Elements().FirstOrDefault(x => x.Name.LocalName.Equals("LEDGERNAME", StringComparison.OrdinalIgnoreCase))?.Value?.Trim() ?? string.Empty;
+                        var amtText = le.Elements().FirstOrDefault(x => x.Name.LocalName.Equals("AMOUNT", StringComparison.OrdinalIgnoreCase))?.Value?.Trim() ?? string.Empty;
+                        if (name.Length == 0 || !decimal.TryParse(amtText, NumberStyles.Any, CultureInfo.InvariantCulture, out var rawAmt) || rawAmt == 0m)
+                            continue;
+                        var isDr = ResolveTallyEntryIsDebit(le, rawAmt);
+                        lines.Add(new VoucherDetailLine
+                        {
+                            DrCr = isDr ? "Dr" : "Cr",
+                            LedgerName = name,
+                            ParentGroup = groupByLedger.GetValueOrDefault(TallyMasterIdentity.Key(name), string.Empty),
+                            Amount = Math.Abs(rawAmt)
+                        });
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore XML snippet parse failure; metadata from index still shown
+            }
+        }
+
+        if (idx is null && xmlSnap is null)
+            return null;
+
+        return new VoucherInspectionDetail
+        {
+            SourceSystem = "Tally",
+            SourceModule = "TallyXml",
+            MasterId = cleanMasterId,
+            AlterId = alterId,
+            Guid = guid,
+            VoucherType = voucherType,
+            VoucherNumber = voucherNumber,
+            ReferenceNumber = reference,
+            Date = voucherDate,
+            Narration = narration,
+            PartyLedgerName = idx?.PartyLedger ?? string.Empty,
+            CanAlterInline = false,
+            CanDeleteInAah = false,
+            CanImportFromTally = lines.Count >= 2,
+            Lines = lines,
+            RawXmlSnippet = rawXml.Length > 4000 ? rawXml[..4000] + "…" : rawXml
+        };
+    }
+
+    public IReadOnlyList<CrossLedgerCandidateEntry> SearchAllClientVoucherCandidates(
+        long clientId,
+        string financialYear,
+        string excludePartyLedgerName,
+        string? searchText = null)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear))
+            return [];
+
+        var fy = financialYear.Trim();
+        var (fromDate, toDate) = ResolveFyBounds(fy);
+        var excludeKey = TallyMasterIdentity.Key(excludePartyLedgerName ?? string.Empty);
+        var q = (searchText ?? string.Empty).Trim();
+        var normalizedQ = q.Replace(",", string.Empty, StringComparison.Ordinal);
+        var inCulture = CultureInfo.GetCultureInfo("en-IN");
+
+        bool MatchesQuery(DateTime dt, string ledger, string voucherNo, string refNo, string narr, decimal dr, decimal cr)
+        {
+            if (q.Length == 0) return true;
+            if (ledger.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                voucherNo.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                refNo.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                narr.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                dt.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture).Contains(q, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            var amt = Math.Max(dr, cr);
+            return amt > 0m &&
+                   (amt.ToString("N2", inCulture).Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                    amt.ToString("0.00", CultureInfo.InvariantCulture).Contains(normalizedQ, StringComparison.OrdinalIgnoreCase) ||
+                    amt.ToString("0.##", CultureInfo.InvariantCulture).Contains(normalizedQ, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var list = new List<CrossLedgerCandidateEntry>();
+
+        try
+        {
+            foreach (var tx in bankingRepository.GetTransactions(clientId, fy, includeArchived: false) ?? [])
+            {
+                if (tx.TransactionDate.Date < fromDate || tx.TransactionDate.Date > toDate) continue;
+                var mode = (tx.Mode ?? string.Empty).Trim();
+                if (mode.Equals("CONTRA", StringComparison.OrdinalIgnoreCase) || mode.Equals("ARCHIVED", StringComparison.OrdinalIgnoreCase)) continue;
+                if (tx.Amount <= 0.005m) continue;
+                var mapped = string.IsNullOrWhiteSpace(tx.LedgerName) ? "(Unmapped)" : tx.LedgerName.Trim();
+                if (excludeKey.Length > 0 && TallyMasterIdentity.Key(mapped).Equals(excludeKey, StringComparison.OrdinalIgnoreCase)) continue;
+                var isPayment = mode.Equals("PAYMENT", StringComparison.OrdinalIgnoreCase) || tx.Debit > 0m;
+                var dr = isPayment ? tx.Amount : 0m;
+                var cr = isPayment ? 0m : tx.Amount;
+                if (!MatchesQuery(tx.TransactionDate.Date, mapped, string.Empty, tx.ReferenceNumber ?? string.Empty, tx.Narration ?? string.Empty, dr, cr))
+                    continue;
+                list.Add(new CrossLedgerCandidateEntry
+                {
+                    SourceSystem = "AAH",
+                    SourceModule = "Banking",
+                    RecordId = tx.Id,
+                    Date = tx.TransactionDate.Date,
+                    MappedLedgerName = mapped,
+                    VoucherType = isPayment ? "Payment" : "Receipt",
+                    ReferenceNumber = tx.ReferenceNumber ?? string.Empty,
+                    Narration = tx.Narration ?? string.Empty,
+                    Debit = dr,
+                    Credit = cr
+                });
+            }
+        }
+        catch { /* non-fatal */ }
+
+        try
+        {
+            foreach (var ce in bankingRepository.GetCashEntries(clientId, fy) ?? [])
+            {
+                if (!ce.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase)) continue;
+                if (ce.EntryDate.Date < fromDate || ce.EntryDate.Date > toDate) continue;
+                if ((ce.VoucherType ?? string.Empty).Trim().Equals("CONTRA", StringComparison.OrdinalIgnoreCase)) continue;
+                if (ce.Amount <= 0.005m) continue;
+                var mapped = !string.IsNullOrWhiteSpace(ce.MappedMasterLedger) ? ce.MappedMasterLedger.Trim() : (ce.EntryLedger ?? string.Empty).Trim();
+                if (mapped.Length == 0) mapped = "(Unmapped)";
+                if (excludeKey.Length > 0 && TallyMasterIdentity.Key(mapped).Equals(excludeKey, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!MatchesQuery(ce.EntryDate.Date, mapped, ce.EntryId ?? string.Empty, ce.ReferenceNumber ?? string.Empty, ce.Narration ?? string.Empty, ce.Debit, ce.Credit))
+                    continue;
+                list.Add(new CrossLedgerCandidateEntry
+                {
+                    SourceSystem = "AAH",
+                    SourceModule = "Cash",
+                    RecordId = ce.Id,
+                    Date = ce.EntryDate.Date,
+                    MappedLedgerName = mapped,
+                    VoucherType = ce.VoucherType ?? string.Empty,
+                    VoucherNumber = ce.EntryId ?? string.Empty,
+                    ReferenceNumber = ce.ReferenceNumber ?? string.Empty,
+                    Narration = ce.Narration ?? string.Empty,
+                    Debit = ce.Debit,
+                    Credit = ce.Credit
+                });
+            }
+        }
+        catch { /* non-fatal */ }
+
+        try
+        {
+            foreach (var jv in journalRepository?.GetVouchers(clientId, fy) ?? [])
+            {
+                if (jv.PersistentId <= 0 || jv.VoucherDate.Date < fromDate || jv.VoucherDate.Date > toDate) continue;
+                var lines = jv.Lines ?? [];
+                if (excludeKey.Length > 0 && lines.Any(l => TallyMasterIdentity.Key(l.LedgerName).Equals(excludeKey, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                foreach (var line in lines)
+                {
+                    if (Math.Abs(line.Amount) <= 0.005m || string.IsNullOrWhiteSpace(line.LedgerName)) continue;
+                    var isDr = line.DrCr.Equals("Dr", StringComparison.OrdinalIgnoreCase);
+                    var dr = isDr ? Math.Abs(line.Amount) : 0m;
+                    var cr = isDr ? 0m : Math.Abs(line.Amount);
+                    if (!MatchesQuery(jv.VoucherDate.Date, line.LedgerName.Trim(), jv.VoucherNumber ?? string.Empty, jv.ReferenceNumber ?? string.Empty, jv.Narration ?? string.Empty, dr, cr))
+                        continue;
+                    list.Add(new CrossLedgerCandidateEntry
+                    {
+                        SourceSystem = "AAH",
+                        SourceModule = "Journal",
+                        RecordId = jv.PersistentId,
+                        Date = jv.VoucherDate.Date,
+                        MappedLedgerName = line.LedgerName.Trim(),
+                        VoucherType = string.IsNullOrWhiteSpace(jv.VoucherType) ? "Journal" : jv.VoucherType,
+                        VoucherNumber = jv.VoucherNumber ?? string.Empty,
+                        ReferenceNumber = jv.ReferenceNumber ?? string.Empty,
+                        Narration = jv.Narration ?? string.Empty,
+                        Debit = dr,
+                        Credit = cr
+                    });
+                }
+            }
+        }
+        catch { /* non-fatal */ }
+
+        return list
+            .OrderByDescending(x => x.Date)
+            .ThenByDescending(x => Math.Max(x.Debit, x.Credit))
+            .Take(250)
+            .ToArray();
+    }
+
+    private static (string CleanModule, long RecordId, string BaseEntryId) ResolveAahMovementIdentity(
+        string rawSource,
+        LedgerMovementDetail mv,
+        string partyKey,
+        Dictionary<string, long> cashByEntryId,
+        HashSet<long> cashIds,
+        Dictionary<string, long> journalByNumber,
+        HashSet<long> journalIds,
+        Dictionary<string, long> purchaseByDocDate,
+        Dictionary<string, long> salesByDocDate,
+        int fallbackSeq)
+    {
+        var parts = rawSource.Split('|', StringSplitOptions.None);
+        var prefix = parts.Length > 0 ? parts[0].Trim().ToUpperInvariant() : string.Empty;
+
+        if (prefix == "BANK")
+        {
+            long id = parts.Length > 1 && long.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+                ? parsed
+                : 0L;
+            var entryId = id > 0 ? $"BANK:{id}" : $"BANK:{mv.Date:yyyyMMdd}:{Math.Max(mv.Debit, mv.Credit):0.00}:{fallbackSeq}";
+            return ("Banking", id, entryId);
+        }
+
+        if (prefix == "CASH")
+        {
+            var token = parts.Length > 1 ? parts[1].Trim() : string.Empty;
+            long id = 0L;
+            if (token.Length > 0 && cashByEntryId.TryGetValue(token, out var foundByEntry))
+                id = foundByEntry;
+            else if (long.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedId) && cashIds.Contains(parsedId))
+                id = parsedId;
+            else if (!string.IsNullOrWhiteSpace(mv.VoucherNumber) && cashByEntryId.TryGetValue(mv.VoucherNumber.Trim(), out var foundByVNo))
+                id = foundByVNo;
+
+            var entryId = id > 0
+                ? $"CASH:{id}"
+                : token.Length > 0
+                    ? $"CASH:{token}"
+                    : $"CASH:{mv.Date:yyyyMMdd}:{Math.Max(mv.Debit, mv.Credit):0.00}:{fallbackSeq}";
+            return ("Cash", id, entryId);
+        }
+
+        if (prefix == "JOURNAL")
+        {
+            long id = 0L;
+            var vNo = (mv.VoucherNumber ?? string.Empty).Trim();
+            if (vNo.Length > 0 && journalByNumber.TryGetValue(vNo, out var foundByNum))
+                id = foundByNum;
+            else if (parts.Length > 2 && parts[1].Equals("MANUAL", StringComparison.OrdinalIgnoreCase))
+            {
+                var token = parts[2].Trim();
+                if (journalByNumber.TryGetValue(token, out var foundByTok))
+                    id = foundByTok;
+                else if (long.TryParse(token, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedId) && journalIds.Contains(parsedId))
+                    id = parsedId;
+            }
+
+            var entryId = id > 0
+                ? $"JRN:{id}"
+                : vNo.Length > 0
+                    ? $"JRN:{NormalizeDocKey(vNo)}:{mv.Date:yyyyMMdd}"
+                    : $"JRN:{mv.Date:yyyyMMdd}:{Math.Max(mv.Debit, mv.Credit):0.00}:{fallbackSeq}";
+            return ("Journal", id, entryId);
+        }
+
+        if (prefix == "PURCHASE")
+        {
+            var docKey = NormalizeDocKey(!string.IsNullOrWhiteSpace(mv.VoucherNumber) ? mv.VoucherNumber : mv.ReferenceNumber);
+            var lookup = $"{mv.Date:yyyyMMdd}|{docKey}|{partyKey}";
+            var id = purchaseByDocDate.GetValueOrDefault(lookup, 0L);
+            var entryId = id > 0
+                ? $"PUR:{id}:{docKey}"
+                : $"PUR:{docKey}:{mv.Date:yyyyMMdd}:{Math.Max(mv.Debit, mv.Credit):0.00}";
+            return ("Purchase", id, entryId);
+        }
+
+        if (prefix == "SALES")
+        {
+            var docKey = NormalizeDocKey(!string.IsNullOrWhiteSpace(mv.VoucherNumber) ? mv.VoucherNumber : mv.ReferenceNumber);
+            var lookup = $"{mv.Date:yyyyMMdd}|{docKey}|{partyKey}";
+            var id = salesByDocDate.GetValueOrDefault(lookup, 0L);
+            var entryId = id > 0
+                ? $"SLS:{id}:{docKey}"
+                : $"SLS:{docKey}:{mv.Date:yyyyMMdd}:{Math.Max(mv.Debit, mv.Credit):0.00}";
+            return ("Sales", id, entryId);
+        }
+
+        return (rawSource.Length > 0 ? rawSource : "AAH", 0L, $"AAH:{fallbackSeq}");
     }
 
     private List<PartyLedgerBookEntry> LoadTallyEntriesForParty(

@@ -650,7 +650,10 @@ public sealed class MainWindowViewModel :
             _bankingRepository,
             _tallyRepository,
             ledgerVerificationRepo,
-            BuildLedgerVerificationLiveTallyStatus);
+            BuildLedgerVerificationLiveTallyStatus,
+            _journalRepository,
+            _purchaseRecordRepository,
+            _salesRecordRepository);
         var ledgerStatementParser = new PartyStatementFormatAnalyzer(
             new DesktopOcrStatementTextExtractor(),
             ledgerVerificationRepo);
@@ -658,6 +661,82 @@ public sealed class MainWindowViewModel :
             ledgerStatementParser,
             ledgerVerificationBookSource,
             ledgerVerificationRepo);
+
+        async Task<(int Synced, string ErrorMessage)> SyncLedgerVerificationVouchersToTallyAsync(
+            long clientId,
+            string financialYear,
+            DirectVoucherActionKind actionKind,
+            DateTime? fromDate,
+            DateTime? toDate,
+            CancellationToken ct)
+        {
+            if (NetworkClientRuntime.IsNetworkClient)
+                return (0, "Read-only LAN client cannot export directly to Tally.");
+            if (!_tallyCoordinator.IsConnected)
+                return (0, "Tally is currently offline.");
+            var openClient = _clientContext.CurrentClient;
+            if (openClient is null || openClient.Id != clientId)
+                return (0, "Active client changed before Tally sync ran.");
+            if (_privateBranchAccounts.FindByParent(clientId).Count > 0)
+                return (0, "Consolidated parent company must export via Consolidated Tally Import.");
+            var link = _tallyRepository.GetLinkForClient(clientId);
+            if (link is null || string.IsNullOrWhiteSpace(link.CompanyKey))
+                return (0, "Client is not linked to a Tally company.");
+            if (!IsTallyCompanyOpenInCoordinator(link.CompanyKey))
+                return (0, $"Linked Tally company '{link.CompanyName}' is not currently open in Tally.");
+
+            var (fyFrom, fyTo) = TallyLiveConnectionCoordinator.FinancialYearDates(financialYear);
+            var rangeFrom = fromDate?.Date ?? fyFrom;
+            var rangeTo = toDate?.Date ?? fyTo;
+            if (rangeTo < rangeFrom)
+                (rangeFrom, rangeTo) = (rangeTo, rangeFrom);
+            var scopedRange = new TallyVoucherExportRange
+            {
+                FromDate = rangeFrom,
+                ToDate = rangeTo
+            };
+            var exportRequest = actionKind switch
+            {
+                DirectVoucherActionKind.JournalVoucher => new TallyVoucherExportRequest
+                {
+                    JournalRanges = [scopedRange],
+                    GenerateDiagnosticPack = false
+                },
+                DirectVoucherActionKind.BankLedgerRemap => new TallyVoucherExportRequest
+                {
+                    BankStatementRanges = [scopedRange],
+                    GenerateDiagnosticPack = false
+                },
+                DirectVoucherActionKind.CashOrPaymentReceipt => new TallyVoucherExportRequest
+                {
+                    CashEntryRanges = [scopedRange],
+                    GenerateDiagnosticPack = false
+                },
+                DirectVoucherActionKind.PurchaseOrDebitNote => new TallyVoucherExportRequest
+                {
+                    PurchaseRanges = [scopedRange],
+                    GenerateDiagnosticPack = false
+                },
+                DirectVoucherActionKind.SalesOrCreditNote => new TallyVoucherExportRequest
+                {
+                    SalesRanges = [scopedRange],
+                    GenerateDiagnosticPack = false
+                },
+                _ => null
+            };
+            if (exportRequest is null)
+                return (0, $"No Tally export route for action '{actionKind}'.");
+
+            var exportResult = await _tallyCoordinator.ExportSelectedAsync(exportRequest, ct).ConfigureAwait(false);
+            if (exportResult.Imported > 0)
+                return (exportResult.Imported, string.Empty);
+
+            var status = !string.IsNullOrWhiteSpace(exportResult.Status)
+                ? exportResult.Status.Trim()
+                : $"Export returned 0 imported (Errors={exportResult.TallyErrors}, Conflicts={exportResult.ConflictsBlocked}).";
+            return (0, status);
+        }
+
         var ledgerVoucherActionService = new AccountingPartyVoucherActionService(
             ledgerVerificationBookSource,
             ledgerVerificationRepo,
@@ -669,63 +748,12 @@ public sealed class MainWindowViewModel :
             _ledgerTotalService,
             async (clientId, financialYear, actionKind, fromDate, toDate, ct) =>
             {
-                if (NetworkClientRuntime.IsNetworkClient || !_tallyCoordinator.IsConnected)
-                    return 0;
-                var openClient = _clientContext.CurrentClient;
-                if (openClient is null || openClient.Id != clientId ||
-                    _privateBranchAccounts.FindByParent(clientId).Count > 0)
-                    return 0;
-                var link = _tallyRepository.GetLinkForClient(clientId);
-                if (link is null || string.IsNullOrWhiteSpace(link.CompanyKey))
-                    return 0;
-                if (!IsTallyCompanyOpenInCoordinator(link.CompanyKey))
-                    return 0;
-
-                var (fyFrom, fyTo) = TallyLiveConnectionCoordinator.FinancialYearDates(financialYear);
-                var rangeFrom = fromDate?.Date ?? fyFrom;
-                var rangeTo = toDate?.Date ?? fyTo;
-                if (rangeTo < rangeFrom)
-                    (rangeFrom, rangeTo) = (rangeTo, rangeFrom);
-                var scopedRange = new TallyVoucherExportRange
-                {
-                    FromDate = rangeFrom,
-                    ToDate = rangeTo
-                };
-                var exportRequest = actionKind switch
-                {
-                    DirectVoucherActionKind.JournalVoucher => new TallyVoucherExportRequest
-                    {
-                        JournalRanges = [scopedRange],
-                        GenerateDiagnosticPack = false
-                    },
-                    DirectVoucherActionKind.BankLedgerRemap => new TallyVoucherExportRequest
-                    {
-                        BankStatementRanges = [scopedRange],
-                        GenerateDiagnosticPack = false
-                    },
-                    DirectVoucherActionKind.CashOrPaymentReceipt => new TallyVoucherExportRequest
-                    {
-                        CashEntryRanges = [scopedRange],
-                        GenerateDiagnosticPack = false
-                    },
-                    DirectVoucherActionKind.PurchaseOrDebitNote => new TallyVoucherExportRequest
-                    {
-                        PurchaseRanges = [scopedRange],
-                        GenerateDiagnosticPack = false
-                    },
-                    DirectVoucherActionKind.SalesOrCreditNote => new TallyVoucherExportRequest
-                    {
-                        SalesRanges = [scopedRange],
-                        GenerateDiagnosticPack = false
-                    },
-                    _ => null
-                };
-                if (exportRequest is null)
-                    return 0;
-
-                var exportResult = await _tallyCoordinator.ExportSelectedAsync(exportRequest, ct).ConfigureAwait(false);
-                return exportResult.Imported;
-            });
+                var (synced, _) = await SyncLedgerVerificationVouchersToTallyAsync(
+                    clientId, financialYear, actionKind, fromDate, toDate, ct).ConfigureAwait(false);
+                return synced;
+            },
+            QueueDeletedAahVoucherFromLedgerVerification,
+            SyncLedgerVerificationVouchersToTallyAsync);
         _ledgerVerificationViewModel = new LedgerVerificationViewModel(
             _clientContext,
             ledgerVerificationService,
@@ -740,7 +768,9 @@ public sealed class MainWindowViewModel :
                 .ToDictionary(g => g.Key, g => g.First().Gstin.Trim(), StringComparer.OrdinalIgnoreCase),
             () => !NetworkClientRuntime.IsNetworkClient &&
                   (DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.EditAccounting) ||
-                   DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.JournalCreate)));
+                   DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.JournalCreate)),
+            NavigateFromLedgerVerification,
+            OpenLedgerMasterForParty);
 
         var tallyExportSelectionContext = new TallyExportSelectionContext();
 
@@ -2388,6 +2418,119 @@ public sealed class MainWindowViewModel :
         SelectedNavigationItem = _ledgerVerificationNavigationItem;
         _ledgerVerificationViewModel.OpenParty(partyLedgerName);
         ApplicationState = $"Ledger Verification opened for '{partyLedgerName}'.";
+    }
+
+    public void OpenLedgerMasterForParty(string partyLedgerName)
+    {
+        if (_clientContext.CurrentClient is null) return;
+        if (NavigateFromAccountingActivity("Ledger Master"))
+        {
+            _masterViewModel.SearchText = (partyLedgerName ?? string.Empty).Trim();
+            ApplicationState = $"Opened Ledger Master for '{partyLedgerName}'.";
+        }
+    }
+
+    public void NavigateFromLedgerVerification(string module, long recordId, string? voucherNumber, string? searchText)
+    {
+        if (_clientContext.CurrentClient is null) return;
+        var cleanMod = (module ?? string.Empty).Trim();
+        var filter = !string.IsNullOrWhiteSpace(voucherNumber)
+            ? voucherNumber.Trim()
+            : (searchText ?? string.Empty).Trim();
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        void OpenTarget()
+        {
+            if (cleanMod.Equals("Journal", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!NavigateFromAccountingActivity("Journal")) return;
+                _journalViewModel.OpenVoucherById(recordId, voucherNumber);
+                ApplicationState = $"Opened Journal {(string.IsNullOrWhiteSpace(voucherNumber) ? $"#{recordId}" : voucherNumber)} from Ledger Verification.";
+                return;
+            }
+
+            if (cleanMod.Equals("Cash", StringComparison.OrdinalIgnoreCase) ||
+                cleanMod.Equals("Cash Entry", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!NavigateFromAccountingActivity("Cash Entry")) return;
+                if (recordId > 0)
+                {
+                    var cashMatch = _bankingViewModel.CashEntries.FirstOrDefault(c => c.Id == recordId);
+                    if (cashMatch is not null)
+                        _bankingViewModel.SelectedCashEntry = cashMatch;
+                }
+                ApplicationState = $"Opened Cash Entry {(string.IsNullOrWhiteSpace(voucherNumber) ? $"#{recordId}" : voucherNumber)} from Ledger Verification.";
+                return;
+            }
+
+            if (cleanMod.Equals("Banking", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!NavigateFromAccountingActivity("Banking")) return;
+                if (_bankingViewModel.OpenBankStatementCommand.CanExecute(null))
+                    _bankingViewModel.OpenBankStatementCommand.Execute(null);
+                if (!string.IsNullOrWhiteSpace(filter))
+                    _bankingViewModel.BankStatementFilterText = filter;
+                if (recordId > 0)
+                {
+                    var txMatch = _bankingViewModel.FilteredTransactions.FirstOrDefault(t => t.Id == recordId)
+                                  ?? _bankingViewModel.Transactions.FirstOrDefault(t => t.Id == recordId);
+                    if (txMatch is not null)
+                        _bankingViewModel.SelectedTransaction = txMatch;
+                }
+                ApplicationState = $"Opened Banking entry {(string.IsNullOrWhiteSpace(filter) ? $"#{recordId}" : filter)} from Ledger Verification.";
+                return;
+            }
+
+            if (cleanMod.Equals("Purchase", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!NavigateFromAccountingActivity("Purchase")) return;
+                if (!string.IsNullOrWhiteSpace(filter))
+                    _purchaseViewModel.SearchText = filter;
+                ApplicationState = $"Opened Purchase filtered to '{filter}' from Ledger Verification.";
+                return;
+            }
+
+            if (cleanMod.Equals("Sales", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!NavigateFromAccountingActivity("Sales")) return;
+                if (!string.IsNullOrWhiteSpace(filter))
+                    _salesViewModel.SearchText = filter;
+                ApplicationState = $"Opened Sales filtered to '{filter}' from Ledger Verification.";
+            }
+        }
+
+        if (dispatcher is not null)
+            _ = dispatcher.BeginInvoke(new Action(OpenTarget), DispatcherPriority.Background);
+        else
+            OpenTarget();
+    }
+
+    private void QueueDeletedAahVoucherFromLedgerVerification(
+        long targetClientId,
+        string financialYear,
+        string sourceModule,
+        long recordId,
+        string voucherNumber)
+    {
+        if (targetClientId <= 0 || recordId <= 0 || NetworkClientRuntime.IsNetworkClient)
+            return;
+        try
+        {
+            var targetClient = _clientRepository.GetById(targetClientId);
+            if (targetClient is null) return;
+            var anchor = sourceModule.Equals("Cash Entry", StringComparison.OrdinalIgnoreCase)
+                ? $"AAH|CASH|{targetClient.Id}|{financialYear}|ID:{recordId}"
+                : $"AAH|JOURNAL|{targetClient.Id}|{financialYear}|PID:{recordId}";
+            _tallyCoordinator.QueueExclusiveAahVoucherDeletesForAnchors(
+                targetClient,
+                sourceModule,
+                [anchor],
+                $"{sourceModule} {voucherNumber} deleted from Ledger Verification");
+        }
+        catch
+        {
+            // Never block UI delete if Tally queue lookup fails.
+        }
     }
 
     public bool NavigateFromGstPeriod(
@@ -4684,34 +4827,40 @@ public sealed class MainWindowViewModel :
         if (NetworkClientRuntime.IsNetworkClient)
             return (false, "LAN read-only snapshot (Main Server Tally)");
 
-        var link = clientId > 0 ? _tallyRepository.GetLinkForClient(clientId) : null;
-        if (link is null || string.IsNullOrWhiteSpace(link.CompanyKey))
+        var snapshot = clientId > 0 ? _tallyCoordinator.GetAuthoritySnapshotForClient(clientId) : null;
+        if (snapshot is null)
         {
             return _tallyCoordinator.IsConnected
                 ? (false, "Tally connected • client not linked")
                 : (false, "Tally offline • client not linked");
         }
 
-        if (!_tallyCoordinator.IsConnected)
+        var indianCulture = System.Globalization.CultureInfo.GetCultureInfo("en-IN");
+        var alterPart = snapshot.LastAlterId > 0
+            ? $" • ALTERID {snapshot.LastAlterId.ToString("N0", indianCulture)}"
+            : string.Empty;
+
+        if (!snapshot.IsConnected)
         {
-            var lastSync = link.LastMasterSyncUtc != DateTime.MinValue ? link.LastMasterSyncUtc : link.LastSeenUtc;
-            var lastSyncText = lastSync != DateTime.MinValue
-                ? $" • last sync {AppTime.ToLocal(lastSync):dd-MMM HH:mm}"
+            var lastSyncText = snapshot.LastSyncUtc != DateTime.MinValue
+                ? $" • last sync {AppTime.ToLocal(snapshot.LastSyncUtc):dd-MMM HH:mm}"
                 : string.Empty;
-            return (false, $"Tally offline ({link.CompanyName}){lastSyncText}");
+            return (false, $"Tally offline ({snapshot.CompanyName}){alterPart}{lastSyncText}");
         }
 
-        if (!IsTallyCompanyOpenInCoordinator(link.CompanyKey))
-            return (false, $"Tally connected • '{link.CompanyName}' not open");
+        if (!snapshot.IsLinkedCompanyOpen)
+            return (false, $"Tally connected • '{snapshot.CompanyName}' not open");
 
-        if (_tallyCoordinator.IsBusy)
-            return (true, $"Tally Live Connected • syncing {link.CompanyName}…");
+        if (snapshot.IsBusy)
+            return (true, $"Tally Live Connected • syncing {snapshot.CompanyName}{alterPart}…");
 
-        var syncedUtc = link.LastMasterSyncUtc != DateTime.MinValue ? link.LastMasterSyncUtc : link.LastSeenUtc;
-        var syncedText = syncedUtc != DateTime.MinValue
-            ? $" • synced {AppTime.ToLocal(syncedUtc):dd-MMM HH:mm}"
+        var syncedText = snapshot.LastSyncUtc != DateTime.MinValue
+            ? $" • synced {AppTime.ToLocal(snapshot.LastSyncUtc):dd-MMM HH:mm:ss}"
             : string.Empty;
-        return (true, $"Tally Live Connected • {link.CompanyName}{syncedText}");
+        var pausedText = !snapshot.IsAutoTallyImportEnabled
+            ? " • Auto Tally Sync paused"
+            : string.Empty;
+        return (true, $"Tally Live Connected • {snapshot.CompanyName}{alterPart}{syncedText}{pausedText}");
     }
 
     private bool IsTallyCompanyOpenInCoordinator(string companyKey)

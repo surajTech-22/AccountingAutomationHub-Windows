@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.748)"
+        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.749)"
         required: true
-        default: "v4.0.0.748"
+        default: "v4.0.0.749"
         type: string
       publish_signed_draft:
         description: "Legacy signed DRAFT mode; requires PFX secrets"
@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   build-android-signed:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.748]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.749]') }}
     name: Build signed AAHMobile APK (optional if secrets configured)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -120,16 +120,16 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/aah-upload.jks"
 
-  # v4.0.0.748: Branch / Divisions engine & UI fixes (Payment/Receipt inter-branch bank tags, enabled View Journal detail modal with Open in Branch Journal navigation, Branch / Divisions consolidated planner subgroup, Orphan/Drift tracking, bulk counterpart mapping, Suspense updated count & .aah-branch.json resilience), all 5 Ledger Verification fixes (inline + Create New Ledger with Tally group, optional non-blocking background Tally sync, Non-Matched/Missing/DrCr filter chips, clearer 3-way Statement vs AAH vs Tally cards & column headers, Open PDF/Statement link), and TallyPrime 1.1.7.2 authority-pulse non-fallback crash fix. Android remains 4.0.0.719-mobile48.
+  # v4.0.0.749: Ledger Verification active 5-second Tally ALTERID heartbeat linkage; color-coded 3-band Statement/AAH/Tally grid + toggleable Split View; universal Voucher Inspector with side-by-side AAH/Tally XML, inline Alter/Delete/Import, and Open in Module; Pass 0 persistent Manual Linking & Row Resolutions; whole-client Bank/Cash/Journal Re-Map picker; multi-line Split Journal; Opening Balance Variance banner; Daily/Monthly drill-down; Sub-Ledger panel; Tab 4 inline edit; Tab 5 AAH-Tally Drift & filters; Tab 0 multi-select bulk actions. Android remains 4.0.0.719-mobile48.
   build-channel:
     needs: [build-android-signed]
     # pull requests, branch drift, failed builds, or unrelated commits.
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.748]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.749]') }}
     name: Build AAH Setup and verified auto-update release
     runs-on: windows-latest
     timeout-minutes: 85
     env:
-      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.748' }}
+      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.749' }}
       PUBLISH_DRAFT: ${{ inputs.publish_signed_draft }}
       PUBLISH_CHECKSUM: ${{ inputs.publish_checksum_release || github.event_name == 'workflow_run' }}
       AAH_CODESIGN_PFX_B64: ${{ secrets.AAH_CODESIGN_PFX_B64 }}
@@ -439,7 +439,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.748: Branch / Divisions module fixes with enabled View Journal modal & branch jump, bulk counterpart mapping, and Suspense created/updated tracking; Ledger Verification inline + Create New Ledger, optional background Tally sync, Non-Matched/Missing filters, clear Statement vs AAH vs Tally diffs, and Open PDF/Statement link; TallyPrime 1.1.7.2 authority-pulse crash fix; AAHMobile 4.0.0.719-mobile48."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.749: Ledger Verification active 5-second Tally ALTERID heartbeat linkage, color-coded 3-band Statement/AAH/Tally grid & Split View, universal Voucher Inspector (side-by-side AAH/Tally XML, inline Alter/Delete/Import, Open in Module), persistent Pass 0 Manual Linking & Row Resolutions, whole-client Bank/Cash/Journal Re-Map, multi-line Split Journal, Opening Balance Variance banner, Daily/Monthly drill-down, Sub-Ledger panel, Tab 4 inline edit, Tab 5 Drift & filters, and Tab 0 bulk actions; AAHMobile 4.0.0.719-mobile48."
           if ($LASTEXITCODE -ne 0) { throw 'Draft release publishing failed.' }
           Write-Host "Signed DRAFT created. No end-user device was updated. Stable release remains disabled."
 
@@ -473,7 +473,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.748: Branch / Divisions module fixes with enabled View Journal modal & branch jump, bulk counterpart mapping, and Suspense created/updated tracking; Ledger Verification inline + Create New Ledger, optional background Tally sync, Non-Matched/Missing filters, clear Statement vs AAH vs Tally diffs, and Open PDF/Statement link; TallyPrime 1.1.7.2 authority-pulse crash fix; AAHMobile 4.0.0.719-mobile48."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.749: Ledger Verification active 5-second Tally ALTERID heartbeat linkage, color-coded 3-band Statement/AAH/Tally grid & Split View, universal Voucher Inspector (side-by-side AAH/Tally XML, inline Alter/Delete/Import, Open in Module), persistent Pass 0 Manual Linking & Row Resolutions, whole-client Bank/Cash/Journal Re-Map, multi-line Split Journal, Opening Balance Variance banner, Daily/Monthly drill-down, Sub-Ledger panel, Tab 4 inline edit, Tab 5 Drift & filters, and Tab 0 bulk actions; AAHMobile 4.0.0.719-mobile48."
           if ($LASTEXITCODE -ne 0) { throw 'Verified GitHub checksum release creation failed.' }
           $release=gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
           if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or

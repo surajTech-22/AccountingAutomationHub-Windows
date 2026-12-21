@@ -28,6 +28,18 @@ public sealed class LedgerVerificationEngine(
         public string Rule { get; set; } = string.Empty;
         public decimal AahRoundDelta { get; set; }
         public decimal TallyRoundDelta { get; set; }
+        public bool IsManualLink { get; set; }
+        public long ManualLinkId { get; set; }
+        public string ManualRemark { get; set; } = string.Empty;
+    }
+
+    public static string BuildStatementLineKey(ParsedStatementLine line, int occurrenceIndex = 1)
+    {
+        var doc = NormalizeAlnum(line.BestDocumentKey);
+        var datePart = line.Date == default ? "00000000" : line.Date.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
+        var dr = Math.Round(line.BookDebit, 2, MidpointRounding.AwayFromZero).ToString("0.00", CultureInfo.InvariantCulture);
+        var cr = Math.Round(line.BookCredit, 2, MidpointRounding.AwayFromZero).ToString("0.00", CultureInfo.InvariantCulture);
+        return $"{datePart}|{doc}|{dr}|{cr}|{Math.Max(1, occurrenceIndex)}";
     }
 
     public async Task<LedgerVerificationResult> VerifyAsync(
@@ -97,6 +109,17 @@ public sealed class LedgerVerificationEngine(
         }
         var contraPairs = DetectContraLoopPairs(stmtLines);
 
+        // Compute deterministic StatementLineKey per statement line (stable across live refreshes)
+        var stmtKeyByLineNumber = new Dictionary<int, string>(stmtLines.Count);
+        var stmtKeyCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sl in stmtLines)
+        {
+            var baseKey = BuildStatementLineKey(sl, 1);
+            var occ = stmtKeyCounts.GetValueOrDefault(baseKey, 0) + 1;
+            stmtKeyCounts[baseKey] = occ;
+            stmtKeyByLineNumber[sl.LineNumber] = BuildStatementLineKey(sl, occ);
+        }
+
         // =========================================================================
         // STAGE 1B: Multi-Key 3-Way Match (Statement <-> AAH Books <-> Tally XML)
         // =========================================================================
@@ -106,11 +129,84 @@ public sealed class LedgerVerificationEngine(
         var usedTally = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var lineMatches = new List<LedgerVerificationLineMatch>(stmtLines.Count + 16);
 
-        // Pass 1: Strong ID Matches (GST ODN / Tax Doc No, DocNo, UTR / Pay Ref)
+        // Pass 0: Persisted User Manual Links (honored before automatic passes so manual pairings never get lost)
         var pass1Map = new Dictionary<int, MatchedLinePair>();
+        IReadOnlyList<PartyLedgerManualLink> manualLinks = [];
+        try { manualLinks = repository.GetManualLinks(books.ClientId, books.FinancialYear, books.PartyLedgerName); } catch { /* best-effort */ }
+        if (manualLinks.Count > 0)
+        {
+            var linksByStmtKey = manualLinks
+                .GroupBy(l => (l.StatementKey ?? string.Empty).Trim(), StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+
+            foreach (var line in stmtLines)
+            {
+                if (contraPairs.ContainsKey(line.LineNumber)) continue;
+                if (!stmtKeyByLineNumber.TryGetValue(line.LineNumber, out var stmtKey)) continue;
+                if (!linksByStmtKey.TryGetValue(stmtKey, out var linksForLine) || linksForLine.Count == 0) continue;
+
+                var linkedAah = new List<PartyLedgerBookEntry>();
+                var linkedTally = new List<PartyLedgerBookEntry>();
+                foreach (var ml in linksForLine)
+                {
+                    var key = (ml.TargetEntryKey ?? string.Empty).Trim();
+                    if (key.Length == 0) continue;
+                    if (ml.TargetSystem.Equals("Tally", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var tMatch = availableTally.FirstOrDefault(t =>
+                            !usedTally.Contains(t.EntryId) &&
+                            (t.MasterId.Equals(key, StringComparison.OrdinalIgnoreCase) ||
+                             t.EntryId.Equals(key, StringComparison.OrdinalIgnoreCase)));
+                        if (tMatch is not null)
+                        {
+                            usedTally.Add(tMatch.EntryId);
+                            linkedTally.Add(tMatch);
+                        }
+                    }
+                    else
+                    {
+                        var aMatch = availableAah.FirstOrDefault(a =>
+                            !usedAah.Contains(a.EntryId) &&
+                            (a.EntryId.Equals(key, StringComparison.OrdinalIgnoreCase) ||
+                             a.SourceKey.Equals(key, StringComparison.OrdinalIgnoreCase) ||
+                             (a.PersistentRecordId > 0 && $"{a.CleanModuleName}:{a.PersistentRecordId}".Equals(key, StringComparison.OrdinalIgnoreCase))));
+                        if (aMatch is not null)
+                        {
+                            usedAah.Add(aMatch.EntryId);
+                            linkedAah.Add(aMatch);
+                        }
+                    }
+                }
+
+                if (linkedAah.Count > 0 || linkedTally.Count > 0)
+                {
+                    var stmtSigned = line.BookDebit - line.BookCredit;
+                    var aahSigned = linkedAah.Sum(e => e.Debit - e.Credit);
+                    var tallySigned = linkedTally.Sum(e => e.Debit - e.Credit);
+                    var aahDiff = linkedAah.Count > 0 ? Math.Round(stmtSigned - aahSigned, 2, MidpointRounding.AwayFromZero) : 0m;
+                    var tallyDiff = linkedTally.Count > 0 ? Math.Round(stmtSigned - tallySigned, 2, MidpointRounding.AwayFromZero) : 0m;
+                    var remark = linksForLine.Select(x => x.Remark).FirstOrDefault(r => !string.IsNullOrWhiteSpace(r)) ?? string.Empty;
+
+                    pass1Map[line.LineNumber] = new MatchedLinePair
+                    {
+                        Aah = linkedAah,
+                        Tally = linkedTally,
+                        Rule = "Manual Pair",
+                        AahRoundDelta = aahDiff,
+                        TallyRoundDelta = tallyDiff,
+                        IsManualLink = true,
+                        ManualLinkId = linksForLine[0].PersistentId,
+                        ManualRemark = remark
+                    };
+                }
+            }
+        }
+
+        // Pass 1: Strong ID Matches (GST ODN / Tax Doc No, DocNo, UTR / Pay Ref)
         foreach (var line in stmtLines)
         {
             if (contraPairs.ContainsKey(line.LineNumber)) continue;
+            if (pass1Map.ContainsKey(line.LineNumber)) continue;
 
             var matchedAah = FindStrongKeyMatches(line, availableAah, usedAah, out var aahRule, out var aahRound);
             var matchedTally = FindStrongKeyMatches(line, availableTally, usedTally, out var tallyRule, out var tallyRound);
@@ -188,11 +284,13 @@ public sealed class LedgerVerificationEngine(
         foreach (var line in stmtLines)
         {
             var rowKey = $"STMT-{line.LineNumber}";
+            var stmtLineKey = stmtKeyByLineNumber.GetValueOrDefault(line.LineNumber, string.Empty);
             if (contraPairs.TryGetValue(line.LineNumber, out var contraPairId))
             {
                 lineMatches.Add(new LedgerVerificationLineMatch
                 {
                     RowKey = rowKey,
+                    StatementLineKey = stmtLineKey,
                     Date = line.Date,
                     StatementLine = line,
                     Status = LedgerMatchStatus.ContraLoop,
@@ -267,12 +365,17 @@ public sealed class LedgerVerificationEngine(
                             : hasAah && hasTally && !hasAahRounding && hasTallyRounding
                                 ? $"Matched in AAH; Tally differs by ±₹1 rounding ({tallyRoundDelta:+0.00;-0.00})"
                                 : hasAahRounding
-                                    ? $"Matched within ±₹1 rounding ({aahRoundDelta:+0.00;-0.00})"
-                                    : m.Rule;
+                                    ? (m.IsManualLink
+                                        ? $"Manually paired (diff {aahRoundDelta:+0.00;-0.00}){(string.IsNullOrWhiteSpace(m.ManualRemark) ? "" : $" · {m.ManualRemark}")}"
+                                        : $"Matched within ±₹1 rounding ({aahRoundDelta:+0.00;-0.00})")
+                                    : (m.IsManualLink && !string.IsNullOrWhiteSpace(m.ManualRemark)
+                                        ? $"Manually paired · {m.ManualRemark}"
+                                        : m.Rule);
 
                 var matchRow = new LedgerVerificationLineMatch
                 {
                     RowKey = rowKey,
+                    StatementLineKey = stmtLineKey,
                     Date = line.Date,
                     StatementLine = line,
                     AahEntries = m.Aah,
@@ -288,7 +391,9 @@ public sealed class LedgerVerificationEngine(
                     SuggestedAction = matchedSuggestedAction,
                     SuggestedContraLedger = matchedSuggestedContra,
                     OriginalNarration = BuildCleanOriginalNarration(line),
-                    Note = note
+                    Note = note,
+                    IsManualLink = m.IsManualLink,
+                    ManualLinkId = m.ManualLinkId
                 };
                 lineMatches.Add(matchRow);
                 continue;
@@ -301,6 +406,7 @@ public sealed class LedgerVerificationEngine(
                 lineMatches.Add(new LedgerVerificationLineMatch
                 {
                     RowKey = rowKey,
+                    StatementLineKey = stmtLineKey,
                     Date = line.Date,
                     StatementLine = line,
                     CrossLedgerHit = cross,
@@ -322,6 +428,7 @@ public sealed class LedgerVerificationEngine(
             lineMatches.Add(new LedgerVerificationLineMatch
             {
                 RowKey = rowKey,
+                StatementLineKey = stmtLineKey,
                 Date = line.Date,
                 StatementLine = line,
                 Status = LedgerMatchStatus.MissingInBooks,
@@ -383,6 +490,36 @@ public sealed class LedgerVerificationEngine(
 
         result.LineMatches = lineMatches.OrderBy(m => m.Date).ThenBy(m => m.RowKey).ToList();
 
+        // Apply persisted row resolutions (survives live heartbeat refreshes & re-verifications!)
+        try
+        {
+            var resolutions = repository.GetRowResolutions(books.ClientId, books.FinancialYear, books.PartyLedgerName);
+            if (resolutions.Count > 0)
+            {
+                var resByKey = resolutions.ToDictionary(r => r.RowKey, StringComparer.OrdinalIgnoreCase);
+                foreach (var row in result.LineMatches)
+                {
+                    var keyHit = !string.IsNullOrWhiteSpace(row.StatementLineKey) && resByKey.TryGetValue(row.StatementLineKey, out var byStmt)
+                        ? byStmt
+                        : resByKey.GetValueOrDefault(row.RowKey);
+                    if (keyHit is not null)
+                    {
+                        row.IsResolved = true;
+                        row.ResolutionKind = keyHit.ResolutionKind;
+                        row.ResolutionRemark = keyHit.Remark;
+                        var badge = string.IsNullOrWhiteSpace(keyHit.Remark)
+                            ? $"[{keyHit.ResolutionKind}]"
+                            : $"[{keyHit.ResolutionKind}: {keyHit.Remark}]";
+                        row.Note = string.IsNullOrWhiteSpace(row.Note) ? badge : $"{row.Note} {badge}";
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // Non-fatal if resolution lookup fails
+        }
+
         // =========================================================================
         // STAGE 1C & 1D: Daily Running Balance + Monthly Closing Verification (Apr->Mar)
         // =========================================================================
@@ -394,6 +531,18 @@ public sealed class LedgerVerificationEngine(
         // =========================================================================
         result.SimilarClusters = BuildPeriodEntryClusters(result.LineMatches);
         result.BridgeBuckets = BuildBridgeBuckets(result);
+        var resolvedRowSet = result.LineMatches
+            .Where(m => m.IsResolved && !string.IsNullOrWhiteSpace(m.RowKey))
+            .Select(m => m.RowKey)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (resolvedRowSet.Count > 0)
+        {
+            foreach (var bucket in result.BridgeBuckets)
+            {
+                if (bucket.RowKeys.Count > 0 && bucket.RowKeys.All(k => resolvedRowSet.Contains(k)))
+                    bucket.IsResolved = true;
+            }
+        }
 
         result.Matched3WayCount = result.LineMatches.Count(m => m.Status == LedgerMatchStatus.Matched3Way);
         result.MatchedRoundingCount = result.LineMatches.Count(m => m.Status == LedgerMatchStatus.MatchedRounding);

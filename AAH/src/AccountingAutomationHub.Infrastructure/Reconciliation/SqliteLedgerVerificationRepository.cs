@@ -92,6 +92,33 @@ public sealed class SqliteLedgerVerificationRepository : ILedgerVerificationRepo
             );
             CREATE UNIQUE INDEX IF NOT EXISTS UX_PartyLedgerVerifications_Party
                 ON PartyLedgerVerifications(ClientId, FinancialYear, PartyLedgerName);
+
+            CREATE TABLE IF NOT EXISTS PartyLedgerManualLinks (
+                Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ClientId INTEGER NOT NULL,
+                FinancialYear TEXT NOT NULL COLLATE NOCASE,
+                PartyLedgerName TEXT NOT NULL COLLATE NOCASE,
+                StatementKey TEXT NOT NULL COLLATE NOCASE,
+                TargetSystem TEXT NOT NULL DEFAULT 'AAH' COLLATE NOCASE,
+                TargetEntryKey TEXT NOT NULL COLLATE NOCASE,
+                Remark TEXT NOT NULL DEFAULT '',
+                UpdatedUtc TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS UX_PartyLedgerManualLinks_Key
+                ON PartyLedgerManualLinks(ClientId, FinancialYear, PartyLedgerName, StatementKey, TargetSystem, TargetEntryKey);
+
+            CREATE TABLE IF NOT EXISTS PartyLedgerRowResolutions (
+                Id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ClientId INTEGER NOT NULL,
+                FinancialYear TEXT NOT NULL COLLATE NOCASE,
+                PartyLedgerName TEXT NOT NULL COLLATE NOCASE,
+                RowKey TEXT NOT NULL COLLATE NOCASE,
+                ResolutionKind TEXT NOT NULL DEFAULT 'Reconciled',
+                Remark TEXT NOT NULL DEFAULT '',
+                UpdatedUtc TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS UX_PartyLedgerRowResolutions_Key
+                ON PartyLedgerRowResolutions(ClientId, FinancialYear, PartyLedgerName, RowKey);
             """;
         command.ExecuteNonQuery();
     }
@@ -201,6 +228,35 @@ public sealed class SqliteLedgerVerificationRepository : ILedgerVerificationRepo
         command.ExecuteNonQuery();
     }
 
+    public bool UpdateFormatProfile(PartyStatementFormatProfile profile)
+    {
+        if (profile.PersistentId <= 0) return false;
+        Initialize();
+        profile.UpdatedUtc = DateTime.UtcNow;
+        var json = JsonSerializer.Serialize(profile, JsonOptions);
+        using var connection = SqliteConnectionPolicy.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            UPDATE PartyStatementFormatProfiles
+            SET VendorNameKey = $VKey,
+                VendorGstin = $Gstin,
+                DisplayName = $Display,
+                Perspective = $Persp,
+                ProfileJson = $Json,
+                UpdatedUtc = $Utc
+            WHERE Id = $Id;
+            """;
+        command.Parameters.AddWithValue("$Id", profile.PersistentId);
+        command.Parameters.AddWithValue("$VKey", (profile.VendorNameKey ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Gstin", (profile.VendorGstin ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Display", (profile.DisplayName ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Persp", (int)profile.Perspective);
+        command.Parameters.AddWithValue("$Json", json);
+        command.Parameters.AddWithValue("$Utc", profile.UpdatedUtc.ToString("O"));
+        return command.ExecuteNonQuery() > 0;
+    }
+
     public bool DeleteFormatProfile(long id)
     {
         if (id <= 0) return false;
@@ -282,6 +338,33 @@ public sealed class SqliteLedgerVerificationRepository : ILedgerVerificationRepo
         command.ExecuteNonQuery();
     }
 
+    public bool UpdateNarrationRule(PartyStatementNarrationRule rule)
+    {
+        if (rule.PersistentId <= 0) return false;
+        Initialize();
+        rule.UpdatedUtc = DateTime.UtcNow;
+        using var connection = SqliteConnectionPolicy.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            UPDATE PartyStatementNarrationRules
+            SET Bucket = $Bucket,
+                ActionKind = $Action,
+                TargetLedger = $Target,
+                SampleRemarks = $Sample,
+                IsUserConfirmed = 1,
+                UpdatedUtc = $Utc
+            WHERE Id = $Id;
+            """;
+        command.Parameters.AddWithValue("$Id", rule.PersistentId);
+        command.Parameters.AddWithValue("$Bucket", (int)rule.Bucket);
+        command.Parameters.AddWithValue("$Action", (int)rule.ActionKind);
+        command.Parameters.AddWithValue("$Target", (rule.TargetLedger ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Sample", (rule.SampleRemarks ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Utc", rule.UpdatedUtc.ToString("O"));
+        return command.ExecuteNonQuery() > 0;
+    }
+
     public bool DeleteNarrationRule(long id)
     {
         if (id <= 0) return false;
@@ -290,6 +373,200 @@ public sealed class SqliteLedgerVerificationRepository : ILedgerVerificationRepo
         using var command = connection.CreateCommand();
         command.CommandText = "DELETE FROM PartyStatementNarrationRules WHERE Id = $Id;";
         command.Parameters.AddWithValue("$Id", id);
+        return command.ExecuteNonQuery() > 0;
+    }
+
+    public IReadOnlyList<PartyLedgerManualLink> GetManualLinks(long clientId, string financialYear, string partyLedgerName)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || string.IsNullOrWhiteSpace(partyLedgerName))
+            return [];
+        Initialize();
+        using var connection = SqliteConnectionPolicy.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT Id, ClientId, FinancialYear, PartyLedgerName, StatementKey, TargetSystem, TargetEntryKey, Remark, UpdatedUtc
+            FROM PartyLedgerManualLinks
+            WHERE ClientId = $ClientId AND FinancialYear = $Fy AND PartyLedgerName = $Party
+            ORDER BY Id ASC;
+            """;
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$Fy", financialYear.Trim());
+        command.Parameters.AddWithValue("$Party", partyLedgerName.Trim());
+        using var reader = command.ExecuteReader();
+        var list = new List<PartyLedgerManualLink>();
+        while (reader.Read())
+        {
+            var dtText = reader.IsDBNull(8) ? string.Empty : reader.GetString(8);
+            _ = DateTime.TryParse(dtText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt);
+            list.Add(new PartyLedgerManualLink
+            {
+                PersistentId = reader.GetInt64(0),
+                ClientId = reader.GetInt64(1),
+                FinancialYear = reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
+                PartyLedgerName = reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
+                StatementKey = reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
+                TargetSystem = reader.IsDBNull(5) ? "AAH" : reader.GetString(5),
+                TargetEntryKey = reader.IsDBNull(6) ? string.Empty : reader.GetString(6),
+                Remark = reader.IsDBNull(7) ? string.Empty : reader.GetString(7),
+                UpdatedUtc = dt
+            });
+        }
+        return list;
+    }
+
+    public void SaveManualLink(PartyLedgerManualLink link)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        if (link.ClientId <= 0 || string.IsNullOrWhiteSpace(link.FinancialYear) ||
+            string.IsNullOrWhiteSpace(link.PartyLedgerName) ||
+            string.IsNullOrWhiteSpace(link.StatementKey) ||
+            string.IsNullOrWhiteSpace(link.TargetEntryKey))
+            return;
+
+        Initialize();
+        link.UpdatedUtc = DateTime.UtcNow;
+        using var connection = SqliteConnectionPolicy.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            INSERT INTO PartyLedgerManualLinks
+                (ClientId, FinancialYear, PartyLedgerName, StatementKey, TargetSystem, TargetEntryKey, Remark, UpdatedUtc)
+            VALUES
+                ($ClientId, $Fy, $Party, $StmtKey, $TargetSys, $TargetKey, $Remark, $Utc)
+            ON CONFLICT(ClientId, FinancialYear, PartyLedgerName, StatementKey, TargetSystem, TargetEntryKey) DO UPDATE SET
+                Remark = excluded.Remark,
+                UpdatedUtc = excluded.UpdatedUtc;
+            """;
+        command.Parameters.AddWithValue("$ClientId", link.ClientId);
+        command.Parameters.AddWithValue("$Fy", link.FinancialYear.Trim());
+        command.Parameters.AddWithValue("$Party", link.PartyLedgerName.Trim());
+        command.Parameters.AddWithValue("$StmtKey", link.StatementKey.Trim());
+        command.Parameters.AddWithValue("$TargetSys", string.IsNullOrWhiteSpace(link.TargetSystem) ? "AAH" : link.TargetSystem.Trim());
+        command.Parameters.AddWithValue("$TargetKey", link.TargetEntryKey.Trim());
+        command.Parameters.AddWithValue("$Remark", (link.Remark ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Utc", link.UpdatedUtc.ToString("O"));
+        command.ExecuteNonQuery();
+    }
+
+    public bool DeleteManualLink(long id)
+    {
+        if (id <= 0) return false;
+        Initialize();
+        using var connection = SqliteConnectionPolicy.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM PartyLedgerManualLinks WHERE Id = $Id;";
+        command.Parameters.AddWithValue("$Id", id);
+        return command.ExecuteNonQuery() > 0;
+    }
+
+    public bool DeleteManualLinksForStatementKey(long clientId, string financialYear, string partyLedgerName, string statementKey)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) ||
+            string.IsNullOrWhiteSpace(partyLedgerName) || string.IsNullOrWhiteSpace(statementKey))
+            return false;
+        Initialize();
+        using var connection = SqliteConnectionPolicy.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            DELETE FROM PartyLedgerManualLinks
+            WHERE ClientId = $ClientId AND FinancialYear = $Fy AND PartyLedgerName = $Party AND StatementKey = $StmtKey;
+            """;
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$Fy", financialYear.Trim());
+        command.Parameters.AddWithValue("$Party", partyLedgerName.Trim());
+        command.Parameters.AddWithValue("$StmtKey", statementKey.Trim());
+        return command.ExecuteNonQuery() > 0;
+    }
+
+    public IReadOnlyList<PartyLedgerRowResolution> GetRowResolutions(long clientId, string financialYear, string partyLedgerName)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || string.IsNullOrWhiteSpace(partyLedgerName))
+            return [];
+        Initialize();
+        using var connection = SqliteConnectionPolicy.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT Id, ClientId, FinancialYear, PartyLedgerName, RowKey, ResolutionKind, Remark, UpdatedUtc
+            FROM PartyLedgerRowResolutions
+            WHERE ClientId = $ClientId AND FinancialYear = $Fy AND PartyLedgerName = $Party
+            ORDER BY Id ASC;
+            """;
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$Fy", financialYear.Trim());
+        command.Parameters.AddWithValue("$Party", partyLedgerName.Trim());
+        using var reader = command.ExecuteReader();
+        var list = new List<PartyLedgerRowResolution>();
+        while (reader.Read())
+        {
+            var dtText = reader.IsDBNull(7) ? string.Empty : reader.GetString(7);
+            _ = DateTime.TryParse(dtText, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var dt);
+            list.Add(new PartyLedgerRowResolution
+            {
+                PersistentId = reader.GetInt64(0),
+                ClientId = reader.GetInt64(1),
+                FinancialYear = reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
+                PartyLedgerName = reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
+                RowKey = reader.IsDBNull(4) ? string.Empty : reader.GetString(4),
+                ResolutionKind = reader.IsDBNull(5) ? "Reconciled" : reader.GetString(5),
+                Remark = reader.IsDBNull(6) ? string.Empty : reader.GetString(6),
+                UpdatedUtc = dt
+            });
+        }
+        return list;
+    }
+
+    public void SaveRowResolution(PartyLedgerRowResolution resolution)
+    {
+        ArgumentNullException.ThrowIfNull(resolution);
+        if (resolution.ClientId <= 0 || string.IsNullOrWhiteSpace(resolution.FinancialYear) ||
+            string.IsNullOrWhiteSpace(resolution.PartyLedgerName) || string.IsNullOrWhiteSpace(resolution.RowKey))
+            return;
+
+        Initialize();
+        resolution.UpdatedUtc = DateTime.UtcNow;
+        using var connection = SqliteConnectionPolicy.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            INSERT INTO PartyLedgerRowResolutions
+                (ClientId, FinancialYear, PartyLedgerName, RowKey, ResolutionKind, Remark, UpdatedUtc)
+            VALUES
+                ($ClientId, $Fy, $Party, $RowKey, $Kind, $Remark, $Utc)
+            ON CONFLICT(ClientId, FinancialYear, PartyLedgerName, RowKey) DO UPDATE SET
+                ResolutionKind = excluded.ResolutionKind,
+                Remark = excluded.Remark,
+                UpdatedUtc = excluded.UpdatedUtc;
+            """;
+        command.Parameters.AddWithValue("$ClientId", resolution.ClientId);
+        command.Parameters.AddWithValue("$Fy", resolution.FinancialYear.Trim());
+        command.Parameters.AddWithValue("$Party", resolution.PartyLedgerName.Trim());
+        command.Parameters.AddWithValue("$RowKey", resolution.RowKey.Trim());
+        command.Parameters.AddWithValue("$Kind", string.IsNullOrWhiteSpace(resolution.ResolutionKind) ? "Reconciled" : resolution.ResolutionKind.Trim());
+        command.Parameters.AddWithValue("$Remark", (resolution.Remark ?? string.Empty).Trim());
+        command.Parameters.AddWithValue("$Utc", resolution.UpdatedUtc.ToString("O"));
+        command.ExecuteNonQuery();
+    }
+
+    public bool DeleteRowResolution(long clientId, string financialYear, string partyLedgerName, string rowKey)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) ||
+            string.IsNullOrWhiteSpace(partyLedgerName) || string.IsNullOrWhiteSpace(rowKey))
+            return false;
+        Initialize();
+        using var connection = SqliteConnectionPolicy.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            DELETE FROM PartyLedgerRowResolutions
+            WHERE ClientId = $ClientId AND FinancialYear = $Fy AND PartyLedgerName = $Party AND RowKey = $RowKey;
+            """;
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$Fy", financialYear.Trim());
+        command.Parameters.AddWithValue("$Party", partyLedgerName.Trim());
+        command.Parameters.AddWithValue("$RowKey", rowKey.Trim());
         return command.ExecuteNonQuery() > 0;
     }
 

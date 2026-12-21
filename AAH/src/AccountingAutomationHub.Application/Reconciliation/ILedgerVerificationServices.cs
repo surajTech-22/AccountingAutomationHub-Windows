@@ -34,6 +34,16 @@ public interface IPartyLedgerBookSource
         string partyLedgerName);
 
     IReadOnlyList<LedgerMasterSummaryItem> GetMasterLedgerCatalog(long clientId, string financialYear);
+
+    VoucherInspectionDetail? LoadAahVoucherDetail(long clientId, string financialYear, PartyLedgerBookEntry entry);
+
+    VoucherInspectionDetail? LoadTallyVoucherDetail(long clientId, string financialYear, string masterId);
+
+    IReadOnlyList<CrossLedgerCandidateEntry> SearchAllClientVoucherCandidates(
+        long clientId,
+        string financialYear,
+        string excludePartyLedgerName,
+        string? searchText = null);
 }
 
 public interface ILedgerVerificationRepository
@@ -43,11 +53,22 @@ public interface ILedgerVerificationRepository
     IReadOnlyList<PartyStatementFormatProfile> GetFormatProfiles();
     PartyStatementFormatProfile? FindBestFormatProfile(string layoutSignature, string vendorNameKey, string vendorGstin);
     void SaveFormatProfile(PartyStatementFormatProfile profile);
+    bool UpdateFormatProfile(PartyStatementFormatProfile profile);
     bool DeleteFormatProfile(long id);
 
     IReadOnlyList<PartyStatementNarrationRule> GetNarrationRules(string? vendorGstinOrKey = null);
     void SaveNarrationRule(PartyStatementNarrationRule rule);
+    bool UpdateNarrationRule(PartyStatementNarrationRule rule);
     bool DeleteNarrationRule(long id);
+
+    IReadOnlyList<PartyLedgerManualLink> GetManualLinks(long clientId, string financialYear, string partyLedgerName);
+    void SaveManualLink(PartyLedgerManualLink link);
+    bool DeleteManualLink(long id);
+    bool DeleteManualLinksForStatementKey(long clientId, string financialYear, string partyLedgerName, string statementKey);
+
+    IReadOnlyList<PartyLedgerRowResolution> GetRowResolutions(long clientId, string financialYear, string partyLedgerName);
+    void SaveRowResolution(PartyLedgerRowResolution resolution);
+    bool DeleteRowResolution(long clientId, string financialYear, string partyLedgerName, string rowKey);
 
     void SaveVerificationSnapshot(LedgerVerificationResult result, IEnumerable<string>? resolvedRowKeys = null);
     LedgerVerificationResult? GetLatestVerificationSnapshot(long clientId, string financialYear, string partyLedgerName);
@@ -114,6 +135,22 @@ public interface IPartyVoucherActionService
         bool includeCashRemap,
         DateTime? cashMinDate,
         DateTime? cashMaxDate,
+        CancellationToken cancellationToken = default);
+
+    Task<DirectVoucherExecutionResult> AlterVoucherAsync(
+        VoucherAlterRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<DirectVoucherExecutionResult> DeleteVoucherAsync(
+        VoucherDeleteRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<DirectVoucherExecutionResult> ImportTallyVoucherToAahAsync(
+        long clientId,
+        string financialYear,
+        string partyLedgerName,
+        string tallyMasterId,
+        bool confirmCrossSide = false,
         CancellationToken cancellationToken = default);
 }
 

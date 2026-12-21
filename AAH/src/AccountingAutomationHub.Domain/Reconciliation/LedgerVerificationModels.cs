@@ -80,7 +80,8 @@ public enum DirectVoucherActionKind
     SalesOrCreditNote = 4,
     CashOrPaymentReceipt = 5,
     InspectTallyVoucher = 6,
-    SyncToTally = 7
+    SyncToTally = 7,
+    ManualLinkVoucher = 8
 }
 
 public sealed class StatementColumnDefinition
@@ -207,6 +208,7 @@ public sealed class PartyLedgerBookEntry
     public string EntryId { get; set; } = string.Empty;
     public string SourceSystem { get; set; } = "AAH"; // "AAH" or "Tally"
     public string SourceModule { get; set; } = string.Empty; // Purchase, Sales, Banking, Cash, Journal, TallyXml
+    public string SourceKey { get; set; } = string.Empty; // Raw LedgerTotalService source key
     public string MasterId { get; set; } = string.Empty;
     public long PersistentRecordId { get; set; }
     public DateTime Date { get; set; }
@@ -219,6 +221,22 @@ public sealed class PartyLedgerBookEntry
     public decimal Debit { get; set; }
     public decimal Credit { get; set; }
     public bool CreatedByAah { get; set; }
+
+    public string CleanModuleName
+    {
+        get
+        {
+            var raw = !string.IsNullOrWhiteSpace(SourceModule) ? SourceModule.Trim() : SourceKey.Trim();
+            var upper = raw.ToUpperInvariant();
+            if (upper.StartsWith("TALLY", StringComparison.Ordinal)) return "TallyXml";
+            if (upper.StartsWith("JOURNAL", StringComparison.Ordinal)) return "Journal";
+            if (upper.StartsWith("BANK", StringComparison.Ordinal)) return "Banking";
+            if (upper.StartsWith("CASH", StringComparison.Ordinal)) return "Cash";
+            if (upper.StartsWith("PURCHASE", StringComparison.Ordinal)) return "Purchase";
+            if (upper.StartsWith("SALES", StringComparison.Ordinal) || upper.StartsWith("SALE", StringComparison.Ordinal)) return "Sales";
+            return raw;
+        }
+    }
 
     public string DisplayDoc =>
         VoucherNumber.Trim().Length > 0 ? $"{VoucherType} #{VoucherNumber}".Trim()
@@ -240,6 +258,31 @@ public sealed class CrossLedgerCandidateEntry
     public string Narration { get; set; } = string.Empty;
     public decimal Debit { get; set; }
     public decimal Credit { get; set; }
+
+    public string DisplaySummary
+    {
+        get
+        {
+            var culture = CultureInfo.GetCultureInfo("en-IN");
+            var amtText = Debit > 0m
+                ? $"Dr ₹{Debit.ToString("N2", culture)}"
+                : $"Cr ₹{Credit.ToString("N2", culture)}";
+            var refPart = !string.IsNullOrWhiteSpace(ReferenceNumber)
+                ? ReferenceNumber.Trim()
+                : (!string.IsNullOrWhiteSpace(VoucherNumber) ? $"#{VoucherNumber.Trim()}" : string.Empty);
+            var narrPart = (Narration ?? string.Empty).Trim();
+            if (narrPart.Length > 60) narrPart = narrPart[..60] + "…";
+            var parts = new List<string>(5)
+            {
+                Date == default ? "-" : Date.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture),
+                $"[{SourceModule}] {MappedLedgerName}",
+                amtText
+            };
+            if (refPart.Length > 0) parts.Add(refPart);
+            if (narrPart.Length > 0) parts.Add(narrPart);
+            return string.Join(" · ", parts);
+        }
+    }
 }
 
 public sealed class PartyBookLedgerSnapshot
@@ -295,6 +338,11 @@ public sealed class LedgerVerificationLineMatch
     public string OriginalNarration { get; set; } = string.Empty;
     public string Note { get; set; } = string.Empty;
     public bool IsResolved { get; set; }
+    public bool IsManualLink { get; set; }
+    public long ManualLinkId { get; set; }
+    public string StatementLineKey { get; set; } = string.Empty;
+    public string ResolutionKind { get; set; } = string.Empty;
+    public string ResolutionRemark { get; set; } = string.Empty;
 
     public PartyLedgerBookEntry? PrimaryAahEntry => AahEntries.FirstOrDefault();
     public PartyLedgerBookEntry? PrimaryTallyEntry => TallyEntries.FirstOrDefault();
@@ -465,6 +513,9 @@ public sealed class PartyVerificationOverviewRow : INotifyPropertyChanged
             _aahClosingBalance = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(AahClosingText));
+            OnPropertyChanged(nameof(AahVsTallyDrift));
+            OnPropertyChanged(nameof(AahVsTallyDriftText));
+            OnPropertyChanged(nameof(HasAahVsTallyDrift));
         }
     }
 
@@ -477,6 +528,9 @@ public sealed class PartyVerificationOverviewRow : INotifyPropertyChanged
             _tallyClosingBalance = value;
             OnPropertyChanged();
             OnPropertyChanged(nameof(TallyClosingText));
+            OnPropertyChanged(nameof(AahVsTallyDrift));
+            OnPropertyChanged(nameof(AahVsTallyDriftText));
+            OnPropertyChanged(nameof(HasAahVsTallyDrift));
         }
     }
 
@@ -539,6 +593,9 @@ public sealed class PartyVerificationOverviewRow : INotifyPropertyChanged
 
     public string AahClosingText => LedgerBalanceTextFormatter.FormatSigned(AahClosingBalance);
     public string TallyClosingText => LedgerBalanceTextFormatter.FormatSigned(TallyClosingBalance);
+    public decimal AahVsTallyDrift => Math.Round(TallyClosingBalance - AahClosingBalance, 2, MidpointRounding.AwayFromZero);
+    public bool HasAahVsTallyDrift => Math.Abs(AahVsTallyDrift) >= 0.01m;
+    public string AahVsTallyDriftText => Math.Abs(AahVsTallyDrift) < 0.01m ? "0.00" : LedgerBalanceTextFormatter.FormatSigned(AahVsTallyDrift);
     public string LastStatementClosingText => LastStatementClosingBalance.HasValue ? LedgerBalanceTextFormatter.FormatSigned(LastStatementClosingBalance.Value) : "-";
     public string UnexplainedDifferenceText => UnexplainedDifference.HasValue ? LedgerBalanceTextFormatter.FormatSigned(UnexplainedDifference.Value) : "-";
 
@@ -637,6 +694,99 @@ public sealed class DirectVoucherDraftRequest
     public CrossLedgerCandidateEntry? BankRemapTarget { get; set; }
     public List<LedgerVerificationLineMatch> TargetLines { get; set; } = [];
     public List<DirectVoucherLineDraft> PreviewLines { get; set; } = [];
+    public List<DirectVoucherLineDraft> CustomSplitLines { get; set; } = [];
+}
+
+public sealed class PartyLedgerManualLink
+{
+    public long PersistentId { get; set; }
+    public long ClientId { get; set; }
+    public string FinancialYear { get; set; } = string.Empty;
+    public string PartyLedgerName { get; set; } = string.Empty;
+    public string StatementKey { get; set; } = string.Empty;
+    public string TargetSystem { get; set; } = "AAH"; // "AAH" or "Tally"
+    public string TargetEntryKey { get; set; } = string.Empty; // EntryId or Tally MasterId
+    public string Remark { get; set; } = string.Empty;
+    public DateTime UpdatedUtc { get; set; }
+}
+
+public sealed class PartyLedgerRowResolution
+{
+    public long PersistentId { get; set; }
+    public long ClientId { get; set; }
+    public string FinancialYear { get; set; } = string.Empty;
+    public string PartyLedgerName { get; set; } = string.Empty;
+    public string RowKey { get; set; } = string.Empty;
+    public string ResolutionKind { get; set; } = "Reconciled"; // Reconciled | Timing | Ignored
+    public string Remark { get; set; } = string.Empty;
+    public DateTime UpdatedUtc { get; set; }
+}
+
+public sealed class VoucherDetailLine
+{
+    public string DrCr { get; set; } = "Dr";
+    public string LedgerName { get; set; } = string.Empty;
+    public string ParentGroup { get; set; } = string.Empty;
+    public decimal Amount { get; set; }
+    public string LineRole { get; set; } = string.Empty;
+
+    public decimal DebitAmount => DrCr.Equals("Dr", StringComparison.OrdinalIgnoreCase) ? Math.Abs(Amount) : 0m;
+    public decimal CreditAmount => DrCr.Equals("Cr", StringComparison.OrdinalIgnoreCase) ? Math.Abs(Amount) : 0m;
+    public string DebitText => DebitAmount > 0m ? DebitAmount.ToString("N2", CultureInfo.GetCultureInfo("en-IN")) : string.Empty;
+    public string CreditText => CreditAmount > 0m ? CreditAmount.ToString("N2", CultureInfo.GetCultureInfo("en-IN")) : string.Empty;
+}
+
+public sealed class VoucherInspectionDetail
+{
+    public string SourceSystem { get; set; } = "AAH"; // "AAH" or "Tally"
+    public string SourceModule { get; set; } = string.Empty; // Journal, Banking, Cash, Purchase, Sales, TallyXml
+    public long PersistentRecordId { get; set; }
+    public string MasterId { get; set; } = string.Empty;
+    public string AlterId { get; set; } = string.Empty;
+    public string Guid { get; set; } = string.Empty;
+    public string VoucherType { get; set; } = string.Empty;
+    public string VoucherNumber { get; set; } = string.Empty;
+    public string ReferenceNumber { get; set; } = string.Empty;
+    public DateTime Date { get; set; }
+    public string Narration { get; set; } = string.Empty;
+    public string CommonLedger { get; set; } = string.Empty;
+    public string PartyLedgerName { get; set; } = string.Empty;
+    public bool CanAlterInline { get; set; }
+    public bool CanDeleteInAah { get; set; }
+    public bool CanImportFromTally { get; set; }
+    public List<VoucherDetailLine> Lines { get; set; } = [];
+    public string RawXmlSnippet { get; set; } = string.Empty;
+
+    public decimal TotalDebit => Lines.Sum(l => l.DebitAmount);
+    public decimal TotalCredit => Lines.Sum(l => l.CreditAmount);
+}
+
+public sealed class VoucherAlterRequest
+{
+    public long ClientId { get; set; }
+    public string FinancialYear { get; set; } = string.Empty;
+    public string SourceModule { get; set; } = string.Empty; // Journal, Cash, Banking
+    public long PersistentRecordId { get; set; }
+    public string PartyLedgerName { get; set; } = string.Empty;
+    public DateTime VoucherDate { get; set; }
+    public string VoucherNumber { get; set; } = string.Empty;
+    public string ReferenceNumber { get; set; } = string.Empty;
+    public string Narration { get; set; } = string.Empty;
+    public string NewMappedLedger { get; set; } = string.Empty;
+    public string CommonLedger { get; set; } = string.Empty;
+    public string VoucherType { get; set; } = string.Empty;
+    public bool IsPartyDebit { get; set; }
+    public decimal Amount { get; set; }
+    public List<VoucherDetailLine> Lines { get; set; } = [];
+}
+
+public sealed class VoucherDeleteRequest
+{
+    public long ClientId { get; set; }
+    public string FinancialYear { get; set; } = string.Empty;
+    public string SourceModule { get; set; } = string.Empty; // Journal, Cash, Purchase
+    public long PersistentRecordId { get; set; }
+    public string VoucherNumber { get; set; } = string.Empty;
 }
 
 public sealed class DirectVoucherExecutionResult

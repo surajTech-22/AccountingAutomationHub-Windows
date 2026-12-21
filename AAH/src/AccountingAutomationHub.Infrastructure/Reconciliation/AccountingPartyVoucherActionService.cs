@@ -31,7 +31,9 @@ public sealed class AccountingPartyVoucherActionService(
     ISalesRecordRepository salesRepository,
     IMasterRepository masterRepository,
     LedgerTotalService ledgerTotalService,
-    Func<long, string, DirectVoucherActionKind, DateTime?, DateTime?, CancellationToken, Task<int>>? syncNewVouchersToTallyAsync = null) : IPartyVoucherActionService
+    Func<long, string, DirectVoucherActionKind, DateTime?, DateTime?, CancellationToken, Task<int>>? syncNewVouchersToTallyAsync = null,
+    Action<long, string, string, long, string>? queueDeletedAahVoucherInTally = null,
+    Func<long, string, DirectVoucherActionKind, DateTime?, DateTime?, CancellationToken, Task<(int Synced, string ErrorMessage)>>? syncDetailedToTallyAsync = null) : IPartyVoucherActionService
 {
     private const decimal MinAmountTolerance = 0.005m;
 
@@ -138,6 +140,7 @@ public sealed class AccountingPartyVoucherActionService(
         if (request.ActionKind is DirectVoucherActionKind.BankLedgerRemap
             or DirectVoucherActionKind.SyncToTally
             or DirectVoucherActionKind.InspectTallyVoucher
+            or DirectVoucherActionKind.ManualLinkVoucher
             or DirectVoucherActionKind.None)
             return string.Empty;
 
@@ -146,7 +149,9 @@ public sealed class AccountingPartyVoucherActionService(
         var partyKey = TallyMasterIdentity.Key(request.PartyLedgerName);
 
         var linesToCheck = new List<DirectVoucherLineDraft>();
-        if (request.PreviewLines.Count > 0)
+        if (request.CustomSplitLines is { Count: >= 2 })
+            linesToCheck.AddRange(request.CustomSplitLines);
+        else if (request.PreviewLines.Count > 0)
             linesToCheck.AddRange(request.PreviewLines);
         else
             linesToCheck.AddRange(BuildDraftLines(request, catalog));
@@ -271,39 +276,70 @@ public sealed class AccountingPartyVoucherActionService(
             or DirectVoucherActionKind.PurchaseOrDebitNote
             or DirectVoucherActionKind.SalesOrCreditNote;
 
+        var isCustomSplitJournal = request.ActionKind == DirectVoucherActionKind.JournalVoucher &&
+                                   request.CustomSplitLines is { Count: >= 2 };
+
         if (isVoucherCreation)
         {
-            if (counterLedger.Length == 0)
-                throw new InvalidOperationException("Select a Counter / Target Ledger before creating the voucher.");
-
-            if (TallyMasterIdentity.Key(counterLedger).Equals(TallyMasterIdentity.Key(partyLedger), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Counter Ledger cannot be the same as the Party Ledger (self-posting is not allowed).");
-
-            var isMultiLineBatch = request.PropagateToRelatedEntries && !request.ConsolidateBatch && request.TargetLines.Count > 1;
-            if (!isMultiLineBatch && Math.Abs(request.Amount) <= MinAmountTolerance)
-                throw new InvalidOperationException("Voucher amount must be greater than zero.");
-
-            // Validate cross-side using resolved counterLedger (including batch polarities)
-            var validationRequest = counterLedger.Equals((request.CounterLedgerName ?? string.Empty).Trim(), StringComparison.Ordinal)
-                ? request
-                : CloneWithCounterLedger(request, counterLedger);
-
-            var crossWarning = ValidateCrossSide(clientId, fy, validationRequest);
-            if (crossWarning.Length > 0 && !request.CrossSideConfirmed)
+            if (isCustomSplitJournal)
             {
-                return new DirectVoucherExecutionResult
+                var validLines = request.CustomSplitLines
+                    .Where(l => !string.IsNullOrWhiteSpace(l.LedgerName) && Math.Abs(l.Amount) > MinAmountTolerance)
+                    .ToList();
+                if (validLines.Count < 2)
+                    throw new InvalidOperationException("Split Journal requires at least 2 valid lines with ledger and non-zero amount.");
+                var totalDr = Math.Round(validLines.Sum(l => l.DebitAmount), 2, MidpointRounding.AwayFromZero);
+                var totalCr = Math.Round(validLines.Sum(l => l.CreditAmount), 2, MidpointRounding.AwayFromZero);
+                if (totalDr <= MinAmountTolerance || Math.Abs(totalDr - totalCr) > 0.01m)
+                    throw new InvalidOperationException($"Split Journal must balance (Total Dr ₹{totalDr:N2} vs Total Cr ₹{totalCr:N2}).");
+
+                var crossWarning = ValidateCrossSide(clientId, fy, request);
+                if (crossWarning.Length > 0 && !request.CrossSideConfirmed)
                 {
-                    Success = false,
-                    RequiresCrossSideConfirmation = true,
-                    CrossSideWarningMessage = crossWarning,
-                    Message = "Cross-wise Dr/Cr mapping requires confirmation before applying."
-                };
+                    return new DirectVoucherExecutionResult
+                    {
+                        Success = false,
+                        RequiresCrossSideConfirmation = true,
+                        CrossSideWarningMessage = crossWarning,
+                        Message = "Cross-wise Dr/Cr mapping requires confirmation before applying."
+                    };
+                }
+            }
+            else
+            {
+                if (counterLedger.Length == 0)
+                    throw new InvalidOperationException("Select a Counter / Target Ledger before creating the voucher.");
+
+                if (TallyMasterIdentity.Key(counterLedger).Equals(TallyMasterIdentity.Key(partyLedger), StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("Counter Ledger cannot be the same as the Party Ledger (self-posting is not allowed).");
+
+                var isMultiLineBatch = request.PropagateToRelatedEntries && !request.ConsolidateBatch && request.TargetLines.Count > 1;
+                if (!isMultiLineBatch && Math.Abs(request.Amount) <= MinAmountTolerance)
+                    throw new InvalidOperationException("Voucher amount must be greater than zero.");
+
+                // Validate cross-side using resolved counterLedger (including batch polarities)
+                var validationRequest = counterLedger.Equals((request.CounterLedgerName ?? string.Empty).Trim(), StringComparison.Ordinal)
+                    ? request
+                    : CloneWithCounterLedger(request, counterLedger);
+
+                var crossWarning = ValidateCrossSide(clientId, fy, validationRequest);
+                if (crossWarning.Length > 0 && !request.CrossSideConfirmed)
+                {
+                    return new DirectVoucherExecutionResult
+                    {
+                        Success = false,
+                        RequiresCrossSideConfirmation = true,
+                        CrossSideWarningMessage = crossWarning,
+                        Message = "Cross-wise Dr/Cr mapping requires confirmation before applying."
+                    };
+                }
             }
         }
 
         var createdCount = 0;
         var remappedBankOnly = 0;
         var remappedCashOnly = 0;
+        var remappedJournalOnly = 0;
         var syncedCount = 0;
         var createdNewCounterLedger = false;
         var explicitNewParentGroup = request.CreateCounterLedgerIfMissing
@@ -350,6 +386,7 @@ public sealed class AccountingPartyVoucherActionService(
             {
                 var bankHits = new Dictionary<long, CrossLedgerCandidateEntry>();
                 var cashHits = new Dictionary<long, CrossLedgerCandidateEntry>();
+                var journalHits = new Dictionary<string, CrossLedgerCandidateEntry>(StringComparer.OrdinalIgnoreCase);
 
                 void CollectHit(CrossLedgerCandidateEntry? hit)
                 {
@@ -357,6 +394,8 @@ public sealed class AccountingPartyVoucherActionService(
                     var mod = (hit.SourceModule ?? string.Empty).Trim();
                     if (mod.Equals("Cash", StringComparison.OrdinalIgnoreCase))
                         cashHits.TryAdd(hit.RecordId, hit);
+                    else if (mod.Equals("Journal", StringComparison.OrdinalIgnoreCase))
+                        journalHits.TryAdd($"{hit.RecordId}|{TallyMasterIdentity.Key(hit.MappedLedgerName)}", hit);
                     else
                         bankHits.TryAdd(hit.RecordId, hit);
                 }
@@ -365,8 +404,8 @@ public sealed class AccountingPartyVoucherActionService(
                 foreach (var line in request.TargetLines)
                     CollectHit(line.CrossLedgerHit);
 
-                if (bankHits.Count == 0 && cashHits.Count == 0)
-                    throw new InvalidOperationException("No Bank or Cash transaction was found to re-map.");
+                if (bankHits.Count == 0 && cashHits.Count == 0 && journalHits.Count == 0)
+                    throw new InvalidOperationException("No Bank, Cash, or Journal entry was selected to re-map.");
 
                 if (bankHits.Count > 0)
                 {
@@ -480,12 +519,95 @@ public sealed class AccountingPartyVoucherActionService(
                     }
                 }
 
+                if (journalHits.Count > 0)
+                {
+                    var journalsById = (journalRepository.GetVouchers(clientId, fy) ?? [])
+                        .GroupBy(j => j.PersistentId)
+                        .ToDictionary(g => g.Key, g => g.First());
+                    foreach (var hit in journalHits.Values)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (!journalsById.TryGetValue(hit.RecordId, out var jv))
+                            continue;
+
+                        var fromKey = TallyMasterIdentity.Key(hit.MappedLedgerName);
+                        var changedAny = false;
+                        foreach (var line in jv.Lines ?? [])
+                        {
+                            if (TallyMasterIdentity.Key(line.LedgerName).Equals(fromKey, StringComparison.OrdinalIgnoreCase))
+                            {
+                                line.LedgerName = partyLedger;
+                                changedAny = true;
+                            }
+                        }
+                        if (!changedAny) continue;
+
+                        jv.IsUserEdited = true;
+                        jv.UpdatedUtc = DateTime.UtcNow;
+                        journalRepository.SaveVoucher(jv);
+                        remappedJournalOnly++;
+                        TrackDate(jv.VoucherDate != default ? jv.VoucherDate : hit.Date);
+                    }
+                }
+
                 break;
             }
 
             case DirectVoucherActionKind.JournalVoucher:
             {
                 effectiveVoucherTypeLabel = "Journal";
+                if (isCustomSplitJournal)
+                {
+                    var validLines = request.CustomSplitLines
+                        .Where(l => !string.IsNullOrWhiteSpace(l.LedgerName) && Math.Abs(l.Amount) > MinAmountTolerance)
+                        .ToList();
+                    foreach (var sl in validLines)
+                    {
+                        if (!sl.IsAnchorParty)
+                        {
+                            createdNewCounterLedger |= EnsureCounterMasterExists(
+                                clientId, fy, sl.LedgerName.Trim(),
+                                sl.DrCr.Equals("Dr", StringComparison.OrdinalIgnoreCase),
+                                request.ActionKind, request.Bucket,
+                                string.IsNullOrWhiteSpace(sl.ParentGroup) ? null : sl.ParentGroup.Trim());
+                        }
+                    }
+
+                    var vDate = request.VoucherDate != default ? request.VoucherDate.Date : DateTime.Today;
+                    var effectiveNarration = VoucherBeingPolicyRuntime.ApplyForNewOrUnbound(request.Narration, "Journal");
+                    var lineNum = 1;
+                    var voucher = new JournalVoucher
+                    {
+                        ClientId = clientId,
+                        FinancialYear = fy,
+                        PeriodKey = vDate.ToString("yyyyMM", CultureInfo.InvariantCulture),
+                        PeriodLabel = vDate.ToString("MMMM yyyy", CultureInfo.InvariantCulture),
+                        VoucherDate = vDate,
+                        VoucherNumber = $"LV-{vDate:yyyyMMdd}-{Guid.NewGuid().ToString("N")[..6].ToUpperInvariant()}",
+                        VoucherType = "Journal",
+                        Narration = effectiveNarration.Trim(),
+                        ReferenceNumber = (request.ReferenceNumber ?? string.Empty).Trim(),
+                        GenerationMode = "Manual",
+                        WorkflowStatus = "Ready",
+                        CreatedBy = Environment.UserName,
+                        IsUserEdited = true,
+                        CreatedUtc = DateTime.UtcNow,
+                        UpdatedUtc = DateTime.UtcNow,
+                        Lines = validLines.Select(sl => new JournalLine
+                        {
+                            LineNumber = lineNum++,
+                            LedgerName = sl.LedgerName.Trim(),
+                            Amount = Math.Round(Math.Abs(sl.Amount), 2, MidpointRounding.AwayFromZero),
+                            DrCr = sl.DrCr.Equals("Cr", StringComparison.OrdinalIgnoreCase) ? "Cr" : "Dr",
+                            LineRole = sl.IsAnchorParty ? "Party" : "Adjustment"
+                        }).ToList()
+                    };
+                    journalRepository.SaveVoucher(voucher);
+                    createdCount = 1;
+                    TrackDate(vDate);
+                    break;
+                }
+
                 createdNewCounterLedger |= EnsureCounterMasterExists(
                     clientId, fy, counterLedger, request.CounterIsDebit, request.ActionKind, request.Bucket, explicitNewParentGroup);
 
@@ -726,7 +848,7 @@ public sealed class AccountingPartyVoucherActionService(
                 };
         }
 
-        var totalRemapped = remappedBankOnly + remappedCashOnly;
+        var totalRemapped = remappedBankOnly + remappedCashOnly + remappedJournalOnly;
         if (createdCount == 0 && totalRemapped == 0)
         {
             return new DirectVoucherExecutionResult
@@ -797,11 +919,11 @@ public sealed class AccountingPartyVoucherActionService(
         string message;
         if (totalRemapped > 0)
         {
-            var remapBase = remappedBankOnly > 0 && remappedCashOnly > 0
-                ? $"Re-mapped {remappedBankOnly} bank row(s) and {remappedCashOnly} cash entry(ies) to '{partyLedger}'."
-                : remappedCashOnly > 0
-                    ? $"Re-mapped {remappedCashOnly} cash entry(ies) to '{partyLedger}'."
-                    : $"Re-mapped {remappedBankOnly} bank row(s) to '{partyLedger}'.";
+            var remapParts = new List<string>(3);
+            if (remappedBankOnly > 0) remapParts.Add($"{remappedBankOnly} bank row(s)");
+            if (remappedCashOnly > 0) remapParts.Add($"{remappedCashOnly} cash entry(ies)");
+            if (remappedJournalOnly > 0) remapParts.Add($"{remappedJournalOnly} journal voucher(s)");
+            var remapBase = $"Re-mapped {string.Join(" and ", remapParts)} to '{partyLedger}'.";
 
             message = deferToBackground
                 ? $"{remapBase} (Saved in AAH; syncing to Tally in background…)"
@@ -885,6 +1007,351 @@ public sealed class AccountingPartyVoucherActionService(
         return syncedCount;
     }
 
+    public async Task<DirectVoucherExecutionResult> AlterVoucherAsync(
+        VoucherAlterRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.ClientId <= 0 || string.IsNullOrWhiteSpace(request.FinancialYear))
+            throw new InvalidOperationException("Select a valid Client and Financial Year first.");
+
+        var clientId = request.ClientId;
+        var fy = request.FinancialYear.Trim();
+        var module = (request.SourceModule ?? string.Empty).Trim();
+
+        if (module.Equals("Journal", StringComparison.OrdinalIgnoreCase))
+        {
+            var vouchers = journalRepository.GetVouchers(clientId, fy) ?? [];
+            var voucher = vouchers.FirstOrDefault(v => v.PersistentId == request.PersistentRecordId);
+            if (voucher is null)
+                return new DirectVoucherExecutionResult { Success = false, Message = "Journal voucher was not found in AAH." };
+
+            var validLines = (request.Lines ?? [])
+                .Where(l => !string.IsNullOrWhiteSpace(l.LedgerName) && Math.Abs(l.Amount) > MinAmountTolerance)
+                .ToList();
+            if (validLines.Count < 2)
+                return new DirectVoucherExecutionResult { Success = false, Message = "Journal voucher must have at least 2 valid lines." };
+
+            var totalDr = Math.Round(validLines.Sum(l => l.DebitAmount), 2, MidpointRounding.AwayFromZero);
+            var totalCr = Math.Round(validLines.Sum(l => l.CreditAmount), 2, MidpointRounding.AwayFromZero);
+            if (totalDr <= MinAmountTolerance || Math.Abs(totalDr - totalCr) > 0.01m)
+                return new DirectVoucherExecutionResult { Success = false, Message = $"Journal voucher is unbalanced (Dr ₹{totalDr:N2} vs Cr ₹{totalCr:N2})." };
+
+            var date = request.VoucherDate != default ? request.VoucherDate.Date : voucher.VoucherDate.Date;
+            voucher.VoucherDate = date;
+            voucher.PeriodKey = date.ToString("yyyyMM", CultureInfo.InvariantCulture);
+            voucher.PeriodLabel = date.ToString("MMMM yyyy", CultureInfo.InvariantCulture);
+            voucher.ReferenceNumber = (request.ReferenceNumber ?? string.Empty).Trim();
+            voucher.Narration = (request.Narration ?? string.Empty).Trim();
+            voucher.IsUserEdited = true;
+            voucher.UpdatedUtc = DateTime.UtcNow;
+            var lineNo = 1;
+            voucher.Lines = validLines.Select(l => new JournalLine
+            {
+                LineNumber = lineNo++,
+                LedgerName = l.LedgerName.Trim(),
+                Amount = Math.Round(Math.Abs(l.Amount), 2, MidpointRounding.AwayFromZero),
+                DrCr = l.DrCr.Equals("Cr", StringComparison.OrdinalIgnoreCase) ? "Cr" : "Dr",
+                LineRole = string.IsNullOrWhiteSpace(l.LineRole) ? "Adjustment" : l.LineRole.Trim()
+            }).ToList();
+
+            journalRepository.SaveVoucher(voucher);
+            ledgerTotalService.Invalidate(clientId, fy);
+            return new DirectVoucherExecutionResult
+            {
+                Success = true,
+                CreatedVoucherCount = 1,
+                Message = $"Updated Journal voucher {voucher.VoucherNumber} cleanly."
+            };
+        }
+
+        if (module.Equals("Cash", StringComparison.OrdinalIgnoreCase))
+        {
+            var entries = bankingRepository.GetCashEntries(clientId, fy) ?? [];
+            var entry = entries.FirstOrDefault(c => c.Id == request.PersistentRecordId);
+            if (entry is null)
+                return new DirectVoucherExecutionResult { Success = false, Message = "Cash entry was not found in AAH." };
+
+            var amt = Math.Round(Math.Abs(request.Amount), 2, MidpointRounding.AwayFromZero);
+            if (amt <= MinAmountTolerance)
+                return new DirectVoucherExecutionResult { Success = false, Message = "Cash entry amount must be greater than zero." };
+
+            var partyName = !string.IsNullOrWhiteSpace(request.NewMappedLedger)
+                ? request.NewMappedLedger.Trim()
+                : (!string.IsNullOrWhiteSpace(request.PartyLedgerName) ? request.PartyLedgerName.Trim() : entry.EntryLedger);
+            var commonName = !string.IsNullOrWhiteSpace(request.CommonLedger) ? request.CommonLedger.Trim() : entry.CommonLedger;
+            var vType = !string.IsNullOrWhiteSpace(request.VoucherType)
+                ? request.VoucherType.Trim()
+                : (request.IsPartyDebit ? "Payment" : "Receipt");
+
+            entry.EntryDate = request.VoucherDate != default ? request.VoucherDate.Date : entry.EntryDate;
+            entry.EntryLedger = partyName;
+            entry.MappedMasterLedger = partyName;
+            entry.CommonLedger = commonName;
+            entry.VoucherType = vType;
+            entry.Debit = request.IsPartyDebit ? amt : 0m;
+            entry.Credit = request.IsPartyDebit ? 0m : amt;
+            entry.ReferenceNumber = (request.ReferenceNumber ?? string.Empty).Trim();
+            entry.Narration = (request.Narration ?? string.Empty).Trim();
+            entry.IsUserEdited = true;
+            entry.UpdatedUtc = DateTime.UtcNow;
+
+            bankingRepository.SaveCashEntry(entry);
+            ledgerTotalService.Invalidate(clientId, fy);
+            return new DirectVoucherExecutionResult
+            {
+                Success = true,
+                CreatedVoucherCount = 1,
+                Message = $"Updated Cash {vType} entry cleanly."
+            };
+        }
+
+        if (module.Equals("Banking", StringComparison.OrdinalIgnoreCase))
+        {
+            var txs = bankingRepository.GetTransactions(clientId, fy, includeArchived: false) ?? [];
+            var tx = txs.FirstOrDefault(t => t.Id == request.PersistentRecordId);
+            if (tx is null)
+                return new DirectVoucherExecutionResult { Success = false, Message = "Bank transaction was not found in AAH." };
+
+            var newLedger = (request.NewMappedLedger ?? string.Empty).Trim();
+            var remapped = 0;
+            if (newLedger.Length > 0 && !TallyMasterIdentity.Key(newLedger).Equals(TallyMasterIdentity.Key(tx.LedgerName), StringComparison.OrdinalIgnoreCase))
+            {
+                var masterGroup = bookSource.GetMasterLedgerCatalog(clientId, fy)
+                    .FirstOrDefault(m => TallyMasterIdentity.Key(m.Name).Equals(TallyMasterIdentity.Key(newLedger), StringComparison.OrdinalIgnoreCase))?.ParentGroup
+                    ?? "Sundry Creditors";
+                var accounts = (bankingRepository.GetAccounts(clientId, fy) ?? []).GroupBy(a => a.Id).ToDictionary(g => g.Key, g => g.First());
+                var bankFilter = accounts.TryGetValue(tx.BankAccountId, out var acc) ? acc.AuthorityName : (tx.BankAccountName ?? "All Banks");
+                var vType = string.IsNullOrWhiteSpace(tx.Mode) ? (tx.Debit > 0m ? "Payment" : "Receipt") : tx.Mode.Trim();
+                var summary = ExcelLedgerMappingParser.GetSummaryName(tx.Narration ?? string.Empty, vType);
+                var pattern = ExcelLedgerMappingParser.BuildNormalizedSummary(tx.Narration ?? string.Empty, vType);
+                if (string.IsNullOrWhiteSpace(summary)) summary = $"LV-ALTER-{tx.Id}";
+                if (string.IsNullOrWhiteSpace(pattern)) pattern = summary;
+                var isPayment = vType.Equals("Payment", StringComparison.OrdinalIgnoreCase) || tx.Debit > 0m;
+
+                remapped = bankingRepository.ApplyLedgerMapping(clientId, fy, new BankLedgerMapping
+                {
+                    ClientId = clientId,
+                    FinancialYear = fy,
+                    BankFilter = bankFilter,
+                    VoucherType = vType,
+                    SummaryName = summary,
+                    NarrationPattern = pattern,
+                    SourceLedgerName = (tx.LedgerName ?? string.Empty).Trim(),
+                    LedgerName = newLedger,
+                    MasterGroup = masterGroup,
+                    MatchCount = 1,
+                    PaymentMatchCount = isPayment ? 1 : 0,
+                    ReceiptMatchCount = isPayment ? 0 : 1,
+                    Status = "Mapped",
+                    TransactionIds = [tx.Id]
+                });
+                tx.LedgerName = newLedger;
+            }
+
+            var newRef = (request.ReferenceNumber ?? string.Empty).Trim();
+            var newNarr = (request.Narration ?? string.Empty).Trim();
+            if (!string.Equals(tx.ReferenceNumber ?? string.Empty, newRef, StringComparison.Ordinal) ||
+                !string.Equals(tx.Narration ?? string.Empty, newNarr, StringComparison.Ordinal))
+            {
+                tx.ReferenceNumber = newRef;
+                tx.Narration = newNarr;
+                bankingRepository.SaveTransaction(tx);
+            }
+
+            ledgerTotalService.Invalidate(clientId, fy);
+            return new DirectVoucherExecutionResult
+            {
+                Success = true,
+                RemappedBankCount = Math.Max(remapped, 1),
+                Message = newLedger.Length > 0
+                    ? $"Updated Banking entry → mapped to '{newLedger}'."
+                    : "Updated Banking entry details."
+            };
+        }
+
+        await Task.CompletedTask;
+        return new DirectVoucherExecutionResult
+        {
+            Success = false,
+            Message = $"Inline alter is not supported for '{module}' — use 'Open in Module' to edit it there."
+        };
+    }
+
+    public Task<DirectVoucherExecutionResult> DeleteVoucherAsync(
+        VoucherDeleteRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.ClientId <= 0 || string.IsNullOrWhiteSpace(request.FinancialYear) || request.PersistentRecordId <= 0)
+        {
+            return Task.FromResult(new DirectVoucherExecutionResult
+            {
+                Success = false,
+                Message = "Cannot delete: missing voucher record identifier."
+            });
+        }
+
+        var clientId = request.ClientId;
+        var fy = request.FinancialYear.Trim();
+        var module = (request.SourceModule ?? string.Empty).Trim();
+
+        if (module.Equals("Journal", StringComparison.OrdinalIgnoreCase))
+        {
+            journalRepository.DeleteVoucher(request.PersistentRecordId);
+            queueDeletedAahVoucherInTally?.Invoke(clientId, fy, "Manual Journal", request.PersistentRecordId, request.VoucherNumber ?? string.Empty);
+            ledgerTotalService.Invalidate(clientId, fy);
+            return Task.FromResult(new DirectVoucherExecutionResult
+            {
+                Success = true,
+                Message = $"Deleted Journal voucher {(string.IsNullOrWhiteSpace(request.VoucherNumber) ? $"#{request.PersistentRecordId}" : request.VoucherNumber)} from AAH."
+            });
+        }
+
+        if (module.Equals("Cash", StringComparison.OrdinalIgnoreCase))
+        {
+            bankingRepository.DeleteCashEntry(request.PersistentRecordId);
+            queueDeletedAahVoucherInTally?.Invoke(clientId, fy, "Cash Entry", request.PersistentRecordId, request.VoucherNumber ?? string.Empty);
+            ledgerTotalService.Invalidate(clientId, fy);
+            return Task.FromResult(new DirectVoucherExecutionResult
+            {
+                Success = true,
+                Message = $"Deleted Cash entry {(string.IsNullOrWhiteSpace(request.VoucherNumber) ? $"#{request.PersistentRecordId}" : request.VoucherNumber)} from AAH."
+            });
+        }
+
+        if (module.Equals("Purchase", StringComparison.OrdinalIgnoreCase))
+        {
+            var deleted = purchaseRepository.DeleteRecords(clientId, fy, [request.PersistentRecordId]);
+            ledgerTotalService.Invalidate(clientId, fy);
+            return Task.FromResult(new DirectVoucherExecutionResult
+            {
+                Success = deleted > 0,
+                Message = deleted > 0
+                    ? $"Deleted Purchase record {(string.IsNullOrWhiteSpace(request.VoucherNumber) ? $"#{request.PersistentRecordId}" : request.VoucherNumber)} from AAH."
+                    : "Purchase record was not found."
+            });
+        }
+
+        return Task.FromResult(new DirectVoucherExecutionResult
+        {
+            Success = false,
+            Message = $"Delete from Ledger Verification is not enabled for '{module}'; open the source module to manage it."
+        });
+    }
+
+    public Task<DirectVoucherExecutionResult> ImportTallyVoucherToAahAsync(
+        long clientId,
+        string financialYear,
+        string partyLedgerName,
+        string tallyMasterId,
+        bool confirmCrossSide = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || string.IsNullOrWhiteSpace(tallyMasterId))
+        {
+            return Task.FromResult(new DirectVoucherExecutionResult
+            {
+                Success = false,
+                Message = "Select a valid Tally voucher (MasterID) to import."
+            });
+        }
+
+        var fy = financialYear.Trim();
+        var cleanMasterId = tallyMasterId.Trim();
+        var detail = bookSource.LoadTallyVoucherDetail(clientId, fy, cleanMasterId);
+        if (detail is null || detail.Lines.Count < 2)
+        {
+            return Task.FromResult(new DirectVoucherExecutionResult
+            {
+                Success = false,
+                Message = $"Could not load full Tally XML lines for MasterID {cleanMasterId}."
+            });
+        }
+
+        if (Math.Abs(detail.TotalDebit - detail.TotalCredit) > 0.05m)
+        {
+            return Task.FromResult(new DirectVoucherExecutionResult
+            {
+                Success = false,
+                Message = $"Tally XML voucher MasterID {cleanMasterId} is unbalanced (Dr ₹{detail.TotalDebit:N2} vs Cr ₹{detail.TotalCredit:N2})."
+            });
+        }
+
+        var targetVoucherNo = $"LV-TALLY-{cleanMasterId}";
+        var existing = (journalRepository.GetVouchers(clientId, fy) ?? [])
+            .Any(v => v.VoucherNumber.Equals(targetVoucherNo, StringComparison.OrdinalIgnoreCase));
+        if (existing)
+        {
+            return Task.FromResult(new DirectVoucherExecutionResult
+            {
+                Success = false,
+                Message = $"Tally voucher MasterID {cleanMasterId} has already been imported into AAH ({targetVoucherNo})."
+            });
+        }
+
+        var createdNewMaster = false;
+        foreach (var line in detail.Lines)
+        {
+            createdNewMaster |= EnsureCounterMasterExists(
+                clientId,
+                fy,
+                line.LedgerName,
+                line.DrCr.Equals("Dr", StringComparison.OrdinalIgnoreCase),
+                DirectVoucherActionKind.JournalVoucher,
+                DiscrepancyBucketKind.TallyAahSyncDrift,
+                string.IsNullOrWhiteSpace(line.ParentGroup) ? null : line.ParentGroup);
+        }
+
+        var vDate = detail.Date != default ? detail.Date.Date : DateTime.Today;
+        var refNo = !string.IsNullOrWhiteSpace(detail.ReferenceNumber) ? detail.ReferenceNumber.Trim() : detail.VoucherNumber.Trim();
+        var rawNarr = !string.IsNullOrWhiteSpace(detail.Narration)
+            ? detail.Narration.Trim()
+            : $"Mirrored from Tally {detail.VoucherType} #{detail.VoucherNumber} (MasterID {cleanMasterId})";
+        var effectiveNarr = VoucherBeingPolicyRuntime.ApplyForNewOrUnbound(rawNarr, "Journal");
+        var partyKey = TallyMasterIdentity.Key(partyLedgerName ?? string.Empty);
+
+        var lineNo = 1;
+        var voucher = new JournalVoucher
+        {
+            ClientId = clientId,
+            FinancialYear = fy,
+            PeriodKey = vDate.ToString("yyyyMM", CultureInfo.InvariantCulture),
+            PeriodLabel = vDate.ToString("MMMM yyyy", CultureInfo.InvariantCulture),
+            VoucherDate = vDate,
+            VoucherNumber = targetVoucherNo,
+            VoucherType = "Journal",
+            ReferenceNumber = refNo,
+            Narration = effectiveNarr,
+            GenerationMode = "Manual",
+            WorkflowStatus = "Ready",
+            CreatedBy = Environment.UserName,
+            IsUserEdited = true,
+            CreatedUtc = DateTime.UtcNow,
+            UpdatedUtc = DateTime.UtcNow,
+            Lines = detail.Lines.Select(l => new JournalLine
+            {
+                LineNumber = lineNo++,
+                LedgerName = l.LedgerName.Trim(),
+                Amount = Math.Round(Math.Abs(l.Amount), 2, MidpointRounding.AwayFromZero),
+                DrCr = l.DrCr.Equals("Cr", StringComparison.OrdinalIgnoreCase) ? "Cr" : "Dr",
+                LineRole = partyKey.Length > 0 && TallyMasterIdentity.Key(l.LedgerName).Equals(partyKey, StringComparison.OrdinalIgnoreCase)
+                    ? "Party"
+                    : "Adjustment"
+            }).ToList()
+        };
+
+        journalRepository.SaveVoucher(voucher);
+        ledgerTotalService.Invalidate(clientId, fy);
+        return Task.FromResult(new DirectVoucherExecutionResult
+        {
+            Success = true,
+            CreatedVoucherCount = 1,
+            CreatedNewCounterLedger = createdNewMaster,
+            Message = $"Imported Tally {detail.VoucherType} #{detail.VoucherNumber} (MasterID {cleanMasterId}) into AAH as {targetVoucherNo}."
+        });
+    }
+
     private async Task<DirectVoucherExecutionResult> ExecuteSyncToTallyAsync(
         long clientId,
         string fy,
@@ -892,7 +1359,31 @@ public sealed class AccountingPartyVoucherActionService(
         CancellationToken cancellationToken)
     {
         var syncedCount = 0;
-        if (syncNewVouchersToTallyAsync is not null)
+        var errorDetails = new List<string>();
+
+        async Task RunOneSyncAsync(DirectVoucherActionKind kind, DateTime? minDt, DateTime? maxDt)
+        {
+            try
+            {
+                if (syncDetailedToTallyAsync is not null)
+                {
+                    var (count, err) = await syncDetailedToTallyAsync(clientId, fy, kind, minDt, maxDt, cancellationToken).ConfigureAwait(false);
+                    syncedCount += count;
+                    if (count == 0 && !string.IsNullOrWhiteSpace(err))
+                        errorDetails.Add(err.Trim());
+                }
+                else if (syncNewVouchersToTallyAsync is not null)
+                {
+                    syncedCount += await syncNewVouchersToTallyAsync(clientId, fy, kind, minDt, maxDt, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                errorDetails.Add(ex.Message);
+            }
+        }
+
+        if (syncDetailedToTallyAsync is not null || syncNewVouchersToTallyAsync is not null)
         {
             var aahEntries = request.TargetLines
                 .SelectMany(l => l.AahEntries ?? [])
@@ -909,30 +1400,23 @@ public sealed class AccountingPartyVoucherActionService(
                     var dates = grp.Select(e => e.Date).Where(d => d != default).Select(d => d.Date).ToArray();
                     DateTime? grpMin = dates.Length > 0 ? dates.Min() : (request.VoucherDate != default ? request.VoucherDate.Date : null);
                     DateTime? grpMax = dates.Length > 0 ? dates.Max() : (request.VoucherDate != default ? request.VoucherDate.Date : null);
-                    try
-                    {
-                        syncedCount += await syncNewVouchersToTallyAsync(clientId, fy, grp.Key, grpMin, grpMax, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch
-                    {
-                        // Tally offline or export failure handled cleanly below
-                    }
+                    await RunOneSyncAsync(grp.Key, grpMin, grpMax).ConfigureAwait(false);
                 }
             }
             else
             {
                 var fallbackKind = InferSyncActionKindFromVoucherType(request.VoucherType);
                 DateTime? fallbackDate = request.VoucherDate != default ? request.VoucherDate.Date : null;
-                try
-                {
-                    syncedCount = await syncNewVouchersToTallyAsync(clientId, fy, fallbackKind, fallbackDate, fallbackDate, cancellationToken).ConfigureAwait(false);
-                }
-                catch
-                {
-                    syncedCount = 0;
-                }
+                await RunOneSyncAsync(fallbackKind, fallbackDate, fallbackDate).ConfigureAwait(false);
             }
         }
+
+        var distinctErrors = errorDetails.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var message = syncedCount > 0
+            ? $"Synced {syncedCount} voucher(s) to Tally."
+            : distinctErrors.Length > 0
+                ? $"Tally sync did not export any voucher: {string.Join(" | ", distinctErrors)}"
+                : "Tally is offline or linked company is not open — voucher remains queued in AAH.";
 
         return new DirectVoucherExecutionResult
         {
@@ -940,9 +1424,7 @@ public sealed class AccountingPartyVoucherActionService(
             CreatedVoucherCount = 0,
             RemappedBankCount = 0,
             ExportedOrQueuedToTallyCount = syncedCount,
-            Message = syncedCount > 0
-                ? $"Synced {syncedCount} voucher(s) to Tally."
-                : "Tally is offline or linked company is not open — voucher remains queued in AAH."
+            Message = message
         };
     }
 

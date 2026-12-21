@@ -55,6 +55,12 @@ internal static class LedgerVerificationEngineTests
         TestInlineNewLedgerAndDeferredBackgroundSync();
         Console.WriteLine("PASS: Inline new counter ledger creation (explicit Tally group + cross-side gate) and deferred background Tally sync verified.");
 
+        TestHeartbeatAlterIdActiveLinkageAndAutoUpdate();
+        Console.WriteLine("PASS: 5-second Tally heartbeat ALTERID progression & active Ledger Verification auto-update linkage verified.");
+
+        TestManualMappingVoucherInspectorAlterDeleteAndTier3Features();
+        Console.WriteLine("PASS: Tier 1-3 upgrades (Manual Pass 0 links, Row Resolutions, Voucher Inspector/Alter/Delete/Import, Whole-Client Remap, Multi-Line Split Journal, Detailed Sync Errors, Profile/Rule Inline Edit, Sub-Ledger & Overview Drift) verified.");
+
         TestUploadedCl017RealPdfsIfPresent();
     }
 
@@ -156,6 +162,18 @@ internal static class LedgerVerificationEngineTests
                 }
                 return null;
             }
+            if (name == nameof(IBankingRepository.DeleteCashEntry) && args is [long cashId])
+            {
+                CashEntries.RemoveAll(x => x.Id == cashId);
+                return null;
+            }
+            if (name == nameof(IBankingRepository.SaveTransaction) && args is [BankTransactionRecord savedTx])
+            {
+                var idx = Transactions.FindIndex(x => x.Id == savedTx.Id);
+                if (idx >= 0) Transactions[idx] = savedTx;
+                else Transactions.Add(savedTx);
+                return null;
+            }
             if (name == nameof(IBankingRepository.ApplyLedgerMapping) && args is [long, string, BankLedgerMapping mapping])
             {
                 ApplyLedgerMappingCalls++;
@@ -187,8 +205,22 @@ internal static class LedgerVerificationEngineTests
                 return Vouchers.ToArray();
             if (name == nameof(IJournalRepository.SaveVoucher) && args is [JournalVoucher v])
             {
-                if (v.PersistentId == 0) v.PersistentId = ++_nextId;
-                Vouchers.Add(v);
+                if (v.PersistentId == 0)
+                {
+                    v.PersistentId = ++_nextId;
+                    Vouchers.Add(v);
+                }
+                else
+                {
+                    var idx = Vouchers.FindIndex(x => x.PersistentId == v.PersistentId);
+                    if (idx >= 0) Vouchers[idx] = v;
+                    else Vouchers.Add(v);
+                }
+                return null;
+            }
+            if (name == nameof(IJournalRepository.DeleteVoucher) && args is [long jId])
+            {
+                Vouchers.RemoveAll(x => x.PersistentId == jId);
                 return null;
             }
             return CreateDefaultReturn(targetMethod?.ReturnType);
@@ -208,6 +240,11 @@ internal static class LedgerVerificationEngineTests
                 LastManualResult = res;
                 Records.AddRange(res.Records);
                 return res.Records.Count;
+            }
+            if (name == nameof(IPurchaseRecordRepository.DeleteRecords) && args is [long, string, IEnumerable<long> ids])
+            {
+                var set = ids.ToHashSet();
+                return Records.RemoveAll(r => set.Contains(r.PersistentId));
             }
             return CreateDefaultReturn(targetMethod?.ReturnType);
         }
@@ -1988,6 +2025,511 @@ internal static class LedgerVerificationEngineTests
             false, null, null, false, null, null).GetAwaiter().GetResult();
         Check(bgSynced == 1 && syncCalls == 1 && lastSyncMin == new DateTime(2025, 11, 5) && lastSyncMax == new DateTime(2025, 11, 5),
             $"SyncSavedActionToTallyAsync must run scoped background sync cleanly (synced={bgSynced}, calls={syncCalls}).");
+    }
+
+    private static void TestHeartbeatAlterIdActiveLinkageAndAutoUpdate()
+    {
+        using var env = new RepoBundle();
+        const long cid = 17;
+        const string fy = "2025-26";
+        const string party = "Sri Vinayaka Cement Agency";
+
+        env.Masters.Upsert(cid, fy,
+        [
+            new MasterRecord { Name = "Sundry Creditors", Parent = "Current Liabilities", Type = "Group", Source = "Live Tally", TallyMasterId = "10" },
+            new MasterRecord { Name = "Purchase Accounts", Parent = "Primary", Type = "Group", Source = "Live Tally", TallyMasterId = "11" },
+            new MasterRecord { Name = "Bank Accounts", Parent = "Current Assets", Type = "Group", Source = "Live Tally", TallyMasterId = "12" },
+            new MasterRecord { Name = party, Parent = "Sundry Creditors", Type = "Ledger", OpeningBalance = 0m, Source = "Live Tally", TallyMasterId = "210" },
+            new MasterRecord { Name = "Purchase @18%", Parent = "Purchase Accounts", Type = "Ledger", Source = "Live Tally", TallyMasterId = "211" },
+            new MasterRecord { Name = "SBI Current", Parent = "Bank Accounts", Type = "Ledger", Source = "Live Tally", TallyMasterId = "212" }
+        ], markUserEdited: false);
+
+        var company = new TallyCompanyInfo
+        {
+            CompanyKey = "HEARTBEAT-CO-17",
+            Name = "Demo Hardware Co",
+            FinancialYear = fy
+        };
+        env.Tally.ConfirmLink(cid, company);
+
+        env.BankingState.Accounts.Add(new BankAccountRecord
+        {
+            Id = 1, ClientId = cid, FinancialYear = fy, BankName = "SBI Current", AccountType = "Current", LedgerName = "SBI Current"
+        });
+        env.PurchaseState.Records.Add(new PurchaseImportRecord
+        {
+            PersistentId = 101,
+            SupplierName = party,
+            DocumentType = "Invoice",
+            DocumentNumber = "INV-1001",
+            DocumentDate = new DateTime(2025, 6, 10),
+            GstDate = new DateTime(2025, 6, 10),
+            TaxableValue = 10000m,
+            DocumentValue = 10000m,
+            PurchaseLedger = "Purchase @18%",
+            Destination = "Purchase",
+            ReconciliationStatus = "Matched"
+        });
+        env.BankingState.Transactions.Add(new BankTransactionRecord
+        {
+            Id = 201,
+            ClientId = cid,
+            FinancialYear = fy,
+            BankAccountId = 1,
+            Mode = "Payment",
+            LedgerName = party,
+            MappingStatus = "Mapped",
+            TransactionDate = new DateTime(2025, 6, 20),
+            ReferenceNumber = "UTR-1002",
+            Narration = "NEFT Payment",
+            Debit = 4000m,
+            RecordStatus = "Active"
+        });
+
+        // Initial baseline at ALTERID 1000: only INV-1001 exists in Tally; payment UTR-1002 is still missing in Tally.
+        var purXml =
+            "<VOUCHER><VOUCHERNUMBER>INV-1001</VOUCHERNUMBER><VOUCHERTYPENAME>Purchase</VOUCHERTYPENAME>" +
+            "<ALLLEDGERENTRIES.LIST><LEDGERNAME>Sri Vinayaka Cement Agency</LEDGERNAME><AMOUNT>10000.00</AMOUNT></ALLLEDGERENTRIES.LIST>" +
+            "<ALLLEDGERENTRIES.LIST><LEDGERNAME>Purchase @18%</LEDGERNAME><AMOUNT>-10000.00</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>";
+        env.Tally.UpsertVoucherIndexRecords(company.CompanyKey, fy,
+        [
+            new TallyVoucherIndexRecord
+            {
+                CompanyKey = company.CompanyKey,
+                FinancialYear = fy,
+                MasterId = "1001",
+                Guid = "G1001",
+                AlterId = "1000",
+                VoucherDate = new DateTime(2025, 6, 10),
+                VoucherType = "Purchase",
+                VoucherNumber = "INV-1001",
+                Reference = "INV-1001",
+                PartyLedger = party,
+                DebitLedgers = "Purchase @18%",
+                CreditLedgers = party,
+                Amount = 10000m
+            }
+        ]);
+        env.Tally.UpsertVoucherXmlAuthority(company.CompanyKey, fy,
+        [
+            new TallyVoucherXmlSnapshot("1001", "G1001", "Purchase", new DateTime(2025, 6, 10), purXml)
+        ]);
+        env.Tally.UpsertBankSyncState(new TallyBankSyncState
+        {
+            ClientId = cid,
+            FinancialYear = fy,
+            CompanyKey = company.CompanyKey,
+            LastTallyChangeToken = "1000:1",
+            LastVoucherCount = 1,
+            LastFyVoucherCount = 1,
+            LastAlterId = 1000,
+            LastFullSyncUtc = DateTime.UtcNow,
+            LastIncrementalSyncUtc = DateTime.UtcNow,
+            LastStatus = "Baseline ALTERID 1000"
+        });
+
+        var statement = new ParsedPartyStatement
+        {
+            FileName = "Vinayaka_Stmt.csv",
+            SourceFormat = "CSV",
+            PartyName = party,
+            Perspective = StatementPerspective.VendorMirror,
+            OpeningBalanceSigned = 0m,
+            ClosingBalanceSigned = -6000m,
+            Lines =
+            [
+                new ParsedStatementLine { LineNumber = 1, Date = new DateTime(2025, 6, 10), StatementType = "RE", OdnOrTaxDocNo = "INV-1001", Particulars = "Purchase INV-1001", BookCredit = 10000m, StatementDebit = 10000m, StatementRunningBalance = -10000m },
+                new ParsedStatementLine { LineNumber = 2, Date = new DateTime(2025, 6, 20), StatementType = "DZ", PaymentRef = "UTR-1002", Particulars = "NEFT Payment", BookDebit = 4000m, StatementCredit = 4000m, StatementRunningBalance = -6000m }
+            ]
+        };
+
+        var bookSource = new AccountingPartyLedgerBookSource(
+            env.LedgerTotals, env.Masters, env.Banking, env.Tally, env.VerificationRepo);
+        var engine = new LedgerVerificationEngine(
+            new PartyStatementFormatAnalyzer(repository: env.VerificationRepo), bookSource, env.VerificationRepo);
+
+        var initialBooks = bookSource.LoadPartyBookSnapshot(cid, fy, party);
+        var initialResult = engine.Reconcile(statement, initialBooks);
+        Check(initialResult.TallyClosingBalance == -10000m,
+            $"Expected initial Tally closing -10000 at ALTERID 1000, got {initialResult.TallyClosingBalance}.");
+        Check(initialResult.LineMatches.Any(m => m.Status == LedgerMatchStatus.MissingInTally && m.StatementLine?.PaymentRef == "UTR-1002"),
+            "Payment UTR-1002 must start as MissingInTally before heartbeat ALTERID 1001 arrives.");
+
+        // Simulate 5-second heartbeat collecting ALTERID 1001 with newly added Tally payment voucher.
+        var payXml =
+            "<VOUCHER><VOUCHERNUMBER>PMT-1002</VOUCHERNUMBER><VOUCHERTYPENAME>Payment</VOUCHERTYPENAME>" +
+            "<ALLLEDGERENTRIES.LIST><LEDGERNAME>Sri Vinayaka Cement Agency</LEDGERNAME><AMOUNT>-4000.00</AMOUNT></ALLLEDGERENTRIES.LIST>" +
+            "<ALLLEDGERENTRIES.LIST><LEDGERNAME>SBI Current</LEDGERNAME><AMOUNT>4000.00</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>";
+        env.Tally.UpsertVoucherIndexRecords(company.CompanyKey, fy,
+        [
+            new TallyVoucherIndexRecord
+            {
+                CompanyKey = company.CompanyKey,
+                FinancialYear = fy,
+                MasterId = "1002",
+                Guid = "G1002",
+                AlterId = "1001",
+                VoucherDate = new DateTime(2025, 6, 20),
+                VoucherType = "Payment",
+                VoucherNumber = "PMT-1002",
+                Reference = "UTR-1002",
+                PartyLedger = party,
+                DebitLedgers = party,
+                CreditLedgers = "SBI Current",
+                Amount = 4000m
+            }
+        ]);
+        env.Tally.UpsertVoucherXmlAuthority(company.CompanyKey, fy,
+        [
+            new TallyVoucherXmlSnapshot("1002", "G1002", "Payment", new DateTime(2025, 6, 20), payXml)
+        ]);
+        env.Tally.UpsertBankSyncState(new TallyBankSyncState
+        {
+            ClientId = cid,
+            FinancialYear = fy,
+            CompanyKey = company.CompanyKey,
+            LastTallyChangeToken = "1001:2",
+            LastVoucherCount = 2,
+            LastFyVoucherCount = 2,
+            LastAlterId = 1001,
+            LastFullSyncUtc = DateTime.UtcNow,
+            LastIncrementalSyncUtc = DateTime.UtcNow,
+            LastStatus = "Heartbeat delta ALTERID 1001"
+        });
+
+        var catalogAt1001 = bookSource.ListPartyLedgers(cid, fy);
+        var catalogRow1001 = catalogAt1001.FirstOrDefault(r => r.PartyLedgerName == party);
+        Check(catalogRow1001 is not null && catalogRow1001.TallyClosingBalance == -6000m,
+            $"Catalog must reflect updated Tally closing -6000 at ALTERID 1001, got {catalogRow1001?.TallyClosingBalance}.");
+        var booksAt1001 = bookSource.LoadPartyBookSnapshot(cid, fy, party);
+        var resultAt1001 = engine.Reconcile(statement, booksAt1001);
+        Check(resultAt1001.TallyClosingBalance == -6000m &&
+              resultAt1001.Matched3WayCount == 2 &&
+              resultAt1001.ActionRequiredCount == 0,
+            $"ALTERID 1001 must flip both lines to Matched3Way cleanly (Tally={resultAt1001.TallyClosingBalance}, Matched={resultAt1001.Matched3WayCount}, Actions={resultAt1001.ActionRequiredCount}).");
+
+        // Simulate Tally cancelling PMT-1002 at ALTERID 1002 (voucher count stays 2, only XML cancellation flag + ALTERID change).
+        var cancelledPayXml =
+            "<VOUCHER><ISCANCELLED>Yes</ISCANCELLED><VOUCHERNUMBER>PMT-1002</VOUCHERNUMBER><VOUCHERTYPENAME>Payment</VOUCHERTYPENAME>" +
+            "<ALLLEDGERENTRIES.LIST><LEDGERNAME>Sri Vinayaka Cement Agency</LEDGERNAME><AMOUNT>-4000.00</AMOUNT></ALLLEDGERENTRIES.LIST>" +
+            "<ALLLEDGERENTRIES.LIST><LEDGERNAME>SBI Current</LEDGERNAME><AMOUNT>4000.00</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>";
+        env.Tally.UpsertVoucherXmlAuthority(company.CompanyKey, fy,
+        [
+            new TallyVoucherXmlSnapshot("1002", "G1002", "Payment", new DateTime(2025, 6, 20), cancelledPayXml)
+        ]);
+        env.Tally.UpsertBankSyncState(new TallyBankSyncState
+        {
+            ClientId = cid,
+            FinancialYear = fy,
+            CompanyKey = company.CompanyKey,
+            LastTallyChangeToken = "1002:2",
+            LastVoucherCount = 2,
+            LastFyVoucherCount = 2,
+            LastAlterId = 1002,
+            LastFullSyncUtc = DateTime.UtcNow,
+            LastIncrementalSyncUtc = DateTime.UtcNow,
+            LastStatus = "Heartbeat delta ALTERID 1002 (voucher cancelled)"
+        });
+
+        var booksAt1002 = bookSource.LoadPartyBookSnapshot(cid, fy, party);
+        var resultAt1002 = engine.Reconcile(statement, booksAt1002);
+        Check(resultAt1002.TallyClosingBalance == -10000m &&
+              resultAt1002.LineMatches.Any(m => m.Status == LedgerMatchStatus.MissingInTally && m.StatementLine?.PaymentRef == "UTR-1002"),
+            $"ALTERID 1002 voucher cancellation must immediately update Ledger Verification back to MissingInTally (-10000), got {resultAt1002.TallyClosingBalance}.");
+
+        // Source-level active heartbeat linkage contract checks
+        DirectoryInfo? root = new(Environment.CurrentDirectory);
+        while (root is not null &&
+               !File.Exists(Path.Combine(root.FullName, "AAH", "src", "AccountingAutomationHub.Desktop", "ViewModels", "LedgerVerificationViewModel.cs")))
+        {
+            root = root.Parent;
+        }
+        Check(root is not null, "Desktop source root must be discoverable for active heartbeat contract verification.");
+
+        var coordPath = Path.Combine(root!.FullName, "AAH", "src", "AccountingAutomationHub.Desktop", "Services", "TallyLiveConnectionCoordinator.cs");
+        var vmPath = Path.Combine(root.FullName, "AAH", "src", "AccountingAutomationHub.Desktop", "ViewModels", "LedgerVerificationViewModel.cs");
+        var mainVmPath = Path.Combine(root.FullName, "AAH", "src", "AccountingAutomationHub.Desktop", "ViewModels", "MainWindowViewModel.cs");
+
+        var coordCode = File.ReadAllText(coordPath);
+        var vmCode = File.ReadAllText(vmPath);
+        var mainVmCode = File.ReadAllText(mainVmPath);
+
+        Check(coordCode.Contains("public event EventHandler<TallyAuthoritySyncedEventArgs>? AuthoritySynchronized;", StringComparison.Ordinal) &&
+              coordCode.Contains("public TallyClientAuthoritySnapshot? GetCurrentAuthoritySnapshot()", StringComparison.Ordinal) &&
+              coordCode.Contains("public TallyClientAuthoritySnapshot? GetAuthoritySnapshotForClient(", StringComparison.Ordinal) &&
+              coordCode.Contains("RaiseAuthoritySynchronized(", StringComparison.Ordinal),
+            "TallyLiveConnectionCoordinator must expose AuthoritySynchronized, authority snapshot helpers, and RaiseAuthoritySynchronized.");
+
+        var buildSigStart = vmCode.IndexOf("private string BuildTallyAuthoritySignature()", StringComparison.Ordinal);
+        var buildSigEnd = vmCode.IndexOf("private long GetCurrentSyncedAlterId()", buildSigStart, StringComparison.Ordinal);
+        Check(buildSigStart >= 0 && buildSigEnd > buildSigStart, "BuildTallyAuthoritySignature must be present in LedgerVerificationViewModel.");
+        var buildSigBody = vmCode[buildSigStart..buildSigEnd];
+        Check(buildSigBody.Contains("GetCurrentAuthoritySnapshot()", StringComparison.Ordinal) &&
+              buildSigBody.Contains("snapshot.LastAlterId", StringComparison.Ordinal) &&
+              !buildSigBody.Contains("IsBusy", StringComparison.Ordinal),
+            "BuildTallyAuthoritySignature must track TallyBankSyncState LastAlterId via GetCurrentAuthoritySnapshot() without transient IsBusy churn.");
+
+        Check(vmCode.Contains("_tallyCoordinator.AuthoritySynchronized += OnTallyAuthoritySynchronized;", StringComparison.Ordinal) &&
+              vmCode.Contains("_tallyCoordinator.AuthoritySynchronized -= OnTallyAuthoritySynchronized;", StringComparison.Ordinal) &&
+              vmCode.Contains("_lastAppliedTallyAuthoritySignature", StringComparison.Ordinal) &&
+              vmCode.Contains("_pendingLiveRefreshAfterBusy", StringComparison.Ordinal) &&
+              !vmCode.Contains("if (_allPartyCatalog.Count > 0 || _currentResult is not null || SelectedParty is not null)\n            ScheduleDebouncedLiveRefresh(delayMs: 800);", StringComparison.Ordinal),
+            "LedgerVerificationViewModel must subscribe/unsubscribe AuthoritySynchronized, track applied vs pending-busy signatures, and not drop updates on empty catalog.");
+
+        Check(mainVmCode.Contains("_tallyCoordinator.GetAuthoritySnapshotForClient(clientId)", StringComparison.Ordinal),
+            "MainWindowViewModel.BuildLedgerVerificationLiveTallyStatus must use GetAuthoritySnapshotForClient.");
+    }
+
+    private static void TestManualMappingVoucherInspectorAlterDeleteAndTier3Features()
+    {
+        using var env = new RepoBundle();
+        const long cid = 17;
+        const string fy = "2025-26";
+        const string party = "Apex Cement Works";
+
+        env.Masters.Upsert(cid, fy,
+        [
+            new MasterRecord { Name = "Sundry Creditors", Parent = "Current Liabilities", Type = "Group" },
+            new MasterRecord { Name = "Indirect Incomes", Parent = "Primary", Type = "Group" },
+            new MasterRecord { Name = "Indirect Expenses", Parent = "Primary", Type = "Group" },
+            new MasterRecord { Name = "Duties & Taxes", Parent = "Current Liabilities", Type = "Group" },
+            new MasterRecord { Name = "Bank Accounts", Parent = "Current Assets", Type = "Group" },
+            new MasterRecord { Name = "Cash-in-Hand", Parent = "Current Assets", Type = "Group" },
+            new MasterRecord { Name = party, Parent = "Sundry Creditors", Type = "Ledger" },
+            new MasterRecord { Name = "Discount Received", Parent = "Indirect Incomes", Type = "Ledger" },
+            new MasterRecord { Name = "Input CGST", Parent = "Duties & Taxes", Type = "Ledger" },
+            new MasterRecord { Name = "Input SGST", Parent = "Duties & Taxes", Type = "Ledger" },
+            new MasterRecord { Name = "Misc Expense", Parent = "Indirect Expenses", Type = "Ledger" },
+            new MasterRecord { Name = "Suspense Account", Parent = "Current Liabilities", Type = "Ledger" },
+            new MasterRecord { Name = "HDFC Bank", Parent = "Bank Accounts", Type = "Ledger" },
+            new MasterRecord { Name = "Cash", Parent = "Cash-in-Hand", Type = "Ledger" }
+        ], markUserEdited: false);
+
+        var company = new TallyCompanyInfo { CompanyKey = "TIER3-CO-17", Name = "Demo Hardware Co", FinancialYear = fy };
+        env.Tally.ConfirmLink(cid, company);
+
+        env.BankingState.Accounts.Add(new BankAccountRecord { Id = 1, ClientId = cid, FinancialYear = fy, BankName = "HDFC Bank", AccountType = "Current", LedgerName = "HDFC Bank" });
+        // Bank entry mapped to Suspense Account (far from statement date so only whole-client remap finds it)
+        env.BankingState.Transactions.Add(new BankTransactionRecord
+        {
+            Id = 501, ClientId = cid, FinancialYear = fy, BankAccountId = 1,
+            Mode = "Payment", LedgerName = "Suspense Account", MappingStatus = "Mapped",
+            TransactionDate = new DateTime(2025, 4, 25), ReferenceNumber = "UTR-FAR-99",
+            Narration = "Old RTGS advance", Debit = 5000m, RecordStatus = "Active"
+        });
+        // Journal entry mapped to party with far date/different ref for Pass 0 Manual Link test + Inspector/Alter/Delete
+        env.JournalState.Vouchers.Add(new JournalVoucher
+        {
+            PersistentId = 301, ClientId = cid, FinancialYear = fy,
+            VoucherDate = new DateTime(2025, 5, 2), VoucherNumber = "JV-301", VoucherType = "Journal",
+            ReferenceNumber = "OLD-REF", Narration = "Manual scheme credit",
+            Lines =
+            [
+                new JournalLine { LineNumber = 1, LedgerName = party, DrCr = "Dr", Amount = 2400m },
+                new JournalLine { LineNumber = 2, LedgerName = "Discount Received", DrCr = "Cr", Amount = 2400m }
+            ]
+        });
+        // Cash entry for inline Alter & Delete
+        env.BankingState.CashEntries.Add(new CashEntryRecord
+        {
+            Id = 401, ClientId = cid, FinancialYear = fy, EntryDate = new DateTime(2025, 5, 10),
+            VoucherType = "Payment", CommonLedger = "Cash", EntryLedger = party, MappedMasterLedger = party,
+            Debit = 750m, ReferenceNumber = "CASH-401", Narration = "Cash freight paid", Status = "Ready"
+        });
+        // Tally-only XML voucher (not in AAH) for Inspector + ImportTallyVoucherToAahAsync
+        var tallyXml =
+            "<VOUCHER><VOUCHERNUMBER>TLY-88</VOUCHERNUMBER><VOUCHERTYPENAME>Journal</VOUCHERTYPENAME><REFERENCE>REF-TLY-88</REFERENCE><NARRATION>Tally-side credit note</NARRATION>" +
+            $"<ALLLEDGERENTRIES.LIST><LEDGERNAME>{party}</LEDGERNAME><AMOUNT>-1500.00</AMOUNT></ALLLEDGERENTRIES.LIST>" +
+            "<ALLLEDGERENTRIES.LIST><LEDGERNAME>Discount Received</LEDGERNAME><AMOUNT>1500.00</AMOUNT></ALLLEDGERENTRIES.LIST></VOUCHER>";
+        env.Tally.UpsertVoucherIndexRecords(company.CompanyKey, fy,
+        [
+            new TallyVoucherIndexRecord
+            {
+                CompanyKey = company.CompanyKey, FinancialYear = fy, MasterId = "8801", Guid = "G8801", AlterId = "5001",
+                VoucherDate = new DateTime(2025, 5, 18), VoucherType = "Journal", VoucherNumber = "TLY-88", Reference = "REF-TLY-88",
+                PartyLedger = party, DebitLedgers = party, CreditLedgers = "Discount Received", Amount = 1500m
+            }
+        ]);
+        env.Tally.UpsertVoucherXmlAuthority(company.CompanyKey, fy,
+        [
+            new TallyVoucherXmlSnapshot("8801", "G8801", "Journal", new DateTime(2025, 5, 18), tallyXml)
+        ]);
+
+        var deletedTallyQueue = new List<(string Kind, long Id, string Vno)>();
+        var bookSource = new AccountingPartyLedgerBookSource(
+            env.LedgerTotals, env.Masters, env.Banking, env.Tally, env.VerificationRepo,
+            journalRepository: env.Journals, purchaseRepository: env.Purchases, salesRepository: env.Sales);
+        var engine = new LedgerVerificationEngine(new PartyStatementFormatAnalyzer(repository: env.VerificationRepo), bookSource, env.VerificationRepo);
+        var actionService = new AccountingPartyVoucherActionService(
+            bookSource, env.VerificationRepo, env.Journals, env.Banking, env.Purchases, env.Sales, env.Masters, env.LedgerTotals,
+            syncNewVouchersToTallyAsync: null,
+            queueDeletedAahVoucherInTally: (_, _, kind, id, vno) => deletedTallyQueue.Add((kind, id, vno)),
+            syncDetailedToTallyAsync: (_, _, _, _, _, _) => Task.FromResult((0, "Tally rejected: Ledger 'Missing X' does not exist")));
+
+        // 1) Book snapshot populates PersistentRecordId, CleanModuleName & Overview AahVsTallyDrift
+        var snap = bookSource.LoadPartyBookSnapshot(cid, fy, party);
+        var jrnEntry = snap.AahEntries.FirstOrDefault(e => e.PersistentRecordId == 301 && e.CleanModuleName == "Journal");
+        var cashEntry = snap.AahEntries.FirstOrDefault(e => e.PersistentRecordId == 401 && e.CleanModuleName == "Cash");
+        Check(jrnEntry is not null && jrnEntry.EntryId == "JRN:301", $"Expected deterministic Journal EntryId JRN:301, got '{jrnEntry?.EntryId}'.");
+        Check(cashEntry is not null && cashEntry.EntryId == "CASH:401", $"Expected deterministic Cash EntryId CASH:401, got '{cashEntry?.EntryId}'.");
+        var catalogRow = bookSource.ListPartyLedgers(cid, fy).Single(r => r.PartyLedgerName == party);
+        Check(catalogRow.HasAahVsTallyDrift && catalogRow.AahVsTallyDrift != 0m,
+            $"Overview row must compute AahVsTallyDrift when AAH != Tally, got Drift={catalogRow.AahVsTallyDrift}.");
+
+        // 2) Voucher Inspector loads complete AAH & Tally Dr/Cr lines
+        var aahDetail = bookSource.LoadAahVoucherDetail(cid, fy, jrnEntry!);
+        Check(aahDetail is not null && aahDetail.Lines.Count == 2 && aahDetail.CanAlterInline && aahDetail.CanDeleteInAah && aahDetail.TotalDebit == 2400m && aahDetail.TotalCredit == 2400m,
+            "LoadAahVoucherDetail must return full balanced Journal lines with CanAlterInline & CanDeleteInAah.");
+        var tallyDetail = bookSource.LoadTallyVoucherDetail(cid, fy, "8801");
+        Check(tallyDetail is not null && tallyDetail.Lines.Count == 2 && tallyDetail.CanImportFromTally && tallyDetail.TotalDebit == 1500m && tallyDetail.AlterId == "5001",
+            "LoadTallyVoucherDetail must parse all <ALLLEDGERENTRIES.LIST> lines and expose MasterId/AlterId.");
+
+        // 3) Pass 0 Persisted Manual Link + Row Resolution
+        var stmt = new ParsedPartyStatement
+        {
+            FileName = "Apex.csv",
+            PartyName = party,
+            OpeningBalanceSigned = 0m,
+            ClosingBalanceSigned = 3150m,
+            Lines =
+            [
+                new ParsedStatementLine { LineNumber = 1, Date = new DateTime(2025, 6, 25), StatementType = "CN", DocNo = "STMT-DIFF-99", Particulars = "Late booked scheme", BookDebit = 2400m },
+                new ParsedStatementLine { LineNumber = 2, Date = new DateTime(2025, 6, 28), StatementType = "JV", DocNo = "TIMING-1", Particulars = "Timing difference item", BookDebit = 750m }
+            ]
+        };
+        var beforeLink = engine.Reconcile(stmt, snap);
+        Check(beforeLink.LineMatches.Any(m => m.StatementLine?.DocNo == "STMT-DIFF-99" && m.Status == LedgerMatchStatus.MissingInBooks),
+            "Far-dated statement line with different ref must start unmatched before Pass 0 manual link.");
+
+        var stmtKey1 = LedgerVerificationEngine.BuildStatementLineKey(stmt.Lines[0], 1);
+        var stmtKey2 = LedgerVerificationEngine.BuildStatementLineKey(stmt.Lines[1], 1);
+        env.VerificationRepo.SaveManualLink(new PartyLedgerManualLink
+        {
+            ClientId = cid, FinancialYear = fy, PartyLedgerName = party,
+            StatementKey = stmtKey1, TargetSystem = "AAH", TargetEntryKey = jrnEntry!.EntryId, Remark = "Manually matched late CN"
+        });
+        env.VerificationRepo.SaveRowResolution(new PartyLedgerRowResolution
+        {
+            ClientId = cid, FinancialYear = fy, PartyLedgerName = party,
+            RowKey = stmtKey2, ResolutionKind = "Timing", Remark = "Clears in next quarter"
+        });
+
+        var afterLink = engine.Reconcile(stmt, snap);
+        var linkedRow = afterLink.LineMatches.Single(m => m.StatementLine?.DocNo == "STMT-DIFF-99");
+        Check(linkedRow.IsManualLink && linkedRow.AahEntries.Any(a => a.EntryId == "JRN:301"),
+            $"Pass 0 manual link must persist and pair STMT-DIFF-99 with JRN:301, got IsManualLink={linkedRow.IsManualLink}, AahCount={linkedRow.AahEntries.Count}.");
+        var resolvedRow = afterLink.LineMatches.Single(m => m.StatementLine?.DocNo == "TIMING-1");
+        Check(resolvedRow.IsResolved && resolvedRow.ResolutionKind == "Timing",
+            "Persisted row resolution must mark row as Resolved (Timing) across refreshes.");
+
+        // Unlink & delete resolution cleanly
+        env.VerificationRepo.DeleteManualLinksForStatementKey(cid, fy, party, stmtKey1);
+        env.VerificationRepo.DeleteRowResolution(cid, fy, party, stmtKey2);
+        Check(env.VerificationRepo.GetManualLinks(cid, fy, party).Count == 0 && env.VerificationRepo.GetRowResolutions(cid, fy, party).Count == 0,
+            "Deleting manual links and resolutions must clean up persisted rows.");
+
+        // 4) Whole-Client Re-Map Picker (no ±5 day lock) finds Suspense Bank entry + Journal re-map
+        var wholeClientHits = bookSource.SearchAllClientVoucherCandidates(cid, fy, party, "UTR-FAR-99");
+        Check(wholeClientHits.Any(h => h.RecordId == 501 && h.SourceModule == "Banking" && h.MappedLedgerName == "Suspense Account"),
+            "SearchAllClientVoucherCandidates must find Bank entries across whole FY regardless of date/keyword window.");
+
+        // 5) Multi-Line Split Journal creation (3 lines: Party Dr 1180 = Discount Cr 1000 + CGST Cr 90 + SGST Cr 90)
+        var splitRes = actionService.ExecuteAsync(new DirectVoucherDraftRequest
+        {
+            ClientId = cid, FinancialYear = fy, PartyLedgerName = party,
+            ActionKind = DirectVoucherActionKind.JournalVoucher, VoucherType = "Journal",
+            VoucherDate = new DateTime(2025, 7, 15), ReferenceNumber = "SPLIT-1", Narration = "GST Commercial CN Split",
+            QueueOrExportToTally = false,
+            CustomSplitLines =
+            [
+                new DirectVoucherLineDraft { DrCr = "Dr", LedgerName = party, Amount = 1180m, IsAnchorParty = true },
+                new DirectVoucherLineDraft { DrCr = "Cr", LedgerName = "Discount Received", Amount = 1000m, LedgerNaturalSide = LedgerNaturalSide.LiabilitiesOrIncomes },
+                new DirectVoucherLineDraft { DrCr = "Cr", LedgerName = "Input CGST", Amount = 90m, LedgerNaturalSide = LedgerNaturalSide.LiabilitiesOrIncomes },
+                new DirectVoucherLineDraft { DrCr = "Cr", LedgerName = "Input SGST", Amount = 90m, LedgerNaturalSide = LedgerNaturalSide.LiabilitiesOrIncomes }
+            ]
+        }).GetAwaiter().GetResult();
+        Check(splitRes.Success && splitRes.CreatedVoucherCount == 1 && env.JournalState.Vouchers.Any(v => v.ReferenceNumber == "SPLIT-1" && v.Lines.Count == 4),
+            $"Multi-line Split Journal must save all 4 Dr/Cr lines cleanly, got Success={splitRes.Success}, Msg='{splitRes.Message}'.");
+
+        // 6) Inline Alter Journal, Cash & Banking
+        var alterJrn = actionService.AlterVoucherAsync(new VoucherAlterRequest
+        {
+            ClientId = cid, FinancialYear = fy, SourceModule = "Journal", PersistentRecordId = 301, PartyLedgerName = party,
+            VoucherDate = new DateTime(2025, 5, 3), ReferenceNumber = "ALT-301", Narration = "Altered narration",
+            Lines =
+            [
+                new VoucherDetailLine { DrCr = "Dr", LedgerName = party, Amount = 2600m },
+                new VoucherDetailLine { DrCr = "Cr", LedgerName = "Discount Received", Amount = 2600m }
+            ]
+        }).GetAwaiter().GetResult();
+        Check(alterJrn.Success && env.JournalState.Vouchers.Single(v => v.PersistentId == 301).Lines[0].Amount == 2600m,
+            $"AlterVoucherAsync (Journal) must update lines and narration in place, got '{alterJrn.Message}'.");
+
+        var alterCash = actionService.AlterVoucherAsync(new VoucherAlterRequest
+        {
+            ClientId = cid, FinancialYear = fy, SourceModule = "Cash", PersistentRecordId = 401, PartyLedgerName = party,
+            VoucherDate = new DateTime(2025, 5, 11), ReferenceNumber = "CASH-401-ALT", Narration = "Altered cash",
+            VoucherType = "Payment", CommonLedger = "Cash", NewMappedLedger = party, IsPartyDebit = true, Amount = 800m
+        }).GetAwaiter().GetResult();
+        Check(alterCash.Success && env.BankingState.CashEntries.Single(c => c.Id == 401).Debit == 800m,
+            $"AlterVoucherAsync (Cash) must update cash entry amount/date cleanly, got '{alterCash.Message}'.");
+
+        var alterBank = actionService.AlterVoucherAsync(new VoucherAlterRequest
+        {
+            ClientId = cid, FinancialYear = fy, SourceModule = "Banking", PersistentRecordId = 501, PartyLedgerName = party,
+            NewMappedLedger = party, ReferenceNumber = "UTR-FAR-99-EDIT", Narration = "Re-mapped from Suspense"
+        }).GetAwaiter().GetResult();
+        Check(alterBank.Success && env.BankingState.Transactions.Single(t => t.Id == 501).LedgerName == party,
+            $"AlterVoucherAsync (Banking) must re-map ledger to party without altering bank amount, got '{alterBank.Message}'.");
+
+        // 7) Import / Mirror Tally XML Voucher to AAH + duplicate prevention
+        var importRes = actionService.ImportTallyVoucherToAahAsync(cid, fy, party, "8801", confirmCrossSide: true).GetAwaiter().GetResult();
+        var importDup = actionService.ImportTallyVoucherToAahAsync(cid, fy, party, "8801", confirmCrossSide: true).GetAwaiter().GetResult();
+        Check(importRes.Success && !importDup.Success && env.JournalState.Vouchers.Any(v => v.VoucherNumber == "LV-TALLY-8801"),
+            $"ImportTallyVoucherToAahAsync must mirror Tally XML once and block duplicates, got 1st={importRes.Success}, 2nd={importDup.Success}.");
+
+        // 8) Delete Journal & Cash queues Tally exclusive-delete callback
+        var delJrn = actionService.DeleteVoucherAsync(new VoucherDeleteRequest { ClientId = cid, FinancialYear = fy, SourceModule = "Journal", PersistentRecordId = 301, VoucherNumber = "JV-301" }).GetAwaiter().GetResult();
+        var delCash = actionService.DeleteVoucherAsync(new VoucherDeleteRequest { ClientId = cid, FinancialYear = fy, SourceModule = "Cash", PersistentRecordId = 401, VoucherNumber = "CASH-401" }).GetAwaiter().GetResult();
+        Check(delJrn.Success && delCash.Success && deletedTallyQueue.Count == 2 &&
+              !env.JournalState.Vouchers.Any(v => v.PersistentId == 301) && !env.BankingState.CashEntries.Any(c => c.Id == 401),
+            $"DeleteVoucherAsync must delete from AAH and invoke Tally exclusive delete callback for both Journal & Cash (queue={deletedTallyQueue.Count}).");
+
+        // 9) SyncToTally surfaces exact Tally rejection error instead of swallowing exception
+        var syncErrRes = actionService.ExecuteAsync(new DirectVoucherDraftRequest
+        {
+            ClientId = cid, FinancialYear = fy, PartyLedgerName = party,
+            ActionKind = DirectVoucherActionKind.SyncToTally, VoucherType = "Journal", VoucherDate = new DateTime(2025, 7, 15)
+        }).GetAwaiter().GetResult();
+        Check(!syncErrRes.Success && syncErrRes.Message.Contains("Ledger 'Missing X' does not exist", StringComparison.OrdinalIgnoreCase),
+            $"ExecuteSyncToTallyAsync must surface exact Tally error details, got '{syncErrRes.Message}'.");
+
+        // 10) Tab 4 Inline Edit updates Format Profile & Narration Rule in SQLite
+        env.VerificationRepo.SaveFormatProfile(new PartyStatementFormatProfile
+        {
+            LayoutSignature = "SIG-EDIT-1", VendorNameKey = "APEX_CEMENT", DisplayName = "Initial Profile", Perspective = StatementPerspective.Auto, DateFormat = "dd.MM.yyyy"
+        });
+        var prof = env.VerificationRepo.GetFormatProfiles().Single(p => p.LayoutSignature == "SIG-EDIT-1");
+        prof.DisplayName = "Renamed Profile";
+        prof.Perspective = StatementPerspective.VendorMirror;
+        prof.DateFormat = "dd/MM/yyyy";
+        Check(env.VerificationRepo.UpdateFormatProfile(prof), "UpdateFormatProfile must return true.");
+        var reloadedProf = env.VerificationRepo.GetFormatProfiles().Single(p => p.PersistentId == prof.PersistentId);
+        Check(reloadedProf.DisplayName == "Renamed Profile" && reloadedProf.Perspective == StatementPerspective.VendorMirror && reloadedProf.DateFormat == "dd/MM/yyyy",
+            "Updated FormatProfile fields must persist cleanly.");
+
+        env.VerificationRepo.SaveNarrationRule(new PartyStatementNarrationRule
+        {
+            VendorGstinOrKey = "APEX_CEMENT", NormalizedPattern = "CN|SCHEME_EDIT", Bucket = DiscrepancyBucketKind.OtherDifference,
+            ActionKind = DirectVoucherActionKind.JournalVoucher, TargetLedger = "Old Ledger", IsUserConfirmed = true
+        });
+        var rule = env.VerificationRepo.GetNarrationRules("APEX_CEMENT").Single(r => r.NormalizedPattern == "CN|SCHEME_EDIT");
+        rule.TargetLedger = "Discount Received";
+        rule.Bucket = DiscrepancyBucketKind.NonGstCommercialDiscount;
+        Check(env.VerificationRepo.UpdateNarrationRule(rule), "UpdateNarrationRule must return true.");
+        var reloadedRule = env.VerificationRepo.GetNarrationRules("APEX_CEMENT").Single(r => r.PersistentId == rule.PersistentId);
+        Check(reloadedRule.TargetLedger == "Discount Received" && reloadedRule.Bucket == DiscrepancyBucketKind.NonGstCommercialDiscount,
+            "Updated NarrationRule fields must persist cleanly.");
     }
 
     // Minimal valid single-page PDF 1.4 generator with explicit Tm text positioning so PdfPig reads column words natively.
