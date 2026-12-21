@@ -165,13 +165,13 @@ public static class DataGridColumnFilterBehavior
     public static readonly DependencyProperty IsRowHiddenProperty = DependencyProperty.RegisterAttached(
         "IsRowHidden",
         typeof(bool),
-        typeof(DataGridRow),
+        typeof(DataGridColumnFilterBehavior),
         new PropertyMetadata(false));
 
     public static readonly DependencyProperty CanHideRowProperty = DependencyProperty.RegisterAttached(
         "CanHideRow",
         typeof(bool),
-        typeof(DataGridRow),
+        typeof(DataGridColumnFilterBehavior),
         new PropertyMetadata(true));
 
     private static readonly ConditionalWeakTable<DataGrid, GridFilterState> States = new();

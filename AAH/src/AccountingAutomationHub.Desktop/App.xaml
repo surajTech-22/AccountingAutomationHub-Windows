@@ -341,7 +341,11 @@
                                 <MultiDataTrigger>
                                     <MultiDataTrigger.Conditions>
                                         <Condition Binding="{Binding Path=(behaviors:DataGridColumnFilterBehavior.HasHiddenGridItems), RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" Value="True" />
-                                        <Condition Binding="{Binding Path=(behaviors:DataGridColumnFilterBehavior.HiddenRowCount), RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}" Value="0" />
+                                        <Condition Binding="{Binding Path=(behaviors:DataGridColumnFilterBehavior.HiddenRowCount), RelativeSource={RelativeSource AncestorType={x:Type DataGrid}}}">
+                                            <Condition.Value>
+                                                <sys:Int32>0</sys:Int32>
+                                            </Condition.Value>
+                                        </Condition>
                                     </MultiDataTrigger.Conditions>
                                     <Setter TargetName="CornerHiddenBadge" Property="Text" Value="Col" />
                                 </MultiDataTrigger>

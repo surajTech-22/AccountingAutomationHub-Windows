@@ -82,7 +82,8 @@ internal static class AccountingDesktopRegressionTests
         TestV400740BulkRcmTreatmentMultiRowSelectorsAndNoSelfSaveGridReset();
         TestV400741Row1SelectionGstLinkingPdfExcelAndTopBarCalculator();
         TestV400751UniversalRowHidingDraggableColumnsAndKpiDecks();
-        Console.WriteLine("PASS all v4.0.0.751 Accounting desktop regression tests.");
+        TestV400752AppXamlAttachedPropertiesAndStyleSealing();
+        Console.WriteLine("PASS all v4.0.0.752 Accounting desktop regression tests.");
     }
 
     private static void TestNumericExcelExport()
@@ -3801,5 +3802,171 @@ internal static class AccountingDesktopRegressionTests
         try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
         if (staError is not null)
             throw new InvalidOperationException("WPF v4.0.0.751 regression failed: " + staError.Message, staError);
+    }
+
+    private static void TestV400752AppXamlAttachedPropertiesAndStyleSealing()
+    {
+        // 1. Assembly-wide guard: every DependencyProperty declared on a Desktop type must be registered
+        // with its declaring type as OwnerType (prevents XamlParseException: Property can not be null on Trigger).
+        var desktopAssembly = typeof(AccountingAutomationHub.Desktop.App).Assembly;
+        foreach (var type in desktopAssembly.GetTypes())
+        {
+            const System.Reflection.BindingFlags flags =
+                System.Reflection.BindingFlags.Public |
+                System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Static |
+                System.Reflection.BindingFlags.DeclaredOnly;
+            foreach (var field in type.GetFields(flags))
+            {
+                if (field.FieldType != typeof(System.Windows.DependencyProperty)) continue;
+                if (field.GetValue(null) is not System.Windows.DependencyProperty dp) continue;
+                Check(dp.OwnerType == type,
+                    $"DependencyProperty {type.FullName}.{field.Name} ('{dp.Name}') must be owned by {type.Name}, but OwnerType is {dp.OwnerType.Name}.");
+                if (field.IsPublic && type.GetMethod("Get" + dp.Name, System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static) is not null)
+                {
+                    var dpd = System.ComponentModel.DependencyPropertyDescriptor.FromName(dp.Name, type, typeof(System.Windows.DependencyObject));
+                    Check(dpd is not null && ReferenceEquals(dpd.DependencyProperty, dp),
+                        $"Public attached DependencyProperty {type.FullName}.{field.Name} ('{dp.Name}') failed DependencyPropertyDescriptor.FromName lookup.");
+                }
+            }
+        }
+
+        // 2. Load the real App.xaml ResourceDictionary, seal every Style & template, and render a live DataGrid
+        // exercising DataGridRow, DataGridRowHeader, DataGridColumnHeader, DataGridCell, and DataGridSelectAllButtonStyleKey.
+        var appXamlPath = Path.Combine(FindDesktopSourceDir(), "App.xaml");
+        Check(File.Exists(appXamlPath), $"App.xaml not found at {appXamlPath}.");
+        var appXamlText = File.ReadAllText(appXamlPath, Encoding.UTF8);
+        appXamlText = System.Text.RegularExpressions.Regex.Replace(
+            appXamlText,
+            @"(xmlns:\w+=""clr-namespace:AccountingAutomationHub\.Desktop[^"";]*)""",
+            "$1;assembly=AccountingAutomationHub\"");
+        var doc = System.Xml.Linq.XDocument.Parse(appXamlText);
+        var appRoot = doc.Root ?? throw new InvalidOperationException("App.xaml has no root element.");
+        System.Xml.Linq.XNamespace presNs = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        var resDictEl = appRoot.Element(presNs + "Application.Resources")?.Element(presNs + "ResourceDictionary")
+                        ?? throw new InvalidOperationException("App.xaml has no Application.Resources/ResourceDictionary.");
+        var dictClone = new System.Xml.Linq.XElement(resDictEl);
+        foreach (var attr in appRoot.Attributes().Where(a => a.IsNamespaceDeclaration))
+        {
+            if (dictClone.Attribute(attr.Name) is null)
+                dictClone.Add(new System.Xml.Linq.XAttribute(attr.Name, attr.Value));
+        }
+
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-v752-appxaml-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        Exception? staError = null;
+        var staThread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            System.Windows.Window? hostWindow = null;
+            try
+            {
+                ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+                ApplicationDataPaths.EnsureFolders();
+                if (!UriParser.IsKnownScheme("pack"))
+                    _ = System.IO.Packaging.PackUriHelper.UriSchemePack;
+
+                var ctx = new System.Windows.Markup.ParserContext
+                {
+                    BaseUri = new Uri("pack://application:,,,/AccountingAutomationHub;component/App.xaml", UriKind.Absolute)
+                };
+                using var ms = new MemoryStream(Encoding.UTF8.GetBytes(dictClone.ToString(System.Xml.Linq.SaveOptions.DisableFormatting)));
+                var appResources = (System.Windows.ResourceDictionary)System.Windows.Markup.XamlReader.Load(ms, ctx);
+
+                var sealedStyleCount = 0;
+                void SealDictionary(System.Windows.ResourceDictionary rd)
+                {
+                    foreach (var merged in rd.MergedDictionaries)
+                        SealDictionary(merged);
+                    foreach (System.Collections.DictionaryEntry entry in rd)
+                    {
+                        if (entry.Value is System.Windows.Style style)
+                        {
+                            style.Seal();
+                            sealedStyleCount++;
+                        }
+                        else if (entry.Value is System.Windows.FrameworkTemplate tmpl)
+                        {
+                            tmpl.Seal();
+                        }
+                    }
+                }
+                SealDictionary(appResources);
+                Check(sealedStyleCount >= 6, $"Expected >=6 sealed styles from App.xaml, got {sealedStyleCount}.");
+
+                var rowA = new V751SampleRow { PersistentId = 201L, Date = new DateTime(2025, 4, 1), Ledger = "Cash", Narration = "Opening", Amount = 1000m };
+                var rowB = new V751SampleRow { PersistentId = 202L, Date = new DateTime(2025, 4, 2), Ledger = "Rent", Narration = "April rent", Amount = 250m };
+                var sampleRows = new System.Collections.ObjectModel.ObservableCollection<V751SampleRow> { rowA, rowB };
+                var grid = new System.Windows.Controls.DataGrid
+                {
+                    AutoGenerateColumns = false,
+                    CanUserAddRows = false,
+                    CanUserDeleteRows = false,
+                    HeadersVisibility = System.Windows.Controls.DataGridHeadersVisibility.All,
+                    ItemsSource = sampleRows
+                };
+                var c1 = new System.Windows.Controls.DataGridTextColumn
+                {
+                    Header = "Ledger",
+                    Binding = new System.Windows.Data.Binding(nameof(V751SampleRow.Ledger))
+                };
+                var c2 = new System.Windows.Controls.DataGridTextColumn
+                {
+                    Header = "Narration",
+                    Binding = new System.Windows.Data.Binding(nameof(V751SampleRow.Narration))
+                };
+                grid.Columns.Add(c1);
+                grid.Columns.Add(c2);
+                DataGridColumnFilterBehavior.SetGridLayoutId(grid, "V752::AppResourcesGrid");
+                DataGridColumnFilterBehavior.SetIsEnabled(grid, true);
+
+                hostWindow = new System.Windows.Window
+                {
+                    Width = 700,
+                    Height = 400,
+                    Left = -32000,
+                    Top = -32000,
+                    ShowActivated = false,
+                    ShowInTaskbar = false,
+                    WindowStyle = System.Windows.WindowStyle.None,
+                    Resources = appResources,
+                    Content = grid
+                };
+                hostWindow.Show();
+                var frame = new System.Windows.Threading.DispatcherFrame();
+                dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.SystemIdle, new Action(() => frame.Continue = false));
+                System.Windows.Threading.Dispatcher.PushFrame(frame);
+                grid.UpdateLayout();
+
+                Check(grid.ItemContainerGenerator.ContainerFromItem(rowA) is System.Windows.Controls.DataGridRow row0 &&
+                      row0.Template is not null,
+                    "DataGridRow must apply App.xaml ControlTemplate without XamlParseException.");
+                Check(DataGridColumnFilterBehavior.HideRows(grid, [rowB]),
+                    "HideRows must succeed under App.xaml styles.");
+                DataGridColumnFilterBehavior.ToggleShowHiddenRows(grid);
+                grid.UpdateLayout();
+                Check(grid.ItemContainerGenerator.ContainerFromItem(rowB) is System.Windows.Controls.DataGridRow row1 &&
+                      DataGridColumnFilterBehavior.GetIsRowHidden(row1) &&
+                      row1.Opacity <= 0.55,
+                    "App.xaml IsRowHidden trigger must apply cleanly on realized DataGridRow.");
+            }
+            catch (Exception ex)
+            {
+                staError = ex;
+            }
+            finally
+            {
+                hostWindow?.Close();
+                dispatcher.InvokeShutdown();
+            }
+        });
+        staThread.SetApartmentState(ApartmentState.STA);
+        staThread.Start();
+        staThread.Join();
+
+        ApplicationDataPaths.ConfigureRootOverride(null);
+        try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        if (staError is not null)
+            throw new InvalidOperationException("WPF v4.0.0.752 App.xaml regression failed: " + staError.Message, staError);
     }
 }
