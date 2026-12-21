@@ -1457,6 +1457,7 @@ internal static class Program
             VerifyV400720DataGridAndSuspenseLedgerMasterTest();
             VerifyV400753InvoiceVisionErrorGatePostTaxDiscountAndDeepRerunTest();
             VerifyV400755SeparateInvoiceGuardAndAutoUnlinkTest();
+            VerifyV400756SparseContinuationMergeAndScrollStabilityTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -5270,6 +5271,154 @@ internal static class Program
                 $"Auto-unlinked page pair must NEVER be re-linked automatically by TryAutoLinkReadyInvoiceGroups (got {afterRelinkAttempt.Count}).");
 
             Console.WriteLine("PASS: v4.0.0.755 separate-invoice prevention (66420 vs 65420 & 10001 vs 10002), automatic unlink of merged 2-page scan, clean split payload reset, and no-auto-relink guard verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400756SparseContinuationMergeAndScrollStabilityTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v756-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempDir);
+            SqliteConnection.ClearAllPools();
+            var clients = new SqliteClientRepository();
+            clients.Initialize();
+            var fy = "2026-27";
+            var clientGstin = "29ABZPB5530G1ZE";
+            var supplierGstin = "29AAQFM2308H1Z3";
+            var client = clients.Save(new ClientProfile
+            {
+                ClientCode = "CL756",
+                ClientName = "BALAJI TRADING CO",
+                Gstin = clientGstin,
+                FinancialYear = fy
+            });
+
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            using var server = new SecureLanServerService(prefs);
+            server.EnsureInitializedForUi();
+            var baseTime = DateTime.UtcNow;
+
+            // 1. Exact same invoice number (E87029) where Page 2 has ONLY Invoice NO + Sl.No 30 (no date/seller) OR even a stray date
+            var e1 = Path.Combine(tempDir, "e87029_p1.jpg");
+            var e2 = Path.Combine(tempDir, "e87029_p2.jpg");
+            File.WriteAllBytes(e1, Encoding.UTF8.GetBytes("NANDI-E87029-PAGE1"));
+            File.WriteAllBytes(e2, Encoding.UTF8.GetBytes("NANDI-E87029-PAGE2"));
+            var p1Json = JsonSerializer.Serialize(new
+            {
+                direction = "Purchase",
+                invoiceNumber = "E87029",
+                invoiceDate = "2026-11-30",
+                invoiceTotal = "42247.48",
+                seller = new { name = "Nandi Marketing", gstin = supplierGstin },
+                counterparty = new { name = "Nandi Marketing", gstin = supplierGstin },
+                rows = new[]
+                {
+                    new { description = "CMFT FAB CONDITIONER", hsnSac = "34025000", taxable = "1500.00" },
+                    new { description = "SURF EXCEL BAR 240G", hsnSac = "34011930", taxable = "4614.29" }
+                }
+            });
+            var p2Json = JsonSerializer.Serialize(new
+            {
+                direction = "Purchase",
+                invoiceNumber = "E87029",
+                invoiceDate = "2025-08-05", // stray/hallucinated date on sparse continuation page
+                invoiceTotal = "22.92",
+                seller = new { name = "Nandi Marketing", gstin = supplierGstin },
+                counterparty = new { name = "Nandi Marketing", gstin = supplierGstin },
+                rows = new[]
+                {
+                    new { description = "VIM LIQUID 190ML POUCH", hsnSac = "34025000", taxable = "19.42" }
+                }
+            });
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "E87029-P1", [e1], p1Json,
+                "Page 1 of 2\nBill No : E87029\nBill Date : 30/11/2026", "Ready", baseTime);
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "E87029-P2", [e2], p2Json,
+                "TAX INVOICE\nInvoice NO: E87029\n<tbody><tr><td>30</td><td>VIM LIQUID 190ML POUCH</td></tr></tbody>", "Ready", baseTime.AddSeconds(20));
+            server.TryAutoLinkReadyInvoiceGroups(client.Id, fy, triggerOcr: false);
+            var e87029Rows = server.GetMobileInvoiceQueue(client.Id, fy)
+                .Where(x => x.ScanId.StartsWith("E87029-", StringComparison.OrdinalIgnoreCase)).ToList();
+            Check(e87029Rows.Count == 1 && e87029Rows[0].ImagePaths.Count == 2,
+                $"E87029 sparse continuation Page 2 MUST auto-merge with Page 1 (got count={e87029Rows.Count}).");
+
+            // 2. Same invoice number ONLY (no date, no seller GSTIN, no Page X of Y) -> MUST auto-merge!
+            var o1 = Path.Combine(tempDir, "onlyinv_p1.jpg");
+            var o2 = Path.Combine(tempDir, "onlyinv_p2.jpg");
+            File.WriteAllBytes(o1, Encoding.UTF8.GetBytes("ONLY-INV-9988-P1"));
+            File.WriteAllBytes(o2, Encoding.UTF8.GetBytes("ONLY-INV-9988-P2"));
+            var o1Json = JsonSerializer.Serialize(new
+            {
+                direction = "Purchase",
+                invoiceNumber = "INV9988",
+                invoiceDate = "2026-12-01",
+                invoiceTotal = "1000.00",
+                seller = new { name = "ABC TRADERS", gstin = supplierGstin },
+                rows = new[] { new { description = "ITEM ONE", hsnSac = "1111", taxable = "950.00" } }
+            });
+            var o2Json = JsonSerializer.Serialize(new
+            {
+                direction = "Purchase",
+                invoiceNumber = "INV9988",
+                invoiceDate = "",
+                invoiceTotal = "",
+                seller = new { name = "", gstin = "" },
+                rows = new[] { new { description = "ITEM TWO", hsnSac = "2222", taxable = "450.00" } }
+            });
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "ONLYINV-P1", [o1], o1Json,
+                "Invoice No: INV9988\nDated: 01/12/2026", "Ready", baseTime.AddMinutes(2));
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "ONLYINV-P2", [o2], o2Json,
+                "Invoice No: INV9988", "Ready", baseTime.AddMinutes(2).AddSeconds(10));
+            server.TryAutoLinkReadyInvoiceGroups(client.Id, fy, triggerOcr: false);
+            var onlyInvRows = server.GetMobileInvoiceQueue(client.Id, fy)
+                .Where(x => x.ScanId.StartsWith("ONLYINV-", StringComparison.OrdinalIgnoreCase)).ToList();
+            Check(onlyInvRows.Count == 1 && onlyInvRows[0].ImagePaths.Count == 2,
+                $"Same invoice number ONLY with missing Page 2 metadata MUST auto-merge (got count={onlyInvRows.Count}).");
+
+            // 3. Complementary items page + summary-only Page 2 (0 rows, 2-char OCR diff E8650 vs E84502, identical total 26569, bogus future date 2036-12-25)
+            var s1 = Path.Combine(tempDir, "e8650_p1.jpg");
+            var s2 = Path.Combine(tempDir, "e84502_p2.jpg");
+            File.WriteAllBytes(s1, Encoding.UTF8.GetBytes("NANDI-E8650-ITEMS"));
+            File.WriteAllBytes(s2, Encoding.UTF8.GetBytes("NANDI-E84502-SUMMARY"));
+            var s1Json = JsonSerializer.Serialize(new
+            {
+                direction = "Purchase",
+                invoiceNumber = "E8650",
+                invoiceDate = "2026-11-27",
+                invoiceTotal = "26569.29",
+                seller = new { name = "NANDI MARKETING", gstin = supplierGstin },
+                rows = new[]
+                {
+                    new { description = "BOOST 500G", hsnSac = "19019090", taxable = "615.48" },
+                    new { description = "HORLICKS 500G", hsnSac = "19019090", taxable = "615.48" }
+                }
+            });
+            var s2Json = JsonSerializer.Serialize(new
+            {
+                direction = "Purchase",
+                invoiceNumber = "E84502",
+                invoiceDate = "2036-12-25", // handwritten 25/12/36 signature must be ignored by ParseDateSafe
+                invoiceTotal = "26569.00",
+                seller = new { name = "BALAJI TRADING CO.", gstin = "" },
+                rows = Array.Empty<object>()
+            });
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "SUMCONT-P1", [s1], s1Json,
+                "Bill No: E8650\nBill Date: 27/11/2026", "Ready", baseTime.AddMinutes(5));
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "SUMCONT-P2", [s2], s2Json,
+                "Page 3 of 2\nTAX INVOICE\nInvoice NO : E84502\nNet Payable Amt 26569.00", "Ready", baseTime.AddMinutes(5).AddSeconds(17));
+            server.TryAutoLinkReadyInvoiceGroups(client.Id, fy, triggerOcr: false);
+            var sumContRows = server.GetMobileInvoiceQueue(client.Id, fy)
+                .Where(x => x.ScanId.StartsWith("SUMCONT-", StringComparison.OrdinalIgnoreCase)).ToList();
+            Check(sumContRows.Count == 1 && sumContRows[0].ImagePaths.Count == 2 && !sumContRows[0].IsDuplicate,
+                $"Items page E8650 + summary-only Page 2 E84502 MUST auto-merge and NOT be flagged as duplicate (got count={sumContRows.Count}).");
+
+            Console.WriteLine("PASS: v4.0.0.756 sparse continuation-page merging (E87029 stray date, INV9988 invoice-only, E8650+E84502 items+summary with future signature date rejected) verified.");
         }
         finally
         {

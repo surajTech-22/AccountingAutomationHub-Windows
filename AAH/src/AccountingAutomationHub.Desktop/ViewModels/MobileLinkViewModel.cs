@@ -849,13 +849,56 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         var previousDirection = VerifiedDirection;
         var previousReviewed = ReviewedOcrDiscrepancies;
         var checkedIds = Queue.Where(x => x.IsCheckedForLink).Select(x => x.ScanId).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var old in Queue) old.PropertyChanged -= OnQueueItemPropertyChanged;
-        Queue.Clear();
-        foreach (var row in rows)
+        // v4.0.0.756: In-place differential sync of Queue (never Queue.Clear() on every OCR/heartbeat tick!)
+        // so WPF's QueueListBox ScrollViewer never jumps back to top while the user is scrolled down.
+        var sequenceIdentical = Queue.Count == rows.Length;
+        if (sequenceIdentical)
         {
-            row.IsCheckedForLink = checkedIds.Contains(row.ScanId);
-            row.PropertyChanged += OnQueueItemPropertyChanged;
-            Queue.Add(row);
+            for (var qi = 0; qi < rows.Length; qi++)
+            {
+                if (!ReferenceEquals(Queue[qi], rows[qi]))
+                {
+                    sequenceIdentical = false;
+                    break;
+                }
+            }
+        }
+        if (!sequenceIdentical)
+        {
+            QueueRefreshStarting?.Invoke(this, EventArgs.Empty);
+            try
+            {
+                var nextSet = rows.ToHashSet();
+                for (var qi = Queue.Count - 1; qi >= 0; qi--)
+                {
+                    if (!nextSet.Contains(Queue[qi]))
+                    {
+                        Queue[qi].PropertyChanged -= OnQueueItemPropertyChanged;
+                        Queue.RemoveAt(qi);
+                    }
+                }
+                for (var qi = 0; qi < rows.Length; qi++)
+                {
+                    var targetRow = rows[qi];
+                    targetRow.IsCheckedForLink = checkedIds.Contains(targetRow.ScanId);
+                    var existingIdx = Queue.IndexOf(targetRow);
+                    if (existingIdx < 0)
+                    {
+                        targetRow.PropertyChanged -= OnQueueItemPropertyChanged;
+                        targetRow.PropertyChanged += OnQueueItemPropertyChanged;
+                        if (qi <= Queue.Count) Queue.Insert(qi, targetRow);
+                        else Queue.Add(targetRow);
+                    }
+                    else if (existingIdx != qi)
+                    {
+                        Queue.Move(existingIdx, qi);
+                    }
+                }
+            }
+            finally
+            {
+                QueueRefreshCompleted?.Invoke(this, EventArgs.Empty);
+            }
         }
         var activeScopeClient = _clientContext.CurrentClient;
         var scopeKey = activeScopeClient is null ? string.Empty : $"{activeScopeClient.Id}|{activeScopeClient.FinancialYear}";
@@ -879,7 +922,12 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         UpdateQueueStateMetadata();
         OnPropertyChanged(nameof(QueueSummary));
         RaiseQueueActionCanExecuteChanged();
-        QueueView.Refresh();
+        if (!string.IsNullOrWhiteSpace(QueueSearchText))
+        {
+            QueueRefreshStarting?.Invoke(this, EventArgs.Empty);
+            try { QueueView.Refresh(); }
+            finally { QueueRefreshCompleted?.Invoke(this, EventArgs.Empty); }
+        }
         OnPropertyChanged(nameof(QueueSearchMatchSummaryText));
         ClearQueueSearchCommand.RaiseCanExecuteChanged();
         BackupRemainingQueueCommand.RaiseCanExecuteChanged();
@@ -3016,13 +3064,17 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         bool IsModified,
         int OrientDeg);
 
+    public event EventHandler? QueueRefreshStarting;
+    public event EventHandler? QueueRefreshCompleted;
+
     private sealed record PreparedAgentPhotoData(
         bool HasImage,
         bool MissingHandoff,
         string? ErrorMessage,
         ImageSource? BaseBitmap,
         List<AgentPhotoRegionData> Regions,
-        int PageOrientDeg);
+        int PageOrientDeg,
+        int RawFallbackRotateDeg = 0);
 
     private void NavigateScanPage(int delta) => LoadScanPageAt(_currentScanPageIndex + delta);
 
@@ -3221,11 +3273,43 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 }
             }
 
-            var baseBmp = renderImagePath.Equals(scanImagePath, StringComparison.OrdinalIgnoreCase) && cachedScanBmp is not null
+            var usingPreprocessedImage = !renderImagePath.Equals(scanImagePath, StringComparison.OrdinalIgnoreCase);
+            var baseBmp = !usingPreprocessedImage && cachedScanBmp is not null
                 ? cachedScanBmp
                 : LoadBitmapNoLock(renderImagePath);
             if (baseBmp is null)
                 return new PreparedAgentPhotoData(true, false, "Could not load page image for Agent Photo overlay.", cachedScanBmp, [], 0);
+
+            var preprocessOrientDeg = 0;
+            if (root.TryGetProperty("pagePreprocessOrientations", out var ppoArr) && ppoArr.ValueKind == JsonValueKind.Array)
+            {
+                var pIdxCur = 0;
+                foreach (var el in ppoArr.EnumerateArray())
+                {
+                    if (pIdxCur == pageIndex && el.TryGetInt32(out var dVal) && dVal is 90 or 180 or 270)
+                    {
+                        preprocessOrientDeg = dVal;
+                        break;
+                    }
+                    pIdxCur++;
+                }
+            }
+            if (preprocessOrientDeg == 0 && root.TryGetProperty("preprocessing", out var prepArr) && prepArr.ValueKind == JsonValueKind.Array)
+            {
+                var pIdxCur = 0;
+                foreach (var el in prepArr.EnumerateArray())
+                {
+                    if (pIdxCur == pageIndex && el.ValueKind == JsonValueKind.Object &&
+                        el.TryGetProperty("ori_label", out var olEl) &&
+                        int.TryParse(olEl.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedOri) &&
+                        parsedOri is 90 or 180 or 270)
+                    {
+                        preprocessOrientDeg = parsedOri;
+                        break;
+                    }
+                    pIdxCur++;
+                }
+            }
 
             var regionsToDraw = new List<AgentPhotoRegionData>();
             var pageOrientDeg = 0;
@@ -3241,6 +3325,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
                     var deg = r.TryGetProperty("detectedOrientationDeg", out var dEl) && dEl.TryGetInt32(out var dVal) ? dVal : 0;
                     if (deg != 0 && pageOrientDeg == 0) pageOrientDeg = deg;
+                    if (preprocessOrientDeg == 0 && r.TryGetProperty("preprocessOrientationDeg", out var poEl) && poEl.TryGetInt32(out var poVal) && poVal is 90 or 180 or 270)
+                        preprocessOrientDeg = poVal;
 
                     var name = r.TryGetProperty("agentName", out var nm) ? (nm.GetString() ?? "agent") : "agent";
                     var x1 = r.TryGetProperty("x1", out var x1e) ? x1e.GetDouble() : 0.0;
@@ -3253,7 +3339,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 }
             }
 
-            return new PreparedAgentPhotoData(true, false, null, baseBmp, regionsToDraw, pageOrientDeg);
+            // If p2 image is missing and we fell back to raw original photo, rotate raw image to match p2 upright orientation
+            var rawFallbackRotate = !usingPreprocessedImage && preprocessOrientDeg is 90 or 180 or 270
+                ? (preprocessOrientDeg == 90 ? 270 : (preprocessOrientDeg == 270 ? 90 : 180))
+                : 0;
+            return new PreparedAgentPhotoData(true, false, null, baseBmp, regionsToDraw, pageOrientDeg, rawFallbackRotate);
         }
         catch (Exception ex)
         {
@@ -3284,10 +3374,14 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 return;
             }
 
+            var rawFallbackRot = ((prepared.RawFallbackRotateDeg % 360) + 360) % 360;
+            BitmapSource workingBmp = rawFallbackRot != 0
+                ? new TransformedBitmap(baseBmp, new RotateTransform(rawFallbackRot))
+                : baseBmp;
             var rotNorm = ((prepared.PageOrientDeg % 360) + 360) % 360;
             BitmapSource uprightBmp = rotNorm != 0
-                ? new TransformedBitmap(baseBmp, new RotateTransform(rotNorm))
-                : baseBmp;
+                ? new TransformedBitmap(workingBmp, new RotateTransform(rotNorm))
+                : workingBmp;
 
             var maxDim = Math.Max(1, Math.Max(uprightBmp.PixelWidth, uprightBmp.PixelHeight));
             var scale = Math.Min(1.0, 1600.0 / maxDim);
@@ -3372,22 +3466,37 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         {
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var decodeWidth = 0;
-            if (maxDecodeWidth > 0)
+            var exifRotate = Rotation.Rotate0;
+            try
             {
-                try
+                var probe = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+                if (probe.Frames.Count > 0)
                 {
-                    var probe = BitmapDecoder.Create(stream, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
-                    if (probe.Frames.Count > 0 && probe.Frames[0].PixelWidth > maxDecodeWidth)
+                    if (maxDecodeWidth > 0 && probe.Frames[0].PixelWidth > maxDecodeWidth)
                         decodeWidth = maxDecodeWidth;
+                    if (probe.Frames[0].Metadata is BitmapMetadata meta &&
+                        meta.ContainsQuery("System.Photo.Orientation") &&
+                        meta.GetQuery("System.Photo.Orientation") is ushort orientVal)
+                    {
+                        exifRotate = orientVal switch
+                        {
+                            3 => Rotation.Rotate180,
+                            6 => Rotation.Rotate90,
+                            8 => Rotation.Rotate270,
+                            _ => Rotation.Rotate0
+                        };
+                    }
                 }
-                catch { /* Fall back to full decode if header probe is unsupported. */ }
-                stream.Position = 0;
             }
+            catch { /* Fall back to full decode if header probe is unsupported. */ }
+            stream.Position = 0;
             var bitmap = new BitmapImage();
             bitmap.BeginInit();
             bitmap.CacheOption = BitmapCacheOption.OnLoad;
             if (decodeWidth > 0)
                 bitmap.DecodePixelWidth = decodeWidth;
+            if (exifRotate != Rotation.Rotate0)
+                bitmap.Rotation = exifRotate;
             bitmap.StreamSource = stream;
             bitmap.EndInit();
             bitmap.Freeze();

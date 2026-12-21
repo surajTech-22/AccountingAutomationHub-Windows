@@ -4320,8 +4320,38 @@ public sealed class SecureLanServerService : IDisposable
             "dd-MM-yy", "dd/MM/yy", "dd.MM.yy"
         ];
         if (DateTime.TryParseExact(clean, fmts, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out var dt))
+        {
+            var maxYear = Math.Max(DateTime.UtcNow.Year, 2026) + 2;
+            if (dt.Year < 2017 || dt.Year > maxYear)
+                return null;
             return dt.Date;
+        }
         return null;
+    }
+
+    private static int LevenshteinDistanceBounded(string a, string b, int maxDist)
+    {
+        if (Math.Abs(a.Length - b.Length) > maxDist) return maxDist + 1;
+        var n = a.Length;
+        var m = b.Length;
+        var prev = new int[m + 1];
+        var curr = new int[m + 1];
+        for (var j = 0; j <= m; j++) prev[j] = j;
+        for (var i = 1; i <= n; i++)
+        {
+            curr[0] = i;
+            var rowMin = curr[0];
+            for (var j = 1; j <= m; j++)
+            {
+                var cost = char.ToUpperInvariant(a[i - 1]) == char.ToUpperInvariant(b[j - 1]) ? 0 : 1;
+                var val = Math.Min(Math.Min(prev[j] + 1, curr[j - 1] + 1), prev[j - 1] + cost);
+                curr[j] = val;
+                if (val < rowMin) rowMin = val;
+            }
+            if (rowMin > maxDist) return maxDist + 1;
+            (prev, curr) = (curr, prev);
+        }
+        return prev[m];
     }
 
     private static string ExtractIrnHex(string? text)
@@ -4740,19 +4770,59 @@ public sealed class SecureLanServerService : IDisposable
                     var candInv = candMeta.NormInv;
                     var exactInv = string.Equals(anchorInv, candInv, StringComparison.OrdinalIgnoreCase);
                     var fuzzyInv = !exactInv && AreInvoiceNumbersFuzzyContinuationMatch(anchorInv, candInv);
-                    if (!exactInv && !fuzzyInv) continue;
+                    var candGstin = EffectiveCounterpartyGstin(cand);
 
-                    // Distinct E-Invoice IRNs or distinct Invoice Dates prove two separate invoices — NEVER cluster together.
+                    // v4.0.0.756: Detect sparse continuation pages (missing date/seller/GSTIN, Page X of Y, Sl.No >= 2, or summary-only 0 rows)
+                    var anchorSparse = anchorMeta.AllMarkers.Total > 1 || HasCarryForwardHint(anchor) || HasBroughtForwardHint(anchor) ||
+                                       HasContinuationRowStartHint(anchor) || anchorMeta.RowSigs.Count == 0 ||
+                                       anchorGstin.Length != 15 || !anchorMeta.InvDate.HasValue;
+                    var candSparse = candMeta.AllMarkers.Total > 1 || HasCarryForwardHint(cand) || HasBroughtForwardHint(cand) ||
+                                     HasContinuationRowStartHint(cand) || candMeta.RowSigs.Count == 0 ||
+                                     candGstin.Length != 15 || !candMeta.InvDate.HasValue;
+
+                    // v4.0.0.756: Complementary items-page + summary-only-page match even when OCR dropped/corrupted 2 chars on the invoice number
+                    // (e.g. Nandi E8650 with 23 rows + E84502 summary-only 0 rows, identical total ₹26,569, scanned seconds apart).
+                    var summaryContMatch = false;
+                    if (!exactInv && !fuzzyInv)
+                    {
+                        var oneItemsOneSummary = (anchorMeta.RowSigs.Count >= 2 && candMeta.RowSigs.Count == 0) ||
+                                                 (candMeta.RowSigs.Count >= 2 && anchorMeta.RowSigs.Count == 0);
+                        var hasLetterInv = anchorInv.Any(char.IsLetter) && candInv.Any(char.IsLetter) &&
+                                           anchorInv.Length >= 5 && candInv.Length >= 5;
+                        if (oneItemsOneSummary && hasLetterInv &&
+                            anchorMeta.Total > 0m && candMeta.Total > 0m &&
+                            Math.Abs(anchorMeta.Total - candMeta.Total) <= 2.00m &&
+                            Math.Abs((cand.ReceivedUtc - anchor.ReceivedUtc).TotalMinutes) <= 10.0 &&
+                            LevenshteinDistanceBounded(anchorInv, candInv, 2) <= 2)
+                        {
+                            summaryContMatch = true;
+                        }
+                    }
+
+                    if (!exactInv && !fuzzyInv && !summaryContMatch) continue;
+
+                    // Distinct 64-char E-Invoice IRNs always prove two separate invoices — NEVER cluster together.
                     if (anchorMeta.Irn.Length == 64 && candMeta.Irn.Length == 64 &&
                         !string.Equals(anchorMeta.Irn, candMeta.Irn, StringComparison.OrdinalIgnoreCase))
                         continue;
+
+                    // Distinct Invoice Dates prove two separate standalone invoices — EXCEPT when both share the EXACT same
+                    // invoice number (or a complementary items+summary continuation) and at least one page is a sparse continuation
+                    // page (where TextAI/signature stamps can attach a stray date even though no printed header date exists).
                     if (anchorMeta.InvDate.HasValue && candMeta.InvDate.HasValue &&
                         anchorMeta.InvDate.Value != candMeta.InvDate.Value)
-                        continue;
+                    {
+                        var allowSparseDateOverride = (exactInv || summaryContMatch) && (anchorSparse || candSparse);
+                        if (!allowSparseDateOverride)
+                            continue;
+                    }
 
-                    var candGstin = EffectiveCounterpartyGstin(cand);
                     if (anchorGstin.Length == 15 && candGstin.Length == 15 && !string.Equals(anchorGstin, candGstin, StringComparison.OrdinalIgnoreCase))
-                        continue;
+                    {
+                        // Allow minor 1-2 char OCR corruption on GSTIN when exact invoice number matches (e.g. F->P, 3->I)
+                        if (!exactInv || LevenshteinDistanceBounded(anchorGstin, candGstin, 2) > 2)
+                            continue;
+                    }
                     if (fuzzyInv)
                     {
                         var hasExplicitCont = anchorMeta.AllMarkers.Total > 1 || candMeta.AllMarkers.Total > 1 ||
@@ -4814,8 +4884,12 @@ public sealed class SecureLanServerService : IDisposable
                 }
 
                 // Only flag as single-page duplicate when ALL pages carry identical positive totals AND no multi-page indicators exist
+                // AND they are NOT a complementary (items page + 0-row summary page) pair.
+                var hasComplementaryItemsAndSummary = list.Any(x => metaByScan[x.ScanId].RowSigs.Count >= 2) &&
+                                                      list.Any(x => metaByScan[x.ScanId].RowSigs.Count == 0);
                 var isTrueSinglePageDuplicate = !hasPageMarkers && !hasContinuationKeywords && !hasContinuationRowStart &&
-                                                !totalsDifferForSplit && allSamePositiveTotal && !lowRowOverlap;
+                                                !totalsDifferForSplit && allSamePositiveTotal && !lowRowOverlap &&
+                                                !hasComplementaryItemsAndSummary;
                 if (!isTrueSinglePageDuplicate)
                 {
                     var ordered = list.OrderBy(InferPageOrderRank)
@@ -4856,11 +4930,14 @@ public sealed class SecureLanServerService : IDisposable
                             var cfBfPair = (HasCarryForwardHint(kept) && HasBroughtForwardHint(cand)) ||
                                            (HasCarryForwardHint(cand) && HasBroughtForwardHint(kept));
                             var highRowDup = !distinctExplicitPages && mK.RowSigs.Count >= 2 && mC.RowSigs.Count >= 2 && jaccard >= 0.55;
-                            var sameTotalDup = !distinctExplicitPages && !cfBfPair && !kept.IsMultiPage && !cand.IsMultiPage &&
+                            var complementaryItemsSummaryPair = (mK.RowSigs.Count >= 2 && mC.RowSigs.Count == 0) ||
+                                                                (mC.RowSigs.Count >= 2 && mK.RowSigs.Count == 0);
+                            var sameTotalDup = !distinctExplicitPages && !cfBfPair && !complementaryItemsSummaryPair &&
+                                               !kept.IsMultiPage && !cand.IsMultiPage &&
                                                mK.Total > 0m && mC.Total > 0m &&
                                                Math.Abs(mK.Total - mC.Total) <= 2.00m &&
                                                ((mK.RowSigs.Count >= 1 && mC.RowSigs.Count >= 1 && jaccard >= 0.30) ||
-                                                mK.RowSigs.Count == 0 || mC.RowSigs.Count == 0);
+                                                (mK.RowSigs.Count == 0 && mC.RowSigs.Count == 0));
 
                             if (sameExplicitPage)
                             {

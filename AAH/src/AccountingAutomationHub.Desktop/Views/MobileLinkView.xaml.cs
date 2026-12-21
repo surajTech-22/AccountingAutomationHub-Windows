@@ -59,18 +59,62 @@ public partial class MobileLinkView : UserControl
         DataContextChanged += OnViewModelDataContextChanged;
     }
 
+    private double? _savedQueueScrollOffset;
+    private bool _isQueueRefreshing;
+    private string _lastScrolledScanId = string.Empty;
+
+    private static ScrollViewer? FindDescendantScrollViewer(DependencyObject? root)
+    {
+        if (root is null) return null;
+        if (root is ScrollViewer sv) return sv;
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var found = FindDescendantScrollViewer(VisualTreeHelper.GetChild(root, i));
+            if (found is not null) return found;
+        }
+        return null;
+    }
+
+    private void OnVmQueueRefreshStarting(object? sender, EventArgs e)
+    {
+        _isQueueRefreshing = true;
+        var sv = FindDescendantScrollViewer(QueueListBox);
+        _savedQueueScrollOffset = sv?.VerticalOffset;
+    }
+
+    private void OnVmQueueRefreshCompleted(object? sender, EventArgs e)
+    {
+        var savedOffset = _savedQueueScrollOffset;
+        _savedQueueScrollOffset = null;
+        _isQueueRefreshing = false;
+        if (savedOffset is { } off && off > 0.0)
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                var sv = FindDescendantScrollViewer(QueueListBox);
+                if (sv is not null)
+                    sv.ScrollToVerticalOffset(Math.Min(off, sv.ScrollableHeight));
+            }), DispatcherPriority.Loaded);
+        }
+    }
+
     private void OnViewModelDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         if (_observedVm is not null)
         {
             _observedVm.PropertyChanged -= OnObservedViewModelPropertyChanged;
             _observedVm.InvoiceConfirmed -= OnVmInvoiceConfirmed;
+            _observedVm.QueueRefreshStarting -= OnVmQueueRefreshStarting;
+            _observedVm.QueueRefreshCompleted -= OnVmQueueRefreshCompleted;
         }
         _observedVm = DataContext as MobileLinkViewModel;
         if (_observedVm is not null)
         {
             _observedVm.PropertyChanged += OnObservedViewModelPropertyChanged;
             _observedVm.InvoiceConfirmed += OnVmInvoiceConfirmed;
+            _observedVm.QueueRefreshStarting += OnVmQueueRefreshStarting;
+            _observedVm.QueueRefreshCompleted += OnVmQueueRefreshCompleted;
         }
         UpdateScannerAnimationTimer(triggerBurst: true);
     }
@@ -479,8 +523,14 @@ public partial class MobileLinkView : UserControl
 
     private void QueueListBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (QueueListBox.SelectedItem is { } selected)
+        if (_isQueueRefreshing) return;
+        if (QueueListBox.SelectedItem is AccountingAutomationHub.Desktop.Services.MobileInvoiceQueueItem selected)
+        {
+            if (string.Equals(_lastScrolledScanId, selected.ScanId, StringComparison.OrdinalIgnoreCase))
+                return;
+            _lastScrolledScanId = selected.ScanId;
             QueueListBox.ScrollIntoView(selected);
+        }
     }
 
     private static T? FindVisualAncestor<T>(DependencyObject? start) where T : DependencyObject
