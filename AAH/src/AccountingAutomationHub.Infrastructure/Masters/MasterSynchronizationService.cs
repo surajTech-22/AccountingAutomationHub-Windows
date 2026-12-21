@@ -97,7 +97,7 @@ public sealed class MasterSynchronizationService(
         try { purchases = purchaseRepository.GetRecords(clientId, financialYear); }
         catch { purchases = []; }
 
-        try { sales = salesRepository.GetAutomaticRecords(clientId, financialYear); }
+        try { sales = salesRepository.GetRecords(clientId, financialYear); }
         catch { sales = []; }
 
         try { vouchers = journalRepository.GetVouchers(clientId, financialYear); }
@@ -197,6 +197,8 @@ public sealed class MasterSynchronizationService(
 
             if (Math.Abs(row.Cess) > 0.005m && !PurchaseTreatmentPolicy.IsGstIncludedInCost(row.GstApplicability))
                 AddLedger(records, CanonicalLedger(clientId, financialYear, "Input Cess"), "Duties & Taxes", company, "Purchase sync");
+            if (Math.Abs(row.PostTaxDiscount) > 0.005m)
+                AddLedger(records, CanonicalLedger(clientId, financialYear, "Discount Received"), "Indirect Incomes", company, "Purchase sync");
             if (Math.Abs(row.RoundOff) > 0.005m)
                 AddLedger(records, CanonicalLedger(clientId, financialYear, "Round Off"), "Indirect Expenses", company, "Purchase sync");
         }
@@ -229,6 +231,8 @@ public sealed class MasterSynchronizationService(
                     : "Output Cess";
                 AddLedger(records, CanonicalLedger(clientId, financialYear, cessLedger), "Duties & Taxes", company, "Sales sync");
             }
+            if (Math.Abs(row.PostTaxDiscount) > 0.005m)
+                AddLedger(records, CanonicalLedger(clientId, financialYear, "Discount Allowed"), "Indirect Expenses", company, "Sales sync");
             if (Math.Abs(row.RoundOff) > 0.005m)
                 AddLedger(records, CanonicalLedger(clientId, financialYear, "Round Off"), "Indirect Expenses", company, "Sales sync");
         }

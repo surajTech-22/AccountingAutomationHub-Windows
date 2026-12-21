@@ -2330,6 +2330,7 @@ public sealed class SalesImportViewModel :
             hash.Add(row.Cgst);
             hash.Add(row.Sgst);
             hash.Add(row.Cess);
+            hash.Add(row.PostTaxDiscount);
             hash.Add(row.RoundOff);
             hash.Add(row.ItemName, StringComparer.OrdinalIgnoreCase);
             hash.Add(row.HsnCode, StringComparer.OrdinalIgnoreCase);

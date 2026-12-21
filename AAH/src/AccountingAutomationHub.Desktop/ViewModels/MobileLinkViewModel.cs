@@ -177,7 +177,6 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             scan.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase));
         RetryOcrCommand = new RelayCommand(RetrySelectedOcr, () => SelectedScan is { } scan &&
             scan.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase) &&
-            !scan.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) &&
             !scan.DocumentOcrState.Equals("Processing", StringComparison.OrdinalIgnoreCase));
         ConfirmAndNextCommand = new RelayCommand(() => CompleteCurrent(true), CanConfirmCurrent);
         PostNoteAdjustmentCommand = new RelayCommand(() => CompleteCurrent(true, allowNoteAdjustmentPosting: true), CanPostNoteAdjustment);
@@ -193,7 +192,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         PrevScanPageCommand = new RelayCommand(() => NavigateScanPage(-1), () => SelectedScanPageCount > 1 && _currentScanPageIndex > 0);
         NextScanPageCommand = new RelayCommand(() => NavigateScanPage(1), () => SelectedScanPageCount > 1 && _currentScanPageIndex < SelectedScanPageCount - 1);
         AnalyzeWithAiCommand = new RelayCommand(() => _ = AnalyzeSelectedWithAiAsync(), () => SelectedScan is not null && !IsAiAnalyzing);
-        TeachAiMemoryCommand = new RelayCommand(TeachSelectedSupplierMemory, () => SelectedScan is not null && HeaderFields.Count > 0);
+        TeachAiMemoryCommand = new RelayCommand(TeachSelectedSupplierMemory, CanConfirmCurrent);
         CloseAiAnalysisCommand = new RelayCommand(() => AiAnalysisVisibility = Visibility.Collapsed);
         ImportLocalPhotosCommand = new RelayCommand(ImportLocalPhotos);
         SendToBankOcrCommand = new RelayCommand(SendCheckedOrSelectedToBankOcr,
@@ -1379,6 +1378,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             HeaderFields.FirstOrDefault(x => x.Key.Equals("counterpartyGstin", StringComparison.OrdinalIgnoreCase))?.SelectedValue ?? string.Empty);
         _reconcilingMapping = true;
         var clearOcrFlags = false;
+        var distinctReloadedFlags = Array.Empty<string>();
         try
         {
             static string JStr(JsonNode? node) => node is null ? string.Empty : (node.ToString() ?? string.Empty).Trim();
@@ -1436,6 +1436,13 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             SetHeader("pos", pos);
             SetHeader("taxableTotal", JAmt(doc["taxableTotal"]));
             if (doc["discountTotal"] is not null) SetHeader("discountTotal", JAmt(doc["discountTotal"]));
+            var reloadedPostTaxDisc = doc["postTaxDiscountTotal"];
+            if (reloadedPostTaxDisc is null &&
+                JStr(doc["discountMode"]).Equals("PostTax", StringComparison.OrdinalIgnoreCase))
+            {
+                reloadedPostTaxDisc = doc["invoiceDiscount"] ?? doc["discountTotal"];
+            }
+            if (reloadedPostTaxDisc is not null) SetHeader("postTaxDiscountTotal", JAmt(reloadedPostTaxDisc));
             SetHeader("cgstTotal", JAmt(doc["cgstTotal"]));
             SetHeader("sgstTotal", JAmt(doc["sgstTotal"]));
             SetHeader("igstTotal", JAmt(doc["igstTotal"]));
@@ -1453,10 +1460,37 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             SetHeader("ackNo", reloadedAckNo);
             SetHeader("ackDate", reloadedAckDate);
 
-            var isVerifiedPass = JStr(doc["status"]).Equals("Verified", StringComparison.OrdinalIgnoreCase)
-                || (bool.TryParse(doc["userApproved"]?.ToString(), out var userApprovedFlag) && userApprovedFlag);
-            var hasVerifErrors = doc["verification"]?["errors"] is JsonArray verr && verr.Count > 0;
-            clearOcrFlags = isVerifiedPass && !hasVerifErrors;
+            var reloadedStatus = JStr(doc["status"]);
+            var hasUserApprovedProp = doc["userApproved"] is not null;
+            var userApprovedFlag = bool.TryParse(doc["userApproved"]?.ToString(), out var uaFlag) && uaFlag;
+            var reloadedBlockingFlags = new List<string>();
+            if (doc["verification"]?["errors"] is JsonArray verr)
+            {
+                foreach (var eNode in verr)
+                {
+                    var et = eNode?.ToString().Trim() ?? string.Empty;
+                    if (et.Length > 0) reloadedBlockingFlags.Add(et);
+                }
+            }
+            if (doc["verification"]?["warnings"] is JsonArray vwarn)
+            {
+                foreach (var wNode in vwarn)
+                {
+                    var wt = wNode?.ToString().Trim() ?? string.Empty;
+                    if (InvoiceOcrChildBridge.IsCriticalVerificationWarning(wt))
+                        reloadedBlockingFlags.Add(wt);
+                }
+            }
+            var isActionRequired = reloadedStatus.Equals("ActionRequired", StringComparison.OrdinalIgnoreCase);
+            var explicitlyNotApproved = hasUserApprovedProp && !userApprovedFlag;
+            var isVerifiedPass = (reloadedStatus.Equals("Verified", StringComparison.OrdinalIgnoreCase) || userApprovedFlag)
+                && !isActionRequired && !explicitlyNotApproved;
+            clearOcrFlags = isVerifiedPass && reloadedBlockingFlags.Count == 0;
+            if (!clearOcrFlags && isActionRequired && reloadedBlockingFlags.Count == 0)
+            {
+                reloadedBlockingFlags.Add("InvoiceVision Child flagged ActionRequired — fix verification errors before confirming.");
+            }
+            distinctReloadedFlags = reloadedBlockingFlags.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
 
             if (SelectedScan is not null)
             {
@@ -1480,6 +1514,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                         if (pos.Length > 0) payloadRoot["placeOfSupply"] = pos;
                         if (doc["taxableTotal"] is not null) payloadRoot["taxableTotal"] = JAmt(doc["taxableTotal"]);
                         if (doc["discountTotal"] is not null) payloadRoot["discountTotal"] = JAmt(doc["discountTotal"]);
+                        if (reloadedPostTaxDisc is not null) payloadRoot["postTaxDiscountTotal"] = JAmt(reloadedPostTaxDisc);
+                        if (doc["discountMode"] is not null) payloadRoot["discountMode"] = JStr(doc["discountMode"]);
                         if (doc["cgstTotal"] is not null) payloadRoot["cgstTotal"] = JAmt(doc["cgstTotal"]);
                         if (doc["sgstTotal"] is not null) payloadRoot["sgstTotal"] = JAmt(doc["sgstTotal"]);
                         if (doc["igstTotal"] is not null) payloadRoot["igstTotal"] = JAmt(doc["igstTotal"]);
@@ -1494,11 +1530,17 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                             payloadRoot["ocrBlockingFlags"] = new JsonArray();
                             payloadRoot["ocrRequiresExplicitReconciliation"] = false;
                         }
+                        else if (distinctReloadedFlags.Length > 0)
+                        {
+                            payloadRoot["ocrBlockingFlags"] = new JsonArray(distinctReloadedFlags.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
+                            payloadRoot["ocrRequiresExplicitReconciliation"] = true;
+                        }
                         if (doc["pendingLearnedLabels"] is JsonArray pendingArr && pendingArr.Count > 0)
                             payloadRoot["pendingLearnedLabels"] = JsonNode.Parse(pendingArr.ToJsonString());
                         else
                             payloadRoot.Remove("pendingLearnedLabels");
                         SelectedScan.PayloadJson = payloadRoot.ToJsonString();
+                        SelectedScan.RaiseUiPropertiesChanged();
                         PayloadPreview = SelectedScan.PayloadJson;
                     }
                 }
@@ -1562,9 +1604,19 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             OnPropertyChanged(nameof(OcrDiscrepancyVisibility));
             OnPropertyChanged(nameof(OcrDiscrepancyText));
         }
+        else if (!clearOcrFlags && distinctReloadedFlags.Length > 0)
+        {
+            _ocrSourceFlags.Clear();
+            _ocrSourceFlags.AddRange(distinctReloadedFlags);
+            _reviewedOcrDiscrepancies = false;
+            OnPropertyChanged(nameof(ReviewedOcrDiscrepancies));
+            OnPropertyChanged(nameof(OcrDiscrepancyVisibility));
+            OnPropertyChanged(nameof(OcrDiscrepancyText));
+        }
         OnPropertyChanged(nameof(VerifiedDirection));
         RebuildTaxSlabs();
         RefreshAiMemoryBadge();
+        UpdateQueueStateMetadata();
         UpdateValidationState();
     }
 
@@ -1717,7 +1769,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             AddHeader("invoiceDate", "Invoice / Document Date", root["invoiceDate"]?.ToString() ?? string.Empty, candidates);
             AddHeader("pos", "Place of Supply", root["placeOfSupply"]?.ToString() ?? string.Empty, candidates);
             AddHeader("taxableTotal", "Taxable Total", root["taxableTotal"]?.ToString() ?? string.Empty, candidates);
-            AddHeader("discountTotal", "Discount Total (review)", root["discountTotal"]?.ToString() ?? string.Empty, candidates);
+            AddHeader("discountTotal", "Pre-Tax Discount (review)", root["discountTotal"]?.ToString() ?? string.Empty, candidates);
+            AddHeader("postTaxDiscountTotal", "Post-Tax Discount (Ledger)", root["postTaxDiscountTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("cgstTotal", "CGST Total", root["cgstTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("sgstTotal", "SGST / UTGST Total", root["sgstTotal"]?.ToString() ?? string.Empty, candidates);
             AddHeader("igstTotal", "IGST Total", root["igstTotal"]?.ToString() ?? string.Empty, candidates);
@@ -1761,12 +1814,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             }
             foreach (var line in Lines)
                 if (TryAmount(line.GstRate, out var rate) && IsSupportedGstRate(rate)) _recognizedSlabRates.Add(rate);
-            ReconcileTaxEvidenceFromLines();
+            ReconcileTaxEvidenceFromLines(isInitialLoad: true);
             RebuildTaxSlabs();
             RefreshAiMemoryBadge();
             var completeRows = Lines.Count(x => x.Description.Length > 0 && AmountOrZero(x.Taxable) > 0m);
             AccountingReviewFocus = $"Accounting fields: invoice number/date, supplier and buyer, {completeRows}/{Lines.Count} taxable item rows, HSN, quantities, rates, GST slabs and payable. QR, stamps and footer terms are non-posting evidence.";
-            TeachAiMemoryCommand.RaiseCanExecuteChanged();
             UpdateValidationState();
 
             if (!string.IsNullOrWhiteSpace(scan.EvidenceFolder))
@@ -1781,7 +1833,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                         var isUserSaved = File.Exists(handoffFlagPath);
                         if (!isUserSaved && !string.IsNullOrWhiteSpace(handoffRaw) &&
                             JsonNode.Parse(handoffRaw) is JsonObject hr &&
-                            bool.TryParse(hr["userApproved"]?.ToString(), out var hrApproved) && hrApproved)
+                            bool.TryParse(hr["userApproved"]?.ToString(), out var hrApproved) && hrApproved &&
+                            !(hr["verification"]?["errors"] is JsonArray hrErr && hrErr.Count > 0))
                         {
                             isUserSaved = true;
                         }
@@ -2066,7 +2119,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         {
             if (confirmed)
             {
-                ReconcileTaxEvidenceFromLines();
+                ReconcileTaxEvidenceFromLines(isInitialLoad: true);
                 RebuildTaxSlabs();
                 var validation = ValidateCurrentMapping(allowNoteAdjustmentPosting);
                 if (validation.Count > 0)
@@ -2251,6 +2304,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         var igst = AmountOrZero(Header("igstTotal"));
         var cess = AmountOrZero(Header("cessTotal"));
         var charges = AmountOrZero(Header("otherCharges"));
+        var postTaxDiscount = AmountOrZero(Header("postTaxDiscountTotal"));
         var creditNote = AmountOrZero(Header("creditNoteTotal"));
         var roundOff = SignedAmountOrZero(Header("roundOff"));
 
@@ -2283,11 +2337,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
         if (invoiceTotal > 0m && (taxable > 0m || cgst > 0m || sgst > 0m || igst > 0m || cess > 0m || charges > 0m))
         {
-            var reconciled = taxable + cgst + sgst + igst + cess + charges - creditNote + roundOff;
+            var reconciled = taxable + cgst + sgst + igst + cess + charges - postTaxDiscount - creditNote + roundOff;
             if (Math.Abs(reconciled - invoiceTotal) > 0.10m)
-                issues.Add($"Post-discount Taxable + GST + charges - deduction + Round Off does not reconcile ({reconciled:0.00} vs invoice total {invoiceTotal:0.00})");
+                issues.Add($"Post-discount Taxable + GST + charges - post-tax discount/deduction + Round Off does not reconcile ({reconciled:0.00} vs invoice total {invoiceTotal:0.00})");
 
-            var calculatedRoundOff = Math.Round(invoiceTotal - (taxable + cgst + sgst + igst + cess + charges - creditNote), 2, MidpointRounding.AwayFromZero);
+            var calculatedRoundOff = Math.Round(invoiceTotal - (taxable + cgst + sgst + igst + cess + charges - postTaxDiscount - creditNote), 2, MidpointRounding.AwayFromZero);
             if (Math.Abs(calculatedRoundOff) <= 2m && Header("roundOff").Length > 0 && Math.Abs(calculatedRoundOff - roundOff) > 0.05m)
                 issues.Add($"Round Off {roundOff:0.00} does not match calculated invoice residual {calculatedRoundOff:0.00}");
         }
@@ -2345,10 +2399,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     {
         var issues = SelectedScan is null ? new List<string> { "No invoice selected" } : ValidateCurrentMapping();
         MappingValidationText = issues.Count == 0
-            ? "✓ GST %, CGST/SGST/IGST, post-discount Taxable, Round Off and Invoice Total reconcile. Mobile discount is review-only and will not be posted to Tally."
+            ? "✓ GST %, CGST/SGST/IGST, post-discount Taxable, Post-Tax Discount, Round Off and Invoice Total reconcile."
             : "Needs Review · " + string.Join(" · ", issues.Take(6));
         ConfirmAndNextCommand.RaiseCanExecuteChanged();
         PostNoteAdjustmentCommand.RaiseCanExecuteChanged();
+        TeachAiMemoryCommand.RaiseCanExecuteChanged();
         OpenPartyLedgerMappingCommand.RaiseCanExecuteChanged();
         OnPropertyChanged(nameof(IsSelectedScanNoteDocument));
         OnPropertyChanged(nameof(NoteAdjustmentVisibility));
@@ -2379,25 +2434,28 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         decimal otherCharges,
         decimal creditNote,
         string? rawRoundOff,
-        bool editingRoundOff)
+        bool editingRoundOff,
+        decimal postTaxDiscount = 0m)
     {
         var trimmed = (rawRoundOff ?? string.Empty).Trim();
         if (editingRoundOff && trimmed.Length > 0 && (trimmed.EndsWith(".", StringComparison.Ordinal) || !TryAmount(trimmed, out _)))
             return null;
         var roundOff = SignedAmountOrZero(trimmed);
-        return Math.Round(taxable + cgst + sgst + igst + cess + otherCharges - creditNote + roundOff, 2, MidpointRounding.AwayFromZero);
+        return Math.Round(taxable + cgst + sgst + igst + cess + otherCharges - postTaxDiscount - creditNote + roundOff, 2, MidpointRounding.AwayFromZero);
     }
 
     internal void ReconcileTaxEvidenceFromLines(
         string? changedHeaderKey = null,
         MobileInvoiceLineRow? editedLine = null,
         string? editedLineProp = null,
-        bool lineCollectionChanged = false)
+        bool lineCollectionChanged = false,
+        bool isInitialLoad = false)
     {
         if (_reconcilingMapping) return;
         var isRoundOffEdit = string.Equals(changedHeaderKey, "roundOff", StringComparison.OrdinalIgnoreCase);
         var isAdjustmentEdit = isRoundOffEdit ||
             string.Equals(changedHeaderKey, "otherCharges", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(changedHeaderKey, "postTaxDiscountTotal", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(changedHeaderKey, "creditNoteTotal", StringComparison.OrdinalIgnoreCase);
         var isSummaryAmountEdit = isAdjustmentEdit ||
             string.Equals(changedHeaderKey, "taxableTotal", StringComparison.OrdinalIgnoreCase) ||
@@ -2417,19 +2475,21 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             void SyncHeaderTotalOrRoundOff(decimal taxableSum, decimal cgstSum, decimal sgstSum, decimal igstSum, decimal cessSum, bool recomputeInvoiceTotal)
             {
                 var chargesVal = AmountOrZero(Header("otherCharges"));
+                var postTaxDiscVal = AmountOrZero(Header("postTaxDiscountTotal"));
                 var creditNoteVal = AmountOrZero(Header("creditNoteTotal"));
                 if (recomputeInvoiceTotal)
                 {
                     var nextTotal = ComputeInvoiceTotalForAdjustmentEdit(
-                        taxableSum, cgstSum, sgstSum, igstSum, cessSum, chargesVal, creditNoteVal, Header("roundOff"), isRoundOffEdit);
+                        taxableSum, cgstSum, sgstSum, igstSum, cessSum, chargesVal, creditNoteVal, Header("roundOff"), isRoundOffEdit, postTaxDiscVal);
                     if (nextTotal is > 0m)
                         SetHeaderAmount("invoiceTotal", nextTotal.Value);
                     return;
                 }
+                if (isInitialLoad) return;
                 var curInvoiceTotal = AmountOrZero(Header("invoiceTotal"));
                 if (curInvoiceTotal > 0m)
                 {
-                    var residualVal = Math.Round(curInvoiceTotal - (taxableSum + cgstSum + sgstSum + igstSum + cessSum + chargesVal - creditNoteVal), 2, MidpointRounding.AwayFromZero);
+                    var residualVal = Math.Round(curInvoiceTotal - (taxableSum + cgstSum + sgstSum + igstSum + cessSum + chargesVal - postTaxDiscVal - creditNoteVal), 2, MidpointRounding.AwayFromZero);
                     if (Math.Abs(residualVal) <= 2m) SetHeaderAmount("roundOff", residualVal, signed: true);
                 }
             }
@@ -2462,12 +2522,14 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 var editingThisSgst = editingThisLine && string.Equals(editedLineProp, nameof(MobileInvoiceLineRow.Sgst), StringComparison.Ordinal);
                 var editingThisIgst = editingThisLine && string.Equals(editedLineProp, nameof(MobileInvoiceLineRow.Igst), StringComparison.Ordinal);
 
-                if (!editingThisRate && taxable > 0m && (!IsSupportedGstRate(rate) || rate <= 0m))
+                var rateIsBlank = string.IsNullOrWhiteSpace(line.GstRate);
+                if (!editingThisRate && taxable > 0m && (isInitialLoad ? rateIsBlank : (!IsSupportedGstRate(rate) || rate <= 0m)))
                 {
                     var derived = igst > 0m ? igst * 100m / taxable : (cgst + sgst) > 0m ? (cgst + sgst) * 100m / taxable : 0m;
                     var snapped = SnapGstRate(derived);
                     if (IsSupportedGstRate(snapped) && snapped > 0m) { rate = snapped; line.GstRate = snapped.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture); }
                 }
+                if (isInitialLoad) continue;
                 if (!editingThisTaxable && taxable <= 0m && IsSupportedGstRate(rate) && rate > 0m)
                 {
                     if (igst > 0m) taxable = igst * 100m / rate;
@@ -2508,6 +2570,17 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                     }
                     if (!editingThisIgst && igst > 0m) line.Igst = "";
                 }
+            }
+
+            if (isInitialLoad)
+            {
+                // Preserve extracted header totals so row-vs-header discrepancies surface as errors instead of being silently overwritten.
+                var initialTaxableLines = Lines.Where(x => AmountOrZero(x.Taxable) > 0m).ToArray();
+                if (initialTaxableLines.Length > 0 && AmountOrZero(Header("taxableTotal")) <= 0m)
+                {
+                    SetHeaderAmount("taxableTotal", initialTaxableLines.Sum(x => AmountOrZero(x.Taxable)));
+                }
+                return;
             }
 
             var taxableLines = Lines.Where(x => AmountOrZero(x.Taxable) > 0m).ToArray();
@@ -2711,6 +2784,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             SgstTotal = AmountOrZero(Header("sgstTotal")),
             IgstTotal = AmountOrZero(Header("igstTotal")),
             CessTotal = AmountOrZero(Header("cessTotal")),
+            PostTaxDiscountTotal = AmountOrZero(Header("postTaxDiscountTotal")),
             CreditNoteTotal = AmountOrZero(Header("creditNoteTotal")),
             RoundOff = SignedAmountOrZero(Header("roundOff")),
             SourceDiscrepanciesReviewed = ReviewedOcrDiscrepancies,
@@ -3435,6 +3509,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private void TeachSelectedSupplierMemory()
     {
         if (SelectedScan is not { } scan || HeaderFields.Count == 0) return;
+        if (!CanConfirmCurrent())
+        {
+            StatusText = "Cannot teach AI memory until all verification errors are resolved and Confirm is enabled.";
+            return;
+        }
         try
         {
             var mapped = BuildMappedResult(scan);
@@ -3650,7 +3729,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         PendingCount = Queue.Count;
         var nextScanning = Queue.Count(x => x.IsScanning);
         var nextReady = Queue.Count(x => x.IsReadyForReview);
-        var nextErrors = Queue.Count(x => x.IsOcrError || x.IsDuplicate);
+        var nextErrors = Queue.Count(x => x.IsOcrError || x.IsDuplicate || x.NeedsReviewAttention);
         var prevScanning = ScanningCount;
 
         ScanningCount = nextScanning;

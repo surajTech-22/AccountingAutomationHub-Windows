@@ -708,9 +708,7 @@ public sealed class SecureLanServerService : IDisposable
         if (!_mobileInvoiceQueue.TryGetValue(key, out var row) ||
             !row.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase))
             return "The selected scan is not pending in this Client/FY queue.";
-        if (row.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase))
-            return "The selected scan already has verified Windows document OCR.";
-        if (_mobileInvoiceOcrInFlight.ContainsKey(key))
+        if (_mobileInvoiceOcrInFlight.ContainsKey(key) || _mobileInvoiceChildOnlyInFlight.ContainsKey(key))
             return "Windows document OCR is already processing this scan.";
         if (row.ImagePaths.Count == 0 || row.ImagePaths.Any(path => !File.Exists(path)))
             return "The original phone invoice image is missing. No OCR retry was started.";
@@ -723,8 +721,24 @@ public sealed class SecureLanServerService : IDisposable
             var issue = InvoiceOnnxDocumentOcrRecognitionService.GetRuntimeReadinessIssue();
             if (issue.Length > 0) return "Cannot retry OCR: " + issue;
         }
-        _ = RunMobileInvoiceDocumentOcrAsync(row, client, forceFreshOcr: true);
-        return "OCR retry submitted for the existing scan. No new upload or accounting entry was created.";
+        _ = RunMobileInvoiceDocumentOcrAsync(row, client, forceFreshOcr: true, forceDeepRerun: true);
+        return "Deep fresh OCR retry submitted for the existing scan (caches bypassed). No new upload or accounting entry was created.";
+    }
+
+    internal static string BuildCleanRerunBasePayload(string? existingPayloadJson)
+    {
+        if (string.IsNullOrWhiteSpace(existingPayloadJson)) return "{}";
+        try
+        {
+            var node = System.Text.Json.Nodes.JsonNode.Parse(existingPayloadJson) as System.Text.Json.Nodes.JsonObject;
+            var mode = node?["recognitionMode"]?.ToString().Trim() ?? string.Empty;
+            if (mode.Length > 0)
+            {
+                return new System.Text.Json.Nodes.JsonObject { ["recognitionMode"] = mode }.ToJsonString();
+            }
+        }
+        catch { }
+        return "{}";
     }
 
     public string RetryMobileInvoiceChildStage1(long clientId, string financialYear, string scanId)
@@ -763,14 +777,16 @@ public sealed class SecureLanServerService : IDisposable
         {
             var (status, docResult) = await InvoiceOcrChildBridge.ExtractForPhoneLinkAsync(
                 row.ImagePaths, client, row.ScanId, row.EvidenceFolder,
-                row.PayloadJson, row.PhoneRawOcr,
+                BuildCleanRerunBasePayload(row.PayloadJson), row.PhoneRawOcr,
                 msg =>
                 {
                     row.ChildStage1Status = msg;
                     MobileLinkChanged?.Invoke(this, EventArgs.Empty);
                 },
                 _mobileInvoiceOcrCancellation.Token,
-                forceFreshOcr: true).ConfigureAwait(false);
+                cachedPageOcrTexts: null,
+                forceFreshOcr: true,
+                forceDeepRerun: true).ConfigureAwait(false);
             if (_mobileInvoiceQueue.TryGetValue(key, out var current) && ReferenceEquals(current, row) &&
                 row.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase))
             {
@@ -874,7 +890,7 @@ public sealed class SecureLanServerService : IDisposable
                         Math.Abs(mappedResult.Lines.Sum(line => line.Taxable) - mappedResult.TaxableTotal) > 0.25m)
                         throw new InvalidOperationException("Extracted item rows and taxable summary do not reconcile; no posting is permitted.");
                     if (Math.Abs(mappedResult.InvoiceTotal - (mappedResult.TaxableTotal + mappedResult.CgstTotal +
-                        mappedResult.SgstTotal + mappedResult.IgstTotal + mappedResult.CessTotal + mappedResult.RoundOff - mappedResult.CreditNoteTotal)) > 0.25m)
+                        mappedResult.SgstTotal + mappedResult.IgstTotal + mappedResult.CessTotal + mappedResult.RoundOff - mappedResult.PostTaxDiscountTotal - mappedResult.CreditNoteTotal)) > 0.25m)
                         throw new InvalidOperationException("InvoiceVision invoice totals do not reconcile.");
                     if (mappedResult.IgstTotal <= 0m && (mappedResult.CgstTotal > 0m || mappedResult.SgstTotal > 0m) &&
                         Math.Abs(mappedResult.CgstTotal - mappedResult.SgstTotal) > 0.005m)
@@ -1461,9 +1477,10 @@ public sealed class SecureLanServerService : IDisposable
                     DocumentNumber = mapped.InvoiceNumber, DocumentDate = mapped.InvoiceDate, GstDate = mapped.InvoiceDate,
                     SourceDocumentValue = mapped.InvoiceTotal, DocumentValue = mapped.InvoiceTotal, TaxableValue = mapped.TaxableTotal,
                     Cgst = mapped.CgstTotal, Sgst = mapped.SgstTotal, Igst = mapped.IgstTotal, Cess = mapped.CessTotal,
-                    RoundOff = mapped.RoundOff, SourceSection = "Mobile Link", ItemSequence = 1,
+                    PostTaxDiscount = mapped.PostTaxDiscountTotal,
+                    RoundOff = mapped.RoundOff - mapped.CreditNoteTotal, SourceSection = "Mobile Link", ItemSequence = 1,
                     ItemName = string.Empty, OriginalItemName = string.Empty, HsnCode = string.Empty, Unit = string.Empty, OriginalUnit = string.Empty,
-                    ActualQuantity = 0m, BilledQuantity = 0m, ItemRate = 0m, ItemAmount = 0m, DiscountAmount = 0m
+                    ActualQuantity = 0m, BilledQuantity = 0m, ItemRate = 0m, ItemAmount = 0m, DiscountAmount = mapped.PostTaxDiscountTotal > 0m ? mapped.PostTaxDiscountTotal : mapped.CreditNoteTotal
                 }
             };
 
@@ -1508,6 +1525,7 @@ public sealed class SecureLanServerService : IDisposable
                 Sgst = Math.Round(slab.Sum(x => x.Sgst), 2, MidpointRounding.AwayFromZero),
                 Igst = Math.Round(slab.Sum(x => x.Igst), 2, MidpointRounding.AwayFromZero),
                 Cess = Math.Round(slab.Sum(x => x.Cess), 2, MidpointRounding.AwayFromZero),
+                PostTaxDiscount = idx == 0 ? mapped.PostTaxDiscountTotal : 0m,
                 RoundOff = idx == 0 ? (mapped.RoundOff - mapped.CreditNoteTotal) : 0m,
                 SourceSection = "Mobile Link",
                 ItemSequence = idx + 1,
@@ -1521,7 +1539,7 @@ public sealed class SecureLanServerService : IDisposable
                 BilledQuantity = 0m,
                 ItemRate = 0m,
                 ItemAmount = 0m,
-                DiscountAmount = idx == 0 ? mapped.CreditNoteTotal : 0m
+                DiscountAmount = idx == 0 ? (mapped.PostTaxDiscountTotal > 0m ? mapped.PostTaxDiscountTotal : mapped.CreditNoteTotal) : 0m
             }).ToArray();
         }
 
@@ -1543,6 +1561,7 @@ public sealed class SecureLanServerService : IDisposable
                 DocumentNumber = mapped.InvoiceNumber, DocumentDate = mapped.InvoiceDate, GstDate = mapped.InvoiceDate,
                 SourceDocumentValue = mapped.InvoiceTotal, DocumentValue = mapped.InvoiceTotal, Rate = r.GstRate,
                 TaxableValue = r.Taxable, Cgst = r.Cgst, Sgst = r.Sgst, Igst = r.Igst, Cess = r.Cess,
+                PostTaxDiscount = i == 0 ? mapped.PostTaxDiscountTotal : 0m,
                 RoundOff = i == 0 ? (mapped.RoundOff - mapped.CreditNoteTotal) : 0m, SourceSection = "Mobile Link", ItemSequence = i + 1,
                 ItemName = resolvedItem, OriginalItemName = r.Description, HsnCode = r.HsnSac, ItemAmount = r.LineTotal, ItemRate = r.Rate,
                 // R46 R27: Mobile discount is recognition/review evidence only. TaxableValue is
@@ -1585,9 +1604,10 @@ public sealed class SecureLanServerService : IDisposable
                     DocumentNumber = mapped.InvoiceNumber, DocumentDate = mapped.InvoiceDate, GstDate = mapped.InvoiceDate,
                     SourceDocumentValue = mapped.InvoiceTotal, DocumentValue = mapped.InvoiceTotal, TaxableValue = mapped.TaxableTotal,
                     Cgst = mapped.CgstTotal, Sgst = mapped.SgstTotal, Igst = mapped.IgstTotal, Cess = mapped.CessTotal,
+                    PostTaxDiscount = mapped.PostTaxDiscountTotal,
                     RoundOff = mapped.RoundOff - mapped.CreditNoteTotal, SourceSection = "Mobile Link", SourceOrigin = "Mobile Link", ImportMode = "Accounting Invoice", ItemSequence = 1,
                     ItemName = string.Empty, OriginalItemName = string.Empty, HsnCode = string.Empty, Unit = string.Empty, OriginalUnit = string.Empty,
-                    ActualQuantity = 0m, BilledQuantity = 0m, ItemRate = 0m, ItemAmount = 0m, DiscountAmount = mapped.CreditNoteTotal
+                    ActualQuantity = 0m, BilledQuantity = 0m, ItemRate = 0m, ItemAmount = 0m, DiscountAmount = mapped.PostTaxDiscountTotal > 0m ? mapped.PostTaxDiscountTotal : mapped.CreditNoteTotal
                 }
             };
 
@@ -1634,6 +1654,7 @@ public sealed class SecureLanServerService : IDisposable
                 Sgst = Math.Round(slab.Sum(x => x.Sgst), 2, MidpointRounding.AwayFromZero),
                 Igst = Math.Round(slab.Sum(x => x.Igst), 2, MidpointRounding.AwayFromZero),
                 Cess = Math.Round(slab.Sum(x => x.Cess), 2, MidpointRounding.AwayFromZero),
+                PostTaxDiscount = idx == 0 ? mapped.PostTaxDiscountTotal : 0m,
                 RoundOff = idx == 0 ? (mapped.RoundOff - mapped.CreditNoteTotal) : 0m,
                 SourceSection = "Mobile Link",
                 SourceOrigin = "Mobile Link",
@@ -1649,7 +1670,7 @@ public sealed class SecureLanServerService : IDisposable
                 BilledQuantity = 0m,
                 ItemRate = 0m,
                 ItemAmount = 0m,
-                DiscountAmount = idx == 0 ? mapped.CreditNoteTotal : 0m
+                DiscountAmount = idx == 0 ? (mapped.PostTaxDiscountTotal > 0m ? mapped.PostTaxDiscountTotal : mapped.CreditNoteTotal) : 0m
             }).ToArray();
         }
 
@@ -1668,12 +1689,13 @@ public sealed class SecureLanServerService : IDisposable
                 DocumentNumber = mapped.InvoiceNumber, DocumentDate = mapped.InvoiceDate, GstDate = mapped.InvoiceDate,
                 SourceDocumentValue = mapped.InvoiceTotal, DocumentValue = mapped.InvoiceTotal, Rate = r.GstRate,
                 TaxableValue = r.Taxable, Cgst = r.Cgst, Sgst = r.Sgst, Igst = r.Igst, Cess = r.Cess,
-                RoundOff = i == 0 ? mapped.RoundOff : 0m, SourceSection = "Mobile Link", SourceOrigin = "Mobile Link", ImportMode = "Item Invoice", ItemSequence = i + 1,
+                PostTaxDiscount = i == 0 ? mapped.PostTaxDiscountTotal : 0m,
+                RoundOff = i == 0 ? (mapped.RoundOff - mapped.CreditNoteTotal) : 0m, SourceSection = "Mobile Link", SourceOrigin = "Mobile Link", ImportMode = "Item Invoice", ItemSequence = i + 1,
                 ItemName = resolvedItem, OriginalItemName = r.Description, HsnCode = r.HsnSac, ItemAmount = r.LineTotal,
                 ItemRate = r.Rate, ActualQuantity = r.Quantity, BilledQuantity = r.Quantity, Unit = r.Unit, OriginalUnit = r.Unit,
                 // R46 R27: Mobile discount is recognition/review evidence only. TaxableValue is
                 // already post-discount accounting authority, so do not post a second discount to Tally.
-                DiscountAmount = 0m
+                DiscountAmount = i == 0 ? mapped.CreditNoteTotal : 0m
             };
         }).ToArray();
     }
@@ -6170,7 +6192,8 @@ public sealed class SecureLanServerService : IDisposable
     private async Task RunMobileInvoiceDocumentOcrAsync(
         MobileInvoiceQueueItem row,
         AccountingAutomationHub.Domain.Clients.ClientProfile client,
-        bool forceFreshOcr = false)
+        bool forceFreshOcr = false,
+        bool forceDeepRerun = false)
     {
         var attemptKey = MobileQueueKey(row.ClientId, row.FinancialYear, row.ScanId);
         if (!_mobileInvoiceOcrInFlight.TryAdd(attemptKey, 0)) return;
@@ -6190,11 +6213,14 @@ public sealed class SecureLanServerService : IDisposable
 
             if (InvoiceOcrChildBridge.IsChildInstalled())
             {
-                var cachedOcr = row.PendingCachedPageOcrTexts;
+                var cachedOcr = (forceFreshOcr || forceDeepRerun) ? null : row.PendingCachedPageOcrTexts;
                 row.PendingCachedPageOcrTexts = null;
+                var basePayload = (forceFreshOcr || forceDeepRerun)
+                    ? BuildCleanRerunBasePayload(row.PayloadJson)
+                    : row.PayloadJson;
                 var (childStatus, childResult) = await InvoiceOcrChildBridge.ExtractForPhoneLinkAsync(
                     row.ImagePaths, client, row.ScanId, row.EvidenceFolder,
-                    row.PayloadJson, row.PhoneRawOcr,
+                    basePayload, row.PhoneRawOcr,
                     msg =>
                     {
                         row.ChildStage1Status = msg;
@@ -6203,7 +6229,8 @@ public sealed class SecureLanServerService : IDisposable
                     },
                     _mobileInvoiceOcrCancellation.Token,
                     cachedOcr,
-                    forceFreshOcr).ConfigureAwait(false);
+                    forceFreshOcr,
+                    forceDeepRerun).ConfigureAwait(false);
                 row.ChildStage1Status = childStatus.Message;
                 row.ChildStage1Archive = childStatus.Stage1Succeeded ? childStatus.Stage1Archive : string.Empty;
                 if (childResult is { WasSuccessful: true })
@@ -7447,6 +7474,7 @@ public sealed class MobileInvoiceMappedResult
     public decimal SgstTotal { get; set; }
     public decimal IgstTotal { get; set; }
     public decimal CessTotal { get; set; }
+    public decimal PostTaxDiscountTotal { get; set; }
     public decimal CreditNoteTotal { get; set; }
     public decimal RoundOff { get; set; }
     public bool SourceDiscrepanciesReviewed { get; set; }
@@ -7532,8 +7560,18 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
     public string DetectedDocumentKind { get; set; } = "Invoice";
     [JsonIgnore] public bool IsDetectedBankStatement => DetectedDocumentKind.Equals("BankStatement", StringComparison.OrdinalIgnoreCase);
     [JsonIgnore] public string DetectedDocumentBadgeText => IsDetectedBankStatement ? "BANK STATEMENT" : string.Empty;
+    private string _payloadJson = string.Empty;
+    private bool _hasReviewBlockingFlags;
     public string InvoiceTotal { get; set; } = string.Empty;
-    public string PayloadJson { get; set; } = string.Empty;
+    public string PayloadJson
+    {
+        get => _payloadJson;
+        set
+        {
+            _payloadJson = value ?? string.Empty;
+            _hasReviewBlockingFlags = HasBlockingFlagsInPayload(_payloadJson);
+        }
+    }
     public string RawOcr { get; set; } = string.Empty;
     public string PhoneRawOcr { get; set; } = string.Empty;
     public string DocumentOcrState { get; set; } = "Pending";
@@ -7648,9 +7686,37 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
         DocumentOcrState.Equals("NeedsAction", StringComparison.OrdinalIgnoreCase) ||
         DocumentOcrState.Equals("Failed", StringComparison.OrdinalIgnoreCase);
 
-    [JsonIgnore] public bool IsReadyForReview => DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) && !IsDuplicate;
+    [JsonIgnore] public bool HasReviewBlockingFlags => _hasReviewBlockingFlags;
 
-    [JsonIgnore] public string QueueStateBadgeText => IsScanning ? "SCANNING" : IsOcrError ? "ERROR" : IsReadyForReview ? "READY" : IsDuplicate ? "DUPLICATE" : "IN QUEUE";
+    [JsonIgnore]
+    public bool NeedsReviewAttention =>
+        DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) && !IsDuplicate && _hasReviewBlockingFlags;
+
+    [JsonIgnore] public bool IsReadyForReview => DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) && !IsDuplicate && !_hasReviewBlockingFlags;
+
+    [JsonIgnore] public string QueueStateBadgeText => IsScanning ? "SCANNING" : IsOcrError ? "ERROR" : IsDuplicate ? "DUPLICATE" : NeedsReviewAttention ? "REVIEW" : IsReadyForReview ? "READY" : "IN QUEUE";
+
+    private static bool HasBlockingFlagsInPayload(string? payloadJson)
+    {
+        if (string.IsNullOrWhiteSpace(payloadJson) ||
+            !payloadJson.Contains("ocrBlockingFlags", StringComparison.OrdinalIgnoreCase))
+            return false;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(payloadJson);
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return false;
+            if (doc.RootElement.TryGetProperty("ocrBlockingFlags", out var arr) &&
+                arr.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                foreach (var el in arr.EnumerateArray())
+                {
+                    if (!string.IsNullOrWhiteSpace(el.GetString())) return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
 
     [JsonIgnore]
     public string TimingBadgeText
@@ -7686,6 +7752,8 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DocumentOcrElapsedSeconds)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsScanning)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsOcrError)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasReviewBlockingFlags)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(NeedsReviewAttention)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsReadyForReview)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(QueueStateBadgeText)));
     }
@@ -7705,6 +7773,8 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(MultiPageHintBadgeText)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsScanning)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsOcrError)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasReviewBlockingFlags)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(NeedsReviewAttention)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsReadyForReview)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(QueueStateBadgeText)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(QueuePositionBadgeText)));

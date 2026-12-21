@@ -221,7 +221,8 @@ internal static class InvoiceOcrChildBridge
         Action<string>? progress,
         CancellationToken cancellationToken,
         IReadOnlyList<string>? cachedPageOcrTexts = null,
-        bool forceFreshOcr = false)
+        bool forceFreshOcr = false,
+        bool forceDeepRerun = false)
     {
         var exe = ResolveExecutable();
         if (exe is null)
@@ -290,8 +291,9 @@ internal static class InvoiceOcrChildBridge
                 workDirectory = workDir,
                 mode = "hybrid",
                 memoryDbPath = MobileSupplierMemoryStore.DatabasePath,
-                forceFreshOcr,
-                cachedPageOcrTexts = (!forceFreshOcr && cachedPageOcrTexts is not null && cachedPageOcrTexts.Count == usablePaths.Length)
+                forceFreshOcr = forceFreshOcr || forceDeepRerun,
+                forceDeepRerun,
+                cachedPageOcrTexts = (!forceFreshOcr && !forceDeepRerun && cachedPageOcrTexts is not null && cachedPageOcrTexts.Count == usablePaths.Length)
                     ? cachedPageOcrTexts.ToArray()
                     : Array.Empty<string>()
             };
@@ -540,6 +542,13 @@ internal static class InvoiceOcrChildBridge
         var ackDate = ackDateRaw.Length > 0 ? NormalizeDateForAah(ackDateRaw) : string.Empty;
         var taxableTotal = D(src, "taxableTotal");
         var discountTotal = D(src, "discountTotal");
+        var discountMode = S(src, "discountMode");
+        var postTaxDiscountTotal = Math.Abs(D(src, "postTaxDiscountTotal"));
+        if (postTaxDiscountTotal <= 0m && discountMode.Equals("PostTax", StringComparison.OrdinalIgnoreCase))
+        {
+            var invDisc = Math.Abs(D(src, "invoiceDiscount"));
+            postTaxDiscountTotal = invDisc > 0m ? invDisc : Math.Abs(discountTotal);
+        }
         var cgstTotal = D(src, "cgstTotal");
         var sgstTotal = D(src, "sgstTotal");
         var igstTotal = D(src, "igstTotal");
@@ -602,6 +611,8 @@ internal static class InvoiceOcrChildBridge
         root["ackDate"] = ackDate;
         root["taxableTotal"] = Money(taxableTotal);
         root["discountTotal"] = discountTotal > 0m ? Money(discountTotal) : string.Empty;
+        root["postTaxDiscountTotal"] = postTaxDiscountTotal > 0m ? Money(postTaxDiscountTotal) : string.Empty;
+        if (discountMode.Length > 0) root["discountMode"] = discountMode;
         root["cgstTotal"] = Money(cgstTotal);
         root["sgstTotal"] = Money(sgstTotal);
         root["igstTotal"] = Money(igstTotal);
@@ -737,7 +748,7 @@ internal static class InvoiceOcrChildBridge
         var clientIsBuyer = MobileInvoicePartyIdentityResolver.ValidGstin(buyerGstin) && allClientGstins.Contains(buyerGstin);
         if (clientIsSeller == clientIsBuyer && !urpInferredFromMemory)
             blockingFlags.Add("CLIENT_GSTIN_DIRECTION_REQUIRES_MANUAL_VERIFICATION");
-        var netReconOk = Math.Abs(invoiceTotal - (taxableTotal + cgstTotal + sgstTotal + igstTotal + cessTotal + roundOff - creditNoteTotal)) <= 0.25m;
+        var netReconOk = Math.Abs(invoiceTotal - (taxableTotal + cgstTotal + sgstTotal + igstTotal + cessTotal + roundOff - postTaxDiscountTotal - creditNoteTotal)) <= 0.25m;
         if (creditNoteTotal > 0m && !netReconOk)
             blockingFlags.Add($"CREDIT_NOTE_DEDUCTION_{creditNoteTotal:0.00}_REVIEW_REQUIRED");
 
@@ -777,10 +788,25 @@ internal static class InvoiceOcrChildBridge
                 foreach (var e in errArr.EnumerateArray())
                     if (!string.IsNullOrWhiteSpace(e.GetString())) blockingFlags.Add(e.GetString()!);
             }
+            if (verEl.TryGetProperty("warnings", out var warnArr) && warnArr.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var w in warnArr.EnumerateArray())
+                {
+                    var wt = w.GetString()?.Trim() ?? string.Empty;
+                    if (IsCriticalVerificationWarning(wt))
+                        blockingFlags.Add(wt);
+                }
+            }
+        }
+        var extractionStatus = S(src, "status");
+        if (extractionStatus.Equals("ActionRequired", StringComparison.OrdinalIgnoreCase) && blockingFlags.Count == 0)
+        {
+            blockingFlags.Add("INVOICEVISION_ACTION_REQUIRED_REVIEW_NEEDED");
         }
 
-        root["ocrBlockingFlags"] = new JsonArray(blockingFlags.Distinct(StringComparer.OrdinalIgnoreCase).Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
-        root["ocrRequiresExplicitReconciliation"] = blockingFlags.Count > 0;
+        var distinctBlockingFlags = blockingFlags.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        root["ocrBlockingFlags"] = new JsonArray(distinctBlockingFlags.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
+        root["ocrRequiresExplicitReconciliation"] = distinctBlockingFlags.Length > 0;
         root["ocrValidatedImportAllowed"] = false;
 
         var rawDisplay = new StringBuilder();
@@ -821,9 +847,31 @@ internal static class InvoiceOcrChildBridge
             TableCount = slabs.Count > 0 ? 2 : 1,
             ItemRowCount = rows.Count,
             SummarySlabCount = slabs.Count,
+            BlockingFlagCount = distinctBlockingFlags.Length,
             ElapsedSeconds = elapsed,
-            Authority = $"InvoiceVision v2 ({engineUsed} · {elapsed:0.0}s · {(sourceSha256List.Count > 1 ? sourceSha256List.Count + " pages · " : "")}{rows.Count} row(s), {(blockingFlags.Count == 0 ? "math balanced" : blockingFlags.Count + " review note(s)")}{(memoryApplied ? " · AI memory" : "")})"
+            Authority = $"InvoiceVision v2 ({engineUsed} · {elapsed:0.0}s · {(sourceSha256List.Count > 1 ? sourceSha256List.Count + " pages · " : "")}{rows.Count} row(s), {(distinctBlockingFlags.Length == 0 ? "math balanced" : distinctBlockingFlags.Length + " review note(s)")}{(memoryApplied ? " · AI memory" : "")})"
         };
+    }
+
+    internal static bool IsCriticalVerificationWarning(string? warning)
+    {
+        if (string.IsNullOrWhiteSpace(warning)) return false;
+        var w = warning.Trim();
+        return w.Contains("mismatch", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("do not reconcile", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("does not reconcile", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("does not match", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("does not equal", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("!=", StringComparison.Ordinal)
+            || w.Contains("zero-tax", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("0% rate", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("no line items", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("missing invoice date", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("missing invoice number", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("unreadable", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("action required", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("cgst", StringComparison.OrdinalIgnoreCase) && w.Contains("sgst", StringComparison.OrdinalIgnoreCase) && w.Contains("differ", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("qr", StringComparison.OrdinalIgnoreCase) && (w.Contains("differ", StringComparison.OrdinalIgnoreCase) || w.Contains("disagree", StringComparison.OrdinalIgnoreCase) || w.Contains("conflict", StringComparison.OrdinalIgnoreCase));
     }
 
     internal sealed record ComputeSystemStatus(
@@ -1095,6 +1143,7 @@ internal static class InvoiceOcrChildBridge
             sgstTotal = mapped.SgstTotal,
             igstTotal = mapped.IgstTotal,
             cessTotal = mapped.CessTotal,
+            postTaxDiscountTotal = mapped.PostTaxDiscountTotal,
             roundOff = mapped.RoundOff,
             invoiceTotal = mapped.InvoiceTotal,
             rows = mapped.Lines.Select(l => new

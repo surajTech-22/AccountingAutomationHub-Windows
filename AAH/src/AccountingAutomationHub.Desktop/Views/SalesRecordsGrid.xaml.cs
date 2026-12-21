@@ -526,6 +526,7 @@ public partial class SalesRecordsGrid : UserControl
         new("CGST", nameof(SalesImportRecord.Cgst), 86, false, false, ColumnKind.Decimal),
         new("SGST", nameof(SalesImportRecord.Sgst), 86, false, false, ColumnKind.Decimal),
         new("Cess", nameof(SalesImportRecord.Cess), 82, false, false, ColumnKind.Decimal),
+        new("Post-Tax Disc", nameof(SalesImportRecord.PostTaxDiscount), 100, false, false, ColumnKind.Decimal),
         new("Round Off", nameof(SalesImportRecord.RoundOff), 88, false, false, ColumnKind.Decimal),
         new("Sales Ledger", nameof(SalesImportRecord.SalesLedger), 205, true, false, ColumnKind.LedgerSelector, null, "SalesLedgerCellTemplate"),
         new("IGST Ledger", nameof(SalesImportRecord.IgstLedger), 200, false, false, ColumnKind.LedgerSelector, null, "SalesIgstLedgerCellTemplate"),

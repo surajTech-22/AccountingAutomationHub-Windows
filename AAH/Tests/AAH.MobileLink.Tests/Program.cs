@@ -12,6 +12,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
 using AccountingAutomationHub.Application.Purchases;
+using AccountingAutomationHub.Application.Sales;
 using AccountingAutomationHub.Desktop.Models;
 using AccountingAutomationHub.Desktop.Services;
 using AccountingAutomationHub.Desktop.ViewModels;
@@ -21,6 +22,7 @@ using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Domain.Tally;
+using AccountingAutomationHub.Infrastructure.Accounting;
 using AccountingAutomationHub.Infrastructure.Automation;
 using AccountingAutomationHub.Infrastructure.Banking;
 using AccountingAutomationHub.Infrastructure.Clients;
@@ -1453,6 +1455,7 @@ internal static class Program
             VerifyV400718ReleaseFeaturesAndStaTest();
             VerifyV400719MobileAndLanParityTest();
             VerifyV400720DataGridAndSuspenseLedgerMasterTest();
+            VerifyV400753InvoiceVisionErrorGatePostTaxDiscountAndDeepRerunTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -4728,6 +4731,383 @@ internal static class Program
                 "Saved alias must automatically resolve 'Ramesh Hardware' -> 'Ramesh Trading Co' on future Suspense imports.");
 
             Console.WriteLine("PASS: v4.0.0.720 Suspense Ledger Master sheet (option 1a), Ledger Mapping staging, Master creation, and alias auto-resolve (option 2) verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400753InvoiceVisionErrorGatePostTaxDiscountAndDeepRerunTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "aah-v400753-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempDir);
+            SqliteConnection.ClearAllPools();
+
+            var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
+            var purRepo = new SqlitePurchaseRecordRepository();
+            purRepo.Initialize();
+            var salesRepo = new SqliteSalesRecordRepository();
+            salesRepo.Initialize();
+            var masterRepo = new SqliteMasterRepository();
+            masterRepo.Initialize();
+            var bankRepo = new SqliteBankingRepository();
+            bankRepo.Initialize();
+            var jrnRepo = new SqliteJournalRepository();
+            jrnRepo.Initialize();
+            var stockRepo = new SqliteStockMasterRepository();
+            stockRepo.Initialize();
+            var tallyRepo = new SqliteTallyRepository();
+            tallyRepo.Initialize();
+            var clientPrefRepo = new SqliteClientPreferenceRepository();
+            clientPrefRepo.Initialize();
+
+            const string fy = "2026-27";
+            const string clientGstin = "29AAACM4321D1ZW";
+            const string sellerGstin = "29AAACS1234F1ZO";
+            const string buyerGstin = "29AABCC5678G1ZD";
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "CL753",
+                ClientName = "V753 INVOICE VISION TEST PVT LTD",
+                Gstin = clientGstin,
+                FinancialYear = fy
+            });
+            var liveStdGroups = MasterSynchronizationService.StandardStructure(client.ClientName)
+                .Select((m, idx) =>
+                {
+                    m.Source = "Tally Live";
+                    m.TallyMasterId = $"TM-STD-{idx + 1}";
+                    return m;
+                }).ToArray();
+            masterRepo.Upsert(client.Id, fy, liveStdGroups, markUserEdited: false);
+
+            var imgPath = Path.Combine(tempDir, "bill_753.jpg");
+            File.WriteAllBytes(imgPath, Encoding.UTF8.GetBytes("SYNTHETIC-JPEG-753"));
+            var imgSha = Sha256Hex(imgPath);
+
+            // 1. Bridge surfaces errors + critical warnings + ActionRequired as blocking flags,
+            //    and queue badge shows REVIEW (NOT green READY) when blocking flags exist.
+            var flawedChildJson = JsonSerializer.Serialize(new
+            {
+                status = "ActionRequired",
+                userApproved = false,
+                direction = "Purchase",
+                documentType = "Tax Invoice",
+                invoiceNumber = "ERR-753-01",
+                invoiceDate = "2026-10-12",
+                taxableTotal = 1000.00m,
+                cgstTotal = 90.00m,
+                sgstTotal = 90.00m,
+                igstTotal = 0.00m,
+                roundOff = 0.00m,
+                invoiceTotal = 1181.50m,
+                seller = new { name = "BROKEN TAX SUPPLIER", gstin = sellerGstin, pan = "AAACS1234F" },
+                buyer = new { name = client.ClientName, gstin = clientGstin, pan = clientGstin[2..12] },
+                rows = new[]
+                {
+                    new { description = "Widget A", hsnSac = "8481", quantity = 10m, unit = "PCS", rate = 100m, taxable = 1000m, gstRate = 18m, cgst = 95m, sgst = 85m, igst = 0m, cess = 0m, lineTotal = 1180m }
+                },
+                verification = new
+                {
+                    isBalanced = false,
+                    errors = new[] { "Row 1 CGST (95.00) != SGST (85.00)" },
+                    warnings = new[] { "Row taxable sum mismatch against summary" }
+                }
+            });
+            var flawedOcr = InvoiceOcrChildBridge.ConvertResultJsonToMobileOcrResult(
+                flawedChildJson, client, "{}", [imgSha], Path.Combine(tempDir, "flawed.json"));
+            Check(flawedOcr.WasSuccessful && flawedOcr.BlockingFlagCount >= 2,
+                $"Expected flawed InvoiceVision result to carry >= 2 blocking flags, got {flawedOcr.BlockingFlagCount}.");
+
+            var flaggedQueueItem = new MobileInvoiceQueueItem
+            {
+                ScanId = "SCAN-753-ERR",
+                ClientId = client.Id,
+                FinancialYear = fy,
+                Status = "Queued",
+                DocumentOcrState = "Ready",
+                Direction = "Purchase",
+                InvoiceNumber = "ERR-753-01",
+                InvoiceDate = "12-10-2026",
+                Counterparty = "BROKEN TAX SUPPLIER",
+                InvoiceTotal = "1181.50",
+                PayloadJson = flawedOcr.PayloadJson,
+                ImagePaths = [imgPath]
+            };
+            Check(flaggedQueueItem.HasReviewBlockingFlags &&
+                  flaggedQueueItem.NeedsReviewAttention &&
+                  !flaggedQueueItem.IsReadyForReview &&
+                  flaggedQueueItem.QueueStateBadgeText == "REVIEW",
+                $"Flagged scan must show amber REVIEW badge instead of green READY (got badge='{flaggedQueueItem.QueueStateBadgeText}', ready={flaggedQueueItem.IsReadyForReview}).");
+
+            var activeCtx = new ActiveClientContext();
+            activeCtx.SetCurrent(client);
+            using (var vm = new MobileLinkViewModel(activeCtx, null))
+            {
+                vm.Queue.Add(flaggedQueueItem);
+                vm.SelectedScan = flaggedQueueItem;
+
+                // Initial load MUST NOT silently rewrite mismatched row CGST/SGST or silently absorb ₹1.50 into roundOff.
+                Check(vm.Lines.Count == 1 && vm.Lines[0].Cgst == "95.00" && vm.Lines[0].Sgst == "85.00",
+                    $"Initial scan load silently mutated mismatched row taxes: CGST='{vm.Lines[0].Cgst}', SGST='{vm.Lines[0].Sgst}'.");
+                Check(vm.HeaderFields.First(x => x.Key == "roundOff").SelectedValue == "0.00",
+                    $"Initial scan load silently rewrote roundOff to '{vm.HeaderFields.First(x => x.Key == "roundOff").SelectedValue}'.");
+                Check(!vm.ConfirmAndNextCommand.CanExecute(null),
+                    "Confirm must remain disabled while row tax mismatch / total residual / blocking flags exist.");
+                Check(!vm.TeachAiMemoryCommand.CanExecute(null),
+                    "Teach AI must remain disabled while Confirm is disabled / mistakes exist.");
+
+                // Retry OCR MUST be enabled even on Ready queued scans so the user can force a deep rerun.
+                Check(vm.RetryOcrCommand.CanExecute(null),
+                    "Retry OCR command must be enabled on Ready queued scans.");
+
+                // ApplyVerifiedInvoiceVisionJson MUST NOT clear blocking flags when status=ActionRequired or errors exist.
+                vm.ApplyVerifiedInvoiceVisionJson(flawedChildJson, skipAgentPhotoRender: true);
+                Check(vm.OcrDiscrepancyVisibility == System.Windows.Visibility.Visible &&
+                      flaggedQueueItem.HasReviewBlockingFlags &&
+                      flaggedQueueItem.QueueStateBadgeText == "REVIEW",
+                    "ApplyVerifiedInvoiceVisionJson must preserve blocking flags and REVIEW badge on ActionRequired/errored JSON.");
+            }
+
+            // Clean rerun payload builder strips stale wrong fields/flags/rows while keeping explicit recognitionMode.
+            var cleanedBase = SecureLanServerService.BuildCleanRerunBasePayload(
+                JsonSerializer.Serialize(new
+                {
+                    recognitionMode = "Item Invoice",
+                    invoiceNumber = "WRONG-OLD-999",
+                    taxableTotal = "99999.00",
+                    ocrBlockingFlags = new[] { "STALE_FLAG" }
+                }));
+            var cleanedNode = JsonNode.Parse(cleanedBase)!.AsObject();
+            Check(cleanedNode["recognitionMode"]?.ToString() == "Item Invoice" &&
+                  cleanedNode["invoiceNumber"] is null &&
+                  cleanedNode["ocrBlockingFlags"] is null,
+                $"BuildCleanRerunBasePayload must retain only recognitionMode and drop stale fields/flags, got: {cleanedBase}");
+
+            // 2. Post-Tax Discount end-to-end: Child JSON -> Bridge -> MobileLinkVM -> Purchase & Sales records -> SQLite -> LedgerTotalService -> MasterSync -> Tally XML
+            var ptdChildJson = JsonSerializer.Serialize(new
+            {
+                status = "Verified",
+                userApproved = true,
+                direction = "Purchase",
+                documentType = "Tax Invoice",
+                invoiceNumber = "PTD-753-01",
+                invoiceDate = "2026-10-15",
+                taxableTotal = 1000.00m,
+                discountTotal = 0.00m,
+                postTaxDiscountTotal = 200.00m,
+                discountMode = "PostTax",
+                cgstTotal = 90.00m,
+                sgstTotal = 90.00m,
+                igstTotal = 0.00m,
+                cessTotal = 0.00m,
+                creditNoteTotal = 0.00m,
+                roundOff = -0.20m,
+                invoiceTotal = 979.80m,
+                seller = new { name = "DISCOUNT SUPPLIER LTD", gstin = sellerGstin, pan = "AAACS1234F" },
+                buyer = new { name = client.ClientName, gstin = clientGstin, pan = clientGstin[2..12] },
+                rows = new[]
+                {
+                    new { description = "Goods Item 1", hsnSac = "3004", quantity = 10m, unit = "PCS", rate = 100m, taxable = 1000m, gstRate = 18m, cgst = 90m, sgst = 90m, igst = 0m, cess = 0m, lineTotal = 1180m }
+                },
+                verification = new { isBalanced = true, errors = Array.Empty<string>(), warnings = Array.Empty<string>() }
+            });
+            var ptdOcr = InvoiceOcrChildBridge.ConvertResultJsonToMobileOcrResult(
+                ptdChildJson, client, "{}", [imgSha], Path.Combine(tempDir, "ptd.json"));
+            Check(ptdOcr.WasSuccessful && ptdOcr.BlockingFlagCount == 0,
+                $"Expected balanced post-tax discount invoice to produce 0 blocking flags, got {ptdOcr.BlockingFlagCount} (payload={ptdOcr.PayloadJson}).");
+            var ptdRoot = JsonNode.Parse(ptdOcr.PayloadJson)!.AsObject();
+            Check(ptdRoot["postTaxDiscountTotal"]?.ToString() == "200.00" && ptdRoot["roundOff"]?.ToString() == "-0.20",
+                $"Expected bridge payload postTaxDiscountTotal=200.00 & roundOff=-0.20, got disc='{ptdRoot["postTaxDiscountTotal"]}', ro='{ptdRoot["roundOff"]}'.");
+
+            var ptdQueueItem = new MobileInvoiceQueueItem
+            {
+                ScanId = "SCAN-753-PTD",
+                ClientId = client.Id,
+                FinancialYear = fy,
+                Status = "Queued",
+                DocumentOcrState = "Ready",
+                Direction = "Purchase",
+                InvoiceNumber = "PTD-753-01",
+                InvoiceDate = "15-10-2026",
+                Counterparty = "DISCOUNT SUPPLIER LTD",
+                InvoiceTotal = "979.80",
+                PayloadJson = ptdOcr.PayloadJson,
+                ImagePaths = [imgPath]
+            };
+            Check(ptdQueueItem.IsReadyForReview && ptdQueueItem.QueueStateBadgeText == "READY",
+                $"Expected clean balanced post-tax discount scan to show READY badge, got '{ptdQueueItem.QueueStateBadgeText}'.");
+
+            using (var vm = new MobileLinkViewModel(activeCtx, null))
+            {
+                vm.Queue.Add(ptdQueueItem);
+                vm.SelectedScan = ptdQueueItem;
+                Check(vm.HeaderFields.First(x => x.Key == "postTaxDiscountTotal").SelectedValue == "200.00",
+                    "Expected postTaxDiscountTotal header field to display 200.00.");
+                Check(vm.ConfirmAndNextCommand.CanExecute(null),
+                    $"Expected balanced post-tax discount invoice to enable Confirm (validation='{vm.MappingValidationText}').");
+                Check(vm.TeachAiMemoryCommand.CanExecute(null),
+                    "Expected Teach AI to become enabled once Confirm is enabled.");
+            }
+
+            var adjTotal = MobileLinkViewModel.ComputeInvoiceTotalForAdjustmentEdit(
+                1000m, 90m, 90m, 0m, 0m, 0m, 0m, "-0.20", editingRoundOff: false, postTaxDiscount: 200m);
+            Check(adjTotal == 979.80m,
+                $"ComputeInvoiceTotalForAdjustmentEdit with postTaxDiscount=200 must yield 979.80, got {adjTotal}.");
+
+            var mappedPur = new MobileInvoiceMappedResult
+            {
+                Direction = "Purchase",
+                RecognitionMode = "Accounting Invoice",
+                DocumentType = "Tax Invoice",
+                InvoiceNumber = "PTD-PUR-753",
+                InvoiceDate = new DateTime(2026, 10, 15),
+                CounterpartyName = "DISCOUNT SUPPLIER LTD",
+                CounterpartyGstin = sellerGstin,
+                CounterpartyPan = "AAACS1234F",
+                TaxableTotal = 1000m,
+                CgstTotal = 90m,
+                SgstTotal = 90m,
+                PostTaxDiscountTotal = 200m,
+                RoundOff = -0.20m,
+                InvoiceTotal = 979.80m,
+                Lines = [new MobileInvoiceMappedLine { Description = "Goods Item 1", HsnSac = "3004", Quantity = 10m, Unit = "PCS", Rate = 100m, Taxable = 1000m, GstRate = 18m, Cgst = 90m, Sgst = 90m, LineTotal = 1180m }]
+            };
+            var builtPur = SecureLanServerService.BuildMobilePurchaseRecords(mappedPur, clientGstin, client.ClientName);
+            Check(builtPur.Count == 1 && builtPur[0].PostTaxDiscount == 200m && builtPur[0].RoundOff == -0.20m,
+                $"BuildMobilePurchaseRecords must keep PostTaxDiscount=200 separate from RoundOff=-0.20 (got PTD={builtPur[0].PostTaxDiscount}, RO={builtPur[0].RoundOff}).");
+            builtPur[0].PurchaseLedger = "Purchase @ 18%";
+            builtPur[0].CgstLedger = "Input CGST @ 9%";
+            builtPur[0].SgstLedger = "Input SGST @ 9%";
+            purRepo.SaveManualImport(client.Id, fy, new PurchaseManualImportResult { Records = builtPur.ToList() }, replaceExisting: false);
+
+            // Also persist a legacy row (PostTaxDiscount=0, DiscountAmount=200, RoundOff=-200.20) to verify ZERO retroactive double-deduction!
+            var legacyPur = new PurchaseImportRecord
+            {
+                ClientGstin = clientGstin,
+                CompanyName = client.ClientName,
+                Destination = "Purchase",
+                ReconciliationStatus = "Manual",
+                GstApplicability = PurchaseTreatmentPolicy.ShownInTwoB,
+                SupplierName = "LEGACY SUPPLIER LTD",
+                SupplierGstin = "29AAACL9999F1Z1",
+                DocumentType = "Tax Invoice",
+                DocumentNumber = "LEG-PUR-753",
+                DocumentDate = new DateTime(2026, 10, 16),
+                GstDate = new DateTime(2026, 10, 16),
+                SourceDocumentValue = 979.80m,
+                DocumentValue = 979.80m,
+                Rate = 18m,
+                TaxableValue = 1000m,
+                Cgst = 90m,
+                Sgst = 90m,
+                PostTaxDiscount = 0m,
+                DiscountAmount = 200m,
+                RoundOff = -200.20m,
+                PurchaseLedger = "Purchase @ 18%",
+                CgstLedger = "Input CGST @ 9%",
+                SgstLedger = "Input SGST @ 9%",
+                SourceSection = "Mobile Link",
+                ItemSequence = 1
+            };
+            purRepo.SaveManualImport(client.Id, fy, new PurchaseManualImportResult { Records = [legacyPur] }, replaceExisting: false);
+
+            var mappedSale = new MobileInvoiceMappedResult
+            {
+                Direction = "Sales",
+                RecognitionMode = "Accounting Invoice",
+                DocumentType = "Tax Invoice",
+                InvoiceNumber = "PTD-SAL-753",
+                InvoiceDate = new DateTime(2026, 10, 17),
+                CounterpartyName = "DISCOUNT CUSTOMER LTD",
+                CounterpartyGstin = buyerGstin,
+                CounterpartyPan = "AABCC5678G",
+                TaxableTotal = 1000m,
+                CgstTotal = 90m,
+                SgstTotal = 90m,
+                PostTaxDiscountTotal = 200m,
+                RoundOff = -0.20m,
+                InvoiceTotal = 979.80m,
+                Lines = [new MobileInvoiceMappedLine { Description = "Goods Item 1", HsnSac = "3004", Quantity = 10m, Unit = "PCS", Rate = 100m, Taxable = 1000m, GstRate = 18m, Cgst = 90m, Sgst = 90m, LineTotal = 1180m }]
+            };
+            var builtSale = SecureLanServerService.BuildMobileSalesRecords(mappedSale, clientGstin, client.ClientName);
+            Check(builtSale.Count == 1 && builtSale[0].PostTaxDiscount == 200m && builtSale[0].RoundOff == -0.20m,
+                $"BuildMobileSalesRecords must keep PostTaxDiscount=200 separate from RoundOff=-0.20 (got PTD={builtSale[0].PostTaxDiscount}, RO={builtSale[0].RoundOff}).");
+            builtSale[0].SalesLedger = "Sales @ 18%";
+            builtSale[0].CgstLedger = "Output CGST @ 9%";
+            builtSale[0].SgstLedger = "Output SGST @ 9%";
+            salesRepo.SaveManualImport(client.Id, fy, new SalesManualImportResult { Records = builtSale.ToList() }, replaceExisting: false);
+
+            // Verify SQLite roundtrip preserves PostTaxDiscount
+            var persistedPur = purRepo.GetRecords(client.Id, fy).First(r => r.DocumentNumber == "PTD-PUR-753");
+            var persistedSale = salesRepo.GetRecords(client.Id, fy).First(r => r.DocumentNumber == "PTD-SAL-753");
+            Check(persistedPur.PostTaxDiscount == 200m && persistedPur.RoundOff == -0.20m,
+                $"SQLite Purchase roundtrip lost PostTaxDiscount (PTD={persistedPur.PostTaxDiscount}, RO={persistedPur.RoundOff}).");
+            Check(persistedSale.PostTaxDiscount == 200m && persistedSale.RoundOff == -0.20m,
+                $"SQLite Sales roundtrip lost PostTaxDiscount (PTD={persistedSale.PostTaxDiscount}, RO={persistedSale.RoundOff}).");
+
+            // Verify MasterSynchronizationService creates Discount Received (Indirect Incomes) & Discount Allowed (Indirect Expenses)
+            var masterSync = new MasterSynchronizationService(masterRepo, purRepo, salesRepo, jrnRepo);
+            masterSync.Synchronize(client.Id, fy, client.ClientName);
+            var masters = masterRepo.Get(client.Id, fy, includeArchived: false);
+            var discRecMaster = masters.FirstOrDefault(m => m.Name.Equals("Discount Received", StringComparison.OrdinalIgnoreCase));
+            var discAllMaster = masters.FirstOrDefault(m => m.Name.Equals("Discount Allowed", StringComparison.OrdinalIgnoreCase));
+            Check(discRecMaster is not null && discRecMaster.Parent.Equals("Indirect Incomes", StringComparison.OrdinalIgnoreCase),
+                $"Expected Discount Received master under Indirect Incomes, got '{discRecMaster?.Parent}'.");
+            Check(discAllMaster is not null && discAllMaster.Parent.Equals("Indirect Expenses", StringComparison.OrdinalIgnoreCase),
+                $"Expected Discount Allowed master under Indirect Expenses, got '{discAllMaster?.Parent}'.");
+
+            // Verify LedgerTotalService balances: Discount Received Cr 200, Discount Allowed Dr 200, Supplier Cr 979.80, Legacy Supplier Cr 979.80, Customer Dr 979.80
+            var ledgerSvc = new LedgerTotalService(bankRepo, purRepo, salesRepo, jrnRepo, masterRepo, clientPrefRepo);
+            var totals = ledgerSvc.GetAll(client.Id, fy).ToDictionary(x => x.LedgerName, StringComparer.OrdinalIgnoreCase);
+            Check(totals.TryGetValue("Discount Received", out var drSnap) && drSnap.TotalCredit == 200m && drSnap.TotalDebit == 0m,
+                $"Expected Discount Received Credit=200.00 / Debit=0.00, got Dr={drSnap?.TotalDebit}, Cr={drSnap?.TotalCredit}.");
+            Check(totals.TryGetValue("Discount Allowed", out var daSnap) && daSnap.TotalDebit == 200m && daSnap.TotalCredit == 0m,
+                $"Expected Discount Allowed Debit=200.00 / Credit=0.00, got Dr={daSnap?.TotalDebit}, Cr={daSnap?.TotalCredit}.");
+            Check(totals.TryGetValue("DISCOUNT SUPPLIER LTD", out var supSnap) && supSnap.TotalCredit == 979.80m,
+                $"Expected DISCOUNT SUPPLIER LTD Credit=979.80, got Cr={supSnap?.TotalCredit}.");
+            Check(totals.TryGetValue("LEGACY SUPPLIER LTD", out var legSupSnap) && legSupSnap.TotalCredit == 979.80m,
+                $"Legacy purchase row must remain Cr=979.80 with zero retroactive double-deduction, got Cr={legSupSnap?.TotalCredit}.");
+            Check(totals.TryGetValue("DISCOUNT CUSTOMER LTD", out var custSnap) && custSnap.TotalDebit == 979.80m,
+                $"Expected DISCOUNT CUSTOMER LTD Debit=979.80, got Dr={custSnap?.TotalDebit}.");
+
+            // Verify Tally XML emits Discount Received (Indirect Incomes) on Purchase & Discount Allowed (Indirect Expenses) on Sales, NOT buried in Round Off!
+            var exportSvc = new TallyAccountingVoucherExportService(
+                bankRepo, purRepo, salesRepo, jrnRepo, masterRepo, stockRepo, tallyRepo,
+                new TallyHttpService(), new TallyLiveMasterSynchronizationService(masterRepo, stockRepo, new TallyMasterImportService()));
+            var snap = exportSvc.GenerateLiveXml(
+                client, new TallyCompanyInfo { Name = client.ClientName },
+                new DateTime(2026, 4, 1), new DateTime(2027, 3, 31));
+            var xdoc = XDocument.Parse(snap.Xml.Replace("&#4;", string.Empty, StringComparison.Ordinal));
+            var ptdPurVch = xdoc.Descendants("VOUCHER")
+                .FirstOrDefault(v => string.Equals((string?)v.Element("REFERENCE"), "PTD-PUR-753", StringComparison.OrdinalIgnoreCase));
+            var ptdSaleVch = xdoc.Descendants("VOUCHER")
+                .FirstOrDefault(v => string.Equals((string?)v.Element("REFERENCE"), "PTD-SAL-753", StringComparison.OrdinalIgnoreCase));
+            Check(ptdPurVch is not null && ptdSaleVch is not null,
+                "Expected Tally XML to contain both PTD-PUR-753 and PTD-SAL-753 vouchers.");
+            var purVchStr = ptdPurVch!.ToString();
+            var saleVchStr = ptdSaleVch!.ToString();
+            Check(purVchStr.Contains("<LEDGERNAME>Discount Received</LEDGERNAME>", StringComparison.Ordinal) &&
+                  purVchStr.Contains("<AMOUNT>200.00</AMOUNT>", StringComparison.Ordinal) &&
+                  purVchStr.Contains("<LEDGERNAME>Round Off</LEDGERNAME>", StringComparison.Ordinal) &&
+                  purVchStr.Contains("<AMOUNT>0.20</AMOUNT>", StringComparison.Ordinal) &&
+                  purVchStr.Contains("<AMOUNT>979.80</AMOUNT>", StringComparison.Ordinal),
+                $"Purchase Tally XML must post Discount Received (200.00 Cr) separately from Round Off (0.20 Cr) and Supplier (979.80 Cr):\n{purVchStr}");
+            Check(saleVchStr.Contains("<LEDGERNAME>Discount Allowed</LEDGERNAME>", StringComparison.Ordinal) &&
+                  saleVchStr.Contains("<AMOUNT>-200.00</AMOUNT>", StringComparison.Ordinal) &&
+                  saleVchStr.Contains("<LEDGERNAME>Round Off</LEDGERNAME>", StringComparison.Ordinal) &&
+                  saleVchStr.Contains("<AMOUNT>-0.20</AMOUNT>", StringComparison.Ordinal) &&
+                  saleVchStr.Contains("<AMOUNT>-979.80</AMOUNT>", StringComparison.Ordinal),
+                $"Sales Tally XML must post Discount Allowed (200.00 Dr) separately from Round Off (0.20 Dr) and Customer (979.80 Dr):\n{saleVchStr}");
+
+            Console.WriteLine("PASS: v4.0.0.753 InvoiceVision error gating, REVIEW badge, Teach AI gate, Post-Tax Discount ledger posting (Discount Received / Discount Allowed), legacy zero-drift, and clean deep rerun verified.");
         }
         finally
         {

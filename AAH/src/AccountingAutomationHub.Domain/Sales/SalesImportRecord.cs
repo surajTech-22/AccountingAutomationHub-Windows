@@ -38,6 +38,7 @@ public sealed class SalesImportRecord : INotifyPropertyChanged
     public decimal Sgst { get; set; }
     public decimal Cess { get; set; }
     public decimal CessRate { get; set; }
+    public decimal PostTaxDiscount { get; set; }
     public decimal RoundOff { get; set; }
 
     // R9 FIXED16: Tally voucher XML can contain more than one GST slab inside one

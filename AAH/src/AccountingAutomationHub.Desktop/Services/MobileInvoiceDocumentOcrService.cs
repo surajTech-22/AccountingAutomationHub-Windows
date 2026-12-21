@@ -1517,6 +1517,7 @@ internal sealed class MobileInvoiceDocumentOcrResult
     public int TableCount { get; set; }
     public int ItemRowCount { get; set; }
     public int SummarySlabCount { get; set; }
+    public int BlockingFlagCount { get; set; }
     public string Authority { get; set; } = string.Empty;
     public string RecognitionLogPath { get; set; } = string.Empty;
     public string RecognitionStatusPath { get; set; } = string.Empty;

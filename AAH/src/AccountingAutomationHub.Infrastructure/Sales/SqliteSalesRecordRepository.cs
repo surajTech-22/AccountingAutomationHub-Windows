@@ -93,6 +93,7 @@ public sealed class SqliteSalesRecordRepository :
                 Cgst                    REAL NOT NULL DEFAULT 0,
                 Sgst                    REAL NOT NULL DEFAULT 0,
                 Cess                    REAL NOT NULL DEFAULT 0,
+                PostTaxDiscount         REAL NOT NULL DEFAULT 0,
                 RoundOff                REAL NOT NULL DEFAULT 0,
                 SalesLedger             TEXT NOT NULL DEFAULT '',
                 IgstLedger              TEXT NOT NULL DEFAULT '',
@@ -194,6 +195,7 @@ public sealed class SqliteSalesRecordRepository :
 
         command.ExecuteNonQuery();
         SqliteSchemaColumnCache.EnsureColumn(connection, "SalesImportBatches", "ClientGstin", "TEXT NOT NULL DEFAULT ''");
+        SqliteSchemaColumnCache.EnsureColumn(connection, "SalesRecords", "PostTaxDiscount", "REAL NOT NULL DEFAULT 0");
 
         // Fix53: older GSTR-1 imports could persist the portal's complete GST-rate
         // template as zero-value Sales rows beside the one real populated rate bucket.
@@ -812,9 +814,9 @@ public sealed class SqliteSalesRecordRepository :
             insert.CommandText =
                 """
                 INSERT INTO SalesRecords
-                (BatchId,ClientId,ClientGstin,CompanyName,FinancialYear,ImportMode,Destination,CustomerGstin,CustomerName,CustomerNameSource,DocumentType,DocumentNumber,DocumentDate,GstDate,SourceDocumentValue,DocumentValue,Rate,TaxableValue,Igst,Cgst,Sgst,Cess,RoundOff,SalesLedger,IgstLedger,CgstLedger,SgstLedger,SourceSection,IsAmendment,OriginalDocumentNumber,OriginalDocumentDate,PlaceOfSupply,ReturnPeriod,SourceFile,SourcePath,SourceOrigin,SourceBranch,SourceScope,SourceHash,ResponseTimestamp,SalesMasterFile,ItemSequence,CreatedUtc,UpdatedUtc,IsUserEdited,RecordJson)
+                (BatchId,ClientId,ClientGstin,CompanyName,FinancialYear,ImportMode,Destination,CustomerGstin,CustomerName,CustomerNameSource,DocumentType,DocumentNumber,DocumentDate,GstDate,SourceDocumentValue,DocumentValue,Rate,TaxableValue,Igst,Cgst,Sgst,Cess,PostTaxDiscount,RoundOff,SalesLedger,IgstLedger,CgstLedger,SgstLedger,SourceSection,IsAmendment,OriginalDocumentNumber,OriginalDocumentDate,PlaceOfSupply,ReturnPeriod,SourceFile,SourcePath,SourceOrigin,SourceBranch,SourceScope,SourceHash,ResponseTimestamp,SalesMasterFile,ItemSequence,CreatedUtc,UpdatedUtc,IsUserEdited,RecordJson)
                 VALUES
-                ($BatchId,$ClientId,$ClientGstin,$CompanyName,$FinancialYear,'Manual Import',$Destination,$CustomerGstin,$CustomerName,$CustomerNameSource,$DocumentType,$DocumentNumber,$DocumentDate,$GstDate,$SourceDocumentValue,$DocumentValue,$Rate,$TaxableValue,$Igst,$Cgst,$Sgst,$Cess,$RoundOff,$SalesLedger,$IgstLedger,$CgstLedger,$SgstLedger,$SourceSection,$IsAmendment,$OriginalDocumentNumber,$OriginalDocumentDate,$PlaceOfSupply,$ReturnPeriod,$SourceFile,$SourcePath,$SourceOrigin,$SourceBranch,$SourceScope,$SourceHash,$ResponseTimestamp,$SalesMasterFile,$ItemSequence,$CreatedUtc,'',0,$RecordJson);
+                ($BatchId,$ClientId,$ClientGstin,$CompanyName,$FinancialYear,'Manual Import',$Destination,$CustomerGstin,$CustomerName,$CustomerNameSource,$DocumentType,$DocumentNumber,$DocumentDate,$GstDate,$SourceDocumentValue,$DocumentValue,$Rate,$TaxableValue,$Igst,$Cgst,$Sgst,$Cess,$PostTaxDiscount,$RoundOff,$SalesLedger,$IgstLedger,$CgstLedger,$SgstLedger,$SourceSection,$IsAmendment,$OriginalDocumentNumber,$OriginalDocumentDate,$PlaceOfSupply,$ReturnPeriod,$SourceFile,$SourcePath,$SourceOrigin,$SourceBranch,$SourceScope,$SourceHash,$ResponseTimestamp,$SalesMasterFile,$ItemSequence,$CreatedUtc,'',0,$RecordJson);
                 SELECT last_insert_rowid();
                 """;
             AddParameters(insert, batchId, clientId, financialYear, record);
@@ -1328,6 +1330,7 @@ public sealed class SqliteSalesRecordRepository :
                     Cgst,
                     Sgst,
                     Cess,
+                    PostTaxDiscount,
                     RoundOff,
                     SalesLedger,
                     IgstLedger,
@@ -1377,6 +1380,7 @@ public sealed class SqliteSalesRecordRepository :
                     $Cgst,
                     $Sgst,
                     $Cess,
+                    $PostTaxDiscount,
                     $RoundOff,
                     $SalesLedger,
                     $IgstLedger,
@@ -1547,7 +1551,7 @@ public sealed class SqliteSalesRecordRepository :
                 (
                     BatchId,ClientId,ClientGstin,CompanyName,FinancialYear,ImportMode,Destination,
                     CustomerGstin,CustomerName,CustomerNameSource,DocumentType,DocumentNumber,DocumentDate,GstDate,
-                    SourceDocumentValue,DocumentValue,Rate,TaxableValue,Igst,Cgst,Sgst,Cess,RoundOff,
+                    SourceDocumentValue,DocumentValue,Rate,TaxableValue,Igst,Cgst,Sgst,Cess,PostTaxDiscount,RoundOff,
                     SalesLedger,IgstLedger,CgstLedger,SgstLedger,SourceSection,IsAmendment,OriginalDocumentNumber,
                     OriginalDocumentDate,PlaceOfSupply,ReturnPeriod,SourceFile,SourcePath,SourceOrigin,SourceBranch,
                     SourceScope,SourceHash,ResponseTimestamp,SalesMasterFile,ItemSequence,CreatedUtc,UpdatedUtc,
@@ -1557,7 +1561,7 @@ public sealed class SqliteSalesRecordRepository :
                 (
                     $BatchId,$ClientId,$ClientGstin,$CompanyName,$FinancialYear,'Auto Import',$Destination,
                     $CustomerGstin,$CustomerName,$CustomerNameSource,$DocumentType,$DocumentNumber,$DocumentDate,$GstDate,
-                    $SourceDocumentValue,$DocumentValue,$Rate,$TaxableValue,$Igst,$Cgst,$Sgst,$Cess,$RoundOff,
+                    $SourceDocumentValue,$DocumentValue,$Rate,$TaxableValue,$Igst,$Cgst,$Sgst,$Cess,$PostTaxDiscount,$RoundOff,
                     $SalesLedger,$IgstLedger,$CgstLedger,$SgstLedger,$SourceSection,$IsAmendment,$OriginalDocumentNumber,
                     $OriginalDocumentDate,$PlaceOfSupply,$ReturnPeriod,$SourceFile,$SourcePath,$SourceOrigin,$SourceBranch,
                     $SourceScope,$SourceHash,$ResponseTimestamp,$SalesMasterFile,$ItemSequence,$CreatedUtc,'',0,$RecordJson
@@ -2156,6 +2160,7 @@ public sealed class SqliteSalesRecordRepository :
                     Cgst = $Cgst,
                     Sgst = $Sgst,
                     Cess = $Cess,
+                    PostTaxDiscount = $PostTaxDiscount,
                     RoundOff = $RoundOff,
                     SalesLedger = $SalesLedger,
                     IgstLedger = $IgstLedger,
@@ -2217,6 +2222,9 @@ public sealed class SqliteSalesRecordRepository :
             command.Parameters.AddWithValue(
                 "$Cess",
                 record.Cess);
+            command.Parameters.AddWithValue(
+                "$PostTaxDiscount",
+                record.PostTaxDiscount);
             command.Parameters.AddWithValue(
                 "$RoundOff",
                 record.RoundOff);
@@ -2370,6 +2378,9 @@ public sealed class SqliteSalesRecordRepository :
             "$Cess",
             record.Cess);
         command.Parameters.AddWithValue(
+            "$PostTaxDiscount",
+            record.PostTaxDiscount);
+        command.Parameters.AddWithValue(
             "$RoundOff",
             record.RoundOff);
         command.Parameters.AddWithValue(
@@ -2498,6 +2509,8 @@ public sealed class SqliteSalesRecordRepository :
                     ReadDecimal(reader, "Sgst"),
                 Cess =
                     ReadDecimal(reader, "Cess"),
+                PostTaxDiscount =
+                    ReadDecimal(reader, "PostTaxDiscount"),
                 RoundOff =
                     ReadDecimal(reader, "RoundOff"),
                 SalesLedger =

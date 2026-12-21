@@ -464,6 +464,7 @@ public sealed class LedgerTotalService
         AddGrouped(book, entries, rows, row => row.CgstLedger, PurchaseTreatmentPolicy.EffectiveInputCgst, normalPurchase);
         AddGrouped(book, entries, rows, row => row.SgstLedger, PurchaseTreatmentPolicy.EffectiveInputSgst, normalPurchase);
         AddGrouped(book, entries, rows, _ => "Input Cess", PurchaseTreatmentPolicy.EffectiveInputCess, normalPurchase);
+        AddGrouped(book, entries, rows, _ => "Discount Received", row => -row.PostTaxDiscount, normalPurchase);
         AddGrouped(book, entries, rows, _ => "Round Off", row => row.RoundOff, normalPurchase);
         var debit = entries.Where(entry => entry.IsDebit).Sum(entry => entry.Amount);
         var credit = entries.Where(entry => !entry.IsDebit).Sum(entry => entry.Amount);
@@ -481,6 +482,7 @@ public sealed class LedgerTotalService
     {
         var entries = new List<PostingEntry>();
         AddGrouped(book, entries, rows, row => row.PurchaseLedger, row => row.TaxableValue, true);
+        AddGrouped(book, entries, rows, _ => "Discount Received", row => -row.PostTaxDiscount, true);
         AddGrouped(book, entries, rows, _ => "Round Off", row => row.RoundOff, true);
         var baseDebit = entries.Where(entry => entry.IsDebit).Sum(entry => entry.Amount);
         var baseCredit = entries.Where(entry => !entry.IsDebit).Sum(entry => entry.Amount);
@@ -567,6 +569,7 @@ public sealed class LedgerTotalService
         AddGrouped(book, entries, rows, row => row.CgstLedger, row => row.Cgst, !normalSales);
         AddGrouped(book, entries, rows, row => row.SgstLedger, row => row.Sgst, !normalSales);
         AddGrouped(book, entries, rows, row => row.CessRate > 0m ? $"Output Cess @ {PurchaseTreatmentPolicy.FormatRate(row.CessRate)}%" : "Output Cess", row => row.Cess, !normalSales);
+        AddGrouped(book, entries, rows, _ => "Discount Allowed", row => -row.PostTaxDiscount, !normalSales);
         AddGrouped(book, entries, rows, _ => "Round Off", row => row.RoundOff, !normalSales);
 
         var debit = entries.Where(entry => entry.IsDebit).Sum(entry => entry.Amount);

@@ -332,6 +332,10 @@
                                 behaviors:DataGridColumnFilterBehavior.TotalPath="Cess"
                                 Binding="{Binding Cess, Mode=TwoWay, UpdateSourceTrigger=LostFocus, StringFormat=N2}"
                                 Width="85" />
+            <DataGridTextColumn Header="Post-Tax Disc"
+                                behaviors:DataGridColumnFilterBehavior.TotalPath="PostTaxDiscount"
+                                Binding="{Binding PostTaxDiscount, Mode=TwoWay, UpdateSourceTrigger=LostFocus, StringFormat=N2}"
+                                Width="100" />
             <DataGridTextColumn Header="Round Off"
                                 behaviors:DataGridColumnFilterBehavior.TotalPath="RoundOff"
                                 Binding="{Binding RoundOff, Mode=TwoWay, UpdateSourceTrigger=LostFocus, StringFormat=N2}"

@@ -94,6 +94,7 @@ public sealed class SqlitePurchaseRecordRepository :
                 Cgst                    REAL NOT NULL DEFAULT 0,
                 Sgst                    REAL NOT NULL DEFAULT 0,
                 Cess                    REAL NOT NULL DEFAULT 0,
+                PostTaxDiscount         REAL NOT NULL DEFAULT 0,
                 RoundOff                REAL NOT NULL DEFAULT 0,
                 PurchaseLedger          TEXT NOT NULL DEFAULT '',
                 IgstLedger              TEXT NOT NULL DEFAULT '',
@@ -181,6 +182,12 @@ public sealed class SqlitePurchaseRecordRepository :
             "PurchaseRecords",
             "IsUserEdited",
             "INTEGER NOT NULL DEFAULT 0");
+
+        EnsureColumn(
+            connection,
+            "PurchaseRecords",
+            "PostTaxDiscount",
+            "REAL NOT NULL DEFAULT 0");
 
         EnsureColumn(
             connection,
@@ -744,7 +751,7 @@ public sealed class SqlitePurchaseRecordRepository :
                 (
                     BatchId,ClientId,ClientGstin,CompanyName,FinancialYear,ImportMode,Destination,ReconciliationStatus,GstApplicability,
                     SupplierGstin,SupplierName,DocumentType,DocumentNumber,DocumentDate,GstDate,SourceDocumentValue,DocumentValue,Rate,
-                    TaxableValue,Igst,Cgst,Sgst,Cess,RoundOff,PurchaseLedger,IgstLedger,CgstLedger,SgstLedger,SourceSection,IsAmendment,
+                    TaxableValue,Igst,Cgst,Sgst,Cess,PostTaxDiscount,RoundOff,PurchaseLedger,IgstLedger,CgstLedger,SgstLedger,SourceSection,IsAmendment,
                     OriginalDocumentNumber,OriginalDocumentDate,PlaceOfSupply,ReverseCharge,InvoiceType,ItcAvailability,ImsStatus,TwoBReason,
                     TwoAReturnPeriod,TwoBReturnPeriod,TwoBAcceptance,Source2AFile,Source2APath,Source2BFile,Source2BPath,TwoBInvoiceValue,
                     TwoBTaxableValue,TwoBIgst,TwoBCgst,TwoBSgst,DifferenceInvoiceValue,DifferenceTaxableValue,DifferenceIgst,DifferenceCgst,
@@ -754,7 +761,7 @@ public sealed class SqlitePurchaseRecordRepository :
                 (
                     $BatchId,$ClientId,$ClientGstin,$CompanyName,$FinancialYear,'Manual Import',$Destination,$ReconciliationStatus,$GstApplicability,
                     $SupplierGstin,$SupplierName,$DocumentType,$DocumentNumber,$DocumentDate,$GstDate,$SourceDocumentValue,$DocumentValue,$Rate,
-                    $TaxableValue,$Igst,$Cgst,$Sgst,$Cess,$RoundOff,$PurchaseLedger,$IgstLedger,$CgstLedger,$SgstLedger,$SourceSection,$IsAmendment,
+                    $TaxableValue,$Igst,$Cgst,$Sgst,$Cess,$PostTaxDiscount,$RoundOff,$PurchaseLedger,$IgstLedger,$CgstLedger,$SgstLedger,$SourceSection,$IsAmendment,
                     $OriginalDocumentNumber,$OriginalDocumentDate,$PlaceOfSupply,$ReverseCharge,$InvoiceType,$ItcAvailability,$ImsStatus,$TwoBReason,
                     $TwoAReturnPeriod,$TwoBReturnPeriod,$TwoBAcceptance,$Source2AFile,$Source2APath,$Source2BFile,$Source2BPath,$TwoBInvoiceValue,
                     $TwoBTaxableValue,$TwoBIgst,$TwoBCgst,$TwoBSgst,$DifferenceInvoiceValue,$DifferenceTaxableValue,$DifferenceIgst,$DifferenceCgst,
@@ -1101,6 +1108,7 @@ public sealed class SqlitePurchaseRecordRepository :
                     Cgst,
                     Sgst,
                     Cess,
+                    PostTaxDiscount,
                     RoundOff,
                     PurchaseLedger,
                     IgstLedger,
@@ -1162,6 +1170,7 @@ public sealed class SqlitePurchaseRecordRepository :
                     $Cgst,
                     $Sgst,
                     $Cess,
+                    $PostTaxDiscount,
                     $RoundOff,
                     $PurchaseLedger,
                     $IgstLedger,
@@ -1458,6 +1467,7 @@ public sealed class SqlitePurchaseRecordRepository :
                     Cgst,
                     Sgst,
                     Cess,
+                    PostTaxDiscount,
                     RoundOff,
                     PurchaseLedger,
                     IgstLedger,
@@ -1519,6 +1529,7 @@ public sealed class SqlitePurchaseRecordRepository :
                     $Cgst,
                     $Sgst,
                     $Cess,
+                    $PostTaxDiscount,
                     $RoundOff,
                     $PurchaseLedger,
                     $IgstLedger,
@@ -1751,7 +1762,7 @@ public sealed class SqlitePurchaseRecordRepository :
                 BatchId, ClientId, ClientGstin, CompanyName, FinancialYear, ImportMode,
                 Destination, ReconciliationStatus, GstApplicability, SupplierGstin, SupplierName,
                 DocumentType, DocumentNumber, DocumentDate, GstDate, SourceDocumentValue,
-                DocumentValue, Rate, TaxableValue, Igst, Cgst, Sgst, Cess, RoundOff,
+                DocumentValue, Rate, TaxableValue, Igst, Cgst, Sgst, Cess, PostTaxDiscount, RoundOff,
                 PurchaseLedger, IgstLedger, CgstLedger, SgstLedger, SourceSection, IsAmendment,
                 OriginalDocumentNumber, OriginalDocumentDate, PlaceOfSupply, ReverseCharge,
                 InvoiceType, ItcAvailability, ImsStatus, TwoBReason, TwoAReturnPeriod,
@@ -1765,7 +1776,7 @@ public sealed class SqlitePurchaseRecordRepository :
                 $BatchId, $ClientId, $ClientGstin, $CompanyName, $FinancialYear, 'Auto Import',
                 $Destination, $ReconciliationStatus, $GstApplicability, $SupplierGstin, $SupplierName,
                 $DocumentType, $DocumentNumber, $DocumentDate, $GstDate, $SourceDocumentValue,
-                $DocumentValue, $Rate, $TaxableValue, $Igst, $Cgst, $Sgst, $Cess, $RoundOff,
+                $DocumentValue, $Rate, $TaxableValue, $Igst, $Cgst, $Sgst, $Cess, $PostTaxDiscount, $RoundOff,
                 $PurchaseLedger, $IgstLedger, $CgstLedger, $SgstLedger, $SourceSection, $IsAmendment,
                 $OriginalDocumentNumber, $OriginalDocumentDate, $PlaceOfSupply, $ReverseCharge,
                 $InvoiceType, $ItcAvailability, $ImsStatus, $TwoBReason, $TwoAReturnPeriod,
@@ -1984,6 +1995,7 @@ public sealed class SqlitePurchaseRecordRepository :
                     Cgst = $Cgst,
                     Sgst = $Sgst,
                     Cess = $Cess,
+                    PostTaxDiscount = $PostTaxDiscount,
                     RoundOff = $RoundOff,
                     PurchaseLedger = $PurchaseLedger,
                     IgstLedger = $IgstLedger,
@@ -2021,6 +2033,7 @@ public sealed class SqlitePurchaseRecordRepository :
             command.Parameters.AddWithValue("$Cgst", record.Cgst);
             command.Parameters.AddWithValue("$Sgst", record.Sgst);
             command.Parameters.AddWithValue("$Cess", record.Cess);
+            command.Parameters.AddWithValue("$PostTaxDiscount", record.PostTaxDiscount);
             command.Parameters.AddWithValue("$RoundOff", record.RoundOff);
             command.Parameters.AddWithValue("$PurchaseLedger", record.PurchaseLedger);
             command.Parameters.AddWithValue("$IgstLedger", record.IgstLedger);
@@ -2254,6 +2267,7 @@ public sealed class SqlitePurchaseRecordRepository :
         target.Cgst = saved.Cgst;
         target.Sgst = saved.Sgst;
         target.Cess = saved.Cess;
+        target.PostTaxDiscount = saved.PostTaxDiscount;
         target.RoundOff = saved.RoundOff;
         target.PurchaseLedger = saved.PurchaseLedger;
         target.IgstLedger = saved.IgstLedger;
@@ -2351,6 +2365,7 @@ public sealed class SqlitePurchaseRecordRepository :
         command.Parameters.AddWithValue("$Cgst", record.Cgst);
         command.Parameters.AddWithValue("$Sgst", record.Sgst);
         command.Parameters.AddWithValue("$Cess", record.Cess);
+        command.Parameters.AddWithValue("$PostTaxDiscount", record.PostTaxDiscount);
         command.Parameters.AddWithValue("$RoundOff", record.RoundOff);
         command.Parameters.AddWithValue("$PurchaseLedger", record.PurchaseLedger);
         command.Parameters.AddWithValue("$IgstLedger", record.IgstLedger);
@@ -2446,6 +2461,7 @@ public sealed class SqlitePurchaseRecordRepository :
             Cgst = ReadDecimal(reader, "Cgst"),
             Sgst = ReadDecimal(reader, "Sgst"),
             Cess = ReadDecimal(reader, "Cess"),
+            PostTaxDiscount = ReadDecimal(reader, "PostTaxDiscount"),
             RoundOff = ReadDecimal(reader, "RoundOff"),
             PurchaseLedger = ReadString(reader, "PurchaseLedger"),
             IgstLedger = ReadString(reader, "IgstLedger"),

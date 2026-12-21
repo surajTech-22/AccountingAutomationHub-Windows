@@ -2516,7 +2516,7 @@ public sealed class PurchaseImportViewModel :
         if (invoiceValue != 0m)
         {
             var calculated = group.Sum(item =>
-                item.TaxableValue + item.Igst + item.Cgst + item.Sgst + item.Cess);
+                item.TaxableValue + item.Igst + item.Cgst + item.Sgst + item.Cess - item.PostTaxDiscount);
             var residual = decimal.Round(invoiceValue - calculated, 2, MidpointRounding.AwayFromZero);
             if (Math.Abs(residual) <= 2m)
                 group[0].RoundOff = residual;
@@ -2559,6 +2559,7 @@ public sealed class PurchaseImportViewModel :
             clone.Cgst = 0m;
             clone.Sgst = 0m;
             clone.Cess = 0m;
+            clone.PostTaxDiscount = 0m;
             clone.RoundOff = 0m;
             clone.PurchaseLedger = string.Empty;
             clone.IgstLedger = string.Empty;
@@ -2979,8 +2980,9 @@ public sealed class PurchaseImportViewModel :
             var cgst = invoiceRows.Sum(row => row.Cgst);
             var sgst = invoiceRows.Sum(row => row.Sgst);
             var cess = invoiceRows.Sum(row => row.Cess);
+            var postTaxDiscount = invoiceRows.Sum(row => row.PostTaxDiscount);
             var roundOff = invoiceRows.Sum(row => row.RoundOff);
-            var calculatedInvoice = taxable + igst + cgst + sgst + cess + roundOff;
+            var calculatedInvoice = taxable + igst + cgst + sgst + cess - postTaxDiscount + roundOff;
 
             ValidateTwoBAmount(first.TwoBTaxableValue, taxable, "Taxable", label, taxTolerance, errors);
             ValidateTwoBAmount(first.TwoBIgst, igst, "IGST", label, taxTolerance, errors);

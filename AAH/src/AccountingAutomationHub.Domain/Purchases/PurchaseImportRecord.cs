@@ -236,6 +236,7 @@ public sealed class PurchaseImportRecord : INotifyPropertyChanged
     public decimal Cgst { get; set; }
     public decimal Sgst { get; set; }
     public decimal Cess { get; set; }
+    public decimal PostTaxDiscount { get; set; }
     public decimal RoundOff { get; set; }
 
     public string PurchaseLedger

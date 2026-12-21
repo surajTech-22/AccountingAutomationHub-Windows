@@ -43,9 +43,9 @@
                 <WrapPanel Orientation="Horizontal" Margin="0,5,0,0" Visibility="Visible">
                     <Button Content="Refresh" Command="{Binding RefreshCommand}" behaviors:MotionBehaviors.SpinOnClick="True" Padding="10,4" Margin="0,0,6,2"/>
                     <Button Content="Retry OCR" Command="{Binding RetryOcrCommand}" behaviors:MotionBehaviors.SpinOnClick="True" Padding="10,4" Margin="0,0,6,2"
-                            ToolTip="Retry the selected queued scan using the existing independent ONNX invoice OCR runtime; no duplicate import."/>
+                            ToolTip="Force a fresh deep OCR re-run on the selected queued scan (bypasses caches and repeats full extraction); no duplicate import."/>
                     <Button Content="Run InvoiceVision OCR" Command="{Binding RetryChildStage1Command}" behaviors:MotionBehaviors.SpinOnClick="True" Padding="9,4" Margin="0,0,6,2"
-                            ToolTip="Re-run local InvoiceVision v2 (LightOnOCR-2-1B + Qwen3-VL-4B) on this existing Phone Link photo."/>
+                            ToolTip="Force a fresh deep InvoiceVision v2 re-run (bypasses OCR &amp; region caches, ignores unconfirmed rules, and runs full cross-check)."/>
                     <Button Content="View in InvoiceVision" Command="{Binding OpenInInvoiceOcrCommand}" Padding="9,4" Margin="0,0,6,2"
                             ToolTip="Open the original Phone Link photo and extracted rows side-by-side in InvoiceVision Child v2."/>
                     <Button Content="Reload IV Edits" Command="{Binding ReloadFromInvoiceVisionCommand}" Padding="9,4" Margin="0,0,6,2"
@@ -292,6 +292,10 @@
                                                     <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/>
                                                     <Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}"/>
                                                 </DataTrigger>
+                                                <DataTrigger Binding="{Binding NeedsReviewAttention}" Value="True">
+                                                    <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}"/>
+                                                </DataTrigger>
                                                 <DataTrigger Binding="{Binding IsOcrError}" Value="True">
                                                     <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/>
                                                     <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/>
@@ -332,6 +336,9 @@
                                                                     <DataTrigger Binding="{Binding IsReadyForReview}" Value="True">
                                                                         <Setter Property="Background" Value="{DynamicResource SuccessBrush}"/>
                                                                     </DataTrigger>
+                                                                    <DataTrigger Binding="{Binding NeedsReviewAttention}" Value="True">
+                                                                        <Setter Property="Background" Value="{DynamicResource WarningBrush}"/>
+                                                                    </DataTrigger>
                                                                     <DataTrigger Binding="{Binding IsOcrError}" Value="True">
                                                                         <Setter Property="Background" Value="{DynamicResource ActionRequiredBrush}"/>
                                                                     </DataTrigger>
@@ -350,6 +357,9 @@
                                                                             <Setter Property="Foreground" Value="White"/>
                                                                         </DataTrigger>
                                                                         <DataTrigger Binding="{Binding IsReadyForReview}" Value="True">
+                                                                            <Setter Property="Foreground" Value="White"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding NeedsReviewAttention}" Value="True">
                                                                             <Setter Property="Foreground" Value="White"/>
                                                                         </DataTrigger>
                                                                         <DataTrigger Binding="{Binding IsOcrError}" Value="True">

@@ -3042,6 +3042,7 @@ public sealed class TallyAccountingVoucherExportService
             _ => "Input Cess",
             PurchaseTreatmentPolicy.EffectiveInputCess,
             normalPurchase);
+        AddGrouped(entries, rows, _ => "Discount Received", row => -row.PostTaxDiscount, normalPurchase);
         AddGrouped(entries, rows, _ => "Round Off", row => row.RoundOff, normalPurchase);
         var debit = entries.Where(entry => entry.IsDebit).Sum(entry => entry.Amount);
         var credit = entries.Where(entry => !entry.IsDebit).Sum(entry => entry.Amount);
@@ -3071,6 +3072,7 @@ public sealed class TallyAccountingVoucherExportService
         // against Supplier Cr base + rate-wise RCM Payable Cr tax.
         if (!inventoryInvoice)
             AddGrouped(entries, rows, row => row.PurchaseLedger, row => row.TaxableValue, true);
+        AddGrouped(entries, rows, _ => "Discount Received", row => -row.PostTaxDiscount, true);
         AddGrouped(entries, rows, _ => "Round Off", row => row.RoundOff, true);
 
         var baseDebit = entries.Where(entry => entry.IsDebit).Sum(entry => entry.Amount) +
@@ -3184,6 +3186,7 @@ public sealed class TallyAccountingVoucherExportService
         AddGrouped(entries, rows, row => row.CgstLedger, row => row.Cgst, !normalSales);
         AddGrouped(entries, rows, row => row.SgstLedger, row => row.Sgst, !normalSales);
         AddGrouped(entries, rows, row => row.CessRate > 0m ? $"Output Cess @ {FormatRate(row.CessRate)}%" : "Output Cess", row => row.Cess, !normalSales);
+        AddGrouped(entries, rows, _ => "Discount Allowed", row => -row.PostTaxDiscount, !normalSales);
         AddGrouped(entries, rows, _ => "Round Off", row => row.RoundOff, !normalSales);
 
         var debit = entries.Where(entry => entry.IsDebit).Sum(entry => entry.Amount);
@@ -4837,6 +4840,10 @@ public sealed class TallyAccountingVoucherExportService
             entry.LedgerName.Contains("SGST", StringComparison.OrdinalIgnoreCase) ||
             entry.LedgerName.Contains("Cess", StringComparison.OrdinalIgnoreCase))
             return "Duties & Taxes";
+        if (entry.LedgerName.Equals("Discount Received", StringComparison.OrdinalIgnoreCase))
+            return "Indirect Incomes";
+        if (entry.LedgerName.Equals("Discount Allowed", StringComparison.OrdinalIgnoreCase))
+            return "Indirect Expenses";
         if (entry.LedgerName.Equals("Round Off", StringComparison.OrdinalIgnoreCase))
             return "Indirect Expenses";
         if (voucher.SourceType.Equals("Purchase Voucher", StringComparison.OrdinalIgnoreCase)) return "Purchase Accounts";
