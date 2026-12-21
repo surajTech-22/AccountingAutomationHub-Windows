@@ -84,6 +84,35 @@ public enum DirectVoucherActionKind
     ManualLinkVoucher = 8
 }
 
+public enum LedgerVerificationCompareMode
+{
+    ThreeWay = 0,
+    StatementVsTally = 1
+}
+
+public enum LedgerVerificationBlockKind
+{
+    Statement = 0,
+    Tally = 1,
+    Aah = 2,
+    Reconciliation = 3
+}
+
+public sealed class LedgerVerificationLayoutPreferences
+{
+    public bool ShowStatementBlock { get; set; } = true;
+    public bool ShowTallyBlock { get; set; } = true;
+    public bool ShowAahBlock { get; set; }
+    public bool ShowReconciliationBlock { get; set; } = true;
+    public List<LedgerVerificationBlockKind> BlockOrder { get; set; } =
+    [
+        LedgerVerificationBlockKind.Statement,
+        LedgerVerificationBlockKind.Tally,
+        LedgerVerificationBlockKind.Aah,
+        LedgerVerificationBlockKind.Reconciliation
+    ];
+}
+
 public sealed class StatementColumnDefinition
 {
     public StatementColumnRole Role { get; set; }
@@ -365,6 +394,7 @@ public sealed class DailyBalanceComparisonRow
     public decimal TallyCredit { get; set; }
     public decimal TallyRunningBalance { get; set; }
     public decimal DifferenceVsStatement => AahRunningBalance - StatementRunningBalance;
+    public decimal StatementVsTallyDifference => TallyRunningBalance - StatementRunningBalance;
     public decimal AahVsTallyDifference => TallyRunningBalance - AahRunningBalance;
     public LedgerMatchStatus Status { get; set; }
     public string Note { get; set; } = string.Empty;
@@ -389,6 +419,9 @@ public sealed class MonthlyClosingVerificationRow
     public bool MovementMatchedBetweenStmtAndAah { get; set; }
     public bool ClosingMatchedBetweenStmtAndAah { get; set; }
     public bool DateVarianceOnly { get; set; }
+    public bool MovementMatchedBetweenStmtAndTally { get; set; }
+    public bool ClosingMatchedBetweenStmtAndTally { get; set; }
+    public bool DateVarianceBetweenStmtAndTallyOnly { get; set; }
     public bool TallyMatchesAah { get; set; }
     public string StatusBadge { get; set; } = string.Empty;
     public string Note { get; set; } = string.Empty;
@@ -441,6 +474,7 @@ public sealed class LedgerVerificationResult
     public string PartyGroup { get; set; } = string.Empty;
     public string LinkedTallyCompany { get; set; } = string.Empty;
     public DateTime VerifiedUtc { get; set; }
+    public LedgerVerificationCompareMode CompareMode { get; set; } = LedgerVerificationCompareMode.ThreeWay;
     public ParsedPartyStatement Statement { get; set; } = new();
     public decimal AahOpeningBalance { get; set; }
     public decimal AahClosingBalance { get; set; }

@@ -55,10 +55,14 @@ public sealed class LedgerLineMatchDisplayRow
     private static readonly CultureInfo IndianCulture = CultureInfo.GetCultureInfo("en-IN");
 
     public required LedgerVerificationLineMatch Model { get; init; }
+    public bool IsTwoWayTallyMode { get; init; }
     public DateTime SortDate => Model.Date;
     public decimal StatementBookDebit => Model.StatementLine?.BookDebit ?? 0m;
     public decimal StatementBookCredit => Model.StatementLine?.BookCredit ?? 0m;
     public string DateText => Model.Date == default ? "-" : Model.Date.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture);
+    public string StmtDateText => Model.StatementLine is { Date: var d } && d != default
+        ? d.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture)
+        : "";
     public string StatementRefText => Model.StatementLine is { } s
         ? (!string.IsNullOrWhiteSpace(s.OdnOrTaxDocNo) ? s.OdnOrTaxDocNo
             : !string.IsNullOrWhiteSpace(s.DocNo) ? s.DocNo
@@ -130,6 +134,20 @@ public sealed class LedgerLineMatchDisplayRow
                 return $"RESOLVED ({Model.ResolutionKind.ToUpperInvariant()})";
             if (Model.IsManualLink && Model.Status is LedgerMatchStatus.Matched3Way or LedgerMatchStatus.MatchedRounding)
                 return "MANUAL PAIR (GREEN)";
+            if (IsTwoWayTallyMode)
+            {
+                return Model.Status switch
+                {
+                    LedgerMatchStatus.Matched3Way => "MATCHED (GREEN)",
+                    LedgerMatchStatus.MatchedRounding => $"MATCHED ±RND ({Model.RoundingDelta.ToString("0.00", IndianCulture)})",
+                    LedgerMatchStatus.ContraLoop => "CONTRA LOOP",
+                    LedgerMatchStatus.CrossLedgerAlert => "CROSS-LEDGER ALERT",
+                    LedgerMatchStatus.MissingInTally => "MISSING IN TALLY",
+                    LedgerMatchStatus.MissingInBooks => "MISSING IN TALLY",
+                    LedgerMatchStatus.MissingInStatement => "EXTRA IN TALLY",
+                    _ => Model.Status.ToString()
+                };
+            }
             return Model.Status switch
             {
                 LedgerMatchStatus.Matched3Way => "MATCHED (GREEN)",
@@ -169,7 +187,7 @@ public sealed class LedgerLineMatchDisplayRow
             var parts = new List<string>(8);
             if (Model.StatementLine is not null)
                 parts.Add($"Statement ({DateText}): {StatementParticulars}");
-            if (Model.PrimaryAahEntry is { } aah)
+            if (!IsTwoWayTallyMode && Model.PrimaryAahEntry is { } aah)
                 parts.Add($"AAH Books ({AahDateText} · {aah.CleanModuleName}): {aah.DisplayDoc} | {aah.OtherLedgers} | {aah.Narration}");
             if (Model.PrimaryTallyEntry is { } tally)
                 parts.Add($"Tally XML ({TallyDateText} · MasterID {tally.MasterId}): {tally.DisplayDoc} | {tally.OtherLedgers} | {tally.Narration}");
@@ -188,15 +206,17 @@ public sealed class LedgerLineMatchDisplayRow
     public bool CanImportFromTally => Model.TallyEntries.Count > 0 && Model.AahEntries.Count == 0;
     public bool CanUnlinkOrUnresolve => Model.IsManualLink || Model.IsResolved;
     public bool CanTakeAction => !Model.IsResolved && Model.Status is not (LedgerMatchStatus.Matched3Way or LedgerMatchStatus.MatchedRounding or LedgerMatchStatus.ContraLoop);
-    public string ActionButtonLabel => Model.Status switch
-    {
-        LedgerMatchStatus.CrossLedgerAlert => "Re-Map",
-        LedgerMatchStatus.MissingInTally => "Sync to Tally",
-        LedgerMatchStatus.TallyAahMismatch => Model.AahEntries.Count == 0 ? "Import / Map" : "Inspect / Fix",
-        LedgerMatchStatus.MissingInStatement => "Alter / Fix",
-        LedgerMatchStatus.MissingInBooks => "Create / Map",
-        _ => "Fix / Voucher"
-    };
+    public string ActionButtonLabel => IsTwoWayTallyMode && Model.Status == LedgerMatchStatus.MissingInStatement
+        ? "Inspect / Import"
+        : Model.Status switch
+        {
+            LedgerMatchStatus.CrossLedgerAlert => "Re-Map",
+            LedgerMatchStatus.MissingInTally => "Sync to Tally",
+            LedgerMatchStatus.TallyAahMismatch => Model.AahEntries.Count == 0 ? "Import / Map" : "Inspect / Fix",
+            LedgerMatchStatus.MissingInStatement => "Alter / Fix",
+            LedgerMatchStatus.MissingInBooks => "Create / Map",
+            _ => "Fix / Voucher"
+        };
 }
 
 public sealed class DailyBalanceDisplayRow
@@ -204,6 +224,7 @@ public sealed class DailyBalanceDisplayRow
     private static readonly CultureInfo IndianCulture = CultureInfo.GetCultureInfo("en-IN");
 
     public required DailyBalanceComparisonRow Model { get; init; }
+    public bool IsTwoWayTallyMode { get; init; }
     public string DateText => Model.Date.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture);
     public bool IsOpeningRow =>
         Model.StatementDebit == 0m && Model.StatementCredit == 0m &&
@@ -222,9 +243,18 @@ public sealed class DailyBalanceDisplayRow
     public string StatementBalanceText => LedgerBalanceTextFormatter.FormatSigned(Model.StatementRunningBalance);
     public string AahBalanceText => LedgerBalanceTextFormatter.FormatSigned(Model.AahRunningBalance);
     public string TallyBalanceText => LedgerBalanceTextFormatter.FormatSigned(Model.TallyRunningBalance);
-    public string DiffVsStmtText => Math.Abs(Model.DifferenceVsStatement) < 0.01m ? "0.00" : LedgerBalanceTextFormatter.FormatSigned(Model.DifferenceVsStatement);
+    public string DiffVsStmtText
+    {
+        get
+        {
+            var diff = IsTwoWayTallyMode ? Model.StatementVsTallyDifference : Model.DifferenceVsStatement;
+            return Math.Abs(diff) < 0.01m ? "0.00" : LedgerBalanceTextFormatter.FormatSigned(diff);
+        }
+    }
     public string AahVsTallyText => Math.Abs(Model.AahVsTallyDifference) < 0.01m ? "0.00" : LedgerBalanceTextFormatter.FormatSigned(Model.AahVsTallyDifference);
-    public string StatusCategory => Math.Abs(Model.DifferenceVsStatement) < 0.05m && Math.Abs(Model.AahVsTallyDifference) < 0.05m ? "Green" : "Red";
+    public string StatusCategory => IsTwoWayTallyMode
+        ? (Math.Abs(Model.StatementVsTallyDifference) < 0.05m ? "Green" : "Red")
+        : (Math.Abs(Model.DifferenceVsStatement) < 0.05m && Math.Abs(Model.AahVsTallyDifference) < 0.05m ? "Green" : "Red");
     public string StatusBadge => StatusCategory == "Green" ? "DAILY MATCHED" : "VARIANCE";
     public string Note => Model.Note;
 }
@@ -234,6 +264,7 @@ public sealed class MonthlyClosingDisplayRow
     private static readonly CultureInfo IndianCulture = CultureInfo.GetCultureInfo("en-IN");
 
     public required MonthlyClosingVerificationRow Model { get; init; }
+    public bool IsTwoWayTallyMode { get; init; }
     public string MonthLabel => Model.MonthLabel;
     public string StatementOpeningText => LedgerBalanceTextFormatter.FormatSigned(Model.StatementOpening);
     public string StatementMovementText => $"Dr {Model.StatementDebit.ToString("N2", IndianCulture)} / Cr {Model.StatementCredit.ToString("N2", IndianCulture)}";
@@ -245,9 +276,13 @@ public sealed class MonthlyClosingDisplayRow
     public string TallyMovementText => $"Dr {Model.TallyDebit.ToString("N2", IndianCulture)} / Cr {Model.TallyCredit.ToString("N2", IndianCulture)}";
     public string TallyClosingText => LedgerBalanceTextFormatter.FormatSigned(Model.TallyClosing);
     public string StatusBadge => Model.StatusBadge;
-    public string StatusCategory => Model.ClosingMatchedBetweenStmtAndAah && Model.TallyMatchesAah
-        ? "Green"
-        : (Model.DateVarianceOnly || Model.MovementMatchedBetweenStmtAndAah ? "Amber" : "Red");
+    public string StatusCategory => IsTwoWayTallyMode
+        ? (Model.ClosingMatchedBetweenStmtAndTally
+            ? "Green"
+            : (Model.DateVarianceBetweenStmtAndTallyOnly || Model.MovementMatchedBetweenStmtAndTally ? "Amber" : "Red"))
+        : (Model.ClosingMatchedBetweenStmtAndAah && Model.TallyMatchesAah
+            ? "Green"
+            : (Model.DateVarianceOnly || Model.MovementMatchedBetweenStmtAndAah ? "Amber" : "Red"));
     public string Note => Model.Note;
 }
 
@@ -1776,6 +1811,7 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
                     ? StatementFilePath
                     : string.Empty);
 
+            var compareMode = CurrentCompareMode;
             if (party is not null && !string.IsNullOrWhiteSpace(filePath))
             {
                 var partyName = party.PartyLedgerName;
@@ -1788,7 +1824,8 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
                         filePath,
                         profileOverride: null,
                         perspectiveOverride: perspective == StatementPerspective.Auto ? null : perspective,
-                        CancellationToken.None));
+                        CancellationToken.None,
+                        compareMode));
 
                 if (_disposed || version != Volatile.Read(ref _liveReconcileVersion))
                     return;
@@ -1807,7 +1844,7 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
                 var liveResult = await Task.Run(() =>
                 {
                     var books = _bookSource.LoadPartyBookSnapshot(client.Id, client.FinancialYear, partyName);
-                    var reconciled = _verificationService.Reconcile(currentStatement, books);
+                    var reconciled = _verificationService.Reconcile(currentStatement, books, compareMode);
                     try { _verificationRepository.SaveVerificationSnapshot(reconciled); } catch { /* best-effort snapshot cache */ }
                     return reconciled;
                 });
@@ -1874,11 +1911,22 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
 
             if (saved is not null)
             {
+                if (saved.CompareMode != CurrentCompareMode && saved.Statement is { Lines.Count: > 0 })
+                {
+                    var compareMode = CurrentCompareMode;
+                    saved = await Task.Run(() =>
+                    {
+                        var books = _bookSource.LoadPartyBookSnapshot(clientId, fy, partyName);
+                        return _verificationService.Reconcile(saved.Statement, books, compareMode);
+                    });
+                    if (_disposed || version != Volatile.Read(ref _liveReconcileVersion))
+                        return;
+                }
                 ApplyVerificationResult(saved);
                 if (!string.IsNullOrWhiteSpace(saved.Statement.FilePath))
                     StatementFilePath = saved.Statement.FilePath;
                 LastLiveRefreshText = $"Saved snapshot ({AppTime.ToLocal(saved.VerifiedUtc):dd-MMM HH:mm}) • syncing live…";
-                StatusMessage = $"Loaded saved verification snapshot for {partyName} ({AppTime.ToLocal(saved.VerifiedUtc):dd-MMM HH:mm}) — checking live AAH & Tally…";
+                StatusMessage = $"Loaded saved verification snapshot for {partyName} ({AppTime.ToLocal(saved.VerifiedUtc):dd-MMM HH:mm}) — checking live books…";
             }
             else
             {
@@ -1928,6 +1976,7 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
             return;
         }
 
+        var compareMode = CurrentCompareMode;
         var version = Interlocked.Increment(ref _liveReconcileVersion);
         try
         {
@@ -1938,7 +1987,7 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
                 liveResult = await Task.Run(() =>
                 {
                     var books = _bookSource.LoadPartyBookSnapshot(clientId, fy, partyName);
-                    var reconciled = _verificationService.Reconcile(stmt, books);
+                    var reconciled = _verificationService.Reconcile(stmt, books, compareMode);
                     try { _verificationRepository.SaveVerificationSnapshot(reconciled); } catch { /* best-effort snapshot cache */ }
                     return reconciled;
                 });
@@ -1953,7 +2002,8 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
                         filePath,
                         profileOverride: null,
                         perspectiveOverride: perspective == StatementPerspective.Auto ? null : perspective,
-                        CancellationToken.None));
+                        CancellationToken.None,
+                        compareMode));
             }
 
             if (_disposed || !_isPageActive || version != Volatile.Read(ref _liveReconcileVersion))
@@ -2057,10 +2107,11 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
             StatusMessage = $"Running 3-Way Verification for {partyName}...";
 
             // Reuse the already-parsed statement instead of parsing/OCR-ing the file a second time!
+            var compareMode = CurrentCompareMode;
             var (result, catalog, profiles, rules) = await Task.Run(() =>
             {
                 var books = _bookSource.LoadPartyBookSnapshot(client.Id, client.FinancialYear, partyName);
-                var reconciled = _verificationService.Reconcile(parsed, books);
+                var reconciled = _verificationService.Reconcile(parsed, books, compareMode);
                 try { _verificationRepository.SaveVerificationSnapshot(reconciled); } catch { /* best-effort snapshot cache */ }
                 var cat = _bookSource.ListPartyLedgers(client.Id, client.FinancialYear).ToList();
                 var profs = _verificationRepository.GetFormatProfiles().ToList();
@@ -2105,6 +2156,7 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
             var filePath = StatementFilePath;
             var perspective = SelectedPerspective.Value;
 
+            var compareMode = CurrentCompareMode;
             var (result, catalog, profiles, rules) = await Task.Run(async () =>
             {
                 var verified = await _verificationService.VerifyAsync(
@@ -2114,7 +2166,8 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
                     filePath,
                     profileOverride: null,
                     perspectiveOverride: perspective == StatementPerspective.Auto ? null : perspective,
-                    CancellationToken.None).ConfigureAwait(false);
+                    CancellationToken.None,
+                    compareMode).ConfigureAwait(false);
                 var cat = _bookSource.ListPartyLedgers(client.Id, client.FinancialYear).ToList();
                 var profs = _verificationRepository.GetFormatProfiles().ToList();
                 var nRules = _verificationRepository.GetNarrationRules().ToList();
@@ -2145,8 +2198,9 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
     private void ApplyVerificationResult(LedgerVerificationResult result)
     {
         _currentResult = result;
-        DailyRows.ReplaceRange(result.DailyRows.Select(d => new DailyBalanceDisplayRow { Model = d }));
-        MonthlyRows.ReplaceRange(result.MonthlyRows.Select(m => new MonthlyClosingDisplayRow { Model = m }));
+        var twoWayTally = !ShowAahBlock || result.CompareMode == LedgerVerificationCompareMode.StatementVsTally;
+        DailyRows.ReplaceRange(result.DailyRows.Select(d => new DailyBalanceDisplayRow { Model = d, IsTwoWayTallyMode = twoWayTally }));
+        MonthlyRows.ReplaceRange(result.MonthlyRows.Select(m => new MonthlyClosingDisplayRow { Model = m, IsTwoWayTallyMode = twoWayTally }));
         BridgeBuckets.ReplaceRange(result.BridgeBuckets.Select(b => new BridgeBucketDisplayRow { Model = b }));
         PeriodClusters.ReplaceRange(result.SimilarClusters.Select(c => new PeriodClusterDisplayRow { Model = c }));
 
@@ -2244,12 +2298,13 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
         }
 
         var q = (LineSearchText ?? string.Empty).Trim();
+        var twoWayTally = !ShowAahBlock || _currentResult.CompareMode == LedgerVerificationCompareMode.StatementVsTally;
         var filtered = _currentResult.LineMatches
-            .Where(l => MatchesLineFilterMode(l, LineFilterMode)
-                        && MatchesSideFilter(l, LineSideFilter)
+            .Where(l => MatchesLineFilterMode(l, LineFilterMode, twoWayTally)
+                        && MatchesSideFilter(l, LineSideFilter, twoWayTally)
                         && MatchesPeriodDrilldownFilter(l)
-                        && MatchesLineSearch(l, q))
-            .Select(l => new LedgerLineMatchDisplayRow { Model = l })
+                        && MatchesLineSearch(l, q, twoWayTally))
+            .Select(l => new LedgerLineMatchDisplayRow { Model = l, IsTwoWayTallyMode = twoWayTally })
             .ToList();
 
         FilteredLineMatches.ReplaceRange(filtered);
@@ -2257,19 +2312,21 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
         RefreshSplitPanesFromResult();
     }
 
-    private static bool MatchesSideFilter(LedgerVerificationLineMatch l, string side) => side switch
+    private static bool MatchesSideFilter(LedgerVerificationLineMatch l, string side, bool twoWayTally = false) => side switch
     {
-        "Debit (Dr)" => (l.StatementLine?.BookDebit ?? 0m) > 0m || l.AahDebitTotal > 0m || l.TallyDebitTotal > 0m,
-        "Credit (Cr)" => (l.StatementLine?.BookCredit ?? 0m) > 0m || l.AahCreditTotal > 0m || l.TallyCreditTotal > 0m,
+        "Debit (Dr)" => (l.StatementLine?.BookDebit ?? 0m) > 0m || (!twoWayTally && l.AahDebitTotal > 0m) || l.TallyDebitTotal > 0m,
+        "Credit (Cr)" => (l.StatementLine?.BookCredit ?? 0m) > 0m || (!twoWayTally && l.AahCreditTotal > 0m) || l.TallyCreditTotal > 0m,
         _ => true
     };
 
-    private static bool MatchesLineFilterMode(LedgerVerificationLineMatch l, string mode) => mode switch
+    private static bool MatchesLineFilterMode(LedgerVerificationLineMatch l, string mode, bool twoWayTally = false) => mode switch
     {
         "Matched" => l.Status is LedgerMatchStatus.Matched3Way or LedgerMatchStatus.MatchedRounding,
         "NonMatched" => l.Status is not (LedgerMatchStatus.Matched3Way or LedgerMatchStatus.MatchedRounding),
         "MissingInBooks" => l.Status == LedgerMatchStatus.MissingInBooks,
-        "MissingInTally" => l.Status == LedgerMatchStatus.MissingInTally,
+        "MissingInTally" => twoWayTally
+            ? l.Status is LedgerMatchStatus.MissingInTally or LedgerMatchStatus.MissingInBooks
+            : l.Status == LedgerMatchStatus.MissingInTally,
         "MissingInStatement" => l.Status == LedgerMatchStatus.MissingInStatement,
         "ActionRequired" => l.Status is LedgerMatchStatus.MissingInBooks or LedgerMatchStatus.MissingInTally or LedgerMatchStatus.MissingInStatement or LedgerMatchStatus.CrossLedgerAlert or LedgerMatchStatus.TallyAahMismatch,
         "TallyDiff" => l.Status is LedgerMatchStatus.TallyAahMismatch or LedgerMatchStatus.MissingInTally,
@@ -2278,7 +2335,7 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
         _ => true
     };
 
-    private static bool MatchesLineSearch(LedgerVerificationLineMatch l, string q)
+    private static bool MatchesLineSearch(LedgerVerificationLineMatch l, string q, bool twoWayTally = false)
     {
         if (q.Length == 0) return true;
 
@@ -2288,11 +2345,11 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
             || (l.StatementLine?.PaymentRef?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
             || (l.StatementLine?.RefTag?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
             || (l.StatementLine?.StatementType?.Contains(q, StringComparison.OrdinalIgnoreCase) ?? false)
-            || l.AahEntries.Any(a =>
+            || (!twoWayTally && l.AahEntries.Any(a =>
                 a.VoucherNumber.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                 a.ReferenceNumber.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                 a.DocumentKey.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                a.Narration.Contains(q, StringComparison.OrdinalIgnoreCase))
+                a.Narration.Contains(q, StringComparison.OrdinalIgnoreCase)))
             || l.TallyEntries.Any(t =>
                 t.VoucherNumber.Contains(q, StringComparison.OrdinalIgnoreCase) ||
                 t.ReferenceNumber.Contains(q, StringComparison.OrdinalIgnoreCase) ||
@@ -2567,7 +2624,7 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
 
         LearnRuleOnApply = desiredKind is not (DirectVoucherActionKind.BankLedgerRemap or DirectVoucherActionKind.SyncToTally);
         // Tally sync is strictly optional (and always non-blocking background) — never force Tally export while saving local AAH vouchers.
-        QueueOrExportToTally = desiredKind == DirectVoucherActionKind.SyncToTally;
+        QueueOrExportToTally = desiredKind == DirectVoucherActionKind.SyncToTally || !ShowAahBlock;
 
         _createNewCounterLedger = false;
         _newCounterLedgerName = string.Empty;
@@ -3422,6 +3479,7 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
 
             var currentStmt = _currentResult?.Statement is { Lines.Count: > 0 } s ? s : null;
             var activeParty = SelectedPartyName;
+            var compareMode = CurrentCompareMode;
 
             var (updated, catalog, profiles, rules) = await Task.Run(() =>
             {
@@ -3429,7 +3487,7 @@ public sealed partial class LedgerVerificationViewModel : PageViewModel, IDispos
                 if (currentStmt is not null)
                 {
                     var refreshedBooks = _bookSource.LoadPartyBookSnapshot(client.Id, client.FinancialYear, activeParty);
-                    rec = _verificationService.Reconcile(currentStmt, refreshedBooks);
+                    rec = _verificationService.Reconcile(currentStmt, refreshedBooks, compareMode);
                     try { _verificationRepository.SaveVerificationSnapshot(rec); } catch { /* best-effort snapshot cache */ }
                 }
                 var cat = _bookSource.ListPartyLedgers(client.Id, client.FinancialYear).ToList();

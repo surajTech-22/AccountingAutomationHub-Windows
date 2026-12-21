@@ -119,6 +119,12 @@ public sealed class SqliteLedgerVerificationRepository : ILedgerVerificationRepo
             );
             CREATE UNIQUE INDEX IF NOT EXISTS UX_PartyLedgerRowResolutions_Key
                 ON PartyLedgerRowResolutions(ClientId, FinancialYear, PartyLedgerName, RowKey);
+
+            CREATE TABLE IF NOT EXISTS PartyLedgerWorkspacePreferences (
+                PreferenceKey TEXT PRIMARY KEY COLLATE NOCASE,
+                PreferenceJson TEXT NOT NULL DEFAULT '{}',
+                UpdatedUtc TEXT NOT NULL
+            );
             """;
         command.ExecuteNonQuery();
     }
@@ -568,6 +574,77 @@ public sealed class SqliteLedgerVerificationRepository : ILedgerVerificationRepo
         command.Parameters.AddWithValue("$Party", partyLedgerName.Trim());
         command.Parameters.AddWithValue("$RowKey", rowKey.Trim());
         return command.ExecuteNonQuery() > 0;
+    }
+
+    public LedgerVerificationLayoutPreferences GetLayoutPreferences()
+    {
+        Initialize();
+        using var connection = SqliteConnectionPolicy.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT PreferenceJson FROM PartyLedgerWorkspacePreferences WHERE PreferenceKey = $Key LIMIT 1;";
+        command.Parameters.AddWithValue("$Key", "LedgerVerification.Layout");
+        var raw = command.ExecuteScalar() as string;
+        var loaded = TryDeserialize<LedgerVerificationLayoutPreferences>(raw);
+        return NormalizeLayoutPreferences(loaded);
+    }
+
+    public void SaveLayoutPreferences(LedgerVerificationLayoutPreferences preferences)
+    {
+        Initialize();
+        var normalized = NormalizeLayoutPreferences(preferences);
+        var json = JsonSerializer.Serialize(normalized, JsonOptions);
+        using var connection = SqliteConnectionPolicy.Open(_connectionString);
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            INSERT INTO PartyLedgerWorkspacePreferences (PreferenceKey, PreferenceJson, UpdatedUtc)
+            VALUES ($Key, $Json, $Utc)
+            ON CONFLICT(PreferenceKey) DO UPDATE SET
+                PreferenceJson = excluded.PreferenceJson,
+                UpdatedUtc = excluded.UpdatedUtc;
+            """;
+        command.Parameters.AddWithValue("$Key", "LedgerVerification.Layout");
+        command.Parameters.AddWithValue("$Json", json);
+        command.Parameters.AddWithValue("$Utc", DateTime.UtcNow.ToString("O"));
+        command.ExecuteNonQuery();
+    }
+
+    private static LedgerVerificationLayoutPreferences NormalizeLayoutPreferences(LedgerVerificationLayoutPreferences? raw)
+    {
+        var prefs = raw ?? new LedgerVerificationLayoutPreferences();
+        LedgerVerificationBlockKind[] canonical =
+        [
+            LedgerVerificationBlockKind.Statement,
+            LedgerVerificationBlockKind.Tally,
+            LedgerVerificationBlockKind.Aah,
+            LedgerVerificationBlockKind.Reconciliation
+        ];
+        var order = new List<LedgerVerificationBlockKind>(4);
+        var seen = new HashSet<LedgerVerificationBlockKind>();
+        if (prefs.BlockOrder is not null)
+        {
+            foreach (var b in prefs.BlockOrder)
+            {
+                if (Enum.IsDefined(b) && seen.Add(b))
+                    order.Add(b);
+            }
+        }
+        foreach (var b in canonical)
+        {
+            if (seen.Add(b))
+                order.Add(b);
+        }
+
+        // Guard: ensure at least one core block remains visible so the workspace can never become completely empty.
+        var anyDataVisible = prefs.ShowStatementBlock || prefs.ShowTallyBlock || prefs.ShowAahBlock;
+        return new LedgerVerificationLayoutPreferences
+        {
+            ShowStatementBlock = anyDataVisible ? prefs.ShowStatementBlock : true,
+            ShowTallyBlock = prefs.ShowTallyBlock,
+            ShowAahBlock = prefs.ShowAahBlock,
+            ShowReconciliationBlock = prefs.ShowReconciliationBlock,
+            BlockOrder = order
+        };
     }
 
     public void SaveVerificationSnapshot(LedgerVerificationResult result, IEnumerable<string>? resolvedRowKeys = null)

@@ -70,6 +70,9 @@ public interface ILedgerVerificationRepository
     void SaveRowResolution(PartyLedgerRowResolution resolution);
     bool DeleteRowResolution(long clientId, string financialYear, string partyLedgerName, string rowKey);
 
+    LedgerVerificationLayoutPreferences GetLayoutPreferences();
+    void SaveLayoutPreferences(LedgerVerificationLayoutPreferences preferences);
+
     void SaveVerificationSnapshot(LedgerVerificationResult result, IEnumerable<string>? resolvedRowKeys = null);
     LedgerVerificationResult? GetLatestVerificationSnapshot(long clientId, string financialYear, string partyLedgerName);
     IReadOnlyDictionary<string, LedgerVerificationResult> GetLatestSnapshotsByClient(long clientId, string financialYear);
@@ -84,7 +87,8 @@ public interface IPartyLedgerVerificationService
         string statementFilePath,
         PartyStatementFormatProfile? profileOverride = null,
         StatementPerspective? perspectiveOverride = null,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        LedgerVerificationCompareMode compareMode = LedgerVerificationCompareMode.ThreeWay);
 
     Task<ParsedPartyStatement> ParseStatementAsync(
         long clientId,
@@ -95,7 +99,8 @@ public interface IPartyLedgerVerificationService
 
     LedgerVerificationResult Reconcile(
         ParsedPartyStatement statement,
-        PartyBookLedgerSnapshot books);
+        PartyBookLedgerSnapshot books,
+        LedgerVerificationCompareMode compareMode = LedgerVerificationCompareMode.ThreeWay);
 
     string BuildNormalizedClusterKey(string? remarks, string? statementType, string? refTag);
 }

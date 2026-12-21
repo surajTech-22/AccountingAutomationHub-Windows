@@ -16,6 +16,23 @@ using AccountingAutomationHub.Infrastructure.Reconciliation;
 
 namespace AccountingAutomationHub.Desktop.ViewModels;
 
+public sealed class VerificationBlockLayoutItem : ViewModelBase
+{
+    private bool _isBlockVisible;
+    private bool _canMoveLeft;
+    private bool _canMoveRight;
+    private bool _canToggleVisibility = true;
+
+    public required LedgerVerificationBlockKind Kind { get; init; }
+    public required string Title { get; init; }
+    public required string AccentRole { get; init; } // "Accent", "Info", "Success", "Neutral"
+
+    public bool IsBlockVisible { get => _isBlockVisible; set => SetProperty(ref _isBlockVisible, value); }
+    public bool CanMoveLeft { get => _canMoveLeft; set => SetProperty(ref _canMoveLeft, value); }
+    public bool CanMoveRight { get => _canMoveRight; set => SetProperty(ref _canMoveRight, value); }
+    public bool CanToggleVisibility { get => _canToggleVisibility; set => SetProperty(ref _canToggleVisibility, value); }
+}
+
 public sealed class EditableVoucherLineRow : ViewModelBase
 {
     private string _drCr = "Dr";
@@ -98,6 +115,7 @@ public sealed class SplitStatementDisplayRow
 
     public required LedgerVerificationLineMatch Match { get; init; }
     public required ParsedStatementLine Line { get; init; }
+    public bool HideAahDetails { get; init; }
     public string RowKey => Match.RowKey;
     public string StatementLineKey => Match.StatementLineKey;
     public string DateText => Line.Date == default ? "-" : Line.Date.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture);
@@ -108,7 +126,7 @@ public sealed class SplitStatementDisplayRow
     public string Particulars => !string.IsNullOrWhiteSpace(Line.Particulars) ? Line.Particulars : Match.OriginalNarration;
     public string DrText => Line.BookDebit > 0m ? Line.BookDebit.ToString("N2", IndianCulture) : "";
     public string CrText => Line.BookCredit > 0m ? Line.BookCredit.ToString("N2", IndianCulture) : "";
-    public bool IsMatched => Match.AahEntries.Count > 0 || Match.TallyEntries.Count > 0 || Match.IsResolved;
+    public bool IsMatched => HideAahDetails ? (Match.TallyEntries.Count > 0 || Match.IsResolved) : (Match.AahEntries.Count > 0 || Match.TallyEntries.Count > 0 || Match.IsResolved);
     public string StatusBadge => Match.IsResolved ? $"RESOLVED ({Match.ResolutionKind})"
         : Match.IsManualLink ? "MANUAL PAIR"
         : Match.Status switch
@@ -133,17 +151,22 @@ public sealed class SplitBookDisplayRow
     private static readonly CultureInfo IndianCulture = CultureInfo.GetCultureInfo("en-IN");
 
     public required LedgerVerificationLineMatch Match { get; init; }
+    public bool HideAahDetails { get; init; }
     public string RowKey => Match.RowKey;
-    public string SystemBadge => Match.AahEntries.Count > 0 && Match.TallyEntries.Count > 0
-        ? "AAH + TALLY"
-        : Match.AahEntries.Count > 0
-            ? $"AAH ({Match.PrimaryAahEntry?.CleanModuleName})"
-            : "TALLY ONLY";
+    public string SystemBadge => HideAahDetails
+        ? "TALLY XML"
+        : (Match.AahEntries.Count > 0 && Match.TallyEntries.Count > 0
+            ? "AAH + TALLY"
+            : Match.AahEntries.Count > 0
+                ? $"AAH ({Match.PrimaryAahEntry?.CleanModuleName})"
+                : "TALLY ONLY");
     public string DateText
     {
         get
         {
-            var d = Match.PrimaryAahEntry?.Date ?? Match.PrimaryTallyEntry?.Date ?? Match.Date;
+            var d = HideAahDetails
+                ? (Match.PrimaryTallyEntry?.Date ?? Match.Date)
+                : (Match.PrimaryAahEntry?.Date ?? Match.PrimaryTallyEntry?.Date ?? Match.Date);
             return d == default ? "-" : d.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture);
         }
     }
@@ -151,8 +174,9 @@ public sealed class SplitBookDisplayRow
     {
         get
         {
-            var aah = Match.AahEntries.Count > 0 ? string.Join(" + ", Match.AahEntries.Select(e => e.DisplayDoc)) : "";
             var tal = Match.TallyEntries.Count > 0 ? string.Join(" + ", Match.TallyEntries.Select(e => e.DisplayDoc)) : "";
+            if (HideAahDetails) return tal;
+            var aah = Match.AahEntries.Count > 0 ? string.Join(" + ", Match.AahEntries.Select(e => e.DisplayDoc)) : "";
             if (aah.Length > 0 && tal.Length > 0 && !aah.Equals(tal, StringComparison.OrdinalIgnoreCase))
                 return $"{aah}  |  Tally: {tal}";
             return aah.Length > 0 ? aah : tal;
@@ -162,7 +186,7 @@ public sealed class SplitBookDisplayRow
     {
         get
         {
-            var entry = Match.PrimaryAahEntry ?? Match.PrimaryTallyEntry;
+            var entry = HideAahDetails ? Match.PrimaryTallyEntry : (Match.PrimaryAahEntry ?? Match.PrimaryTallyEntry);
             if (entry is null) return string.Empty;
             var parts = new List<string>(2);
             if (!string.IsNullOrWhiteSpace(entry.OtherLedgers)) parts.Add(entry.OtherLedgers.Trim());
@@ -223,6 +247,11 @@ public sealed partial class LedgerVerificationViewModel
     private DateTime? _activePeriodDateFilter;
     private string _overviewFilterMode = "All";
 
+    // Hideable & Rearrangeable Block Layout Preferences
+    private LedgerVerificationLayoutPreferences _layoutPreferences = new();
+    private bool _forceShowAahInInspector;
+    public event EventHandler? BlockLayoutChanged;
+
     // Multi-selection tracking on Tab 0 DataGrid
     private List<LedgerLineMatchDisplayRow> _selectedLineRows = [];
 
@@ -266,6 +295,7 @@ public sealed partial class LedgerVerificationViewModel
     // =========================================================================
     // Collections & Commands
     // =========================================================================
+    public BulkObservableCollection<VerificationBlockLayoutItem> OrderedBlockItems { get; } = [];
     public BulkObservableCollection<PartyVerificationOverviewRow> FilteredOverviewParties { get; } = [];
     public BulkObservableCollection<SplitStatementDisplayRow> SplitStatementRows { get; } = [];
     public BulkObservableCollection<SplitBookDisplayRow> SplitBookRows { get; } = [];
@@ -334,6 +364,12 @@ public sealed partial class LedgerVerificationViewModel
     public ObjectActionCommand RemoveSplitJournalLineCommand { get; private set; } = null!;
     public RelayCommand RefreshRemapCandidatesCommand { get; private set; } = null!;
 
+    public ObjectActionCommand ToggleBlockVisibilityCommand { get; private set; } = null!;
+    public ObjectActionCommand MoveBlockLeftCommand { get; private set; } = null!;
+    public ObjectActionCommand MoveBlockRightCommand { get; private set; } = null!;
+    public RelayCommand ResetBlockLayoutCommand { get; private set; } = null!;
+    public RelayCommand ToggleInspectorAahPaneCommand { get; private set; } = null!;
+
     public ObjectActionCommand SetOverviewFilterCommand { get; private set; } = null!;
     public ObjectActionCommand BeginEditNarrationRuleCommand { get; private set; } = null!;
     public AsyncRelayCommand SaveEditedNarrationRuleCommand { get; private set; } = null!;
@@ -344,6 +380,22 @@ public sealed partial class LedgerVerificationViewModel
 
     private void InitializeWorkspaceExtensions()
     {
+        LoadLayoutPreferencesSafe();
+
+        ToggleBlockVisibilityCommand = new ObjectActionCommand(p =>
+        {
+            if (p is LedgerVerificationBlockKind kind)
+                _ = ToggleBlockVisibilityAsync(kind);
+        });
+        MoveBlockLeftCommand = new ObjectActionCommand(
+            p => { if (p is LedgerVerificationBlockKind kind) NudgeBlock(kind, -1); },
+            p => p is LedgerVerificationBlockKind kind && CanMoveBlock(kind, -1));
+        MoveBlockRightCommand = new ObjectActionCommand(
+            p => { if (p is LedgerVerificationBlockKind kind) NudgeBlock(kind, +1); },
+            p => p is LedgerVerificationBlockKind kind && CanMoveBlock(kind, +1));
+        ResetBlockLayoutCommand = new RelayCommand(() => _ = ResetBlockLayoutAsync());
+        ToggleInspectorAahPaneCommand = new RelayCommand(() => ForceShowAahInInspector = !ForceShowAahInInspector);
+
         InspectLineCommand = new ObjectActionCommand(
             p => { if (p is LedgerLineMatchDisplayRow row) OpenVoucherInspector(row.Model, startInAlterMode: false); },
             p => !IsBusy && p is LedgerLineMatchDisplayRow row && (row.HasAahOrTallyEntry || row.Model.StatementLine is not null));
@@ -518,13 +570,263 @@ public sealed partial class LedgerVerificationViewModel
     }
 
     // =========================================================================
+    // Hideable & Rearrangeable Block Layout Properties + Logic
+    // =========================================================================
+    public bool ShowStatementBlock => _layoutPreferences.ShowStatementBlock;
+    public bool ShowTallyBlock => _layoutPreferences.ShowTallyBlock;
+    public bool ShowAahBlock => _layoutPreferences.ShowAahBlock;
+    public bool ShowReconciliationBlock => _layoutPreferences.ShowReconciliationBlock;
+    public IReadOnlyList<LedgerVerificationBlockKind> OrderedBlockKinds => _layoutPreferences.BlockOrder;
+    public LedgerVerificationCompareMode CurrentCompareMode => ShowAahBlock
+        ? LedgerVerificationCompareMode.ThreeWay
+        : LedgerVerificationCompareMode.StatementVsTally;
+
+    public string HeaderModeBadgeText => ShowAahBlock
+        ? "3-Way: Statement ↔ AAH Books ↔ Tally XML"
+        : "2-Way: Statement ↔ Tally Live XML (AAH Hidden)";
+    public string BreakdownCardTitle => ShowAahBlock
+        ? "3-WAY MATCH BREAKDOWN"
+        : "STMT ↔ TALLY MATCH BREAKDOWN";
+    public string BridgeTargetCaption => ShowAahBlock
+        ? "Target = 0.00 across AAH ↔ Tally ↔ Statement"
+        : "Target = 0.00 across Statement ↔ Tally XML";
+    public string DiffColumnHeaderText => ShowAahBlock ? "Diff (Stmt - AAH)" : "Diff (Stmt - Tally)";
+    public string MissingInStatementFilterLabel => ShowAahBlock ? "Missing in Stmt" : "Extra in Tally";
+    public string SplitBookPaneHeader => ShowAahBlock
+        ? "AAH BOOKS & TALLY LIVE XML VOUCHERS (Double-click to Inspect / Alter)"
+        : "TALLY LIVE XML VOUCHERS (Double-click to Inspect / Import)";
+    public bool ForceShowAahInInspector
+    {
+        get => _forceShowAahInInspector;
+        private set
+        {
+            if (SetProperty(ref _forceShowAahInInspector, value))
+            {
+                OnPropertyChanged(nameof(ShouldShowAahInInspector));
+                BlockLayoutChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+    }
+    public bool ShouldShowAahInInspector => ShowAahBlock || HasInspectedAahDetail || ForceShowAahInInspector;
+
+    private void LoadLayoutPreferencesSafe()
+    {
+        try
+        {
+            _layoutPreferences = _verificationRepository.GetLayoutPreferences();
+        }
+        catch
+        {
+            _layoutPreferences = new LedgerVerificationLayoutPreferences();
+        }
+        RebuildOrderedBlockItems();
+    }
+
+    private void PersistLayoutPreferencesSafe()
+    {
+        try
+        {
+            _verificationRepository.SaveLayoutPreferences(_layoutPreferences);
+        }
+        catch
+        {
+            // Best-effort layout persistence
+        }
+    }
+
+    private void RebuildOrderedBlockItems()
+    {
+        LedgerVerificationBlockKind[] canonical =
+        [
+            LedgerVerificationBlockKind.Statement,
+            LedgerVerificationBlockKind.Tally,
+            LedgerVerificationBlockKind.Aah,
+            LedgerVerificationBlockKind.Reconciliation
+        ];
+        var order = _layoutPreferences.BlockOrder.ToList();
+        foreach (var k in canonical)
+            if (!order.Contains(k)) order.Add(k);
+        _layoutPreferences.BlockOrder = order;
+
+        var visibleCoreCount = (ShowStatementBlock ? 1 : 0) + (ShowTallyBlock ? 1 : 0) + (ShowAahBlock ? 1 : 0);
+        var items = new List<VerificationBlockLayoutItem>(order.Count);
+        for (var i = 0; i < order.Count; i++)
+        {
+            var kind = order[i];
+            var visible = IsBlockVisible(kind);
+            var isCore = kind != LedgerVerificationBlockKind.Reconciliation;
+            items.Add(new VerificationBlockLayoutItem
+            {
+                Kind = kind,
+                Title = kind switch
+                {
+                    LedgerVerificationBlockKind.Statement => "Statement",
+                    LedgerVerificationBlockKind.Tally => "Tally XML",
+                    LedgerVerificationBlockKind.Aah => "AAH Books",
+                    LedgerVerificationBlockKind.Reconciliation => "Status & Diff",
+                    _ => kind.ToString()
+                },
+                AccentRole = kind switch
+                {
+                    LedgerVerificationBlockKind.Statement => "Accent",
+                    LedgerVerificationBlockKind.Tally => "Info",
+                    LedgerVerificationBlockKind.Aah => "Success",
+                    _ => "Neutral"
+                },
+                IsBlockVisible = visible,
+                CanMoveLeft = i > 0,
+                CanMoveRight = i < order.Count - 1,
+                CanToggleVisibility = !visible || !isCore || visibleCoreCount > 1
+            });
+        }
+        OrderedBlockItems.ReplaceRange(items);
+        NotifyBlockLayoutProperties();
+    }
+
+    private bool IsBlockVisible(LedgerVerificationBlockKind kind) => kind switch
+    {
+        LedgerVerificationBlockKind.Statement => _layoutPreferences.ShowStatementBlock,
+        LedgerVerificationBlockKind.Tally => _layoutPreferences.ShowTallyBlock,
+        LedgerVerificationBlockKind.Aah => _layoutPreferences.ShowAahBlock,
+        LedgerVerificationBlockKind.Reconciliation => _layoutPreferences.ShowReconciliationBlock,
+        _ => true
+    };
+
+    private bool CanMoveBlock(LedgerVerificationBlockKind kind, int delta)
+    {
+        var idx = _layoutPreferences.BlockOrder.IndexOf(kind);
+        var target = idx + delta;
+        return idx >= 0 && target >= 0 && target < _layoutPreferences.BlockOrder.Count;
+    }
+
+    private void NudgeBlock(LedgerVerificationBlockKind kind, int delta)
+    {
+        var idx = _layoutPreferences.BlockOrder.IndexOf(kind);
+        var target = idx + delta;
+        if (idx < 0 || target < 0 || target >= _layoutPreferences.BlockOrder.Count) return;
+        MoveBlockToTarget(kind, _layoutPreferences.BlockOrder[target]);
+    }
+
+    public void MoveBlockToTarget(LedgerVerificationBlockKind source, LedgerVerificationBlockKind target)
+    {
+        if (source == target) return;
+        var list = _layoutPreferences.BlockOrder.ToList();
+        var srcIdx = list.IndexOf(source);
+        var dstIdx = list.IndexOf(target);
+        if (srcIdx < 0 || dstIdx < 0) return;
+
+        list.RemoveAt(srcIdx);
+        list.Insert(dstIdx, source);
+        _layoutPreferences.BlockOrder = list;
+
+        PersistLayoutPreferencesSafe();
+        RebuildOrderedBlockItems();
+        BlockLayoutChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private async Task ToggleBlockVisibilityAsync(LedgerVerificationBlockKind kind)
+    {
+        var currentlyVisible = IsBlockVisible(kind);
+        if (currentlyVisible && kind != LedgerVerificationBlockKind.Reconciliation)
+        {
+            var visibleCoreCount = (ShowStatementBlock ? 1 : 0) + (ShowTallyBlock ? 1 : 0) + (ShowAahBlock ? 1 : 0);
+            if (visibleCoreCount <= 1)
+            {
+                StatusMessage = "Keep at least one book block (Statement, Tally XML, or AAH Books) visible.";
+                return;
+            }
+        }
+
+        var prevShowAah = _layoutPreferences.ShowAahBlock;
+        switch (kind)
+        {
+            case LedgerVerificationBlockKind.Statement:
+                _layoutPreferences.ShowStatementBlock = !currentlyVisible;
+                break;
+            case LedgerVerificationBlockKind.Tally:
+                _layoutPreferences.ShowTallyBlock = !currentlyVisible;
+                break;
+            case LedgerVerificationBlockKind.Aah:
+                _layoutPreferences.ShowAahBlock = !currentlyVisible;
+                break;
+            case LedgerVerificationBlockKind.Reconciliation:
+                _layoutPreferences.ShowReconciliationBlock = !currentlyVisible;
+                break;
+        }
+
+        if (!_layoutPreferences.ShowAahBlock && LineFilterMode is "MissingInBooks" or "TallyDiff")
+            LineFilterMode = "All";
+        if (!_layoutPreferences.ShowAahBlock && OverviewFilterMode == "TallyDrift")
+            OverviewFilterMode = "All";
+
+        PersistLayoutPreferencesSafe();
+        RebuildOrderedBlockItems();
+        BlockLayoutChanged?.Invoke(this, EventArgs.Empty);
+
+        if (prevShowAah != _layoutPreferences.ShowAahBlock && _currentResult is not null && !IsBusy)
+        {
+            await ReconcileCurrentLiveAsync();
+        }
+    }
+
+    private async Task ResetBlockLayoutAsync()
+    {
+        var prevShowAah = _layoutPreferences.ShowAahBlock;
+        _layoutPreferences = new LedgerVerificationLayoutPreferences();
+        if (LineFilterMode is "MissingInBooks" or "TallyDiff")
+            LineFilterMode = "All";
+        if (OverviewFilterMode == "TallyDrift")
+            OverviewFilterMode = "All";
+
+        PersistLayoutPreferencesSafe();
+        RebuildOrderedBlockItems();
+        BlockLayoutChanged?.Invoke(this, EventArgs.Empty);
+        StatusMessage = "Reset block placement to default: Statement | Tally XML | Diff & Status (AAH hidden).";
+
+        if (prevShowAah != _layoutPreferences.ShowAahBlock && _currentResult is not null && !IsBusy)
+        {
+            await ReconcileCurrentLiveAsync();
+        }
+    }
+
+    private void NotifyBlockLayoutProperties()
+    {
+        OnPropertyChanged(nameof(ShowStatementBlock));
+        OnPropertyChanged(nameof(ShowTallyBlock));
+        OnPropertyChanged(nameof(ShowAahBlock));
+        OnPropertyChanged(nameof(ShowReconciliationBlock));
+        OnPropertyChanged(nameof(OrderedBlockKinds));
+        OnPropertyChanged(nameof(CurrentCompareMode));
+        OnPropertyChanged(nameof(HeaderModeBadgeText));
+        OnPropertyChanged(nameof(BreakdownCardTitle));
+        OnPropertyChanged(nameof(BridgeTargetCaption));
+        OnPropertyChanged(nameof(DiffColumnHeaderText));
+        OnPropertyChanged(nameof(MissingInStatementFilterLabel));
+        OnPropertyChanged(nameof(SplitBookPaneHeader));
+        OnPropertyChanged(nameof(SplitViewToggleLabel));
+        OnPropertyChanged(nameof(ShouldShowAahInInspector));
+        OnPropertyChanged(nameof(HasOpeningBalanceVariance));
+        OnPropertyChanged(nameof(OpeningBalanceVarianceText));
+        MoveBlockLeftCommand?.RaiseCanExecuteChanged();
+        MoveBlockRightCommand?.RaiseCanExecuteChanged();
+    }
+
+    // =========================================================================
     // Opening Balance Variance Banner Properties
     // =========================================================================
-    public bool HasOpeningBalanceVariance =>
-        _currentResult is not null &&
-        (Math.Abs(_currentResult.StatementOpeningBalance - _currentResult.AahOpeningBalance) >= 0.01m ||
-         (!string.IsNullOrWhiteSpace(_currentResult.LinkedTallyCompany) &&
-          Math.Abs(_currentResult.TallyOpeningBalance - _currentResult.AahOpeningBalance) >= 0.01m));
+    public bool HasOpeningBalanceVariance
+    {
+        get
+        {
+            if (_currentResult is null) return false;
+            if (!ShowAahBlock || _currentResult.CompareMode == LedgerVerificationCompareMode.StatementVsTally)
+                return Math.Abs(_currentResult.StatementOpeningBalance - _currentResult.TallyOpeningBalance) >= 0.01m;
+
+            return Math.Abs(_currentResult.StatementOpeningBalance - _currentResult.AahOpeningBalance) >= 0.01m ||
+                   (!string.IsNullOrWhiteSpace(_currentResult.LinkedTallyCompany) &&
+                    Math.Abs(_currentResult.TallyOpeningBalance - _currentResult.AahOpeningBalance) >= 0.01m);
+        }
+    }
 
     public string OpeningBalanceVarianceText
     {
@@ -532,8 +834,13 @@ public sealed partial class LedgerVerificationViewModel
         {
             if (_currentResult is null) return string.Empty;
             var stmtOb = LedgerBalanceTextFormatter.FormatSigned(_currentResult.StatementOpeningBalance);
-            var aahOb = LedgerBalanceTextFormatter.FormatSigned(_currentResult.AahOpeningBalance);
             var tallyOb = LedgerBalanceTextFormatter.FormatSigned(_currentResult.TallyOpeningBalance);
+            if (!ShowAahBlock || _currentResult.CompareMode == LedgerVerificationCompareMode.StatementVsTally)
+            {
+                var diffStmtTally = LedgerBalanceTextFormatter.FormatSigned(_currentResult.TallyOpeningBalance - _currentResult.StatementOpeningBalance);
+                return $"Opening Balance Variance Detected — Client Stmt OB: {stmtOb}  |  Tally OB: {tallyOb}  (Tally − Stmt Diff: {diffStmtTally})";
+            }
+            var aahOb = LedgerBalanceTextFormatter.FormatSigned(_currentResult.AahOpeningBalance);
             var diffStmtAah = LedgerBalanceTextFormatter.FormatSigned(_currentResult.AahOpeningBalance - _currentResult.StatementOpeningBalance);
             return $"Opening Balance Variance Detected — Client Stmt OB: {stmtOb}  |  AAH Books OB: {aahOb}  |  Tally OB: {tallyOb}  (AAH − Stmt Diff: {diffStmtAah})";
         }
@@ -556,7 +863,9 @@ public sealed partial class LedgerVerificationViewModel
         }
     }
     public bool IsUnifiedGridMode => !IsSplitViewMode;
-    public string SplitViewToggleLabel => IsSplitViewMode ? "Switch to 3-Way Grid" : "Split View: Stmt | AAH & Tally";
+    public string SplitViewToggleLabel => IsSplitViewMode
+        ? "Switch to Grid View"
+        : (ShowAahBlock ? "Split View: Stmt | AAH & Tally" : "Split View: Stmt | Tally");
 
     public bool SplitShowUnmatchedOnly
     {
@@ -992,20 +1301,21 @@ public sealed partial class LedgerVerificationViewModel
         }
 
         var q = (LineSearchText ?? string.Empty).Trim();
+        var twoWayTally = !ShowAahBlock;
         var baseRows = _currentResult.LineMatches
-            .Where(l => MatchesSideFilter(l, LineSideFilter) && MatchesPeriodDrilldownFilter(l) && MatchesLineSearch(l, q))
+            .Where(l => MatchesSideFilter(l, LineSideFilter, twoWayTally) && MatchesPeriodDrilldownFilter(l) && MatchesLineSearch(l, q, twoWayTally))
             .ToList();
 
         var stmtRows = baseRows
             .Where(l => l.StatementLine is not null)
-            .Where(l => !SplitShowUnmatchedOnly || (l.AahEntries.Count == 0 && l.TallyEntries.Count == 0 && !l.IsResolved && l.Status != LedgerMatchStatus.ContraLoop))
-            .Select(l => new SplitStatementDisplayRow { Match = l, Line = l.StatementLine! })
+            .Where(l => !SplitShowUnmatchedOnly || ((twoWayTally || l.AahEntries.Count == 0) && l.TallyEntries.Count == 0 && !l.IsResolved && l.Status != LedgerMatchStatus.ContraLoop))
+            .Select(l => new SplitStatementDisplayRow { Match = l, Line = l.StatementLine!, HideAahDetails = twoWayTally })
             .ToList();
 
         var bookRows = baseRows
-            .Where(l => l.AahEntries.Count > 0 || l.TallyEntries.Count > 0)
-            .Where(l => !SplitShowUnmatchedOnly || l.StatementLine is null || l.Status is LedgerMatchStatus.TallyAahMismatch or LedgerMatchStatus.MissingInTally)
-            .Select(l => new SplitBookDisplayRow { Match = l })
+            .Where(l => twoWayTally ? l.TallyEntries.Count > 0 : (l.AahEntries.Count > 0 || l.TallyEntries.Count > 0))
+            .Where(l => !SplitShowUnmatchedOnly || l.StatementLine is null || (!twoWayTally && l.Status is LedgerMatchStatus.TallyAahMismatch or LedgerMatchStatus.MissingInTally))
+            .Select(l => new SplitBookDisplayRow { Match = l, HideAahDetails = twoWayTally })
             .ToList();
 
         SplitStatementRows.ReplaceRange(stmtRows);
@@ -1110,24 +1420,27 @@ public sealed partial class LedgerVerificationViewModel
             {
                 if (m.StatementLine is not null && m.Status is LedgerMatchStatus.Matched3Way or LedgerMatchStatus.MatchedRounding)
                     continue;
-                foreach (var a in m.AahEntries)
+                if (ShowAahBlock)
                 {
-                    var row = new ManualLinkCandidateRow
+                    foreach (var a in m.AahEntries)
                     {
-                        SourceSystem = "AAH",
-                        SourceModule = a.CleanModuleName,
-                        TargetEntryKey = a.EntryId,
-                        Date = a.Date,
-                        DisplayDoc = a.DisplayDoc,
-                        ReferenceNumber = a.ReferenceNumber,
-                        OtherLedgers = a.OtherLedgers,
-                        Narration = a.Narration,
-                        Debit = a.Debit,
-                        Credit = a.Credit,
-                        Entry = a
-                    };
-                    if (q.Length == 0 || row.SummaryLabel.Contains(q, StringComparison.OrdinalIgnoreCase))
-                        list.Add(row);
+                        var row = new ManualLinkCandidateRow
+                        {
+                            SourceSystem = "AAH",
+                            SourceModule = a.CleanModuleName,
+                            TargetEntryKey = a.EntryId,
+                            Date = a.Date,
+                            DisplayDoc = a.DisplayDoc,
+                            ReferenceNumber = a.ReferenceNumber,
+                            OtherLedgers = a.OtherLedgers,
+                            Narration = a.Narration,
+                            Debit = a.Debit,
+                            Credit = a.Credit,
+                            Entry = a
+                        };
+                        if (q.Length == 0 || row.SummaryLabel.Contains(q, StringComparison.OrdinalIgnoreCase))
+                            list.Add(row);
+                    }
                 }
                 foreach (var t in m.TallyEntries)
                 {
@@ -1343,8 +1656,10 @@ public sealed partial class LedgerVerificationViewModel
         ResolutionKindChoice = !string.IsNullOrWhiteSpace(match.ResolutionKind) ? match.ResolutionKind : "Reconciled";
         ResolutionRemarkText = match.ResolutionRemark ?? string.Empty;
 
+        ForceShowAahInInspector = false;
         OnPropertyChanged(nameof(HasInspectedAahDetail));
         OnPropertyChanged(nameof(NoInspectedAahDetail));
+        OnPropertyChanged(nameof(ShouldShowAahInInspector));
         OnPropertyChanged(nameof(HasInspectedTallyDetail));
         OnPropertyChanged(nameof(NoInspectedTallyDetail));
         OnPropertyChanged(nameof(IsInspectorReadOnlyMode));
@@ -1361,11 +1676,13 @@ public sealed partial class LedgerVerificationViewModel
             PopulateAlterFormFromDetail(InspectedAahDetail);
 
         IsVoucherInspectorOpen = true;
+        BlockLayoutChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void CloseVoucherInspector()
     {
         IsVoucherInspectorOpen = false;
+        ForceShowAahInInspector = false;
         IsAlterModeActive = false;
         IsDeleteConfirmVisible = false;
         InspectorErrorMessage = string.Empty;
@@ -1666,16 +1983,16 @@ public sealed partial class LedgerVerificationViewModel
     private bool CanBulkLinkSelectedRows()
     {
         if (IsBusy || !CanWriteData || _selectedLineRows.Count < 2) return false;
-        var stmts = _selectedLineRows.Where(r => r.Model.StatementLine is not null && r.Model.AahEntries.Count == 0 && r.Model.TallyEntries.Count == 0).ToList();
-        var books = _selectedLineRows.Where(r => r.Model.StatementLine is null && (r.Model.AahEntries.Count > 0 || r.Model.TallyEntries.Count > 0)).ToList();
+        var stmts = _selectedLineRows.Where(r => r.Model.StatementLine is not null && (!ShowAahBlock || r.Model.AahEntries.Count == 0) && r.Model.TallyEntries.Count == 0).ToList();
+        var books = _selectedLineRows.Where(r => r.Model.StatementLine is null && ((ShowAahBlock && r.Model.AahEntries.Count > 0) || r.Model.TallyEntries.Count > 0)).ToList();
         return stmts.Count == 1 && books.Count >= 1;
     }
 
     private async Task BulkLinkSelectedRowsAsync()
     {
         if (!CanBulkLinkSelectedRows()) return;
-        var stmt = _selectedLineRows.First(r => r.Model.StatementLine is not null && r.Model.AahEntries.Count == 0 && r.Model.TallyEntries.Count == 0).Model;
-        var books = _selectedLineRows.Where(r => r.Model.StatementLine is null && (r.Model.AahEntries.Count > 0 || r.Model.TallyEntries.Count > 0)).Select(r => r.Model).ToList();
+        var stmt = _selectedLineRows.First(r => r.Model.StatementLine is not null && (!ShowAahBlock || r.Model.AahEntries.Count == 0) && r.Model.TallyEntries.Count == 0).Model;
+        var books = _selectedLineRows.Where(r => r.Model.StatementLine is null && ((ShowAahBlock && r.Model.AahEntries.Count > 0) || r.Model.TallyEntries.Count > 0)).Select(r => r.Model).ToList();
         foreach (var b in books)
             await SaveManualLinksBetweenAsync(stmt, b, "Bulk manual link", skipReconcile: true);
         await ReconcileCurrentLiveAsync();
@@ -1904,6 +2221,11 @@ public sealed partial class LedgerVerificationViewModel
 
     private void RaiseExtensionCommandCanExecuteChanged()
     {
+        ToggleBlockVisibilityCommand?.RaiseCanExecuteChanged();
+        MoveBlockLeftCommand?.RaiseCanExecuteChanged();
+        MoveBlockRightCommand?.RaiseCanExecuteChanged();
+        ResetBlockLayoutCommand?.RaiseCanExecuteChanged();
+        ToggleInspectorAahPaneCommand?.RaiseCanExecuteChanged();
         InspectLineCommand?.RaiseCanExecuteChanged();
         OpenLineInModuleCommand?.RaiseCanExecuteChanged();
         OpenManualLinkForLineCommand?.RaiseCanExecuteChanged();

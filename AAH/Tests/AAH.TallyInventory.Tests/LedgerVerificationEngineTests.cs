@@ -61,6 +61,9 @@ internal static class LedgerVerificationEngineTests
         TestManualMappingVoucherInspectorAlterDeleteAndTier3Features();
         Console.WriteLine("PASS: Tier 1-3 upgrades (Manual Pass 0 links, Row Resolutions, Voucher Inspector/Alter/Delete/Import, Whole-Client Remap, Multi-Line Split Journal, Detailed Sync Errors, Profile/Rule Inline Edit, Sub-Ledger & Overview Drift) verified.");
 
+        TestHideableAndRearrangeableBlocksAndStatementVsTallyMode();
+        Console.WriteLine("PASS: Hideable AAH block (default 2-Way Statement <-> Tally XML mode, SQLite layout persistence & core-block guard, 3-Way toggle parity, and XAML/code-behind placement contracts) verified.");
+
         TestUploadedCl017RealPdfsIfPresent();
     }
 
@@ -2614,5 +2617,262 @@ internal static class LedgerVerificationEngineTests
         var entry = zip.CreateEntry(entryName);
         using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
         writer.Write(content);
+    }
+
+    private static void TestHideableAndRearrangeableBlocksAndStatementVsTallyMode()
+    {
+        using var bundle = new RepoBundle(clientId: 88, fy: "2025-26");
+
+        // 1. Default layout: AAH hidden, order = Statement | Tally | Aah | Reconciliation
+        var defaults = bundle.VerificationRepo.GetLayoutPreferences();
+        Check(!defaults.ShowAahBlock, "ShowAahBlock should default to false (hidden).");
+        Check(defaults.ShowStatementBlock && defaults.ShowTallyBlock && defaults.ShowReconciliationBlock,
+            "Statement, Tally, and Reconciliation blocks should be visible by default.");
+        Check(defaults.BlockOrder.SequenceEqual([
+            LedgerVerificationBlockKind.Statement,
+            LedgerVerificationBlockKind.Tally,
+            LedgerVerificationBlockKind.Aah,
+            LedgerVerificationBlockKind.Reconciliation
+        ]), $"Unexpected default block order: {string.Join(", ", defaults.BlockOrder)}");
+
+        // 2. Guard against hiding every core book block + custom order persistence
+        bundle.VerificationRepo.SaveLayoutPreferences(new LedgerVerificationLayoutPreferences
+        {
+            ShowStatementBlock = false,
+            ShowTallyBlock = false,
+            ShowAahBlock = false,
+            ShowReconciliationBlock = true,
+            BlockOrder =
+            [
+                LedgerVerificationBlockKind.Reconciliation,
+                LedgerVerificationBlockKind.Tally,
+                LedgerVerificationBlockKind.Statement,
+                LedgerVerificationBlockKind.Aah
+            ]
+        });
+
+        var normalizedAllHidden = bundle.VerificationRepo.GetLayoutPreferences();
+        Check(normalizedAllHidden.ShowStatementBlock || normalizedAllHidden.ShowTallyBlock || normalizedAllHidden.ShowAahBlock,
+            "Repository normalization must keep at least one core book block visible.");
+        Check(normalizedAllHidden.BlockOrder.SequenceEqual([
+            LedgerVerificationBlockKind.Reconciliation,
+            LedgerVerificationBlockKind.Tally,
+            LedgerVerificationBlockKind.Statement,
+            LedgerVerificationBlockKind.Aah
+        ]), "Custom block order should persist in SQLite.");
+
+        // 3. Reconcile in 2-Way Statement <-> Tally XML mode while AAH is hidden
+        var statement = new ParsedPartyStatement
+        {
+            PartyName = "Kaveri Distributors",
+            OpeningBalanceSigned = 0m,
+            ClosingBalanceSigned = -25000m,
+            StatementRawOpeningBalance = 0m,
+            StatementRawClosingBalance = 25000m,
+            Perspective = StatementPerspective.VendorMirror,
+            Lines =
+            [
+                new ParsedStatementLine
+                {
+                    LineNumber = 1,
+                    Date = new DateTime(2025, 4, 10),
+                    StatementType = "Invoice",
+                    DocNo = "INV-101",
+                    OdnOrTaxDocNo = "INV-101",
+                    Particulars = "Tax Invoice INV-101",
+                    BookCredit = 15000m,
+                    StatementDebit = 15000m
+                },
+                new ParsedStatementLine
+                {
+                    LineNumber = 2,
+                    Date = new DateTime(2025, 4, 15),
+                    StatementType = "Receipt",
+                    DocNo = "PAY-202",
+                    PaymentRef = "PAY-202",
+                    Particulars = "NEFT Payment PAY-202",
+                    BookDebit = 10000m,
+                    StatementCredit = 10000m
+                },
+                new ParsedStatementLine
+                {
+                    LineNumber = 3,
+                    Date = new DateTime(2025, 4, 20),
+                    StatementType = "Invoice",
+                    DocNo = "INV-303",
+                    OdnOrTaxDocNo = "INV-303",
+                    Particulars = "Missing Invoice INV-303",
+                    BookCredit = 20000m,
+                    StatementDebit = 20000m
+                }
+            ]
+        };
+
+        var snapshot = new PartyBookLedgerSnapshot
+        {
+            ClientId = 88,
+            FinancialYear = "2025-26",
+            PartyLedgerName = "Kaveri Distributors",
+            PartyGroup = "Sundry Creditors",
+            AahOpeningBalance = 0m,
+            AahClosingBalance = 2500m,
+            TallyOpeningBalance = 0m,
+            TallyClosingBalance = -10000m,
+            AahEntries =
+            [
+                new PartyLedgerBookEntry
+                {
+                    EntryId = "AAH-202",
+                    SourceSystem = "AAH",
+                    SourceModule = "Banking",
+                    Date = new DateTime(2025, 4, 15),
+                    VoucherType = "Payment",
+                    VoucherNumber = "PAY-202",
+                    ReferenceNumber = "PAY-202",
+                    Narration = "NEFT Payment PAY-202",
+                    Debit = 10000m
+                },
+                new PartyLedgerBookEntry
+                {
+                    EntryId = "AAH-EXTRA-ONLY",
+                    SourceSystem = "AAH",
+                    SourceModule = "Journal",
+                    Date = new DateTime(2025, 4, 25),
+                    VoucherType = "Journal",
+                    VoucherNumber = "JV-999",
+                    ReferenceNumber = "JV-999",
+                    Narration = "AAH-only noise entry",
+                    Credit = 7500m
+                }
+            ],
+            TallyEntries =
+            [
+                new PartyLedgerBookEntry
+                {
+                    EntryId = "TM-101",
+                    SourceSystem = "Tally",
+                    SourceModule = "TallyXml",
+                    MasterId = "TM-101",
+                    Date = new DateTime(2025, 4, 10),
+                    VoucherType = "Purchase",
+                    VoucherNumber = "INV-101",
+                    ReferenceNumber = "INV-101",
+                    Narration = "Purchase INV-101",
+                    Credit = 15000m
+                },
+                new PartyLedgerBookEntry
+                {
+                    EntryId = "TM-EXTRA-TALLY",
+                    SourceSystem = "Tally",
+                    SourceModule = "TallyXml",
+                    MasterId = "TM-EXTRA-TALLY",
+                    Date = new DateTime(2025, 4, 28),
+                    VoucherType = "Payment",
+                    VoucherNumber = "T-555",
+                    ReferenceNumber = "T-555",
+                    Narration = "Extra Tally Payment",
+                    Debit = 5000m
+                }
+            ]
+        };
+
+        var bookSource = new AccountingPartyLedgerBookSource(bundle.LedgerTotals, bundle.Masters, bundle.Banking, bundle.Tally, bundle.VerificationRepo);
+        var engine = new LedgerVerificationEngine(new PartyStatementFormatAnalyzer(repository: bundle.VerificationRepo), bookSource, bundle.VerificationRepo);
+        var twoWay = engine.Reconcile(statement, snapshot, compareMode: LedgerVerificationCompareMode.StatementVsTally);
+
+        Check(twoWay.CompareMode == LedgerVerificationCompareMode.StatementVsTally, "Result should record StatementVsTally mode.");
+        Check(Math.Abs(twoWay.UnexplainedDifference) <= 0.01m,
+            $"Statement <-> Tally bridge diff should close to 0.00 when all differences are explained, actual={twoWay.UnexplainedDifference}.");
+
+        var inv101TwoWay = twoWay.LineMatches.FirstOrDefault(m => m.StatementLine?.DocNo == "INV-101");
+        Check(inv101TwoWay is not null && inv101TwoWay.Status == LedgerMatchStatus.Matched3Way && inv101TwoWay.TallyEntries.Count == 1 && Math.Abs(inv101TwoWay.SignedDifference) <= 0.01m,
+            $"INV-101 matching Statement <-> Tally should be Matched3Way (Green) with 0.00 diff even without AAH entry (status={inv101TwoWay?.Status}, diff={inv101TwoWay?.SignedDifference}).");
+
+        var pay202TwoWay = twoWay.LineMatches.FirstOrDefault(m => m.StatementLine?.DocNo == "PAY-202");
+        Check(pay202TwoWay is not null && pay202TwoWay.Status == LedgerMatchStatus.MissingInTally && pay202TwoWay.SuggestedAction == DirectVoucherActionKind.SyncToTally,
+            $"PAY-202 present in AAH + Stmt but missing in Tally should surface MissingInTally / SyncToTally (status={pay202TwoWay?.Status}, action={pay202TwoWay?.SuggestedAction}).");
+
+        var inv303TwoWay = twoWay.LineMatches.FirstOrDefault(m => m.StatementLine?.DocNo == "INV-303");
+        Check(inv303TwoWay is not null && inv303TwoWay.Status == LedgerMatchStatus.MissingInBooks,
+            $"INV-303 missing in both AAH and Tally should remain MissingInBooks (actual={inv303TwoWay?.Status}).");
+
+        Check(!twoWay.LineMatches.Any(m => m.AahEntries.Any(a => a.EntryId == "AAH-EXTRA-ONLY")),
+            "AAH-only orphan entry should not pollute Statement <-> Tally 2-Way mode.");
+
+        var tallyExtraTwoWay = twoWay.LineMatches.FirstOrDefault(m => m.TallyEntries.Any(t => t.MasterId == "TM-EXTRA-TALLY"));
+        Check(tallyExtraTwoWay is not null && tallyExtraTwoWay.Status == LedgerMatchStatus.MissingInStatement,
+            "Extra Tally XML entry missing in Statement should appear as MissingInStatement.");
+
+        var day10 = twoWay.DailyRows.FirstOrDefault(d => d.Date == new DateTime(2025, 4, 10));
+        Check(day10 is not null && day10.Status == LedgerMatchStatus.Matched3Way && Math.Abs(day10.StatementVsTallyDifference) <= 0.01m,
+            "Daily running balance for 10-Apr should match between Statement and Tally XML in 2-Way mode.");
+
+        // 4. Toggle AAH back ON -> full 3-Way reconciliation catches AAH <-> Tally drift & AAH-only entry
+        var threeWay = engine.Reconcile(statement, snapshot, compareMode: LedgerVerificationCompareMode.ThreeWay);
+        Check(threeWay.CompareMode == LedgerVerificationCompareMode.ThreeWay, "Result should record ThreeWay mode.");
+
+        var inv101ThreeWay = threeWay.LineMatches.First(m => m.StatementLine?.DocNo == "INV-101");
+        Check(inv101ThreeWay.Status == LedgerMatchStatus.TallyAahMismatch,
+            $"In 3-Way mode INV-101 missing AAH should flag TallyAahMismatch, actual={inv101ThreeWay.Status}.");
+        Check(threeWay.LineMatches.Any(m => m.AahEntries.Any(a => a.EntryId == "AAH-EXTRA-ONLY")),
+            "In 3-Way mode AAH-only entry should surface for audit.");
+
+        // 5. View XAML & code-behind contract verification
+        var xamlPath = ResolveRepoFile("AAH", "src", "AccountingAutomationHub.Desktop", "Views", "LedgerVerificationView.xaml");
+        var codeBehindPath = ResolveRepoFile("AAH", "src", "AccountingAutomationHub.Desktop", "Views", "LedgerVerificationView.xaml.cs");
+        Check(File.Exists(xamlPath) && File.Exists(codeBehindPath),
+            $"Could not locate LedgerVerificationView XAML/code-behind at {xamlPath}");
+
+        var xaml = File.ReadAllText(xamlPath);
+        var codeBehind = File.ReadAllText(codeBehindPath);
+        foreach (var requiredXamlToken in new[]
+        {
+            "x:Name=\"KpiCardsGrid\"",
+            "views:LedgerBlockColumn.Kind=\"Statement\"",
+            "views:LedgerBlockColumn.Kind=\"Tally\"",
+            "views:LedgerBlockColumn.Kind=\"Aah\"",
+            "views:LedgerBlockColumn.Kind=\"Reconciliation\"",
+            "ItemsSource=\"{Binding OrderedBlockItems}\"",
+            "ToggleBlockVisibilityCommand",
+            "MoveBlockLeftCommand",
+            "MoveBlockRightCommand",
+            "ResetBlockLayoutCommand",
+            "CanUserReorderColumns=\"True\"",
+            "ColumnReordered=\"LineMatchDataGrid_ColumnReordered\"",
+            "x:Name=\"SplitPanesGrid\"",
+            "x:Name=\"DailyBalanceGrid\"",
+            "x:Name=\"MonthlyClosingGrid\"",
+            "x:Name=\"OverviewPartiesGrid\"",
+            "x:Name=\"InspectorPanesGrid\""
+        })
+        {
+            Check(xaml.Contains(requiredXamlToken, StringComparison.Ordinal),
+                $"LedgerVerificationView.xaml missing required token: {requiredXamlToken}");
+        }
+
+        foreach (var requiredCsToken in new[]
+        {
+            "class LedgerBlockColumn",
+            "ApplyBlockLayout()",
+            "LineMatchDataGrid_ColumnReordered",
+            "BlockChip_Drop"
+        })
+        {
+            Check(codeBehind.Contains(requiredCsToken, StringComparison.Ordinal),
+                $"LedgerVerificationView.xaml.cs missing required token: {requiredCsToken}");
+        }
+    }
+
+    private static string ResolveRepoFile(params string[] parts)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine([dir.FullName, .. parts]);
+            if (File.Exists(candidate))
+                return candidate;
+            dir = dir.Parent;
+        }
+        return Path.Combine([Directory.GetCurrentDirectory(), .. parts]);
     }
 }
