@@ -32,6 +32,46 @@ internal static class InvoiceOcrChildBridge
     // Local CPU single-invoice extraction gate so CPU RapidOCR / local GGUF never thrash RAM across concurrent scans.
     private static readonly SemaphoreSlim ExtractionQueue = new(1, 1);
     internal static bool HasActiveLocalExtraction => ExtractionQueue.CurrentCount == 0;
+    // v4.0.0.757: Pause new Child dispatches briefly when InvoiceVisionAutoUpdateService has a verified update staged
+    // so long 100+ photo queues drain and install the new Child version cleanly instead of deferring indefinitely.
+    private static readonly object ChildUpdatePauseLock = new();
+    private static TaskCompletionSource<bool>? _childUpdateResumeTcs;
+
+    internal static void BeginChildUpdatePause()
+    {
+        lock (ChildUpdatePauseLock)
+        {
+            if (_childUpdateResumeTcs is null || _childUpdateResumeTcs.Task.IsCompleted)
+                _childUpdateResumeTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+    }
+
+    internal static void EndChildUpdatePause()
+    {
+        TaskCompletionSource<bool>? toRelease;
+        lock (ChildUpdatePauseLock)
+        {
+            toRelease = _childUpdateResumeTcs;
+            _childUpdateResumeTcs = null;
+        }
+        toRelease?.TrySetResult(true);
+    }
+
+    private static async Task WaitWhileChildUpdatePausedAsync(CancellationToken ct)
+    {
+        Task? waitTask;
+        lock (ChildUpdatePauseLock)
+        {
+            waitTask = _childUpdateResumeTcs?.Task;
+        }
+        if (waitTask is not null)
+        {
+            using var reg = ct.Register(() => { });
+            var delay = Task.Delay(TimeSpan.FromMinutes(4), ct);
+            await Task.WhenAny(waitTask, delay).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
+        }
+    }
     // Remote GPU dynamic multi-slot gate: scales automatically to (ocrParallelSlots + 1) when remote CUDA GPU worker is healthy.
     internal static readonly DynamicExtractionSlotGate RemoteGpuExtractionGate = new();
     private static readonly TimeSpan ExtractionInactivityTimeout = TimeSpan.FromMinutes(8);
@@ -240,6 +280,7 @@ internal static class InvoiceOcrChildBridge
         var acquiredRemoteGate = false;
         try
         {
+            await WaitWhileChildUpdatePausedAsync(cancellationToken).ConfigureAwait(false);
             ComputeSystemStatus? computeStatus = null;
             try
             {

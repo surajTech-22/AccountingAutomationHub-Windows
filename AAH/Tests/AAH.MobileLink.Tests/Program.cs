@@ -5409,16 +5409,49 @@ internal static class Program
                 rows = Array.Empty<object>()
             });
             server.RegisterQueuedMobileScanForTest(client.Id, fy, "SUMCONT-P1", [s1], s1Json,
-                "Bill No: E8650\nBill Date: 27/11/2026", "Ready", baseTime.AddMinutes(5));
+                "INVOICEVISION V2 EXTRACTION (LightOnOCR-2-1B-P2 · 4.0s · 1 page(s))\nSource SHA-256: 1111111111111111111111111111111111111111111111111111111111111111\nBill No: E8650\nBill Date: 27/11/2026", "Ready", baseTime.AddMinutes(5));
             server.RegisterQueuedMobileScanForTest(client.Id, fy, "SUMCONT-P2", [s2], s2Json,
-                "Page 3 of 2\nTAX INVOICE\nInvoice NO : E84502\nNet Payable Amt 26569.00", "Ready", baseTime.AddMinutes(5).AddSeconds(17));
+                "INVOICEVISION V2 EXTRACTION (LightOnOCR-2-1B-P2 · 3.0s · 1 page(s))\nSource SHA-256: 2222222222222222222222222222222222222222222222222222222222222222\nPage 3 of 2\nTAX INVOICE\nInvoice NO : E84502\nNet Payable Amt 26569.00", "Ready", baseTime.AddMinutes(5).AddSeconds(17));
             server.TryAutoLinkReadyInvoiceGroups(client.Id, fy, triggerOcr: false);
             var sumContRows = server.GetMobileInvoiceQueue(client.Id, fy)
                 .Where(x => x.ScanId.StartsWith("SUMCONT-", StringComparison.OrdinalIgnoreCase)).ToList();
             Check(sumContRows.Count == 1 && sumContRows[0].ImagePaths.Count == 2 && !sumContRows[0].IsDuplicate,
-                $"Items page E8650 + summary-only Page 2 E84502 MUST auto-merge and NOT be flagged as duplicate (got count={sumContRows.Count}).");
+                $"Items page E8650 + summary-only Page 2 E84502 with distinct Source SHA-256 headers MUST auto-merge and NOT be flagged as duplicate (got count={sumContRows.Count}).");
 
-            Console.WriteLine("PASS: v4.0.0.756 sparse continuation-page merging (E87029 stray date, INV9988 invoice-only, E8650+E84502 items+summary with future signature date rejected) verified.");
+            // 4. v4.0.0.757: Real distinct e-Invoice IRN labels MUST STILL block merging even with identical invoice number!
+            var ir1 = Path.Combine(tempDir, "realirn_1.jpg");
+            var ir2 = Path.Combine(tempDir, "realirn_2.jpg");
+            File.WriteAllBytes(ir1, Encoding.UTF8.GetBytes("REAL-IRN-BILL-A"));
+            File.WriteAllBytes(ir2, Encoding.UTF8.GetBytes("REAL-IRN-BILL-B"));
+            var irJson1 = JsonSerializer.Serialize(new
+            {
+                direction = "Purchase",
+                invoiceNumber = "INV7777",
+                invoiceDate = "2026-12-01",
+                invoiceTotal = "1000.00",
+                seller = new { name = "ABC", gstin = supplierGstin },
+                rows = new[] { new { description = "ITEM A", hsnSac = "1111", taxable = "950.00" } }
+            });
+            var irJson2 = JsonSerializer.Serialize(new
+            {
+                direction = "Purchase",
+                invoiceNumber = "INV7777",
+                invoiceDate = "2026-12-01",
+                invoiceTotal = "2000.00",
+                seller = new { name = "ABC", gstin = supplierGstin },
+                rows = new[] { new { description = "ITEM B", hsnSac = "2222", taxable = "1900.00" } }
+            });
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "REALIRN-1", [ir1], irJson1,
+                "Source SHA-256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ne-Invoice IRN: 3333333333333333333333333333333333333333333333333333333333333333\nInvoice No: INV7777", "Ready", baseTime.AddMinutes(8));
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "REALIRN-2", [ir2], irJson2,
+                "Source SHA-256: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\ne-Invoice IRN: 4444444444444444444444444444444444444444444444444444444444444444\nInvoice No: INV7777", "Ready", baseTime.AddMinutes(8).AddSeconds(15));
+            server.TryAutoLinkReadyInvoiceGroups(client.Id, fy, triggerOcr: false);
+            var irnRows = server.GetMobileInvoiceQueue(client.Id, fy)
+                .Where(x => x.ScanId.StartsWith("REALIRN-", StringComparison.OrdinalIgnoreCase)).ToList();
+            Check(irnRows.Count == 2 && irnRows.All(x => !x.HasMultiPageHint),
+                $"Distinct e-Invoice IRN labels MUST stay separate (got count={irnRows.Count}).");
+
+            Console.WriteLine("PASS: v4.0.0.757 Source SHA-256 header guard (non-IRN multi-page auto-merge unblocked, genuine distinct IRNs still separated) verified.");
         }
         finally
         {

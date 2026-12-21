@@ -4354,17 +4354,42 @@ public sealed class SecureLanServerService : IDisposable
         return prev[m];
     }
 
+    private static string StripSyntheticChildOcrHeader(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        var lines = text.Split('\n');
+        var sb = new StringBuilder(text.Length);
+        foreach (var rawLine in lines)
+        {
+            var trimmed = rawLine.Trim();
+            if (trimmed.StartsWith("INVOICEVISION V2 EXTRACTION", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("Source SHA-256:", StringComparison.OrdinalIgnoreCase) ||
+                Regex.IsMatch(trimmed, @"^Page\s+\d+\s+SHA-256\s*:", RegexOptions.IgnoreCase) ||
+                trimmed.StartsWith("Review notes:", StringComparison.OrdinalIgnoreCase) ||
+                trimmed.StartsWith("Info:", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            sb.AppendLine(rawLine);
+        }
+        return sb.ToString();
+    }
+
     private static string ExtractIrnHex(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return string.Empty;
-        var m = Regex.Match(text, @"(?:\bIRN\b[^0-9A-Za-z]{0,12})?([0-9a-fA-F]{64})\b");
+        // v4.0.0.757: Require an explicit IRN label and ignore SHA-256 photo hashes (e.g. "Source SHA-256: <64-hex>"
+        // injected by InvoiceOcrChildBridge) so non-e-Invoice multi-page scans are NEVER treated as distinct IRNs.
+        var cleaned = StripSyntheticChildOcrHeader(text);
+        var m = Regex.Match(cleaned, @"\bIRN\b[^0-9A-Za-z\r\n]{0,16}([0-9a-fA-F]{64})\b", RegexOptions.IgnoreCase);
         return m.Success ? m.Groups[1].Value.ToLowerInvariant() : string.Empty;
     }
 
     private static DateTime? ExtractDateFromRawOcr(string? text)
     {
         if (string.IsNullOrWhiteSpace(text)) return null;
-        var m = Regex.Match(text, @"\b(?:Invoice\s*Date|Dated|Date)\s*[:\-]?\s*(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}-[A-Za-z]{3}-\d{2,4})\b", RegexOptions.IgnoreCase);
+        var cleaned = StripSyntheticChildOcrHeader(text);
+        var m = Regex.Match(cleaned, @"(?<!Ack\s)\b(?:Invoice\s*Date|Bill\s*Date|Dated|Date)\s*[:\-]?\s*(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|\d{4}-\d{2}-\d{2}|\d{1,2}-[A-Za-z]{3}-\d{2,4})\b", RegexOptions.IgnoreCase);
         return m.Success ? ParseDateSafe(m.Groups[1].Value) : null;
     }
 
@@ -6090,6 +6115,7 @@ public sealed class SecureLanServerService : IDisposable
                 _ = RunMobileInvoiceDocumentOcrAsync(row, client);
             }
         }
+        TryAutoLinkReadyInvoiceGroups(clientId, client.FinancialYear, triggerOcr);
         MobileLinkChanged?.Invoke(this, EventArgs.Empty);
         var summary = $"Restored {addedRows.Count} invoice(s) ({totalFiles} page(s)) from backup" +
                       (dupCount > 0 ? $" · {dupCount} duplicate(s) flagged" : "") + ".";
