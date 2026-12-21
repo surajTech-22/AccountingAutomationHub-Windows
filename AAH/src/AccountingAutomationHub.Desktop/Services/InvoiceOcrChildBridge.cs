@@ -807,6 +807,18 @@ internal static class InvoiceOcrChildBridge
             blockingFlags.Add("INVOICEVISION_ACTION_REQUIRED_REVIEW_NEEDED");
         }
 
+        var separateInvoicesDetected = src.TryGetProperty("separateInvoicesDetected", out var sepEl) && sepEl.ValueKind == JsonValueKind.True;
+        var separateInvoiceSummary = S(src, "separateInvoiceSummary");
+        if (separateInvoicesDetected)
+        {
+            root["separateInvoicesDetected"] = true;
+            if (separateInvoiceSummary.Length > 0) root["separateInvoiceSummary"] = separateInvoiceSummary;
+            var sepFlag = separateInvoiceSummary.Length > 0
+                ? $"SEPARATE_INVOICES_MERGED: {separateInvoiceSummary} are separate invoices — unlink/split required."
+                : "SEPARATE_INVOICES_MERGED: Multiple separate invoices detected in one scan — unlink/split required.";
+            blockingFlags.Insert(0, sepFlag);
+        }
+
         var distinctBlockingFlags = blockingFlags.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         root["ocrBlockingFlags"] = new JsonArray(distinctBlockingFlags.Select(x => (JsonNode?)JsonValue.Create(x)).ToArray());
         root["ocrRequiresExplicitReconciliation"] = distinctBlockingFlags.Length > 0;
@@ -851,6 +863,8 @@ internal static class InvoiceOcrChildBridge
             ItemRowCount = rows.Count,
             SummarySlabCount = slabs.Count,
             BlockingFlagCount = distinctBlockingFlags.Length,
+            SeparateInvoicesDetected = separateInvoicesDetected,
+            SeparateInvoiceSummary = separateInvoiceSummary,
             ElapsedSeconds = elapsed,
             Authority = $"InvoiceVision v2 ({engineUsed} · {elapsed:0.0}s · {(sourceSha256List.Count > 1 ? sourceSha256List.Count + " pages · " : "")}{rows.Count} row(s), {(distinctBlockingFlags.Length == 0 ? "math balanced" : distinctBlockingFlags.Length + " review note(s)")}{(memoryApplied ? " · AI memory" : "")})"
         };

@@ -1456,6 +1456,7 @@ internal static class Program
             VerifyV400719MobileAndLanParityTest();
             VerifyV400720DataGridAndSuspenseLedgerMasterTest();
             VerifyV400753InvoiceVisionErrorGatePostTaxDiscountAndDeepRerunTest();
+            VerifyV400755SeparateInvoiceGuardAndAutoUnlinkTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -5110,6 +5111,165 @@ internal static class Program
                 $"Sales Tally XML must post Discount Allowed (200.00 Dr) separately from Round Off (0.20 Dr) and Customer (979.80 Dr):\n{saleVchStr}");
 
             Console.WriteLine("PASS: v4.0.0.753 InvoiceVision error gating, REVIEW badge, Teach AI gate, Post-Tax Discount ledger posting (Discount Received / Discount Allowed), legacy zero-drift, and clean deep rerun verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400755SeparateInvoiceGuardAndAutoUnlinkTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "aah-v400755-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempDir);
+            SqliteConnection.ClearAllPools();
+
+            var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
+            const string fy = "2026-27";
+            const string clientGstin = "29ABZPB5530G1ZE";
+            const string supplierGstin = "29AAMFG4322R1ZQ";
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "CL755",
+                ClientName = "BALAJI TRADING CO",
+                Gstin = clientGstin,
+                FinancialYear = fy
+            });
+
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            using var server = new SecureLanServerService(prefs);
+            server.EnsureInitializedForUi();
+
+            var img1 = Path.Combine(tempDir, "ganga_66420.jpg");
+            var img2 = Path.Combine(tempDir, "ganga_65420.jpg");
+            File.WriteAllBytes(img1, Encoding.UTF8.GetBytes("GANGANANDHI-INV-66420-PAGE1"));
+            File.WriteAllBytes(img2, Encoding.UTF8.GetBytes("GANGANANDHI-INV-65420-PAGE2"));
+
+            const string irn1 = "4dac0b037b7f84952004c33c1d1a1609ff76af3d09300fe59f3007ed2886c280";
+            const string irn2 = "6baab44ef48ac366ae97816c53eb8dcff337d5d38901230879f795544ce01a18";
+
+            // 1. Prevention: two standalone invoices with 1-digit-different numeric numbers (66420 vs 65420),
+            //    same supplier GSTIN, different dates/IRNs/totals MUST NEVER auto-merge!
+            var p1Json = JsonSerializer.Serialize(new
+            {
+                ocrEngine = "AAH-INVOICEVISION-V2",
+                ocrSourceSha256 = Sha256Hex(img1),
+                ocrBlockingFlags = Array.Empty<string>(),
+                direction = "Purchase",
+                invoiceNumber = "66420",
+                invoiceDate = "20-11-2026",
+                irn = irn1,
+                invoiceTotal = "67125.00",
+                seller = new { name = "GANGANANDHI OIL TRADERS", gstin = supplierGstin },
+                buyer = new { name = client.ClientName, gstin = clientGstin },
+                counterparty = new { name = "GANGANANDHI OIL TRADERS", gstin = supplierGstin },
+                rows = new[] { new { description = "SUNPURE SF 15 LTR", hsnSac = "15121910", taxable = "63928.58" } }
+            });
+            var p2Json = JsonSerializer.Serialize(new
+            {
+                ocrEngine = "AAH-INVOICEVISION-V2",
+                ocrSourceSha256 = Sha256Hex(img2),
+                ocrBlockingFlags = Array.Empty<string>(),
+                direction = "Purchase",
+                invoiceNumber = "65420",
+                invoiceDate = "17-11-2026",
+                irn = irn2,
+                invoiceTotal = "86390.00",
+                seller = new { name = "GANGANANDHI OIL TRADERS", gstin = supplierGstin },
+                buyer = new { name = client.ClientName, gstin = clientGstin },
+                counterparty = new { name = "GANGANANDHI OIL TRADERS", gstin = supplierGstin },
+                rows = new[] { new { description = "RUCHI GOLD PALM OIL", hsnSac = "15119020", taxable = "82276.20" } }
+            });
+
+            var s1 = server.RegisterQueuedMobileScanForTest(client.Id, fy, "GANGA-66420", [img1], p1Json,
+                $"Invoice No : 66420\nDated : 20/11/2026\nIRN : {irn1}\nBill Amount 67125.00", "Ready", DateTime.UtcNow);
+            var s2 = server.RegisterQueuedMobileScanForTest(client.Id, fy, "GANGA-65420", [img2], p2Json,
+                $"Invoice No : 65420\nDated : 17/11/2026\nIRN : {irn2}\nBill Amount 86390.00", "Ready", DateTime.UtcNow.AddSeconds(15));
+            server.TryAutoLinkReadyInvoiceGroups(client.Id, fy, triggerOcr: false);
+            var queueAfterPrevent = server.GetMobileInvoiceQueue(client.Id, fy);
+            Check(queueAfterPrevent.Count == 2 && queueAfterPrevent.All(x => x.ImagePaths.Count == 1) &&
+                  !s1.HasMultiPageHint && !s2.HasMultiPageHint,
+                $"Standalone bills 66420 & 65420 MUST NOT auto-merge or show multi-page hint (count={queueAfterPrevent.Count}, hints={s1.HasMultiPageHint}/{s2.HasMultiPageHint}).");
+
+            // Same-date purely numeric consecutive bills (e.g. 10001 & 10002) with distinct totals & no page markers also MUST NOT auto-merge!
+            var numA = Path.Combine(tempDir, "num_10001.jpg");
+            var numB = Path.Combine(tempDir, "num_10002.jpg");
+            File.WriteAllBytes(numA, Encoding.UTF8.GetBytes("CONSECUTIVE-BILL-10001"));
+            File.WriteAllBytes(numB, Encoding.UTF8.GetBytes("CONSECUTIVE-BILL-10002"));
+            var n1 = server.RegisterQueuedMobileScanForTest(client.Id, fy, "NUM-10001", [numA],
+                BuildPayloadJson(supplierGstin, clientGstin, "10001", "2026-11-20", 12500m, [Sha256Hex(numA)]),
+                "Invoice No : 10001\nDated : 20/11/2026\nBill Amount 12500.00", "Ready", DateTime.UtcNow.AddMinutes(1));
+            var n2 = server.RegisterQueuedMobileScanForTest(client.Id, fy, "NUM-10002", [numB],
+                BuildPayloadJson(supplierGstin, clientGstin, "10002", "2026-11-20", 18900m, [Sha256Hex(numB)]),
+                "Invoice No : 10002\nDated : 20/11/2026\nBill Amount 18900.00", "Ready", DateTime.UtcNow.AddMinutes(1).AddSeconds(10));
+            server.TryAutoLinkReadyInvoiceGroups(client.Id, fy, triggerOcr: false);
+            Check(!n1.HasMultiPageHint && !n2.HasMultiPageHint &&
+                  server.GetMobileInvoiceQueue(client.Id, fy).Count(x => x.ScanId is "NUM-10001" or "NUM-10002") == 2,
+                "Consecutive purely numeric same-day bills 10001 & 10002 without continuation markers must NEVER auto-merge.");
+
+            // 2. Auto-Unlink of an ALREADY-MERGED 2-page scan (no LinkedPages manifest, simulating crash-salvaged / phone-bundled scan)
+            var mergedImg1 = Path.Combine(tempDir, "merged_p1.jpg");
+            var mergedImg2 = Path.Combine(tempDir, "merged_p2.jpg");
+            File.WriteAllBytes(mergedImg1, Encoding.UTF8.GetBytes("MERGED-GANGA-66420-IMG"));
+            File.WriteAllBytes(mergedImg2, Encoding.UTF8.GetBytes("MERGED-GANGA-65420-IMG"));
+
+            var sepChildJson = JsonSerializer.Serialize(new
+            {
+                status = "ActionRequired",
+                separateInvoicesDetected = true,
+                separateInvoiceSummary = "Page 1 (Inv 66420, 2026-11-20, 67125.00) and Page 2 (Inv 65420, 2026-11-17, 86390.00)",
+                direction = "Purchase",
+                invoiceNumber = "66420",
+                invoiceDate = "2026-11-20",
+                taxableTotal = 140458.07m,
+                cgstTotal = 1598.21m,
+                sgstTotal = 1598.21m,
+                invoiceTotal = 86390.00m,
+                seller = new { name = "GANGANANDHI OIL TRADERS", gstin = supplierGstin },
+                buyer = new { name = client.ClientName, gstin = clientGstin },
+                rawOcrText = $"Invoice No : 66420\nDated : 20/11/2026\nIRN : {irn1}\nBill Amount 67125.00\n\n<!-- PAGE BREAK -->\n\nInvoice No : 65420\nDated : 17/11/2026\nIRN : {irn2}\nBill Amount 86390.00",
+                verification = new { isBalanced = false, errors = new[] { "SEPARATE_INVOICES_MERGED" }, warnings = Array.Empty<string>() }
+            });
+            var bridgeRes = InvoiceOcrChildBridge.ConvertResultJsonToMobileOcrResult(
+                sepChildJson, client, "{}", [Sha256Hex(mergedImg1), Sha256Hex(mergedImg2)], Path.Combine(tempDir, "sep.json"));
+            Check(bridgeRes.WasSuccessful && bridgeRes.SeparateInvoicesDetected && bridgeRes.BlockingFlagCount >= 1,
+                $"Expected bridge to propagate SeparateInvoicesDetected=true (det={bridgeRes.SeparateInvoicesDetected}, flags={bridgeRes.BlockingFlagCount}).");
+
+            var mergedScan = server.RegisterQueuedMobileScanForTest(client.Id, fy, "MERGED-GANGA-755", [mergedImg1, mergedImg2],
+                bridgeRes.PayloadJson, bridgeRes.RawOcrText, "Ready", DateTime.UtcNow.AddMinutes(5));
+            Check(mergedScan.ImagePaths.Count == 2 && SecureLanServerService.DetectDistinctInvoicesInMultiPageScan(mergedScan),
+                "DetectDistinctInvoicesInMultiPageScan must return true on merged distinct 2-page scan.");
+
+            var unlinked = server.TryAutoUnlinkDistinctInvoices(client.Id, fy, mergedScan.ScanId, triggerOcr: false);
+            Check(unlinked, "TryAutoUnlinkDistinctInvoices must automatically split merged distinct invoices.");
+
+            var splitRows = server.GetMobileInvoiceQueue(client.Id, fy)
+                .Where(x => x.ScanId.StartsWith("MERGED-GANGA-755", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            Check(splitRows.Count == 2 && splitRows.All(x => x.ImagePaths.Count == 1 && File.Exists(x.ImagePaths[0])),
+                $"Expected 2 individual 1-page scans after auto-unlink, got {splitRows.Count} (pages: {string.Join(",", splitRows.Select(r => r.ImagePaths.Count))}).");
+            Check(splitRows.All(x => string.IsNullOrEmpty(x.InvoiceNumber) && !x.HasReviewBlockingFlags),
+                "Auto-unlinked scans must have clean reset payloads free of stale merged invoice numbers/blocking flags.");
+
+            // Even if both split pages later receive identical invoice number (without any other queue item), explicitly unlinked SHA pair must NEVER auto-re-link!
+            splitRows[0].InvoiceNumber = "77889";
+            splitRows[0].DocumentOcrState = "Ready";
+            splitRows[1].InvoiceNumber = "77889";
+            splitRows[1].DocumentOcrState = "Ready";
+            server.TryAutoLinkReadyInvoiceGroups(client.Id, fy, triggerOcr: false);
+            var afterRelinkAttempt = server.GetMobileInvoiceQueue(client.Id, fy)
+                .Where(x => x.ScanId.StartsWith("MERGED-GANGA-755", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            Check(afterRelinkAttempt.Count == 2,
+                $"Auto-unlinked page pair must NEVER be re-linked automatically by TryAutoLinkReadyInvoiceGroups (got {afterRelinkAttempt.Count}).");
+
+            Console.WriteLine("PASS: v4.0.0.755 separate-invoice prevention (66420 vs 65420 & 10001 vs 10002), automatic unlink of merged 2-page scan, clean split payload reset, and no-auto-relink guard verified.");
         }
         finally
         {

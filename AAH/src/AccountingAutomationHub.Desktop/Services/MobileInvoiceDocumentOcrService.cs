@@ -1518,6 +1518,8 @@ internal sealed class MobileInvoiceDocumentOcrResult
     public int ItemRowCount { get; set; }
     public int SummarySlabCount { get; set; }
     public int BlockingFlagCount { get; set; }
+    public bool SeparateInvoicesDetected { get; set; }
+    public string SeparateInvoiceSummary { get; set; } = string.Empty;
     public string Authority { get; set; } = string.Empty;
     public string RecognitionLogPath { get; set; } = string.Empty;
     public string RecognitionStatusPath { get; set; } = string.Empty;
