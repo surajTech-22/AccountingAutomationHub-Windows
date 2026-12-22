@@ -1460,6 +1460,7 @@ internal static class Program
             VerifyV400756SparseContinuationMergeAndScrollStabilityTest();
             VerifyV400758DeferredStartupOcrAndClientActivationTest();
             VerifyV400759LanAutoUpdateAndLiveSyncTest();
+            VerifyV400760DuplicateSamePageExclusionAndReadySubsetAutoLinkTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -5614,5 +5615,157 @@ internal static class Program
             $"NetworkLiveRevisionTracker must seed monotonically above 1 across restarts (got {rev}).");
 
         Console.WriteLine("PASS: v4.0.0.759 LAN hands-free auto-update scripts, update-loop guard, and monotonic revision seed verified.");
+    }
+
+    private static void VerifyV400760DuplicateSamePageExclusionAndReadySubsetAutoLinkTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v400760-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        ApplicationDataPaths.ConfigureRootOverride(tempDir);
+        try
+        {
+            const string fy = "2026-27";
+            const string clientGstin = "29ABZPB5530G1ZE";
+            const string supplierGstin = "29AAQFM2308H1Z3";
+            var clientRepo = new SqliteClientRepository();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "CL760",
+                ClientName = "BALAJI TRADING CO",
+                Gstin = clientGstin,
+                FinancialYear = fy
+            });
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            using var server = new SecureLanServerService(prefs);
+            server.EnsureInitializedForUi();
+
+            // 1. E89660: Two photos of the SAME Page 1 (minor OCR qty/HSN variance + one missing Page 1 of 2) MUST NOT merge!
+            var dup1Img = Path.Combine(tempDir, "e89660_p1a.jpg");
+            var dup2Img = Path.Combine(tempDir, "e89660_p1b.jpg");
+            File.WriteAllBytes(dup1Img, Encoding.UTF8.GetBytes("E89660-PHOTO-A"));
+            File.WriteAllBytes(dup2Img, Encoding.UTF8.GetBytes("E89660-PHOTO-B"));
+            var dup1Json = JsonSerializer.Serialize(new
+            {
+                ocrEngine = "AAH-INVOICEVISION-V2",
+                ocrSourceSha256 = Sha256Hex(dup1Img),
+                direction = "Purchase",
+                invoiceNumber = "E89660",
+                invoiceDate = "2026-12-07",
+                invoiceTotal = "22476.00",
+                seller = new { name = "NANDI MARKETING", gstin = supplierGstin },
+                buyer = new { name = client.ClientName, gstin = clientGstin },
+                counterparty = new { name = "NANDI MARKETING", gstin = supplierGstin },
+                rows = new[]
+                {
+                    new { description = "COMFORT BLUE 18 ML SOUTH ED", hsnSac = "34025000", taxable = "29.77" },
+                    new { description = "COMFORT ED PINK JACONET 18ML", hsnSac = "34025000", taxable = "31.08" },
+                    new { description = "DOMEX SPECL TOILET CLEANING PWD", hsnSac = "34025000", taxable = "440.49" },
+                    new { description = "WHEEL GREEN BAR 160G", hsnSac = "34011942", taxable = "1647.42" },
+                }
+            });
+            var dup2Json = JsonSerializer.Serialize(new
+            {
+                ocrEngine = "AAH-INVOICEVISION-V2",
+                ocrSourceSha256 = Sha256Hex(dup2Img),
+                direction = "Purchase",
+                invoiceNumber = "E89660",
+                invoiceDate = "2026-12-07",
+                invoiceTotal = "22470.00",
+                seller = new { name = "NANDI MARKETING", gstin = supplierGstin },
+                buyer = new { name = client.ClientName, gstin = clientGstin },
+                counterparty = new { name = "NANDI MARKETING", gstin = supplierGstin },
+                rows = new[]
+                {
+                    new { description = "COMFORT BLUE 18 ML SOUTH ED", hsnSac = "", taxable = "29.70" },
+                    new { description = "COMFORT ED PINK JACONET 18ML", hsnSac = "", taxable = "31.18" },
+                    new { description = "DOMEX SPECL TOILET CLEANING PWD", hsnSac = "", taxable = "440.40" },
+                    new { description = "WHEEL GREEN BAR 160G", hsnSac = "", taxable = "1647.00" },
+                }
+            });
+            var e1 = server.RegisterQueuedMobileScanForTest(client.Id, fy, "E89660-A", [dup1Img], dup1Json,
+                "Page 1 of 2\nInvoice No: E89660\n<table><tbody><tr><td>1</td><td>COMFORT</td></tr></tbody></table>", "Ready", DateTime.UtcNow);
+            var e2 = server.RegisterQueuedMobileScanForTest(client.Id, fy, "E89660-B", [dup2Img], dup2Json,
+                "Invoice No: E89660\n<table><tbody><tr><td>1</td><td>COMFORT</td></tr></tbody></table>", "Ready", DateTime.UtcNow.AddSeconds(10));
+            server.TryAutoLinkReadyInvoiceGroups(client.Id, fy, triggerOcr: false);
+            var qE89 = server.GetMobileInvoiceQueue(client.Id, fy).Where(x => x.ScanId.StartsWith("E89660", StringComparison.Ordinal)).ToList();
+            Check(qE89.Count == 2 && qE89.All(x => x.ImagePaths.Count == 1) && qE89.Any(x => x.DuplicateKind == "InvoiceInQueue"),
+                $"Duplicate same-page photos of E89660 MUST NOT auto-merge (count={qE89.Count}, pages={string.Join(",", qE89.Select(x => x.ImagePaths.Count))}, dups={string.Join(",", qE89.Select(x => x.DuplicateKind))}).");
+
+            // 2. E87029: Ready Page 1 + Ready Page 2 auto-link immediately even while duplicate re-uploaded copies are still Processing!
+            var p53 = Path.Combine(tempDir, "e87029_p1.jpg");
+            var p54 = Path.Combine(tempDir, "e87029_p2.jpg");
+            var p53Dup = Path.Combine(tempDir, "e87029_p1_dup.jpg");
+            var p54Dup = Path.Combine(tempDir, "e87029_p2_dup.jpg");
+            File.WriteAllBytes(p53, Encoding.UTF8.GetBytes("E87029-PAGE-1"));
+            File.WriteAllBytes(p54, Encoding.UTF8.GetBytes("E87029-PAGE-2"));
+            File.WriteAllBytes(p53Dup, Encoding.UTF8.GetBytes("E87029-PAGE-1-REUPLOAD"));
+            File.WriteAllBytes(p54Dup, Encoding.UTF8.GetBytes("E87029-PAGE-2-REUPLOAD"));
+            var p53Json = JsonSerializer.Serialize(new
+            {
+                ocrEngine = "AAH-INVOICEVISION-V2",
+                ocrSourceSha256 = Sha256Hex(p53),
+                direction = "Purchase",
+                invoiceNumber = "E87029",
+                invoiceDate = "2026-11-30",
+                invoiceTotal = "42247.48",
+                seller = new { name = "NANDI MARKETING", gstin = supplierGstin },
+                buyer = new { name = client.ClientName, gstin = clientGstin },
+                counterparty = new { name = "NANDI MARKETING", gstin = supplierGstin },
+                rows = new[]
+                {
+                    new { description = "CMFT FAB CONDITIONER SS DESIRE 210ML", hsnSac = "34025000", taxable = "1000.00" },
+                    new { description = "SURF EXCEL MATIC TOP LOAD 2KG", hsnSac = "34025000", taxable = "2000.00" },
+                }
+            });
+            var p54Json = JsonSerializer.Serialize(new
+            {
+                ocrEngine = "AAH-INVOICEVISION-V2",
+                ocrSourceSha256 = Sha256Hex(p54),
+                direction = "Purchase",
+                invoiceNumber = "E87029",
+                invoiceDate = "",
+                invoiceTotal = "22.92",
+                seller = new { name = "NANDI MARKETING", gstin = supplierGstin },
+                buyer = new { name = client.ClientName, gstin = clientGstin },
+                counterparty = new { name = "NANDI MARKETING", gstin = supplierGstin },
+                rows = new[]
+                {
+                    new { description = "VIM LIQUID 190ML POUCH", hsnSac = "34025000", taxable = "19.42" },
+                }
+            });
+            var pendingDupJson = JsonSerializer.Serialize(new
+            {
+                direction = "Purchase",
+                invoiceNumber = "E87029",
+                invoiceDate = "2026-11-30",
+                invoiceTotal = "0.00",
+                seller = new { name = "NANDI MARKETING", gstin = supplierGstin },
+                buyer = new { name = client.ClientName, gstin = clientGstin },
+                counterparty = new { name = "NANDI MARKETING", gstin = supplierGstin },
+                rows = Array.Empty<object>()
+            });
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "E87029-53", [p53], p53Json,
+                "Page 1 of 2\nInvoice No: E87029\n<table><tbody><tr><td>1</td><td>CMFT</td></tr></tbody></table>", "Ready", DateTime.UtcNow.AddMinutes(2));
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "E87029-54", [p54], p54Json,
+                "Invoice No: E87029\n<table><tbody><tr><td>30</td><td>VIM LIQUID</td></tr></tbody></table>", "Ready", DateTime.UtcNow.AddMinutes(2).AddSeconds(15));
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "E87029-53-DUP", [p53Dup], pendingDupJson,
+                "Invoice No: E87029", "Pending", DateTime.UtcNow.AddMinutes(20));
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "E87029-54-DUP", [p54Dup], pendingDupJson,
+                "Invoice No: E87029", "Pending", DateTime.UtcNow.AddMinutes(20).AddSeconds(15));
+
+            server.TryAutoLinkReadyInvoiceGroups(client.Id, fy, triggerOcr: false);
+            var qE87 = server.GetMobileInvoiceQueue(client.Id, fy).Where(x => x.ScanId.StartsWith("E87029", StringComparison.Ordinal)).ToList();
+            var mergedE87 = qE87.FirstOrDefault(x => x.ImagePaths.Count == 2);
+            Check(mergedE87 is not null && qE87.Count == 3,
+                $"Ready E87029 Page 1 + Page 2 MUST auto-link immediately without waiting for Pending duplicate re-uploads (count={qE87.Count}, pages={string.Join(",", qE87.Select(x => $"{x.ScanId}:{x.ImagePaths.Count}"))}).");
+
+            Console.WriteLine("PASS: v4.0.0.760 duplicate same-page merge exclusion (E89660) and Ready-subset multi-page auto-link (E87029) verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
     }
 }
