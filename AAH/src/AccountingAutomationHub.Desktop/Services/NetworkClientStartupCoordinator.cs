@@ -8,7 +8,8 @@ public enum NetworkClientStartupMode
     PasswordOnly,
     RegistrationOtp,
     Enrollment,
-    UpdateRequired
+    UpdateRequired,
+    AutoUpdateScheduled
 }
 
 public sealed record NetworkClientStartupResult(NetworkClientStartupMode Mode, string Status, bool ForceUpdate = false);
@@ -40,6 +41,7 @@ public static class NetworkClientStartupCoordinator
         }
 
         FullUiNetworkClientApi? api = null;
+        NetworkUpdateStatus? startupUpdateStatus = null;
         try
         {
             Report(reportStatus, "Checking Main Server over the preferred Internet/private route, with LAN fallback...");
@@ -75,6 +77,30 @@ public static class NetworkClientStartupCoordinator
             }
             if (api is null || update is null)
                 throw new InvalidOperationException("No configured private Main Server route could be reached. Check the Internet/private-VPN route or office LAN connection.", lastConnectionError);
+            startupUpdateStatus = update;
+
+            // v4.0.0.759: Automatically apply any approved newer LAN package from Main Server on startup
+            // without requiring a manual Force Update toggle or modal click.
+            if (update.UpdateRequired && update.UpdateRingEnabled && !string.IsNullOrWhiteSpace(update.ApprovedSha256) &&
+                NetworkClientSelfUpdateService.IsUpdateApplicable(api.AppVersion, update.ApprovedVersion))
+            {
+                try
+                {
+                    Report(reportStatus, $"Downloading verified AAH LAN {update.ApprovedVersion} update from Main Server...");
+                    var scheduled = await NetworkClientSelfUpdateService.DownloadVerifyAndScheduleAsync(api, owner: null, forced: update.ForceUpdate);
+                    if (scheduled)
+                    {
+                        Report(reportStatus, $"AAH LAN {update.ApprovedVersion} verified. Restarting automatically...");
+                        return new(NetworkClientStartupMode.AutoUpdateScheduled, $"AAH LAN {update.ApprovedVersion} scheduled for automatic restart.", update.ForceUpdate);
+                    }
+                }
+                catch (Exception updateEx)
+                {
+                    NetworkClientStartupLog.WriteException("Automatic LAN startup self-update failed", updateEx);
+                    if (update.ForceUpdate)
+                        return new(NetworkClientStartupMode.UpdateRequired, $"Main Server requires AAH LAN {update.ApprovedVersion} before login. {Friendly(updateEx)}", true);
+                }
+            }
             if (update.ForceUpdate)
                 return new(NetworkClientStartupMode.UpdateRequired, $"Main Server requires AAH LAN {update.ApprovedVersion} before login.", true);
             if (update.RegistrationOtpRequired)
@@ -111,7 +137,8 @@ public static class NetworkClientStartupCoordinator
                 var identity = await WithTimeoutAsync(api.RestoreSessionAsync(saved.SessionToken), AuthenticationTimeout, "Saved LAN session restore");
                 ApplyIdentity(api, identity);
                 Report(reportStatus, "Refreshing authorised read-only data. A large first sync can take a few minutes...");
-                await WithTimeoutAsync(api.DownloadReadOnlySnapshotAsync(), SnapshotTimeout, "Authorised LAN data refresh");
+                if (await WithTimeoutAsync(api.DownloadReadOnlySnapshotAsync(), SnapshotTimeout, "Authorised LAN data refresh"))
+                    RecordStartupRevisions(startupUpdateStatus);
                 Report(reportStatus, "Saved LAN session restored. Opening workspace...");
                 return new(NetworkClientStartupMode.SilentReady, "Saved LAN session restored.");
             }
@@ -137,7 +164,8 @@ public static class NetworkClientStartupCoordinator
                 var identity = await WithTimeoutAsync(api.TrustedLoginAsync(login.User, login.Password), AuthenticationTimeout, "Saved LAN sign-in");
                 ApplyIdentity(api, identity);
                 Report(reportStatus, "Refreshing authorised read-only data. A large first sync can take a few minutes...");
-                await WithTimeoutAsync(api.DownloadReadOnlySnapshotAsync(), SnapshotTimeout, "Authorised LAN data refresh");
+                if (await WithTimeoutAsync(api.DownloadReadOnlySnapshotAsync(), SnapshotTimeout, "Authorised LAN data refresh"))
+                    RecordStartupRevisions(startupUpdateStatus);
                 Report(reportStatus, "Saved sign-in authenticated. Opening workspace...");
                 return new(NetworkClientStartupMode.SilentReady, "Saved User ID/password authenticated silently.");
             }
@@ -202,6 +230,16 @@ public static class NetworkClientStartupCoordinator
 
     private static string Friendly(Exception exception)
         => exception is TimeoutException ? exception.Message : exception.Message.Trim();
+
+    private static void RecordStartupRevisions(NetworkUpdateStatus? status)
+    {
+        if (status is null) return;
+        if (status.AuthorizationRevision > 0) NetworkClientRuntime.AuthorizationRevision = status.AuthorizationRevision;
+        if (status.DevicePolicyRevision > 0) NetworkClientRuntime.DevicePolicyRevision = status.DevicePolicyRevision;
+        if (status.ClientAccessRevision > 0) NetworkClientRuntime.ClientAccessRevision = status.ClientAccessRevision;
+        if (status.SecurityPolicyRevision > 0) NetworkClientRuntime.SecurityPolicyRevision = status.SecurityPolicyRevision;
+        if (status.AccountingDataRevision > 0) NetworkClientRuntime.AccountingDataRevision = status.AccountingDataRevision;
+    }
 
     private static void ApplyIdentity(FullUiNetworkClientApi api, NetworkSessionIdentity identity)
     {

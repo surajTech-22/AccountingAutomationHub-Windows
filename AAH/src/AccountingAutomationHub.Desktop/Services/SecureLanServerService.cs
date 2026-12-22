@@ -3091,6 +3091,7 @@ public sealed class SecureLanServerService : IDisposable
         ApplicationUserRecord? liveUser=null;
         ServerDeviceRecord? device=null;
         var authorization=context.Request.Headers.Authorization.ToString();
+        var reportedAppVersion = context.Request.Headers["X-AAH-App-Version"].ToString().Trim();
         if(authorization.StartsWith("Bearer ",StringComparison.OrdinalIgnoreCase))
         {
             // A signed-in heartbeat is authoritative for who is currently using this enrolled PC.
@@ -3101,6 +3102,11 @@ public sealed class SecureLanServerService : IDisposable
         }
         device??=AuthenticateDeviceFromHeaders(context,touch:true);
         if(device is null)return DeviceRegistrationFailure(deviceId);
+        if(!string.IsNullOrWhiteSpace(reportedAppVersion)&&!reportedAppVersion.Equals(device.AppVersion,StringComparison.OrdinalIgnoreCase))
+        {
+            _serverSecurity.TouchDevice(device.Id,reportedAppVersion);
+            device.AppVersion=reportedAppVersion;
+        }
         liveUser??=GetApplicationUser(device.UserName);
         if(liveUser is null||!liveUser.IsActive)return Results.Json(new{error="The AAH User using this device is disabled or no longer exists.",code="LAN_USER_DISABLED"},statusCode:StatusCodes.Status403Forbidden);
         HeartbeatContextRequest? heartbeat=null;
@@ -3137,7 +3143,8 @@ public sealed class SecureLanServerService : IDisposable
         MobilePresenceChanged?.Invoke(this, EventArgs.Empty);
         _storage?.RegisterConfiguredPackages(Endpoint, RemoteAssistInternetEndpoint);
         var package=_serverSecurity.GetPackage(device.DeviceType.Equals(ServerDeviceTypes.Android,StringComparison.OrdinalIgnoreCase)?"Android":"Windows");
-        var policy=GetWindowsUpdatePolicy(device);
+        var effectiveAppVersion=string.IsNullOrWhiteSpace(reportedAppVersion)?device.AppVersion:reportedAppVersion;
+        var policy=GetWindowsUpdatePolicy(device,effectiveAppVersion);
         var isAndroid=device.DeviceType.Equals(ServerDeviceTypes.Android,StringComparison.OrdinalIgnoreCase);
         var updatePackageAvailable=package is not null&&File.Exists(package.FilePath)&&
             (!isAndroid||package.Version.Equals(ServerStorageService.CurrentAndroidReleaseVersion,StringComparison.OrdinalIgnoreCase));
@@ -3149,7 +3156,7 @@ public sealed class SecureLanServerService : IDisposable
         var approvedSha256=device.DeviceType.Equals(ServerDeviceTypes.Windows,StringComparison.OrdinalIgnoreCase)
             ? policy.ApprovedSha256
             : updatePackageAvailable ? package!.Sha256 : string.Empty;
-        var updateRequired=approvedVersion.Length>0&&IsVersionOlder(device.AppVersion,approvedVersion);
+        var updateRequired=approvedVersion.Length>0&&IsVersionOlder(effectiveAppVersion,approvedVersion);
         var posture=EvaluateDevicePosture(device,approvedVersion,updateRequired);
         var revisions=_enterpriseControl.GetRevisions();
         var lockdown=_enterpriseControl.GetEmergencyLockdown();
@@ -7438,7 +7445,14 @@ public sealed class SecureLanServerService : IDisposable
     {
         user=null;device=null;var header=context.Request.Headers.Authorization.ToString();if(!header.StartsWith("Bearer ",StringComparison.OrdinalIgnoreCase))return null;
         var raw=header[7..].Trim();var session=_serverSecurity.FindSession(raw);if(session is null||session.ExpiresUtc<=DateTime.UtcNow){if(session is not null)_serverSecurity.DeleteSession(session.SessionHash);return null;}
-        device=_serverSecurity.FindDeviceById(session.DeviceId);if(device is null||!ValidateDeviceLease(device,touch:true))return null;if(device.DeviceType.Equals(ServerDeviceTypes.Windows,StringComparison.OrdinalIgnoreCase)&&!device.RegistrationOtpVerifiedUtc.HasValue)return null;user=GetApplicationUser(session.UserName);if(user is null||!user.IsActive)return null;
+        device=_serverSecurity.FindDeviceById(session.DeviceId);if(device is null||!ValidateDeviceLease(device,touch:true))return null;if(device.DeviceType.Equals(ServerDeviceTypes.Windows,StringComparison.OrdinalIgnoreCase)&&!device.RegistrationOtpVerifiedUtc.HasValue)return null;
+        var headerAppVersion=context.Request.Headers["X-AAH-App-Version"].ToString().Trim();
+        if(!string.IsNullOrWhiteSpace(headerAppVersion)&&!headerAppVersion.Equals(device.AppVersion,StringComparison.OrdinalIgnoreCase))
+        {
+            _serverSecurity.TouchDevice(device.Id,headerAppVersion);
+            device.AppVersion=headerAppVersion;
+        }
+        user=GetApplicationUser(session.UserName);if(user is null||!user.IsActive)return null;
         if(device.DeviceType.Equals(ServerDeviceTypes.Windows,StringComparison.OrdinalIgnoreCase)) session.ExpiresUtc=_serverSecurity.TouchSession(session.SessionHash,TimeSpan.FromDays(30)); else _serverSecurity.TouchSession(session.SessionHash);return session;
     }
 

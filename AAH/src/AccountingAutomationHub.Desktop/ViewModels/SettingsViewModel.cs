@@ -2009,8 +2009,13 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
                 NetworkUpdateStatusText = $"LAN application is current · {status.CurrentVersion} · Ring {status.UpdateRing} · {(status.UpdateRingEnabled?"Active":"Paused")}{forceAfterText}.";
                 return;
             }
-            await NetworkClientSelfUpdateService.DownloadVerifyAndScheduleAsync(api, System.Windows.Application.Current?.MainWindow, status.ForceUpdate).ConfigureAwait(true);
-            if (System.Windows.Application.Current is AccountingAutomationHub.Desktop.App app) app.ExitApplication(); else System.Windows.Application.Current?.Shutdown();
+            var scheduled = await NetworkClientSelfUpdateService.DownloadVerifyAndScheduleAsync(api, owner: null, forced: status.ForceUpdate).ConfigureAwait(true);
+            if (!scheduled)
+            {
+                NetworkUpdateStatusText = $"LAN application is already current ({api.AppVersion}).";
+                return;
+            }
+            if (System.Windows.Application.Current is AccountingAutomationHub.Desktop.App app) app.ExitApplicationForLanUpdate(); else System.Windows.Application.Current?.Shutdown();
         }
         catch (Exception exception)
         {

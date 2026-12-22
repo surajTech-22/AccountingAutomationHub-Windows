@@ -213,6 +213,15 @@ public partial class App : System.Windows.Application
                 }
 
                 NetworkClientStartupLog.Write($"LAN startup coordinator result: Mode={startup.Mode}; ForceUpdate={startup.ForceUpdate}; Status={startup.Status}");
+                if (startup.Mode == NetworkClientStartupMode.AutoUpdateScheduled)
+                {
+                    lanStartupWindow.SetStatus(startup.Status);
+                    await Dispatcher.Yield(DispatcherPriority.Background);
+                    try { lanStartupWindow.Close(); } catch { }
+                    lanStartupWindow = null;
+                    ExitApplicationForLanUpdate();
+                    return;
+                }
                 if (startup.Mode != NetworkClientStartupMode.SilentReady)
                 {
                     lanStartupWindow.Close();
@@ -1014,6 +1023,57 @@ public partial class App : System.Windows.Application
             try { _mainWindow?.Close(); } catch { }
             Shutdown();
         }
+    }
+
+    private bool _lanSelfUpdateExit;
+
+    /// <summary>
+    /// v4.0.0.759: Clean, deterministic exit for LAN self-update replacement so no lingering WPF
+    /// or background agent thread prevents apply-lan-update.cmd from swapping binaries and relaunching.
+    /// </summary>
+    public void ExitApplicationForLanUpdate()
+    {
+        if (!NetworkClientRuntime.IsNetworkClient)
+        {
+            ExitApplication();
+            return;
+        }
+        if (_isExiting) return;
+        _isExiting = true;
+        _lanSelfUpdateExit = true;
+        try
+        {
+            CleanupRuntime();
+        }
+        catch (Exception exception)
+        {
+            WriteShutdownDiagnostic("AAH LAN update exit cleanup: " + exception);
+        }
+        finally
+        {
+            try { _auditWindow?.CloseForApplicationExit(); } catch { }
+            try { _mainWindow?.Close(); } catch { }
+            try
+            {
+                if (_ownsSingleInstanceMutex)
+                {
+                    try { _singleInstanceMutex?.ReleaseMutex(); } catch { }
+                    _ownsSingleInstanceMutex = false;
+                }
+                _singleInstanceMutex?.Dispose();
+                _singleInstanceMutex = null;
+            }
+            catch { }
+            Shutdown();
+            if (_lanSelfUpdateExit && !_ownsSingleInstanceMutex)
+                Environment.Exit(0);
+        }
+    }
+
+    public void RefreshAuditWorkspaceAfterNetworkSnapshot()
+    {
+        if (!NetworkClientRuntime.IsNetworkClient || _auditViewModel is null) return;
+        _ = _auditViewModel.RefreshAsync(forceAll: true);
     }
 
     private void InitializeTrayIcon()

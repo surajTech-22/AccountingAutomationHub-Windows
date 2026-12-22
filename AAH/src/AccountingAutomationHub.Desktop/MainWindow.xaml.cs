@@ -49,6 +49,10 @@ public partial class MainWindow : Window
     private System.Windows.Threading.DispatcherTimer? _networkLiveTimer;
     private System.Windows.Threading.DispatcherTimer? _networkSessionTimer;
     private int _networkLiveTickRunning;
+    private int _networkUpdateInstallInProgress;
+    private string _lastFailedAutoUpdateVersion = string.Empty;
+    private DateTime _nextAutoUpdateRetryUtc = DateTime.MinValue;
+    private DateTime _nextSnapshotRetryUtc = DateTime.MinValue;
     private EventHandler? _networkApplicationActivatedHandler;
     private bool _networkForceUpdate;
     private AuditWorkspaceView? _auditWorkspaceView;
@@ -466,11 +470,6 @@ public partial class MainWindow : Window
             var hadAccountingRevision = NetworkClientRuntime.AccountingDataRevision > 0;
             var accountingDataChanged = hadAccountingRevision && status.AccountingDataRevision != NetworkClientRuntime.AccountingDataRevision;
 
-            NetworkClientRuntime.AuthorizationRevision = status.AuthorizationRevision;
-            NetworkClientRuntime.DevicePolicyRevision = status.DevicePolicyRevision;
-            NetworkClientRuntime.ClientAccessRevision = status.ClientAccessRevision;
-            NetworkClientRuntime.SecurityPolicyRevision = status.SecurityPolicyRevision;
-            NetworkClientRuntime.AccountingDataRevision = status.AccountingDataRevision;
             NetworkClientRuntime.DeviceHealthState = status.HealthState;
             NetworkClientRuntime.DeviceRiskScore = status.RiskScore;
 
@@ -487,6 +486,10 @@ public partial class MainWindow : Window
 
             if (suspended)
             {
+                NetworkClientRuntime.AuthorizationRevision = status.AuthorizationRevision;
+                NetworkClientRuntime.DevicePolicyRevision = status.DevicePolicyRevision;
+                NetworkClientRuntime.ClientAccessRevision = status.ClientAccessRevision;
+                NetworkClientRuntime.SecurityPolicyRevision = status.SecurityPolicyRevision;
                 if (!wasSuspended || devicePolicyChanged || securityPolicyChanged)
                 {
                     ViewModel?.ApplyNetworkAccessSuspension(suspensionReason);
@@ -501,20 +504,72 @@ public partial class MainWindow : Window
                     await RevalidateNetworkSessionAsync(closeOnRevoked: true, refreshSnapshotOnPermissionChange: false);
                 if (authorizationChanged || clientAccessChanged || accountingDataChanged)
                 {
-                    api.SessionToken = NetworkClientRuntime.SessionToken;
-                    await api.DownloadReadOnlySnapshotAsync();
-                    ViewModel?.ApplyNetworkLiveSnapshotRefresh();
-                    if(authorizationChanged||clientAccessChanged)
-                        NotificationHistoryService.Record(string.Empty, "Security", "PolicyRefresh", "Main Server access policy refreshed", $"Authorization revision {status.AuthorizationRevision}; Client access revision {status.ClientAccessRevision}.");
+                    // v4.0.0.759: Only advance cached revisions AFTER the fresh Main Server snapshot
+                    // actually downloads and swaps onto disk. If a transient SQLite lock or pending upload
+                    // defers the swap, keep the previous revision and automatically retry after a brief backoff.
+                    if (DateTime.UtcNow >= _nextSnapshotRetryUtc)
+                    {
+                        try
+                        {
+                            api.SessionToken = NetworkClientRuntime.SessionToken;
+                            var applied = await api.DownloadReadOnlySnapshotAsync();
+                            if (applied)
+                            {
+                                NetworkClientRuntime.AuthorizationRevision = status.AuthorizationRevision;
+                                NetworkClientRuntime.DevicePolicyRevision = status.DevicePolicyRevision;
+                                NetworkClientRuntime.ClientAccessRevision = status.ClientAccessRevision;
+                                NetworkClientRuntime.SecurityPolicyRevision = status.SecurityPolicyRevision;
+                                NetworkClientRuntime.AccountingDataRevision = status.AccountingDataRevision;
+                                _nextSnapshotRetryUtc = DateTime.MinValue;
+                                ViewModel?.ApplyNetworkLiveSnapshotRefresh();
+                                if (authorizationChanged || clientAccessChanged)
+                                    NotificationHistoryService.Record(string.Empty, "Security", "PolicyRefresh", "Main Server access policy refreshed", $"Authorization revision {status.AuthorizationRevision}; Client access revision {status.ClientAccessRevision}.");
+                            }
+                            else
+                            {
+                                _nextSnapshotRetryUtc = DateTime.UtcNow.AddSeconds(5);
+                            }
+                        }
+                        catch (Exception refreshEx)
+                        {
+                            _nextSnapshotRetryUtc = DateTime.UtcNow.AddSeconds(5);
+                            NetworkClientStartupLog.WriteException("Live LAN snapshot auto-refresh retry scheduled", refreshEx);
+                        }
+                    }
+                }
+                else
+                {
+                    // Initial baseline capture or policy-only non-snapshot revision update
+                    if (!hadPolicyRevision)
+                    {
+                        NetworkClientRuntime.AuthorizationRevision = status.AuthorizationRevision;
+                        NetworkClientRuntime.ClientAccessRevision = status.ClientAccessRevision;
+                    }
+                    NetworkClientRuntime.DevicePolicyRevision = status.DevicePolicyRevision;
+                    NetworkClientRuntime.SecurityPolicyRevision = status.SecurityPolicyRevision;
+                    if (!hadAccountingRevision && status.AccountingDataRevision > 0)
+                        NetworkClientRuntime.AccountingDataRevision = status.AccountingDataRevision;
                 }
             }
 
-            NetworkUpdateButton.Visibility = status.UpdateRequired ? Visibility.Visible : Visibility.Collapsed;
+            var updateApplicable = status.UpdateRequired &&
+                status.UpdateRingEnabled &&
+                !string.IsNullOrWhiteSpace(status.ApprovedSha256) &&
+                NetworkClientSelfUpdateService.IsUpdateApplicable(api.AppVersion, status.ApprovedVersion);
+            NetworkUpdateButton.Visibility = updateApplicable ? Visibility.Visible : Visibility.Collapsed;
             NetworkUpdateButton.Content = status.ForceUpdate ? "Required Update" : "Update from Main Server";
-            NetworkUpdateButton.ToolTip = status.UpdateRequired ? $"Installed {status.CurrentVersion}; Main Server {status.ApprovedVersion}." : null;
+            NetworkUpdateButton.ToolTip = updateApplicable ? $"Installed {api.AppVersion}; Main Server {status.ApprovedVersion}." : null;
             UpdateNetworkChrome();
-            if (status.ForceUpdate)
-                await InstallNetworkUpdateAsync(true);
+
+            // v4.0.0.759: Automatically apply approved newer LAN updates from Main Server on their own
+            // (both regular and forced updates) without requiring manual close/reopen or modal click.
+            if (updateApplicable)
+            {
+                var retryAllowed = !status.ApprovedVersion.Equals(_lastFailedAutoUpdateVersion, StringComparison.OrdinalIgnoreCase)
+                    || DateTime.UtcNow >= _nextAutoUpdateRetryUtc;
+                if (status.ForceUpdate || retryAllowed)
+                    await InstallNetworkUpdateAsync(forced: status.ForceUpdate, automatic: true, expectedVersion: status.ApprovedVersion);
+            }
         }
         catch (NetworkApiException exception) when (exception.RequiresReEnrollment)
         {
@@ -552,21 +607,53 @@ public partial class MainWindow : Window
         }
     }
 
-    private async Task InstallNetworkUpdateAsync(bool forced)
+    private async Task InstallNetworkUpdateAsync(bool forced, bool automatic = false, string? expectedVersion = null)
     {
+        if (Interlocked.Exchange(ref _networkUpdateInstallInProgress, 1) == 1) return;
         try
         {
+            if (automatic)
+                ViewModel?.SetNetworkStatusMessage($"Downloading verified AAH LAN update {expectedVersion ?? string.Empty} from Main Server — app will restart automatically...");
             using var api = CreateNetworkApi();
-            await NetworkClientSelfUpdateService.DownloadVerifyAndScheduleAsync(api, this, forced);
-            if (System.Windows.Application.Current is App app) app.ExitApplication(); else System.Windows.Application.Current.Shutdown();
+            var scheduled = await NetworkClientSelfUpdateService.DownloadVerifyAndScheduleAsync(
+                api,
+                owner: automatic ? null : this,
+                forced: forced);
+            if (!scheduled)
+                return;
+            if (automatic)
+            {
+                ViewModel?.SetNetworkStatusMessage($"AAH LAN update {expectedVersion ?? string.Empty} verified — restarting automatically now...");
+                await Task.Delay(500);
+            }
+            if (System.Windows.Application.Current is App app) app.ExitApplicationForLanUpdate(); else System.Windows.Application.Current.Shutdown();
         }
         catch (Exception exception)
         {
-            MessageBox.Show(this, $"The Main Server update could not be installed.\n\n{exception.Message}", forced ? "Required LAN Update Failed" : "LAN Update Failed", MessageBoxButton.OK, MessageBoxImage.Error);
-            if (forced)
+            if (automatic)
             {
-                if (System.Windows.Application.Current is App app) app.ExitApplication(); else Close();
+                _lastFailedAutoUpdateVersion = expectedVersion ?? string.Empty;
+                _nextAutoUpdateRetryUtc = DateTime.UtcNow.AddMinutes(5);
+                NetworkClientStartupLog.WriteException("Automatic LAN self-update failed; will retry", exception);
+                ViewModel?.SetNetworkStatusMessage($"Automatic LAN update deferred ({exception.Message}); retrying in 5 minutes or click Update from Main Server.");
+                if (forced)
+                {
+                    MessageBox.Show(this, $"The required Main Server update could not be installed.\n\n{exception.Message}", "Required LAN Update Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                    if (System.Windows.Application.Current is App app) app.ExitApplication(); else Close();
+                }
             }
+            else
+            {
+                MessageBox.Show(this, $"The Main Server update could not be installed.\n\n{exception.Message}", forced ? "Required LAN Update Failed" : "LAN Update Failed", MessageBoxButton.OK, MessageBoxImage.Error);
+                if (forced)
+                {
+                    if (System.Windows.Application.Current is App app) app.ExitApplication(); else Close();
+                }
+            }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _networkUpdateInstallInProgress, 0);
         }
     }
 

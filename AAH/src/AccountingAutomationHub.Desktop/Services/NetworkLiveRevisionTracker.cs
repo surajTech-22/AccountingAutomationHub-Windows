@@ -10,8 +10,12 @@ namespace AccountingAutomationHub.Desktop.Services;
 /// </summary>
 public static class NetworkLiveRevisionTracker
 {
-    private static long _accountingDataRevision = 1;
-    private static long _globalNonClientRevision = 1;
+    // v4.0.0.759: Seed from UTC Unix milliseconds instead of 1 so a Main Server restart/update
+    // ALWAYS yields a strictly new revision (never colliding 1 == 1 with an already-open LAN client)
+    // while keeping per-client revision scoping 100% preserved.
+    private static readonly long BootBaseRevision = Math.Max(2L, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+    private static long _accountingDataRevision = BootBaseRevision;
+    private static long _globalNonClientRevision = BootBaseRevision;
     private static readonly ConcurrentDictionary<long, long> _clientRevisions = new();
 
     public static long AccountingDataRevision => Interlocked.Read(ref _accountingDataRevision);

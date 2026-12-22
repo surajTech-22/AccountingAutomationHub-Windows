@@ -2812,6 +2812,12 @@ public sealed class MainWindowViewModel :
         NotifyWorkspaceChanged();
     }
 
+    public void SetNetworkStatusMessage(string message)
+    {
+        if (!string.IsNullOrWhiteSpace(message))
+            ApplicationState = message;
+    }
+
     public void ApplyNetworkLiveSnapshotRefresh()
     {
         if (!NetworkClientRuntime.IsNetworkClient) return;
@@ -2819,6 +2825,11 @@ public sealed class MainWindowViewModel :
         AppearanceService.Apply(_applicationPreferences);
         _settingsViewModel?.RefreshNetworkIdentityPresentation();
         _profileSyncCancellation?.Cancel();
+
+        // v4.0.0.759: Clear cached presentation flags so already-open pages ALWAYS re-hydrate
+        // from the freshly swapped Main Server SQLite snapshot instead of retaining stale rows.
+        lock (_presentationWarmGenerations) _presentationWarmGenerations.Clear();
+        _preparedPagePresentations.Clear();
 
         var previousClientId=_clientContext.CurrentClient?.Id??0;
         var previousFinancialYear=_clientContext.CurrentClient?.FinancialYear??string.Empty;
@@ -2839,6 +2850,7 @@ public sealed class MainWindowViewModel :
             }
 
             _clientContext.SetCurrent(refreshed);
+            _ = Task.Run(() => _workspaceStateCache.RecordClientOpenedAndEnsurePrepared(refreshed));
 
             if(!string.IsNullOrWhiteSpace(previousNavigationTitle))
                 RebuildWorkspaceNavigation(previousNavigationTitle);
@@ -2847,8 +2859,24 @@ public sealed class MainWindowViewModel :
             else
                 PreparePageForDisplay(CurrentPage);
 
+            // Force live refresh on currently active page (especially non-cache-backed modules)
+            switch (CurrentPage)
+            {
+                case LedgerVerificationViewModel lv:
+                    lv.RefreshCatalog();
+                    break;
+                case FinancialStatementsViewModel fs:
+                    if (fs.RefreshCommand.CanExecute(null)) fs.RefreshCommand.Execute(null);
+                    break;
+                case MobileLinkViewModel ml:
+                    ml.Refresh();
+                    break;
+            }
+
             _clientsViewModel.RefreshFromExternalChange();
             _actionCenterViewModel.Refresh();
+            if (System.Windows.Application.Current is App app)
+                app.RefreshAuditWorkspaceAfterNetworkSnapshot();
             ApplicationState=$"Live Main Server data synchronized · {refreshed.ClientCode} · FY {refreshed.FinancialYear}.";
             NotifyWorkspaceChanged();
             return;
@@ -2856,6 +2884,8 @@ public sealed class MainWindowViewModel :
 
         _clientsViewModel.RefreshFromExternalChange();
         PreparePageForDisplay(CurrentPage);
+        if (System.Windows.Application.Current is App appNoClient)
+            appNoClient.RefreshAuditWorkspaceAfterNetworkSnapshot();
         ApplicationState=$"Live Main Server data synchronized · {currentClients.Count:N0} authorised client(s).";
         NotifyWorkspaceChanged();
     }

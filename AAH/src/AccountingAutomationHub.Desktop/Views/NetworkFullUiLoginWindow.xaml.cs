@@ -117,8 +117,11 @@ public partial class NetworkFullUiLoginWindow : Window
         await Run(async()=>
         {
             if(string.IsNullOrWhiteSpace(_api.DeviceId))throw new InvalidOperationException("Enroll this LAN PC first so the Main Server can authorise its update download.");
-            await NetworkClientSelfUpdateService.DownloadVerifyAndScheduleAsync(_api,this,_forceUpdate);
-            if (System.Windows.Application.Current is AccountingAutomationHub.Desktop.App app) app.ExitApplication(); else System.Windows.Application.Current.Shutdown();
+            var scheduled = await NetworkClientSelfUpdateService.DownloadVerifyAndScheduleAsync(_api, owner: null, forced: _forceUpdate);
+            if (scheduled)
+            {
+                if (System.Windows.Application.Current is AccountingAutomationHub.Desktop.App app) app.ExitApplicationForLanUpdate(); else System.Windows.Application.Current.Shutdown();
+            }
         });
     }
 
@@ -293,12 +296,17 @@ public partial class NetworkFullUiLoginWindow : Window
             ? $"Main Server version {status.ApprovedVersion} is available. Installed: {status.CurrentVersion}."+(status.ForceUpdate?" Administrator has marked this update REQUIRED.":" You may update now.")
             : $"This LAN application is current ({status.CurrentVersion}).";
         SetLoginEnabled(!status.ForceUpdate);
-        if(status.ForceUpdate&&autoInstallForced)
+        if((status.ForceUpdate || (status.UpdateRequired && status.UpdateRingEnabled && !string.IsNullOrWhiteSpace(status.ApprovedSha256))) &&
+           autoInstallForced &&
+           NetworkClientSelfUpdateService.IsUpdateApplicable(_api.AppVersion, status.ApprovedVersion))
         {
-            StatusText=$"Main Server requires version {status.ApprovedVersion}. Updating before login...";Refresh();
-            await NetworkClientSelfUpdateService.DownloadVerifyAndScheduleAsync(_api,this,true);
-            if (System.Windows.Application.Current is AccountingAutomationHub.Desktop.App app) app.ExitApplication(); else System.Windows.Application.Current.Shutdown();
-            return true;
+            StatusText=$"Main Server has AAH LAN {status.ApprovedVersion}. Updating automatically before login...";Refresh();
+            var scheduled = await NetworkClientSelfUpdateService.DownloadVerifyAndScheduleAsync(_api, owner: null, forced: status.ForceUpdate);
+            if (scheduled)
+            {
+                if (System.Windows.Application.Current is AccountingAutomationHub.Desktop.App app) app.ExitApplicationForLanUpdate(); else System.Windows.Application.Current.Shutdown();
+                return true;
+            }
         }
         return status.ForceUpdate;
     }

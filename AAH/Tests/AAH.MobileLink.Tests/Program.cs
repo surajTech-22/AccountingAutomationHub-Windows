@@ -1459,6 +1459,7 @@ internal static class Program
             VerifyV400755SeparateInvoiceGuardAndAutoUnlinkTest();
             VerifyV400756SparseContinuationMergeAndScrollStabilityTest();
             VerifyV400758DeferredStartupOcrAndClientActivationTest();
+            VerifyV400759LanAutoUpdateAndLiveSyncTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -5575,5 +5576,43 @@ internal static class Program
             SqliteConnection.ClearAllPools();
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
         }
+    }
+
+    private static void VerifyV400759LanAutoUpdateAndLiveSyncTest()
+    {
+        // 1. Version applicability guard prevents infinite update loops on same/newer versions
+        Check(NetworkClientSelfUpdateService.IsUpdateApplicable("4.0.0.755", "4.0.0.759"),
+            "Expected 4.0.0.755 -> 4.0.0.759 to be applicable.");
+        Check(!NetworkClientSelfUpdateService.IsUpdateApplicable("4.0.0.759", "4.0.0.759"),
+            "Same version must NOT trigger LAN update loop.");
+        Check(!NetworkClientSelfUpdateService.IsUpdateApplicable("4.0.0.760", "4.0.0.759"),
+            "Newer LAN client must NOT downgrade.");
+        Check(!NetworkClientSelfUpdateService.IsUpdateApplicable("4.0.0.755", ""),
+            "Empty approved version must not trigger update.");
+
+        // 2. Hardened LAN updater & relaunch scripts: bounded graceful PID wait + fallback taskkill + guaranteed relaunch
+        var updater = NetworkClientSelfUpdateService.BuildUpdaterScript(
+            4321, @"C:\stage", @"C:\target", @"C:\stage\done", @"C:\stage\fail", @"C:\update.log");
+        Check(updater.Contains("/NH /FO CSV", StringComparison.Ordinal) &&
+              updater.Contains("taskkill /PID 4321 /T /F", StringComparison.Ordinal) &&
+              updater.Contains("/R:15 /W:2", StringComparison.Ordinal) &&
+              updater.Contains("timeout /t 1 /nobreak >NUL", StringComparison.Ordinal),
+            "Hardened LAN updater script must use exact CSV PID wait, bounded fallback taskkill, and /R:15 /W:2 robocopy.");
+
+        var relaunch = NetworkClientSelfUpdateService.BuildRelaunchScript(
+            4321, @"C:\target", @"C:\target\AccountingAutomationHub.exe",
+            @"C:\stage\done", @"C:\stage\fail", @"C:\stage", @"C:\update.log");
+        Check(relaunch.Contains(":launch", StringComparison.Ordinal) &&
+              relaunch.Contains(":failed_relaunch", StringComparison.Ordinal) &&
+              relaunch.Contains("timeout /t 2 /nobreak >NUL", StringComparison.Ordinal) &&
+              relaunch.Contains("--network-client", StringComparison.Ordinal),
+            "Hardened LAN relaunch script must settle mutex locks and relaunch even if file copy fails.");
+
+        // 3. Monotonic server-boot revision seed prevents 1 == 1 stale collision across Main Server restarts
+        var rev = NetworkLiveRevisionTracker.GetRevisionForClients([101, 102]);
+        Check(rev > 1_000_000_000L,
+            $"NetworkLiveRevisionTracker must seed monotonically above 1 across restarts (got {rev}).");
+
+        Console.WriteLine("PASS: v4.0.0.759 LAN hands-free auto-update scripts, update-loop guard, and monotonic revision seed verified.");
     }
 }

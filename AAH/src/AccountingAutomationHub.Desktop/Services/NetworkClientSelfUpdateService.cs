@@ -15,11 +15,19 @@ namespace AccountingAutomationHub.Desktop.Services;
 /// </summary>
 public static class NetworkClientSelfUpdateService
 {
+    public static bool IsUpdateApplicable(string? currentVersion, string? approvedVersion)
+    {
+        if (string.IsNullOrWhiteSpace(approvedVersion)) return false;
+        return SecureLanServerService.IsVersionOlder(currentVersion ?? string.Empty, approvedVersion);
+    }
+
     public static async Task<bool> DownloadVerifyAndScheduleAsync(FullUiNetworkClientApi api, Window? owner, bool forced)
     {
         var metadata = await api.GetWindowsPackageMetadataAsync().ConfigureAwait(true);
         if (string.IsNullOrWhiteSpace(metadata.Sha256) || string.IsNullOrWhiteSpace(metadata.Version))
             throw new InvalidOperationException("The Main Server did not return a valid approved Windows update.");
+        if (!IsUpdateApplicable(api.AppVersion, metadata.Version))
+            return false;
 
         var updateRoot = Path.Combine(Path.GetTempPath(), "AccountingAutomationHub-LanUpdate", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(updateRoot);
@@ -55,9 +63,22 @@ public static class NetworkClientSelfUpdateService
         var updateLogRoot = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Accounting Automation Hub LAN");
         Directory.CreateDirectory(updateLogRoot);
         var updateLog = Path.Combine(updateLogRoot, "AAH-LAN-UPDATE.log");
-        File.AppendAllText(updateLog, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] Scheduling verified LAN {metadata.Version} update. Target={target}; CurrentPID={pid}.{Environment.NewLine}", new UTF8Encoding(false));
+        File.AppendAllText(updateLog, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] Scheduling verified LAN {metadata.Version} update (from {api.AppVersion}; forced={forced}). Target={target}; CurrentPID={pid}.{Environment.NewLine}", new UTF8Encoding(false));
         File.WriteAllText(updater, BuildUpdaterScript(pid, stage, target, completeMarker, failedMarker, updateLog), new UTF8Encoding(false));
         File.WriteAllText(relauncher, BuildRelaunchScript(pid, target, exePath, completeMarker, failedMarker, updateRoot, updateLog), new UTF8Encoding(false));
+
+        // Start update + relaunch helpers AFTER any optional user confirmation so scripts never
+        // race or time out waiting while a modal MessageBox sits on screen.
+        if (owner is not null)
+        {
+            MessageBox.Show(owner,
+                forced
+                    ? $"The Main Server requires AAH LAN version {metadata.Version}. The verified update has been downloaded. AAH will close, update in your per-user application folder and reopen automatically."
+                    : $"AAH LAN version {metadata.Version} was downloaded and verified. The application will close, update and reopen automatically.",
+                forced ? "AAH LAN Update Required" : "AAH LAN Update",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
 
         // Both helpers inherit the current LAN user's token. No UAC elevation is needed because the
         // canonical application lives under this user's LocalAppData\Programs directory.
@@ -99,16 +120,6 @@ public static class NetworkClientSelfUpdateService
             throw;
         }
 
-        if (owner is not null)
-        {
-            MessageBox.Show(owner,
-                forced
-                    ? $"The Main Server requires AAH LAN version {metadata.Version}. The verified update has been downloaded. AAH will close, update in your per-user application folder and reopen automatically."
-                    : $"AAH LAN version {metadata.Version} was downloaded and verified. The application will close, update and reopen automatically.",
-                forced ? "AAH LAN Update Required" : "AAH LAN Update",
-                MessageBoxButton.OK,
-                MessageBoxImage.Information);
-        }
         return true;
     }
 
@@ -155,12 +166,21 @@ public static class NetworkClientSelfUpdateService
         static string Q(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
         var sb = new StringBuilder();
         sb.AppendLine("@echo off");
-        sb.AppendLine("setlocal");
+        sb.AppendLine("setlocal EnableExtensions EnableDelayedExpansion");
         sb.AppendLine($"del /q {Q(completeMarker)} {Q(failedMarker)} >NUL 2>NUL");
         sb.AppendLine($">>{Q(updateLog)} echo [%date% %time%] Same-user LAN update helper started; waiting for PID {pid}.");
+        sb.AppendLine("set /a PIDWAIT=0");
         sb.AppendLine($":wait_{pid}");
-        sb.AppendLine($"tasklist /FI \"PID eq {pid}\" 2>NUL | find \"{pid}\" >NUL");
-        sb.AppendLine($"if not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto wait_{pid})");
+        sb.AppendLine($"tasklist /FI \"PID eq {pid}\" /NH /FO CSV 2>NUL | findstr /C:\",\\\"{pid}\\\",\" >NUL");
+        sb.AppendLine("if errorlevel 1 goto pid_exited");
+        sb.AppendLine("set /a PIDWAIT+=1");
+        sb.AppendLine("if !PIDWAIT! GEQ 15 goto force_exit_pid");
+        sb.AppendLine($"timeout /t 1 /nobreak >NUL & goto wait_{pid}");
+        sb.AppendLine(":force_exit_pid");
+        sb.AppendLine($">>{Q(updateLog)} echo [%date% %time%] PID {pid} lingered past graceful shutdown; terminating cleanly before file swap.");
+        sb.AppendLine($"taskkill /PID {pid} /T /F >NUL 2>NUL");
+        sb.AppendLine("timeout /t 2 /nobreak >NUL");
+        sb.AppendLine(":pid_exited");
         sb.AppendLine("timeout /t 1 /nobreak >NUL");
         sb.AppendLine($"robocopy {Q(stage)} {Q(target)} /E /COPY:DAT /DCOPY:DAT /R:15 /W:2 /NFL /NDL /NJH /NJS >NUL");
         sb.AppendLine("set RC=%ERRORLEVEL%");
@@ -175,35 +195,44 @@ public static class NetworkClientSelfUpdateService
         return sb.ToString();
     }
 
-    private static string BuildRelaunchScript(int pid, string target, string exePath, string completeMarker, string failedMarker, string updateRoot, string updateLog)
+    internal static string BuildRelaunchScript(int pid, string target, string exePath, string completeMarker, string failedMarker, string updateRoot, string updateLog)
     {
         static string Q(string value) => "\"" + value.Replace("\"", "\"\"") + "\"";
         var sb = new StringBuilder();
         sb.AppendLine("@echo off");
         sb.AppendLine("setlocal EnableExtensions EnableDelayedExpansion");
         sb.AppendLine("set /a WAITCOUNT=0");
+        sb.AppendLine("set /a PIDWAIT=0");
         sb.AppendLine($":wait_process_{pid}");
-        sb.AppendLine($"tasklist /FI \"PID eq {pid}\" 2>NUL | find \"{pid}\" >NUL");
-        sb.AppendLine($"if not errorlevel 1 (timeout /t 1 /nobreak >NUL & goto wait_process_{pid})");
+        sb.AppendLine($"tasklist /FI \"PID eq {pid}\" /NH /FO CSV 2>NUL | findstr /C:\",\\\"{pid}\\\",\" >NUL");
+        sb.AppendLine("if errorlevel 1 goto wait_result");
+        sb.AppendLine("set /a PIDWAIT+=1");
+        sb.AppendLine("if !PIDWAIT! GEQ 25 goto wait_result");
+        sb.AppendLine($"timeout /t 1 /nobreak >NUL & goto wait_process_{pid}");
         sb.AppendLine(":wait_result");
         sb.AppendLine($"if exist {Q(completeMarker)} goto launch");
-        sb.AppendLine($"if exist {Q(failedMarker)} goto failed");
+        sb.AppendLine($"if exist {Q(failedMarker)} goto failed_relaunch");
         sb.AppendLine("set /a WAITCOUNT+=1");
         sb.AppendLine("if !WAITCOUNT! GEQ 180 goto timedout");
         sb.AppendLine("timeout /t 1 /nobreak >NUL");
         sb.AppendLine("goto wait_result");
         sb.AppendLine(":launch");
+        sb.AppendLine("timeout /t 2 /nobreak >NUL");
         sb.AppendLine($"cd /d {Q(target)}");
         sb.AppendLine($">>{Q(updateLog)} echo [%date% %time%] Relaunching AAH LAN under the same signed-in Windows user.");
-        sb.AppendLine($"start \"\" {Q(exePath)} --network-client");
+        sb.AppendLine($"start \"\" /D {Q(target)} {Q(exePath)} --network-client");
         sb.AppendLine("timeout /t 3 /nobreak >NUL");
         sb.AppendLine($"rmdir /s /q {Q(updateRoot)} 2>NUL");
         sb.AppendLine("exit /b 0");
-        sb.AppendLine(":failed");
-        sb.AppendLine($">>{Q(updateLog)} echo [%date% %time%] Relaunch was not attempted because file replacement failed.");
+        sb.AppendLine(":failed_relaunch");
+        sb.AppendLine($">>{Q(updateLog)} echo [%date% %time%] File replacement failed; relaunching existing AAH LAN so workstation is not left closed.");
+        sb.AppendLine($"cd /d {Q(target)}");
+        sb.AppendLine($"start \"\" /D {Q(target)} {Q(exePath)} --network-client");
         sb.AppendLine("exit /b 8");
         sb.AppendLine(":timedout");
-        sb.AppendLine($">>{Q(updateLog)} echo [%date% %time%] Relaunch watcher timed out waiting for updater result.");
+        sb.AppendLine($">>{Q(updateLog)} echo [%date% %time%] Relaunch watcher timed out waiting for updater result; relaunching AAH LAN.");
+        sb.AppendLine($"cd /d {Q(target)}");
+        sb.AppendLine($"start \"\" /D {Q(target)} {Q(exePath)} --network-client");
         sb.AppendLine("exit /b 1460");
         return sb.ToString();
     }

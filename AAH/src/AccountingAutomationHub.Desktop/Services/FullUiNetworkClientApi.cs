@@ -130,13 +130,13 @@ public sealed class FullUiNetworkClientApi : IDisposable
             permissions);
     }
 
-    public async Task DownloadReadOnlySnapshotAsync()
+    public async Task<bool> DownloadReadOnlySnapshotAsync()
     {
         // Completion 23: never replace the local processing-node snapshot while a
         // locally completed import is still waiting for authoritative Main Server replay.
         // The retained source is uploaded first; until the replay reports Completed,
         // this method deliberately leaves the current local accounting snapshot intact.
-        if(!await CanSafelyAcceptAuthoritativeSnapshotAsync().ConfigureAwait(false)) return;
+        if(!await CanSafelyAcceptAuthoritativeSnapshotAsync().ConfigureAwait(false)) return false;
 
         using var request=new HttpRequestMessage(HttpMethod.Get,Url("/api/v1/full-ui/snapshot"));AddSession(request);
         using var response=await _http.SendAsync(request,HttpCompletionOption.ResponseHeadersRead);await EnsureAsync(response);
@@ -160,6 +160,7 @@ public sealed class FullUiNetworkClientApi : IDisposable
             await ReplaceDisposableLocalSnapshotAsync(temp,databasePath);
             NetworkLocalIdentityService.ApplyToDisposableSnapshot();
             NetworkLocalAutomationStateService.Restore(localAutomationState);
+            return true;
         }
         finally
         {

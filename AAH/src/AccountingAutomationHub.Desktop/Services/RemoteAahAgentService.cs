@@ -580,7 +580,7 @@ public sealed class RemoteAahAgentService : IDisposable
 
     private static async Task ExitAfterDelayAsync(TimeSpan delay)
     {
-        try { await Task.Delay(delay).ConfigureAwait(false); await OnUiAsync(_ => ((App)System.Windows.Application.Current).ExitApplication()).ConfigureAwait(false); }
+        try { await Task.Delay(delay).ConfigureAwait(false); await OnUiAsync(_ => ((App)System.Windows.Application.Current).ExitApplicationForLanUpdate()).ConfigureAwait(false); }
         catch { }
     }
 
