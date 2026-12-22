@@ -4483,11 +4483,37 @@ public sealed class SecureLanServerService : IDisposable
         return false;
     }
 
-    private static (string SellerGstin, string CounterpartyGstin, HashSet<string> RowSignatures, DateTime? InvoiceDate, string Irn) ExtractMatchMetadata(MobileInvoiceQueueItem item)
+    private static string NormalizeRowDescriptionKey(string? rawDesc)
+    {
+        if (string.IsNullOrWhiteSpace(rawDesc)) return string.Empty;
+        var sb = new StringBuilder(24);
+        foreach (var ch in rawDesc.ToUpperInvariant())
+        {
+            if (char.IsLetterOrDigit(ch))
+            {
+                sb.Append(ch);
+                if (sb.Length >= 24) break;
+            }
+        }
+        return sb.Length >= 6 ? sb.ToString() : string.Empty;
+    }
+
+    private static int ExtractFirstRowSerialNo(string? rawOcr)
+    {
+        if (string.IsNullOrWhiteSpace(rawOcr)) return 0;
+        var m = Regex.Match(rawOcr, @"<tbody[^>]*>\s*<tr[^>]*>\s*<td[^>]*>\s*(\d{1,3})\s*\.?\s*</td>", RegexOptions.IgnoreCase);
+        return m.Success && int.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var sl)
+            ? sl
+            : 0;
+    }
+
+    private static (string SellerGstin, string CounterpartyGstin, HashSet<string> RowSignatures, HashSet<string> DescSignatures, int FirstSlNo, DateTime? InvoiceDate, string Irn) ExtractMatchMetadata(MobileInvoiceQueueItem item)
     {
         var sellerGstin = string.Empty;
         var counterpartyGstin = string.Empty;
         var rowSigs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var descSigs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var firstSlNo = ExtractFirstRowSerialNo(item.RawOcr);
         DateTime? invDate = ParseDateSafe(item.InvoiceDate);
         var irn = string.Empty;
         try
@@ -4516,6 +4542,9 @@ public sealed class SecureLanServerService : IDisposable
                     var tx = r.TryGetProperty("taxable", out var t) ? ParseMoneySafe(t.ToString()).ToString("0.00", CultureInfo.InvariantCulture) : "0.00";
                     if (desc.Length > 0 || hsn.Length > 0)
                         rowSigs.Add($"{hsn}|{desc}|{tx}");
+                    var dKey = NormalizeRowDescriptionKey(desc);
+                    if (dKey.Length >= 6)
+                        descSigs.Add(dKey);
                 }
             }
         }
@@ -4524,7 +4553,7 @@ public sealed class SecureLanServerService : IDisposable
             irn = ExtractIrnHex(item.RawOcr);
         if (!invDate.HasValue)
             invDate = ExtractDateFromRawOcr(item.RawOcr);
-        return (sellerGstin, counterpartyGstin, rowSigs, invDate, irn);
+        return (sellerGstin, counterpartyGstin, rowSigs, descSigs, firstSlNo, invDate, irn);
     }
 
     private (bool Loaded,
@@ -4665,7 +4694,7 @@ public sealed class SecureLanServerService : IDisposable
                 .ToArray();
             if (items.Length == 0) return;
 
-            var metaByScan = new Dictionary<string, (string SellerGstin, string CpGstin, HashSet<string> RowSigs, string NormInv, (int MinPage, int MaxPage, int Total, HashSet<int> Pages) AllMarkers, decimal Total, DateTime? InvDate, string Irn)>(StringComparer.OrdinalIgnoreCase);
+            var metaByScan = new Dictionary<string, (string SellerGstin, string CpGstin, HashSet<string> RowSigs, HashSet<string> DescSigs, int FirstSlNo, string NormInv, (int MinPage, int MaxPage, int Total, HashSet<int> Pages) AllMarkers, decimal Total, DateTime? InvDate, string Irn)>(StringComparer.OrdinalIgnoreCase);
             foreach (var it in items)
             {
                 it.DuplicateKind = "None";
@@ -4679,7 +4708,7 @@ public sealed class SecureLanServerService : IDisposable
                 var invForMatch = string.IsNullOrWhiteSpace(it.InvoiceNumber) ? ExtractInvoiceNumberFallback(it) : it.InvoiceNumber;
                 if (string.IsNullOrWhiteSpace(it.InvoiceNumber) && !string.IsNullOrWhiteSpace(invForMatch))
                     it.InvoiceNumber = invForMatch;
-                metaByScan[it.ScanId] = (md.SellerGstin, md.CounterpartyGstin, md.RowSignatures, NormalizeInvNoForMatch(invForMatch), ExtractAllPageMarkers(it), ParseMoneySafe(it.InvoiceTotal), md.InvoiceDate, md.Irn);
+                metaByScan[it.ScanId] = (md.SellerGstin, md.CounterpartyGstin, md.RowSignatures, md.DescSignatures, md.FirstSlNo, NormalizeInvNoForMatch(invForMatch), ExtractAllPageMarkers(it), ParseMoneySafe(it.InvoiceTotal), md.InvoiceDate, md.Irn);
             }
 
             // Pass 1: Exact Photo SHA-256 duplicates (vs reconciled confirmed history and earlier queued items)
@@ -4958,20 +4987,35 @@ public sealed class SecureLanServerService : IDisposable
                                 var union = mK.RowSigs.Union(mC.RowSigs, StringComparer.OrdinalIgnoreCase).Count();
                                 if (union > 0) jaccard = (double)inter / union;
                             }
+                            double descOverlap = 0.0;
+                            var minDescCnt = Math.Min(mK.DescSigs.Count, mC.DescSigs.Count);
+                            if (minDescCnt >= 2)
+                            {
+                                var interDesc = mK.DescSigs.Intersect(mC.DescSigs, StringComparer.OrdinalIgnoreCase).Count();
+                                descOverlap = (double)interDesc / minDescCnt;
+                            }
 
+                            var bothReady = kept.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) &&
+                                            cand.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase);
                             var sameExplicitPage = mK.AllMarkers.Pages.Count > 0 && mC.AllMarkers.Pages.Count > 0 && mK.AllMarkers.Pages.Overlaps(mC.AllMarkers.Pages);
                             var distinctExplicitPages = mK.AllMarkers.Pages.Count > 0 && mC.AllMarkers.Pages.Count > 0 && !mK.AllMarkers.Pages.Overlaps(mC.AllMarkers.Pages);
                             var cfBfPair = (HasCarryForwardHint(kept) && HasBroughtForwardHint(cand)) ||
                                            (HasCarryForwardHint(cand) && HasBroughtForwardHint(kept));
-                            var highRowDup = !distinctExplicitPages && mK.RowSigs.Count >= 2 && mC.RowSigs.Count >= 2 && jaccard >= 0.55;
-                            var complementaryItemsSummaryPair = (mK.RowSigs.Count >= 2 && mC.RowSigs.Count == 0) ||
-                                                                (mC.RowSigs.Count >= 2 && mK.RowSigs.Count == 0);
+                            // v4.0.0.760: Catch duplicate photos of the SAME page (e.g. two photos of E89660 Page 1) even when
+                            // minor OCR qty/HSN variance lowers exact RowSigs Jaccard or one photo omitted the Page 1 of 2 marker.
+                            var highRowDup = !distinctExplicitPages &&
+                                             ((mK.RowSigs.Count >= 2 && mC.RowSigs.Count >= 2 && jaccard >= 0.45) ||
+                                              (minDescCnt >= 3 && descOverlap >= 0.65) ||
+                                              (mK.FirstSlNo == 1 && mC.FirstSlNo == 1 && minDescCnt >= 2 && descOverlap >= 0.50));
+                            var complementaryItemsSummaryPair = bothReady &&
+                                                                ((mK.RowSigs.Count >= 2 && mC.RowSigs.Count == 0) ||
+                                                                 (mC.RowSigs.Count >= 2 && mK.RowSigs.Count == 0));
                             var sameTotalDup = !distinctExplicitPages && !cfBfPair && !complementaryItemsSummaryPair &&
                                                !kept.IsMultiPage && !cand.IsMultiPage &&
                                                mK.Total > 0m && mC.Total > 0m &&
                                                Math.Abs(mK.Total - mC.Total) <= 2.00m &&
-                                               ((mK.RowSigs.Count >= 1 && mC.RowSigs.Count >= 1 && jaccard >= 0.30) ||
-                                                (mK.RowSigs.Count == 0 && mC.RowSigs.Count == 0));
+                                               ((mK.RowSigs.Count >= 1 && mC.RowSigs.Count >= 1 && (jaccard >= 0.30 || descOverlap >= 0.45)) ||
+                                                (bothReady && mK.RowSigs.Count == 0 && mC.RowSigs.Count == 0));
 
                             if (sameExplicitPage)
                             {
@@ -4983,7 +5027,8 @@ public sealed class SecureLanServerService : IDisposable
                             if (highRowDup)
                             {
                                 matchedIdx = ui;
-                                matchReason = $"{Math.Round(jaccard * 100)}% overlapping rows";
+                                var pct = Math.Round(Math.Max(jaccard, descOverlap) * 100);
+                                matchReason = $"{pct}% overlapping rows";
                                 break;
                             }
                             if (sameTotalDup)
@@ -6645,17 +6690,39 @@ public sealed class SecureLanServerService : IDisposable
                             x.MultiPageCandidateScanIds.Count >= 2)
                 .GroupBy(x => x.MultiPageGroupKey, StringComparer.OrdinalIgnoreCase)
                 .Select(g => g.ToList())
-                .Where(list => list.Count >= 2 &&
-                               list.All(x => x.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase)) &&
-                               list.All(x => { var k = MobileQueueKey(clientId, financialYear, x.ScanId); return !_mobileInvoiceOcrInFlight.ContainsKey(k) && !_mobileInvoiceChildOnlyInFlight.ContainsKey(k); }))
+                .Where(list => list.Count >= 2)
                 .ToList();
             foreach (var grp in groups)
             {
-                var expectedTotal = grp.Select(x => ExtractAllPageMarkers(x).Total).Where(t => t > 1).DefaultIfEmpty(0).Max();
-                var havePages = grp.Sum(x => x.PageCount);
-                if (anyQueueOcrActive && expectedTotal > havePages)
+                var readyList = grp
+                    .Where(x => x.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase))
+                    .Where(x => { var k = MobileQueueKey(clientId, financialYear, x.ScanId); return !_mobileInvoiceOcrInFlight.ContainsKey(k) && !_mobileInvoiceChildOnlyInFlight.ContainsKey(k); })
+                    .OrderBy(InferPageOrderRank)
+                    .ThenBy(x => x.ReceivedUtc)
+                    .ThenBy(x => x.ScanId, StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                if (readyList.Count < 2)
                     continue;
-                LinkMobileInvoiceScans(clientId, financialYear, grp.Select(x => x.ScanId).ToList(), triggerOcr);
+                var expectedTotal = grp.Select(x => ExtractAllPageMarkers(x).Total).Where(t => t > 1).DefaultIfEmpty(0).Max();
+                var allReady = readyList.Count == grp.Count;
+                List<MobileInvoiceQueueItem> toLink;
+                if (allReady)
+                {
+                    var havePages = readyList.Sum(x => x.PageCount);
+                    if (anyQueueOcrActive && expectedTotal > havePages)
+                        continue;
+                    toLink = readyList;
+                }
+                else
+                {
+                    // v4.0.0.760: When duplicate re-uploaded copies of the same invoice are still Queued/Processing later in the batch,
+                    // do not block an already-complete Ready set of pages (e.g. E87029 Page 1 + Page 2 when expectedTotal == 2).
+                    var readyPages = readyList.Sum(x => x.PageCount);
+                    if (expectedTotal < 2 || readyPages != expectedTotal)
+                        continue;
+                    toLink = readyList;
+                }
+                LinkMobileInvoiceScans(clientId, financialYear, toLink.Select(x => x.ScanId).ToList(), triggerOcr);
             }
         }
         catch { /* Best-effort auto-link after OCR completion */ }
