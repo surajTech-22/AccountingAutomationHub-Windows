@@ -5628,6 +5628,7 @@ internal static class Program
             const string clientGstin = "29ABZPB5530G1ZE";
             const string supplierGstin = "29AAQFM2308H1Z3";
             var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
             var client = clientRepo.Save(new ClientProfile
             {
                 ClientCode = "CL760",
