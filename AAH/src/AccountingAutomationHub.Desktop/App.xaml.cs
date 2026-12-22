@@ -437,12 +437,19 @@ public partial class App : System.Windows.Application
         try
         {
             // Visible startup gets one short first-paint window. All Main Server repository,
-            // certificate and Kestrel work then runs away from the WPF dispatcher.
+            // certificate, inbox sweep and Kestrel work ALWAYS runs on a background thread
+            // (including --background tray startup) so it can never freeze the WPF dispatcher or tray icon.
             if (!startHidden)
                 await Task.Delay(500, cancellationToken).ConfigureAwait(false);
             if (_isExiting || cancellationToken.IsCancellationRequested) return;
-            using var measurement = ApplicationPerformanceTrace.Measure("Startup.MainServer.Deferred");
-            await (SecureLanServer?.EnsureRunningAsync(cancellationToken) ?? Task.CompletedTask).ConfigureAwait(false);
+            var server = SecureLanServer;
+            if (server is null) return;
+            await Task.Run(async () =>
+            {
+                if (_isExiting || cancellationToken.IsCancellationRequested) return;
+                using var measurement = ApplicationPerformanceTrace.Measure("Startup.MainServer.Deferred");
+                await server.EnsureRunningAsync(cancellationToken).ConfigureAwait(false);
+            }, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (_isExiting || cancellationToken.IsCancellationRequested)
         {

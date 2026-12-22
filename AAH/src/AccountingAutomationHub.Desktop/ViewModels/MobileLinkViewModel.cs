@@ -740,7 +740,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             var server = _server;
             var clientId = client.Id;
             var financialYear = client.FinancialYear;
-            var snapshot = await Task.Run(() => FetchRefreshSnapshot(server, clientId, financialYear));
+            var snapshot = await Task.Run(() =>
+            {
+                server.ActivateDeferredQueueOcrForClient(clientId, financialYear);
+                return FetchRefreshSnapshot(server, clientId, financialYear);
+            });
             if (_disposed ||
                 _clientContext.CurrentClient is not { } activeClient ||
                 activeClient.Id != clientId ||

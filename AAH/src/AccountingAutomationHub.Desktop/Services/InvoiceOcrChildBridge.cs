@@ -946,6 +946,7 @@ internal static class InvoiceOcrChildBridge
         int OcrParallelSlots = 1);
 
     private static readonly HttpClient HealthHttpClient = new() { Timeout = TimeSpan.FromSeconds(5.0) };
+    private static readonly SemaphoreSlim ComputeStatusProbeGate = new(1, 1);
     private static ComputeSystemStatus? _cachedComputeStatus;
     private static DateTime _cachedComputeStatusUtc = DateTime.MinValue;
 
@@ -959,6 +960,14 @@ internal static class InvoiceOcrChildBridge
     {
         if (_cachedComputeStatus is { } cached && (DateTime.UtcNow - _cachedComputeStatusUtc).TotalSeconds < 10)
             return cached;
+
+        // v4.0.0.758: Single-flight coalescing so restoring/activating 100+ pending scans fires
+        // only 1 remote GPU health probe instead of 100+ concurrent timeout loops.
+        await ComputeStatusProbeGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_cachedComputeStatus is { } cachedAfterWait && (DateTime.UtcNow - _cachedComputeStatusUtc).TotalSeconds < 10)
+                return cachedAfterWait;
 
         var exeDir = Path.GetDirectoryName(ResolveExecutable() ?? InstalledExe) ?? @"C:\AccountingAutomationHub\InvoiceVisionChild";
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -1137,6 +1146,11 @@ internal static class InvoiceOcrChildBridge
         _cachedComputeStatus = localStatus;
         _cachedComputeStatusUtc = DateTime.UtcNow;
         return localStatus;
+        }
+        finally
+        {
+            ComputeStatusProbeGate.Release();
+        }
     }
 
     internal sealed class MobileInvoiceAiAnalysisResult

@@ -691,7 +691,9 @@ public sealed class SecureLanServerService : IDisposable
 
     public IReadOnlyList<MobileInvoiceQueueItem> GetMobileInvoiceQueue(long clientId, string financialYear)
     {
-        SweepLocalAutoImportInbox(clientId, financialYear, triggerOcr: true);
+        // v4.0.0.758: Reading the queue must never silently launch OCR as a side effect.
+        // Startup / background queries sweep into Pending; OCR begins only when that client is selected.
+        SweepLocalAutoImportInbox(clientId, financialYear, triggerOcr: false);
         RecomputeQueueLinkAndDuplicateFlags(clientId, financialYear);
         return _mobileInvoiceQueue.Values
             .Where(x => x.ClientId == clientId && x.FinancialYear.Equals(financialYear, StringComparison.OrdinalIgnoreCase))
@@ -6070,7 +6072,9 @@ public sealed class SecureLanServerService : IDisposable
                     DocumentOcrState = canSkipReocr ? savedOcrState : (triggerOcr ? "Processing" : "Pending"),
                     DocumentOcrMessage = canSkipReocr && !string.IsNullOrWhiteSpace(entry.DocumentOcrMessage)
                         ? entry.DocumentOcrMessage
-                        : $"Restored from backup ({copiedPages.Count} page(s)) · queued for InvoiceVision v2.",
+                        : (triggerOcr
+                            ? $"Restored from backup ({copiedPages.Count} page(s)) · queued for InvoiceVision v2."
+                            : $"Restored from backup ({copiedPages.Count} page(s)) · waiting for client selection before starting InvoiceVision v2."),
                     DocumentOcrAuthority = canSkipReocr && !string.IsNullOrWhiteSpace(entry.DocumentOcrAuthority)
                         ? entry.DocumentOcrAuthority
                         : "InvoiceVision v2 pending",
@@ -6115,7 +6119,8 @@ public sealed class SecureLanServerService : IDisposable
                 _ = RunMobileInvoiceDocumentOcrAsync(row, client);
             }
         }
-        TryAutoLinkReadyInvoiceGroups(clientId, client.FinancialYear, triggerOcr);
+        if (triggerOcr)
+            TryAutoLinkReadyInvoiceGroups(clientId, client.FinancialYear, triggerOcr: true, skipRecompute: true);
         MobileLinkChanged?.Invoke(this, EventArgs.Empty);
         var summary = $"Restored {addedRows.Count} invoice(s) ({totalFiles} page(s)) from backup" +
                       (dupCount > 0 ? $" · {dupCount} duplicate(s) flagged" : "") + ".";
@@ -6230,13 +6235,72 @@ public sealed class SecureLanServerService : IDisposable
         if (_disposed) return;
         try
         {
+            // v4.0.0.758: Never start queue photo OCR on AAH startup. Restore backed-up/salvaged
+            // scans into Pending state; OCR starts only when that client is explicitly selected.
             foreach (var client in _clients.GetAll(includeArchived: false).Where(c => !c.IsArchived && !string.IsNullOrWhiteSpace(c.FinancialYear)))
             {
                 if (Directory.Exists(MobileAutoImportInboxFolder(client.Id, client.FinancialYear)))
-                    SweepLocalAutoImportInbox(client.Id, client.FinancialYear, triggerOcr: true);
+                    SweepLocalAutoImportInbox(client.Id, client.FinancialYear, triggerOcr: false);
             }
         }
         catch { /* Startup inbox sweep is best-effort. */ }
+    }
+
+    public int ActivateDeferredQueueOcrForClient(long clientId, string financialYear, bool triggerOcr = true)
+    {
+        if (_disposed || clientId <= 0 || string.IsNullOrWhiteSpace(financialYear)) return 0;
+        try
+        {
+            EnsureRepositoriesInitialized();
+            var client = _clients.GetById(clientId);
+            if (client is null || client.IsArchived ||
+                !client.FinancialYear.Equals(financialYear, StringComparison.OrdinalIgnoreCase))
+            {
+                return 0;
+            }
+
+            // First sweep any unimported inbox photos/manifests for this selected client.
+            SweepLocalAutoImportInbox(clientId, client.FinancialYear, triggerOcr);
+
+            var pendingRows = _mobileInvoiceQueue.Values
+                .Where(x => x.ClientId == clientId &&
+                            x.FinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+                            x.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase) &&
+                            x.DocumentOcrState.Equals("Pending", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(x.DuplicateKind, "ExactPhotoInQueue", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(x.DuplicateKind, "ExactPhotoConfirmed", StringComparison.OrdinalIgnoreCase) &&
+                            x.ImagePaths.Any(File.Exists))
+                .OrderBy(x => x.ReceivedUtc)
+                .ThenBy(x => x.ScanId, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            var activated = 0;
+            foreach (var row in pendingRows)
+            {
+                var key = MobileQueueKey(clientId, client.FinancialYear, row.ScanId);
+                if (_mobileInvoiceOcrInFlight.ContainsKey(key) || _mobileInvoiceChildOnlyInFlight.ContainsKey(key))
+                    continue;
+                if (triggerOcr)
+                {
+                    _ = RunMobileInvoiceDocumentOcrAsync(row, client);
+                }
+                else
+                {
+                    row.DocumentOcrState = "Processing";
+                    row.DocumentOcrMessage = "Client selected · queued for InvoiceVision v2.";
+                }
+                activated++;
+            }
+
+            TryAutoLinkReadyInvoiceGroups(clientId, client.FinancialYear, triggerOcr);
+            if (activated > 0)
+                MobileLinkChanged?.Invoke(this, EventArgs.Empty);
+            return activated;
+        }
+        catch
+        {
+            return 0;
+        }
     }
     private static string SafeMobileSegment(string value)
     {
@@ -6553,11 +6617,12 @@ public sealed class SecureLanServerService : IDisposable
         catch { return null; }
     }
 
-    internal void TryAutoLinkReadyInvoiceGroups(long clientId, string financialYear, bool triggerOcr = true)
+    internal void TryAutoLinkReadyInvoiceGroups(long clientId, string financialYear, bool triggerOcr = true, bool skipRecompute = false)
     {
         try
         {
-            RecomputeQueueLinkAndDuplicateFlags(clientId, financialYear);
+            if (!skipRecompute)
+                RecomputeQueueLinkAndDuplicateFlags(clientId, financialYear);
             var anyQueueOcrActive = _mobileInvoiceQueue.Values.Any(x =>
                 x.ClientId == clientId &&
                 x.FinancialYear.Equals(financialYear, StringComparison.OrdinalIgnoreCase) &&

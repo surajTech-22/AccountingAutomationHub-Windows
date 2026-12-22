@@ -1458,6 +1458,7 @@ internal static class Program
             VerifyV400753InvoiceVisionErrorGatePostTaxDiscountAndDeepRerunTest();
             VerifyV400755SeparateInvoiceGuardAndAutoUnlinkTest();
             VerifyV400756SparseContinuationMergeAndScrollStabilityTest();
+            VerifyV400758DeferredStartupOcrAndClientActivationTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -5452,6 +5453,121 @@ internal static class Program
                 $"Distinct e-Invoice IRN labels MUST stay separate (got count={irnRows.Count}).");
 
             Console.WriteLine("PASS: v4.0.0.757 Source SHA-256 header guard (non-IRN multi-page auto-merge unblocked, genuine distinct IRNs still separated) verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400758DeferredStartupOcrAndClientActivationTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v758-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempDir);
+            var clients = new SqliteClientRepository();
+            clients.Initialize();
+            const string fy = "2026-27";
+            var clientA = clients.Save(new ClientProfile
+            {
+                ClientCode = "CL758A",
+                ClientName = "ALPHA TRADERS",
+                Gstin = "29ABZPB5530G1ZE",
+                FinancialYear = fy
+            });
+            var clientB = clients.Save(new ClientProfile
+            {
+                ClientCode = "CL758B",
+                ClientName = "BETA TRADERS",
+                Gstin = "29BBZPB5530G1ZF",
+                FinancialYear = fy
+            });
+
+            // Stage backed-up pending manifests in AutoImportInbox for BOTH Client A and Client B
+            // (simulating queues persisted from the previous session before AAH starts up).
+            foreach (var (cid, tag, bytes) in new[] { (clientA.Id, "SCAN-A-1", "CLIENT-A-PHOTO-1"), (clientB.Id, "SCAN-B-1", "CLIENT-B-PHOTO-1") })
+            {
+                var inboxSub = Path.Combine(SecureLanServerService.MobileAutoImportInboxFolder(cid, fy), "_AutoQueueBackup_20261222000001");
+                var scanSub = Path.Combine(inboxSub, $"scan_001_{tag}");
+                Directory.CreateDirectory(scanSub);
+                File.WriteAllBytes(Path.Combine(scanSub, "page-001.jpg"), Encoding.UTF8.GetBytes(bytes));
+                var manifestJson = JsonSerializer.Serialize(new
+                {
+                    Schema = "AAH-MOBILE-QUEUE-BACKUP-V1",
+                    ClientId = cid,
+                    FinancialYear = fy,
+                    CreatedUtc = DateTime.UtcNow,
+                    Source = "TestStartupBackup",
+                    Entries = new[]
+                    {
+                        new
+                        {
+                            ScanId = tag,
+                            ClientId = cid,
+                            FinancialYear = fy,
+                            RecognitionMode = "Accounting Invoice",
+                            Direction = "Auto",
+                            PageFiles = new[] { Path.Combine($"scan_001_{tag}", "page-001.jpg") },
+                            CreatedUtc = DateTime.UtcNow,
+                            DocumentOcrState = "Processing"
+                        }
+                    }
+                });
+                File.WriteAllText(Path.Combine(inboxSub, "autoqueue_manifest.json"), manifestJson, new UTF8Encoding(false));
+            }
+
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            using var server = new SecureLanServerService(prefs);
+            // Startup initialization runs SweepAllAutoImportInboxes with triggerOcr: false!
+            server.EnsureInitializedForUi();
+
+            // 1. Neither Client A nor Client B may start OCR on startup — both MUST remain Pending!
+            var queueA = server.GetMobileInvoiceQueue(clientA.Id, fy);
+            var queueB = server.GetMobileInvoiceQueue(clientB.Id, fy);
+            Check(queueA.Count == 1 && queueA[0].DocumentOcrState == "Pending",
+                $"Client A startup queue MUST remain Pending until selected (got count={queueA.Count}, state={(queueA.FirstOrDefault()?.DocumentOcrState ?? "none")}).");
+            Check(queueB.Count == 1 && queueB[0].DocumentOcrState == "Pending",
+                $"Client B startup queue MUST remain Pending until selected (got count={queueB.Count}, state={(queueB.FirstOrDefault()?.DocumentOcrState ?? "none")}).");
+
+            // 2. Reading GetMobileInvoiceQueue again MUST NOT silently trigger OCR!
+            var queueA2 = server.GetMobileInvoiceQueue(clientA.Id, fy);
+            Check(queueA2.Count == 1 && queueA2[0].DocumentOcrState == "Pending",
+                "GetMobileInvoiceQueue must not trigger OCR as a side effect.");
+
+            // 3. Selecting Client A activates ONLY Client A (Client B remains Pending)!
+            var activatedA = server.ActivateDeferredQueueOcrForClient(clientA.Id, fy, triggerOcr: false);
+            Check(activatedA == 1 && queueA[0].DocumentOcrState == "Processing",
+                $"Selecting Client A must activate its 1 pending scan (activated={activatedA}, state={queueA[0].DocumentOcrState}).");
+            Check(queueB[0].DocumentOcrState == "Pending",
+                $"Client B MUST remain Pending while only Client A was selected (got state={queueB[0].DocumentOcrState}).");
+
+            // 4. Selecting Client A a second time is idempotent (0 newly activated).
+            var activatedAAgain = server.ActivateDeferredQueueOcrForClient(clientA.Id, fy, triggerOcr: false);
+            Check(activatedAAgain == 0, $"Repeated activation for Client A should be idempotent (got {activatedAAgain}).");
+
+            // 5. Verify GetComputeSystemStatusAsync single-flight coalesces concurrent calls cleanly.
+            InvoiceOcrChildBridge.InvalidateComputeSystemStatusCache();
+            var prevUrl = Environment.GetEnvironmentVariable("AAH_REMOTE_GPU_URL");
+            try
+            {
+                Environment.SetEnvironmentVariable("AAH_REMOTE_GPU_URL", null);
+                var probes = Enumerable.Range(0, 8)
+                    .Select(_ => InvoiceOcrChildBridge.GetComputeSystemStatusAsync())
+                    .ToArray();
+                Task.WaitAll(probes);
+                Check(probes.All(p => p.Result is not null && !string.IsNullOrWhiteSpace(p.Result.ActiveHostName)),
+                    "Single-flight GetComputeSystemStatusAsync must return valid status for all concurrent callers.");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable("AAH_REMOTE_GPU_URL", prevUrl);
+            }
+
+            Console.WriteLine("PASS: v4.0.0.758 deferred startup OCR (starts only when client is selected), non-triggering queue getter, and single-flight GPU health probe verified.");
         }
         finally
         {

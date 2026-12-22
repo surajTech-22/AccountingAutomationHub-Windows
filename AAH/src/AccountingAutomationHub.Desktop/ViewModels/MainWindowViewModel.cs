@@ -254,7 +254,11 @@ public sealed class MainWindowViewModel :
         {
             _automationService.AttachInvoiceVisionIngestHandler((clientId, fy, paths) =>
             {
-                var res = _secureLanServerService.ImportLocalInvoicePhotos(clientId, fy, paths, "Accounting Invoice", triggerOcr: true);
+                var active = _clientContext?.CurrentClient;
+                var isSelectedClient = active is not null &&
+                    active.Id == clientId &&
+                    string.Equals(active.FinancialYear, fy, StringComparison.OrdinalIgnoreCase);
+                var res = _secureLanServerService.ImportLocalInvoicePhotos(clientId, fy, paths, "Accounting Invoice", triggerOcr: isSelectedClient);
                 return (res.QueuedCount, res.DuplicateCount, res.Summary);
             });
             _secureLanServerService.AttachBankOcrHandoffHandler((clientId, fy, paths) =>
@@ -4455,6 +4459,12 @@ public sealed class MainWindowViewModel :
             QueueAllSafeModulePresentations(openingSnapshot);
         }
         _ = Task.Run(() => _workspaceStateCache.RecordClientOpenedAndEnsurePrepared(openedClient));
+        if (_secureLanServerService is not null)
+        {
+            var selectedClientId = openedClient.Id;
+            var selectedFy = openedClient.FinancialYear;
+            _ = Task.Run(() => _secureLanServerService.ActivateDeferredQueueOcrForClient(selectedClientId, selectedFy));
+        }
 
         // Fix38: do not start GSTIN/e-returns profile discovery from client-open. Auto Import's
         // registered-client GST bootstrap owns that work in the background; opening a client
