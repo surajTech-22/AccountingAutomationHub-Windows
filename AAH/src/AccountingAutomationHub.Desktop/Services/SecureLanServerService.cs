@@ -5975,6 +5975,8 @@ public sealed class SecureLanServerService : IDisposable
                 DocumentOcrState = scan.DocumentOcrState,
                 DocumentOcrMessage = scan.DocumentOcrMessage,
                 DocumentOcrAuthority = scan.DocumentOcrAuthority,
+                DocumentOcrCompletedUtc = scan.DocumentOcrCompletedUtc,
+                DocumentOcrElapsedSeconds = scan.DocumentOcrElapsedSeconds,
                 ChildStage1Status = scan.ChildStage1Status,
                 ChildResultJsonRelPath = childResultRel,
                 ChildHandoffFlagRelPath = childFlagRel
@@ -6090,6 +6092,8 @@ public sealed class SecureLanServerService : IDisposable
                 }
 
                 var hasRestoredResultJson = false;
+                double? restoredResultElapsedSec = null;
+                DateTime? restoredResultCompletedUtc = null;
                 if (!string.IsNullOrWhiteSpace(entry.ChildResultJsonRelPath))
                 {
                     try
@@ -6107,6 +6111,17 @@ public sealed class SecureLanServerService : IDisposable
                             {
                                 if (System.Text.Json.Nodes.JsonNode.Parse(rawJson) is System.Text.Json.Nodes.JsonObject resObj)
                                 {
+                                    if (resObj["elapsedSeconds"] is { } elNode &&
+                                        double.TryParse(elNode.ToString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var parsedEl) &&
+                                        parsedEl > 0.0)
+                                    {
+                                        restoredResultElapsedSec = parsedEl;
+                                    }
+                                    if (resObj["extractedUtc"] is { } exUtcNode &&
+                                        DateTime.TryParse(exUtcNode.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out var parsedUtc))
+                                    {
+                                        restoredResultCompletedUtc = DateTime.SpecifyKind(parsedUtc, DateTimeKind.Utc);
+                                    }
                                     static void RemapMissingPageList(System.Text.Json.Nodes.JsonObject rootObj, string key, IReadOnlyList<string> pages)
                                     {
                                         if (rootObj[key] is System.Text.Json.Nodes.JsonArray arr && arr.Count > 0)
@@ -6219,6 +6234,14 @@ public sealed class SecureLanServerService : IDisposable
                     DocumentOcrAuthority = canSkipReocr && !string.IsNullOrWhiteSpace(entry.DocumentOcrAuthority)
                         ? entry.DocumentOcrAuthority
                         : "InvoiceVision v2 pending",
+                    DocumentOcrElapsedSeconds = canSkipReocr
+                        ? (entry.DocumentOcrElapsedSeconds is > 0.0
+                            ? entry.DocumentOcrElapsedSeconds
+                            : (restoredResultElapsedSec ?? MobileInvoiceQueueItem.TryParseElapsedSecondsFromAuthority(entry.DocumentOcrAuthority)))
+                        : null,
+                    DocumentOcrCompletedUtc = canSkipReocr
+                        ? (entry.DocumentOcrCompletedUtc ?? restoredResultCompletedUtc)
+                        : null,
                     ChildStage1Status = canSkipReocr && !string.IsNullOrWhiteSpace(entry.ChildStage1Status)
                         ? entry.ChildStage1Status
                         : "Not yet sent to Invoice OCR Child"
@@ -8196,6 +8219,8 @@ public sealed class MobileQueueBackupEntry
     public string DocumentOcrState { get; set; } = string.Empty;
     public string DocumentOcrMessage { get; set; } = string.Empty;
     public string DocumentOcrAuthority { get; set; } = string.Empty;
+    public DateTime? DocumentOcrCompletedUtc { get; set; }
+    public double? DocumentOcrElapsedSeconds { get; set; }
     public string ChildStage1Status { get; set; } = string.Empty;
     public string ChildResultJsonRelPath { get; set; } = string.Empty;
     public string ChildHandoffFlagRelPath { get; set; } = string.Empty;
@@ -8403,10 +8428,29 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
                     return $"⏳ Queued · ~{FormatCompactDuration(est)} est.";
                 return "⏳ Queued for OCR";
             }
-            if (DocumentOcrElapsedSeconds is > 0.0)
-                return $"✓ {FormatCompactDuration(DocumentOcrElapsedSeconds.Value)}";
+            var effElapsed = DocumentOcrElapsedSeconds is > 0.0
+                ? DocumentOcrElapsedSeconds
+                : TryParseElapsedSecondsFromAuthority(DocumentOcrAuthority);
+            var doneClock = DocumentOcrCompletedUtc.HasValue
+                ? DocumentOcrCompletedUtc.Value.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture)
+                : string.Empty;
+            if (effElapsed is > 0.0 && doneClock.Length > 0)
+                return $"✓ {FormatCompactDuration(effElapsed.Value)} · {doneClock}";
+            if (effElapsed is > 0.0)
+                return $"✓ {FormatCompactDuration(effElapsed.Value)}";
+            if (doneClock.Length > 0)
+                return $"✓ {doneClock}";
             return string.Empty;
         }
+    }
+
+    internal static double? TryParseElapsedSecondsFromAuthority(string? authority)
+    {
+        if (string.IsNullOrWhiteSpace(authority)) return null;
+        var m = Regex.Match(authority, @"(?:·|\()\s*([0-9]+(?:\.[0-9]+)?)\s*s\b", RegexOptions.IgnoreCase);
+        if (m.Success && double.TryParse(m.Groups[1].Value, NumberStyles.Any, CultureInfo.InvariantCulture, out var sec) && sec > 0.0)
+            return sec;
+        return null;
     }
 
     internal void RaiseTimingChanged()

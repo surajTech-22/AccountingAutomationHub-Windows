@@ -1464,6 +1464,7 @@ internal static class Program
             VerifyV400761RemoteGpuAutoHealDuplicatePageUnlinkAndUpdateResumeTest();
             VerifyV400762RestoreUnlinksProcessingDuplicateAndPauseBeforeChildDownloadTest();
             VerifyV400763DetachedGpuWorkerAndStartupWatchdogTest();
+            VerifyV400764CompletedTimeRestoredAndDisplayedTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -6057,5 +6058,109 @@ internal static class Program
         Check(!started, "EnsureLocalGpuWorkerRunningIfConfiguredAsync must return false cleanly when worker scripts are absent.");
 
         Console.WriteLine("PASS: v4.0.0.763 detached WMI GPU worker launch and startup/periodic watchdog verified.");
+    }
+
+    private static void VerifyV400764CompletedTimeRestoredAndDisplayedTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v400764-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempDir);
+            ApplicationDataPaths.EnsureFolders();
+            const string fy = "2026-27";
+            var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "CL764",
+                ClientName = "Completed Timing Client",
+                Gstin = "29ABCDE1234F1Z5",
+                FinancialYear = fy
+            });
+
+            // 1. Legacy backup manifest WITHOUT DocumentOcrElapsedSeconds/DocumentOcrCompletedUtc must recover BOTH
+            //    from restored ChildHandoff\result.json so TimingBadgeText shows duration + completion clock time.
+            var backupDir = Path.Combine(tempDir, "backup_764");
+            var scanSub = Path.Combine(backupDir, "scan_001_DONE");
+            var handoffSub = Path.Combine(scanSub, "ChildHandoff");
+            Directory.CreateDirectory(handoffSub);
+            File.WriteAllBytes(Path.Combine(scanSub, "page-001.jpg"), Encoding.UTF8.GetBytes("DONE-IMG-764"));
+            var extractedUtc = new DateTime(2026, 12, 23, 10, 5, 30, DateTimeKind.Utc);
+            File.WriteAllText(Path.Combine(handoffSub, "result.json"), JsonSerializer.Serialize(new
+            {
+                invoiceNumber = "INV-764",
+                elapsedSeconds = 24.6,
+                extractedUtc = extractedUtc.ToString("O"),
+                preprocessedImages = new[] { Path.Combine(scanSub, "page-001.jpg") }
+            }));
+
+            var manifest = new
+            {
+                Schema = "AAH-MOBILE-QUEUE-BACKUP-v1",
+                ClientId = client.Id,
+                FinancialYear = fy,
+                CreatedUtc = DateTime.UtcNow,
+                Source = "Test",
+                Entries = new[]
+                {
+                    new
+                    {
+                        ScanId = "SCAN-764-READY",
+                        ClientId = client.Id,
+                        FinancialYear = fy,
+                        RecognitionMode = "Accounting Invoice",
+                        Direction = "Purchase",
+                        PageFiles = new[] { @"scan_001_DONE\page-001.jpg" },
+                        CreatedUtc = DateTime.UtcNow,
+                        InvoiceNumber = "INV-764",
+                        InvoiceDate = "23-12-2026",
+                        Counterparty = "ALPHA SUPPLIER",
+                        InvoiceTotal = "1180.00",
+                        PayloadJson = "{\"invoiceNumber\":\"INV-764\",\"invoiceTotal\":\"1180.00\"}",
+                        RawOcr = "INVOICE INV-764",
+                        DocumentOcrState = "Ready",
+                        DocumentOcrMessage = "Verified",
+                        DocumentOcrAuthority = "InvoiceVision v2 (LightOnOCR-2-1B-P2 · 24.6s · 1 page)",
+                        ChildStage1Status = "Completed",
+                        ChildResultJsonRelPath = @"scan_001_DONE\ChildHandoff\result.json",
+                        ChildHandoffFlagRelPath = ""
+                    }
+                }
+            };
+            File.WriteAllText(Path.Combine(backupDir, "autoqueue_manifest.json"), JsonSerializer.Serialize(manifest));
+
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            using var server = new SecureLanServerService(prefs);
+            server.EnsureInitializedForUi();
+            var (restored, _, _) = server.ImportBackedUpQueuePhotos(client.Id, fy, backupDir, triggerOcr: false);
+            Check(restored == 1, $"Expected 1 restored scan, got {restored}.");
+            var row = server.GetMobileInvoiceQueue(client.Id, fy).Single();
+            Check(row.DocumentOcrElapsedSeconds is > 24.0 and < 25.0,
+                $"Expected restored DocumentOcrElapsedSeconds ~24.6, got {row.DocumentOcrElapsedSeconds}.");
+            Check(row.DocumentOcrCompletedUtc.HasValue,
+                "Expected restored DocumentOcrCompletedUtc from ChildHandoff/result.json.");
+            var expectedClock = extractedUtc.ToLocalTime().ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+            Check(row.TimingBadgeText.Contains("✓ 25s", StringComparison.Ordinal) &&
+                  row.TimingBadgeText.Contains(expectedClock, StringComparison.Ordinal),
+                $"TimingBadgeText must display both elapsed duration and completed clock time (got '{row.TimingBadgeText}').");
+
+            // 2. Fallback parse from DocumentOcrAuthority when result.json elapsedSeconds is absent
+            var fallbackRow = new MobileInvoiceQueueItem
+            {
+                DocumentOcrState = "Ready",
+                DocumentOcrAuthority = "InvoiceVision v2 (LightOnOCR-2-1B-P2 · 71.5s · 1 page)"
+            };
+            Check(fallbackRow.TimingBadgeText.StartsWith("✓ 1m 12s", StringComparison.Ordinal),
+                $"Expected authority fallback timing badge '✓ 1m 12s', got '{fallbackRow.TimingBadgeText}'.");
+
+            Console.WriteLine("PASS: v4.0.0.764 completed invoice elapsed duration and completion clock time restoration/display verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
     }
 }
