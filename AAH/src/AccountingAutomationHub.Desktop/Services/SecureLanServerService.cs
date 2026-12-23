@@ -5657,7 +5657,7 @@ public sealed class SecureLanServerService : IDisposable
         return $"Unlinked {restoredItems.Count} individual page(s) back into the queue.";
     }
 
-    internal bool TryAutoUnlinkDistinctInvoices(long clientId, string financialYear, string scanId, bool triggerOcr = true)
+    internal bool TryAutoUnlinkDistinctInvoices(long clientId, string financialYear, string scanId, bool triggerOcr = true, bool forceUnlink = false)
     {
         try
         {
@@ -5666,7 +5666,7 @@ public sealed class SecureLanServerService : IDisposable
                 !row.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase) ||
                 row.ImagePaths.Count < 2)
                 return false;
-            if (!DetectDistinctInvoicesInMultiPageScan(row))
+            if (!forceUnlink && !DetectDistinctInvoicesInMultiPageScan(row))
                 return false;
             if (_mobileInvoiceOcrInFlight.ContainsKey(key) || _mobileInvoiceChildOnlyInFlight.ContainsKey(key))
                 return false;
@@ -6041,6 +6041,7 @@ public sealed class SecureLanServerService : IDisposable
         var client = _clients.GetById(clientId) ?? throw new InvalidOperationException("Selected client no longer exists.");
         var queueRoot = MobileInvoiceQueueRoot(clientId, financialYear);
         var addedRows = new List<MobileInvoiceQueueItem>();
+        var backupProvenBadMergeScanIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var totalFiles = 0;
 
         foreach (var manifestFile in manifestCandidates)
@@ -6158,6 +6159,25 @@ public sealed class SecureLanServerService : IDisposable
                     && !savedOcrState.Equals("Processing", StringComparison.OrdinalIgnoreCase)
                     && !savedOcrState.Equals("Failed", StringComparison.OrdinalIgnoreCase);
 
+                // v4.0.0.762: Even when a multi-page scan was backed up while Processing/Pending,
+                // inspect its backed-up PayloadJson/RawOcr before clearing them so already-known
+                // duplicate same-page merges (e.g. E89660 with roundOff=-22476.14) auto-unlink immediately.
+                if (copiedPages.Count >= 2 &&
+                    (!string.IsNullOrWhiteSpace(entry.PayloadJson) || !string.IsNullOrWhiteSpace(entry.RawOcr)))
+                {
+                    var probeRow = new MobileInvoiceQueueItem
+                    {
+                        ScanId = scanId,
+                        ClientId = clientId,
+                        FinancialYear = client.FinancialYear,
+                        ImagePaths = copiedPages,
+                        PayloadJson = entry.PayloadJson ?? string.Empty,
+                        RawOcr = entry.RawOcr ?? string.Empty
+                    };
+                    if (DetectDistinctInvoicesInMultiPageScan(probeRow))
+                        backupProvenBadMergeScanIds.Add(scanId);
+                }
+
                 var payloadJson = canSkipReocr
                     ? entry.PayloadJson!
                     : JsonSerializer.Serialize(new
@@ -6231,9 +6251,16 @@ public sealed class SecureLanServerService : IDisposable
                 row.ChildStage1Status = "Skipped automatic OCR — exact duplicate photo detected.";
                 row.RaiseUiPropertiesChanged();
             }
-            else if (alreadyRestoredComplete && row.ImagePaths.Count >= 2 && DetectDistinctInvoicesInMultiPageScan(row))
+            else if (row.ImagePaths.Count >= 2 &&
+                     (backupProvenBadMergeScanIds.Contains(row.ScanId) ||
+                      (alreadyRestoredComplete && DetectDistinctInvoicesInMultiPageScan(row))))
             {
-                TryAutoUnlinkDistinctInvoices(clientId, client.FinancialYear, row.ScanId, triggerOcr);
+                TryAutoUnlinkDistinctInvoices(
+                    clientId,
+                    client.FinancialYear,
+                    row.ScanId,
+                    triggerOcr,
+                    forceUnlink: backupProvenBadMergeScanIds.Contains(row.ScanId));
             }
             else if (triggerOcr && !alreadyRestoredComplete)
             {

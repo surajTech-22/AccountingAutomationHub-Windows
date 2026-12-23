@@ -1462,6 +1462,7 @@ internal static class Program
             VerifyV400759LanAutoUpdateAndLiveSyncTest();
             VerifyV400760DuplicateSamePageExclusionAndReadySubsetAutoLinkTest();
             VerifyV400761RemoteGpuAutoHealDuplicatePageUnlinkAndUpdateResumeTest();
+            VerifyV400762RestoreUnlinksProcessingDuplicateAndPauseBeforeChildDownloadTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -5907,6 +5908,111 @@ internal static class Program
                 "Expired (>30 min) post-update resume state must be ignored.");
 
             Console.WriteLine("PASS: v4.0.0.761 remote GPU LAN DHCP auto-heal, duplicate same-page auto-unlink (E89660), and post-update active page resume verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400762RestoreUnlinksProcessingDuplicateAndPauseBeforeChildDownloadTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v400762-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempDir);
+            ApplicationDataPaths.EnsureFolders();
+            const string fy = "2026-27";
+            var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "CL762",
+                ClientName = "Restore Unlink Test Client",
+                Gstin = "29ABCDE1234F1Z5",
+                FinancialYear = fy
+            });
+
+            // 1. Backed-up 2-page scan with DocumentOcrState="Processing" whose saved PayloadJson has roundOff=-22476.14
+            //    (exact E89660 scenario when AAH restarts mid-OCR) must auto-unlink on restore into 2 single-page scans.
+            var backupDir = Path.Combine(tempDir, "backup_e89660");
+            var scanSub = Path.Combine(backupDir, "scan_001_E89660");
+            Directory.CreateDirectory(scanSub);
+            var p1 = Path.Combine(scanSub, "page-001.jpg");
+            var p2 = Path.Combine(scanSub, "page-002.jpg");
+            File.WriteAllBytes(p1, Encoding.UTF8.GetBytes("E89660-PHOTO-1-UNIQUE-BYTES-762"));
+            File.WriteAllBytes(p2, Encoding.UTF8.GetBytes("E89660-PHOTO-2-UNIQUE-BYTES-762"));
+
+            var dupPayload = JsonSerializer.Serialize(new
+            {
+                invoiceNumber = "E89660",
+                roundOff = -22476.14m,
+                invoiceTotal = 22476.00m,
+                rows = new[]
+                {
+                    new { description = "DOVE CREAM BEAUTY BAR 75G", taxable = "1000.00" },
+                    new { description = "DOVE CREAM BEAUTY BAR 75G", taxable = "1000.00" },
+                }
+            });
+            var manifest = new
+            {
+                Schema = "AAH-MOBILE-QUEUE-BACKUP-v1",
+                ClientId = client.Id,
+                FinancialYear = fy,
+                CreatedUtc = DateTime.UtcNow,
+                Source = "Test",
+                Entries = new[]
+                {
+                    new
+                    {
+                        ScanId = "SCAN-18-E89660-PROC",
+                        ClientId = client.Id,
+                        FinancialYear = fy,
+                        RecognitionMode = "Accounting Invoice",
+                        Direction = "Purchase",
+                        PageFiles = new[] { @"scan_001_E89660\page-001.jpg", @"scan_001_E89660\page-002.jpg" },
+                        CreatedUtc = DateTime.UtcNow,
+                        InvoiceNumber = "E89660",
+                        InvoiceDate = "07-12-2026",
+                        Counterparty = "NANDI MARKETING",
+                        InvoiceTotal = "22476.00",
+                        PayloadJson = dupPayload,
+                        RawOcr = "",
+                        DocumentOcrState = "Processing",
+                        DocumentOcrMessage = "Processing..."
+                    }
+                }
+            };
+            File.WriteAllText(Path.Combine(backupDir, "autoqueue_manifest.json"), JsonSerializer.Serialize(manifest));
+
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            using var server = new SecureLanServerService(prefs);
+            server.EnsureInitializedForUi();
+            var (restoredScans, _, _) = server.ImportBackedUpQueuePhotos(client.Id, fy, backupDir, triggerOcr: false);
+            Check(restoredScans == 1, $"Expected 1 restored manifest entry, got {restoredScans}.");
+            var q = server.GetMobileInvoiceQueue(client.Id, fy);
+            Check(q.Count == 2 && q.All(x => x.ImagePaths.Count == 1),
+                $"Processing-state backup with bad merge roundOff must auto-unlink on restore into 2 single-page scans (got count={q.Count}, pages=[{string.Join(",", q.Select(x => x.ImagePaths.Count))}]).");
+
+            // 2. Verify InvoiceVisionAutoUpdateService calls BeginChildUpdatePause() BEFORE downloading the release zip
+            //    and recycles orphaned InvoiceVisionChild llama-server.exe processes inside StopLocalWarmDaemons().
+            var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+            var ivAuPath = Path.Combine(repoRoot, "src", "AccountingAutomationHub.Desktop", "Services", "InvoiceVisionAutoUpdateService.cs");
+            if (File.Exists(ivAuPath))
+            {
+                var src = File.ReadAllText(ivAuPath);
+                var pauseIdx = src.IndexOf("InvoiceOcrChildBridge.BeginChildUpdatePause();", StringComparison.Ordinal);
+                var dlIdx = src.IndexOf("downloading {assetName}", StringComparison.Ordinal);
+                Check(pauseIdx > 0 && dlIdx > pauseIdx,
+                    "InvoiceVisionAutoUpdateService must call BeginChildUpdatePause() BEFORE downloading release ZIP.");
+                Check(src.Contains("llama-server.exe", StringComparison.OrdinalIgnoreCase),
+                    "InvoiceVisionAutoUpdateService.StopLocalWarmDaemons must clean up orphaned InvoiceVisionChild llama-server.exe processes.");
+            }
+
+            Console.WriteLine("PASS: v4.0.0.762 restore-time auto-unlink for Processing duplicate merges and Child auto-update pause-before-download verified.");
         }
         finally
         {

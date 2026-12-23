@@ -365,6 +365,9 @@ internal static class InvoiceVisionAutoUpdateService
         var attemptDir = Path.Combine(stateRoot, $"{tag}-{Guid.NewGuid():N}");
         var zipPath = Path.Combine(attemptDir, assetName);
         var extractDir = Path.Combine(attemptDir, "extracted");
+        // v4.0.0.762: Pause new Child dispatches BEFORE downloading the verified release so startup
+        // client-resume OCR never races ahead during the 20s download and deadlocks Child updates.
+        InvoiceOcrChildBridge.BeginChildUpdatePause();
         try
         {
             Directory.CreateDirectory(attemptDir);
@@ -391,69 +394,59 @@ internal static class InvoiceVisionAutoUpdateService
 
             ExtractSafeSkippingRuntime(zipPath, extractDir);
 
-            // v4.0.0.757: Pause new Child dispatches while draining current in-flight workers so a large queue
-            // upgrades cleanly to the new InvoiceVision version between scans instead of deferring indefinitely.
+            // v4.0.0.757/762: Wait up to 5 minutes for in-flight workers to drain while new dispatches remain paused.
             var cleanVer = ParseNormalizedVersion(tag)?.ToString() ?? tag.TrimStart('v', 'V');
             var wasWorkerRunning = false;
-            InvoiceOcrChildBridge.BeginChildUpdatePause();
-            try
+            var waitUntil = DateTime.UtcNow.AddMinutes(5);
+            while (DateTime.UtcNow < waitUntil)
             {
-                // Wait up to 3 minutes for active InvoiceVisionChild / AAH OCR extractions / GPU worker requests to go idle
-                var waitUntil = DateTime.UtcNow.AddMinutes(3);
-                while (DateTime.UtcNow < waitUntil)
-                {
-                    var busy = Process.GetProcessesByName("InvoiceVisionChild").Length > 0
-                        || InvoiceOcrChildBridge.RemoteGpuExtractionGate.InFlight > 0
-                        || InvoiceOcrChildBridge.HasActiveLocalExtraction;
-                    if (!busy && workerStatus.Running)
-                    {
-                        var probe = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
-                        if (probe.Running && probe.BusyRequests > 0) busy = true;
-                    }
-                    if (!busy) break;
-                    await Task.Delay(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-                }
-
-                if (Process.GetProcessesByName("InvoiceVisionChild").Length > 0
+                var busy = Process.GetProcessesByName("InvoiceVisionChild").Length > 0
                     || InvoiceOcrChildBridge.RemoteGpuExtractionGate.InFlight > 0
-                    || InvoiceOcrChildBridge.HasActiveLocalExtraction)
+                    || InvoiceOcrChildBridge.HasActiveLocalExtraction;
+                if (!busy && workerStatus.Running)
                 {
-                    Log($"deferring InvoiceVision {tag} update because InvoiceVisionChild or background OCR is busy");
-                    return;
+                    var probe = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
+                    if (probe.Running && probe.BusyRequests > 0) busy = true;
                 }
-                var finalProbe = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
-                if (finalProbe.Running && finalProbe.BusyRequests > 0)
-                {
-                    Log($"deferring InvoiceVision {tag} update because GPU worker has {finalProbe.BusyRequests} busy request(s)");
-                    return;
-                }
-
-                wasWorkerRunning = workerStatus.Running || finalProbe.Running;
-                if (wasWorkerRunning)
-                {
-                    StopLocalGpuWorker();
-                    await Task.Delay(1500).ConfigureAwait(false);
-                }
-                StopLocalWarmDaemons();
-
-                CopyDirectoryOverwrite(extractDir, installRoot);
-                TryDeletePycache(Path.Combine(installRoot, "Engine", "__pycache__"));
-                TryDeletePycache(Path.Combine(installRoot, "gpu_worker", "__pycache__"));
-                File.WriteAllText(Path.Combine(installRoot, "VERSION.txt"), cleanVer + Environment.NewLine, new UTF8Encoding(false));
-
-                var workerPy = Path.Combine(installRoot, "gpu_worker", "gpu_worker_server.py");
-                var pythonW = Path.Combine(installRoot, "Runtime", "venv", "Scripts", "pythonw.exe");
-                var startupShortcut = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.Startup),
-                    "InvoiceVision GPU Service.lnk");
-                if (File.Exists(workerPy) && File.Exists(pythonW) && (wasWorkerRunning || File.Exists(startupShortcut)))
-                {
-                    StartLocalGpuWorker(pythonW, workerPy);
-                }
+                if (!busy) break;
+                await Task.Delay(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
             }
-            finally
+
+            if (Process.GetProcessesByName("InvoiceVisionChild").Length > 0
+                || InvoiceOcrChildBridge.RemoteGpuExtractionGate.InFlight > 0
+                || InvoiceOcrChildBridge.HasActiveLocalExtraction)
             {
-                InvoiceOcrChildBridge.EndChildUpdatePause();
+                Log($"deferring InvoiceVision {tag} update because InvoiceVisionChild or background OCR is busy");
+                return;
+            }
+            var finalProbe = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
+            if (finalProbe.Running && finalProbe.BusyRequests > 0)
+            {
+                Log($"deferring InvoiceVision {tag} update because GPU worker has {finalProbe.BusyRequests} busy request(s)");
+                return;
+            }
+
+            wasWorkerRunning = workerStatus.Running || finalProbe.Running;
+            if (wasWorkerRunning)
+            {
+                StopLocalGpuWorker();
+                await Task.Delay(1500).ConfigureAwait(false);
+            }
+            StopLocalWarmDaemons();
+
+            CopyDirectoryOverwrite(extractDir, installRoot);
+            TryDeletePycache(Path.Combine(installRoot, "Engine", "__pycache__"));
+            TryDeletePycache(Path.Combine(installRoot, "gpu_worker", "__pycache__"));
+            File.WriteAllText(Path.Combine(installRoot, "VERSION.txt"), cleanVer + Environment.NewLine, new UTF8Encoding(false));
+
+            var workerPy = Path.Combine(installRoot, "gpu_worker", "gpu_worker_server.py");
+            var pythonW = Path.Combine(installRoot, "Runtime", "venv", "Scripts", "pythonw.exe");
+            var startupShortcut = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.Startup),
+                "InvoiceVision GPU Service.lnk");
+            if (File.Exists(workerPy) && File.Exists(pythonW) && (wasWorkerRunning || File.Exists(startupShortcut)))
+            {
+                StartLocalGpuWorker(pythonW, workerPy);
             }
 
             Log($"PASS: InvoiceVision-Child updated to {cleanVer} (workerRestarted={wasWorkerRunning})");
@@ -465,6 +458,7 @@ internal static class InvoiceVisionAutoUpdateService
         }
         finally
         {
+            InvoiceOcrChildBridge.EndChildUpdatePause();
             try { if (Directory.Exists(attemptDir)) Directory.Delete(attemptDir, true); } catch { }
         }
     }
@@ -574,7 +568,7 @@ internal static class InvoiceVisionAutoUpdateService
             psi.ArgumentList.Add("-Command");
             psi.ArgumentList.Add(
                 "Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | " +
-                "Where-Object { $_.CommandLine -match 'extract_worker\\.py.*--daemon' } | " +
+                "Where-Object { ($_.CommandLine -match 'extract_worker\\.py.*--daemon') -or ($_.Name -ieq 'llama-server.exe' -and $_.CommandLine -match 'InvoiceVisionChild') } | " +
                 "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }");
             using var p = Process.Start(psi);
             p?.WaitForExit(5000);

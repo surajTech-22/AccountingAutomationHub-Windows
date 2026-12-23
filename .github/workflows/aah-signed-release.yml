@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.761)"
+        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.762)"
         required: true
-        default: "v4.0.0.761"
+        default: "v4.0.0.762"
         type: string
       publish_signed_draft:
         description: "Legacy signed DRAFT mode; requires PFX secrets"
@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   build-android-signed:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.761]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.762]') }}
     name: Build signed AAHMobile APK (optional if secrets configured)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -120,17 +120,17 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/aah-upload.jks"
 
-  # v4.0.0.761: Remote GPU IPv4 DHCP auto-heal (DNS + LAN heartbeat sync), automatic unlink of already-merged
-  # duplicate same-page scans (e.g. E89660), and automatic post-update workspace/client/page resume.
+  # v4.0.0.762: Auto-unlink Processing/Pending backed-up duplicate same-page scans on restore, pause Child OCR
+  # before downloading verified Child updates, and recycle orphaned local CPU llama-server processes on update.
   build-channel:
     needs: [build-android-signed]
     # pull requests, branch drift, failed builds, or unrelated commits.
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.761]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.762]') }}
     name: Build AAH Setup and verified auto-update release
     runs-on: windows-latest
     timeout-minutes: 85
     env:
-      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.761' }}
+      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.762' }}
       PUBLISH_DRAFT: ${{ inputs.publish_signed_draft }}
       PUBLISH_CHECKSUM: ${{ inputs.publish_checksum_release || github.event_name == 'workflow_run' }}
       AAH_CODESIGN_PFX_B64: ${{ secrets.AAH_CODESIGN_PFX_B64 }}
@@ -440,7 +440,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.761: Remote GPU IPv4 DHCP auto-heal (DNS + LAN heartbeat sync), automatic unlink of already-merged duplicate same-page scans (E89660), and post-update active workspace/client/page resume; AAHMobile 4.0.0.719-mobile48."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.762: Restore-time auto-unlink of Processing/Pending duplicate same-page scans (E89660), pause-before-download Child auto-updater with orphaned local CPU llama-server cleanup, and resilient post-publish release signaling; AAHMobile 4.0.0.719-mobile48."
           if ($LASTEXITCODE -ne 0) { throw 'Draft release publishing failed.' }
           Write-Host "Signed DRAFT created. No end-user device was updated. Stable release remains disabled."
 
@@ -474,7 +474,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.761: Remote GPU IPv4 DHCP auto-heal (DNS + LAN heartbeat sync), automatic unlink of already-merged duplicate same-page scans (E89660), and post-update active workspace/client/page resume; AAHMobile 4.0.0.719-mobile48."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.762: Restore-time auto-unlink of Processing/Pending duplicate same-page scans (E89660), pause-before-download Child auto-updater with orphaned local CPU llama-server cleanup, and resilient post-publish release signaling; AAHMobile 4.0.0.719-mobile48."
           if ($LASTEXITCODE -ne 0) { throw 'Verified GitHub checksum release creation failed.' }
           $release=gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
           if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or
@@ -486,7 +486,11 @@ jobs:
           # workflows. Signal subscribers directly after release readback.
           # The message is PUBLIC release metadata; clients verify GitHub
           # manifest + SHA256 independently before ever replacing AAH files.
-          Invoke-RestMethod -Method Post `
-            -Uri 'https://ntfy.sh/aah-surajtech22-windows-release-signal-v1' `
-            -ContentType 'text/plain' -Body $tag -TimeoutSec 30 | Out-Null
-          Write-Host "PASS: release-published event delivered to AAH subscribers."
+          try {
+            Invoke-RestMethod -Method Post `
+              -Uri 'https://ntfy.sh/aah-surajtech22-windows-release-signal-v1' `
+              -ContentType 'text/plain' -Body $tag -TimeoutSec 30 | Out-Null
+            Write-Host "PASS: release-published event delivered to AAH subscribers."
+          } catch {
+            Write-Warning "ntfy.sh broadcast skipped ($($_.Exception.Message)); GitHub polling fallback remains active."
+          }
