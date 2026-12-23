@@ -40,6 +40,17 @@ internal static class InvoiceOcrChildBridge
     private static readonly object ChildUpdatePauseLock = new();
     private static TaskCompletionSource<bool>? _childUpdateResumeTcs;
 
+    internal static bool IsChildUpdatePaused
+    {
+        get
+        {
+            lock (ChildUpdatePauseLock)
+            {
+                return _childUpdateResumeTcs is { Task.IsCompleted: false };
+            }
+        }
+    }
+
     internal static void BeginChildUpdatePause()
     {
         lock (ChildUpdatePauseLock)
@@ -70,7 +81,7 @@ internal static class InvoiceOcrChildBridge
         if (waitTask is not null)
         {
             using var reg = ct.Register(() => { });
-            var delay = Task.Delay(TimeSpan.FromMinutes(4), ct);
+            var delay = Task.Delay(TimeSpan.FromMinutes(6), ct);
             await Task.WhenAny(waitTask, delay).ConfigureAwait(false);
             ct.ThrowIfCancellationRequested();
         }
@@ -299,15 +310,34 @@ internal static class InvoiceOcrChildBridge
             }
 
             var targetConcurrency = ResolveEffectiveExtractionConcurrency(computeStatus);
-            if (targetConcurrency > 1)
+            // v4.0.0.765: Re-check IsChildUpdatePaused AFTER acquiring the extraction gate so tasks that were
+            // already parked inside RemoteGpuExtractionGate before BeginChildUpdatePause() immediately yield
+            // their slot instead of spawning new InvoiceVisionChild processes and starving Child auto-updates.
+            while (true)
             {
-                await RemoteGpuExtractionGate.WaitAsync(targetConcurrency, cancellationToken).ConfigureAwait(false);
-                acquiredRemoteGate = true;
-            }
-            else
-            {
-                await ExtractionQueue.WaitAsync(cancellationToken).ConfigureAwait(false);
-                acquiredLocalQueue = true;
+                await WaitWhileChildUpdatePausedAsync(cancellationToken).ConfigureAwait(false);
+                if (targetConcurrency > 1)
+                {
+                    await RemoteGpuExtractionGate.WaitAsync(targetConcurrency, cancellationToken).ConfigureAwait(false);
+                    acquiredRemoteGate = true;
+                }
+                else
+                {
+                    await ExtractionQueue.WaitAsync(cancellationToken).ConfigureAwait(false);
+                    acquiredLocalQueue = true;
+                }
+                if (!IsChildUpdatePaused)
+                    break;
+                if (acquiredRemoteGate)
+                {
+                    RemoteGpuExtractionGate.Release();
+                    acquiredRemoteGate = false;
+                }
+                if (acquiredLocalQueue)
+                {
+                    ExtractionQueue.Release();
+                    acquiredLocalQueue = false;
+                }
             }
             var runDir = Path.Combine(evidenceFolder, "ChildHandoff");
             Directory.CreateDirectory(runDir);
