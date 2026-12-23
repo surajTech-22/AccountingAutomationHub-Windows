@@ -8,123 +8,171 @@
              PreviewKeyDown="MobileLinkView_PreviewKeyDown">
     <UserControl.Resources>
         <DataTemplate x:Key="MobileQueueCardTemplate">
-            <Border CornerRadius="6" Padding="6,4" ClipToBounds="True">
-                <Border.Style>
-                    <Style TargetType="Border">
-                        <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}"/>
-                        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
-                        <Setter Property="BorderThickness" Value="1"/>
-                        <Style.Triggers>
-                            <DataTrigger Binding="{Binding IsScanning}" Value="True">
-                                <Setter Property="Background" Value="{DynamicResource InfoSoftBrush}"/>
-                                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
-                            </DataTrigger>
-                            <DataTrigger Binding="{Binding IsReadyForReview}" Value="True">
-                                <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/>
-                                <Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}"/>
-                            </DataTrigger>
-                            <DataTrigger Binding="{Binding NeedsReviewAttention}" Value="True">
-                                <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}"/>
-                                <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}"/>
-                            </DataTrigger>
-                            <DataTrigger Binding="{Binding IsOcrError}" Value="True">
-                                <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/>
-                                <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/>
-                            </DataTrigger>
-                            <DataTrigger Binding="{Binding IsDuplicate}" Value="True">
-                                <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/>
-                                <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/>
-                            </DataTrigger>
-                            <DataTrigger Binding="{Binding IsCurrentSelection}" Value="True">
-                                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
-                                <Setter Property="BorderThickness" Value="2"/>
-                            </DataTrigger>
-                        </Style.Triggers>
-                    </Style>
-                </Border.Style>
-                <Grid>
-                    <Canvas Tag="QueueScannerCanvas" IsHitTestVisible="False" ClipToBounds="True" Margin="-6,-4"/>
-                    <StackPanel>
-                        <DockPanel LastChildFill="True" Margin="0,0,0,2">
-                            <!-- Card Top-Right Quick Actions: Eye Preview (all cards) + Green ✓ Confirm (green cards) / Red ✕ Reject (red cards) -->
-                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="4,0,0,0">
-                                <Button Click="CardQuickPeek_Click" Width="22" Height="19" Margin="0,0,3,0" Cursor="Hand"
-                                        ToolTip="Quick View full invoice photo &amp; summary without opening the edit panel — verify directly from outside">
-                                    <Button.Template>
-                                        <ControlTemplate TargetType="Button">
-                                            <Border x:Name="EyeBg" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
-                                                    BorderThickness="1" CornerRadius="4">
-                                                <TextBlock Text="👁" FontSize="10.5" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                                           Foreground="{DynamicResource TextPrimaryBrush}"/>
-                                            </Border>
-                                            <ControlTemplate.Triggers>
-                                                <Trigger Property="IsMouseOver" Value="True">
-                                                    <Setter TargetName="EyeBg" Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
-                                                    <Setter TargetName="EyeBg" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
-                                                </Trigger>
-                                            </ControlTemplate.Triggers>
-                                        </ControlTemplate>
-                                    </Button.Template>
-                                </Button>
-                                <!-- Green ✓ Quick Confirm (shown ONLY on green Ready cards) -->
-                                <Button Click="CardQuickConfirm_Click" Width="22" Height="19" Cursor="Hand"
-                                        ToolTip="Accept &amp; Confirm this ready invoice directly from here">
-                                    <Button.Style>
-                                        <Style TargetType="Button">
-                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsReadyForReview}" Value="True">
-                                                    <Setter Property="Visibility" Value="Visible"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Button.Style>
-                                    <Button.Template>
-                                        <ControlTemplate TargetType="Button">
-                                            <Border x:Name="TickBg" Background="#16A34A" BorderBrush="#15803D" BorderThickness="1" CornerRadius="4">
-                                                <TextBlock Text="✓" FontSize="11.5" FontWeight="Bold" Foreground="White"
-                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                            </Border>
-                                            <ControlTemplate.Triggers>
-                                                <Trigger Property="IsMouseOver" Value="True">
-                                                    <Setter TargetName="TickBg" Property="Background" Value="#15803D"/>
-                                                </Trigger>
-                                            </ControlTemplate.Triggers>
-                                        </ControlTemplate>
-                                    </Button.Template>
-                                </Button>
-                                <!-- Red ✕ Quick Reject (shown ONLY on red Error / Duplicate cards) -->
-                                <Button Click="CardQuickReject_Click" Width="22" Height="19" Cursor="Hand"
-                                        ToolTip="Reject &amp; remove this invoice directly from here">
-                                    <Button.Style>
-                                        <Style TargetType="Button">
-                                            <Setter Property="Visibility" Value="Collapsed"/>
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsOcrError}" Value="True">
-                                                    <Setter Property="Visibility" Value="Visible"/>
-                                                </DataTrigger>
-                                                <DataTrigger Binding="{Binding IsDuplicate}" Value="True">
-                                                    <Setter Property="Visibility" Value="Visible"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Button.Style>
-                                    <Button.Template>
-                                        <ControlTemplate TargetType="Button">
-                                            <Border x:Name="CrossBg" Background="#DC2626" BorderBrush="#B91C1C" BorderThickness="1" CornerRadius="4">
-                                                <TextBlock Text="✕" FontSize="10.5" FontWeight="Bold" Foreground="White"
-                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                            </Border>
-                                            <ControlTemplate.Triggers>
-                                                <Trigger Property="IsMouseOver" Value="True">
-                                                    <Setter TargetName="CrossBg" Property="Background" Value="#B91C1C"/>
-                                                </Trigger>
-                                            </ControlTemplate.Triggers>
-                                        </ControlTemplate>
-                                    </Button.Template>
-                                </Button>
-                            </StackPanel>
-                            <WrapPanel VerticalAlignment="Center">
+            <Grid>
+                <!-- Animated Flowing Rainbow Frame + Soft Highlight Glow around the selected card -->
+                <Border x:Name="RainbowSelectionFrame" CornerRadius="8" Visibility="Collapsed" IsHitTestVisible="False">
+                    <Border.Effect>
+                        <DropShadowEffect Color="#6366F1" BlurRadius="12" ShadowDepth="0" Opacity="0.52"/>
+                    </Border.Effect>
+                    <Border.Background>
+                        <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+                            <LinearGradientBrush.RelativeTransform>
+                                <RotateTransform CenterX="0.5" CenterY="0.5" Angle="0"/>
+                            </LinearGradientBrush.RelativeTransform>
+                            <GradientStop Color="#FF007F" Offset="0.00"/>
+                            <GradientStop Color="#FF6B00" Offset="0.14"/>
+                            <GradientStop Color="#FFD700" Offset="0.28"/>
+                            <GradientStop Color="#10B981" Offset="0.42"/>
+                            <GradientStop Color="#06B6D4" Offset="0.56"/>
+                            <GradientStop Color="#3B82F6" Offset="0.70"/>
+                            <GradientStop Color="#8B5CF6" Offset="0.84"/>
+                            <GradientStop Color="#EC4899" Offset="0.93"/>
+                            <GradientStop Color="#FF007F" Offset="1.00"/>
+                        </LinearGradientBrush>
+                    </Border.Background>
+                </Border>
+                <Border x:Name="CardInnerBorder" CornerRadius="6" Padding="6,4" ClipToBounds="True">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}"/>
+                            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                            <Setter Property="BorderThickness" Value="1"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsScanning}" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource InfoSoftBrush}"/>
+                                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsReadyForReview}" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource SuccessSoftBrush}"/>
+                                    <Setter Property="BorderBrush" Value="{DynamicResource SuccessBrush}"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding NeedsReviewAttention}" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}"/>
+                                    <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsOcrError}" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/>
+                                    <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsDuplicate}" Value="True">
+                                    <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/>
+                                    <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                    <Grid>
+                        <Canvas Tag="QueueScannerCanvas" IsHitTestVisible="False" ClipToBounds="True" Margin="-6,-4"/>
+                        <!-- Subtle luminous top sheen when selected -->
+                        <Border x:Name="SelectedCardSheen" Visibility="Collapsed" IsHitTestVisible="False" Margin="-6,-4" Background="#24FFFFFF"/>
+                        <StackPanel>
+                            <DockPanel LastChildFill="True" Margin="0,0,0,2">
+                                <!-- Card Top-Right Quick Actions: Eye Preview (all cards) + Green ✓ Confirm / Amber ↻ Re-run OCR / Red ✕ Reject -->
+                                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="4,0,0,0">
+                                    <Button Click="CardQuickPeek_Click" Width="22" Height="19" Margin="0,0,3,0" Cursor="Hand"
+                                            ToolTip="Quick View full invoice photo &amp; summary without opening the edit panel — verify directly from outside">
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="EyeBg" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                                                        BorderThickness="1" CornerRadius="4">
+                                                    <TextBlock Text="👁" FontSize="10.5" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                               Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="EyeBg" Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+                                                        <Setter TargetName="EyeBg" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+                                    <!-- Green ✓ Quick Confirm (shown ONLY on green Ready cards) -->
+                                    <Button Click="CardQuickConfirm_Click" Width="22" Height="19" Cursor="Hand"
+                                            ToolTip="Accept &amp; Confirm this ready invoice directly from here">
+                                        <Button.Style>
+                                            <Style TargetType="Button">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsReadyForReview}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="TickBg" Background="#16A34A" BorderBrush="#15803D" BorderThickness="1" CornerRadius="4">
+                                                    <TextBlock Text="✓" FontSize="11.5" FontWeight="Bold" Foreground="White"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="TickBg" Property="Background" Value="#15803D"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+                                    <!-- Yellow/Amber ↻ Quick Re-run OCR (shown ONLY on yellow Review cards) -->
+                                    <Button Click="CardQuickRerunOcr_Click" Width="22" Height="19" Cursor="Hand"
+                                            ToolTip="Re-run deep InvoiceVision OCR on this yellow Review invoice (bypasses cache)">
+                                        <Button.Style>
+                                            <Style TargetType="Button">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding NeedsReviewAttention}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="RerunBg" Background="#D97706" BorderBrush="#B45309" BorderThickness="1" CornerRadius="4">
+                                                    <TextBlock Text="↻" FontSize="12" FontWeight="Bold" Foreground="White"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="RerunBg" Property="Background" Value="#B45309"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+                                    <!-- Red ✕ Quick Reject (shown ONLY on red Error / Duplicate cards) -->
+                                    <Button Click="CardQuickReject_Click" Width="22" Height="19" Cursor="Hand"
+                                            ToolTip="Reject &amp; remove this invoice directly from here">
+                                        <Button.Style>
+                                            <Style TargetType="Button">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsOcrError}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                    <DataTrigger Binding="{Binding IsDuplicate}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="CrossBg" Background="#DC2626" BorderBrush="#B91C1C" BorderThickness="1" CornerRadius="4">
+                                                    <TextBlock Text="✕" FontSize="10.5" FontWeight="Bold" Foreground="White"
+                                                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="CrossBg" Property="Background" Value="#B91C1C"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
+                                </StackPanel>
+                                <WrapPanel VerticalAlignment="Center">
                             <CheckBox IsChecked="{Binding IsCheckedForLink, Mode=TwoWay}" VerticalAlignment="Center" Margin="0,0,5,1"
                                       ToolTip="Check 2 or more scans to link into one multi-page invoice"/>
                             <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="3" Padding="4,0.5" Margin="0,0,4,1">
@@ -246,9 +294,67 @@
                             <Run Text=" · "/>
                             <Run Text="{Binding ReceivedUtc, Mode=OneWay, StringFormat={}{0:dd.MM.yy HH:mm}}"/>
                         </TextBlock>
-                    </StackPanel>
-                </Grid>
-            </Border>
+                        <!-- 1-Line Blocker Reason Tag (visible ONLY on Yellow Review & Red Error/Duplicate cards) -->
+                        <Border CornerRadius="3" Padding="4,1.5" Margin="0,2.5,0,0"
+                                Visibility="{Binding HasCardReasonHint, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                ToolTip="{Binding CardReasonHintText}">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Background" Value="#FEF3C7"/>
+                                    <Setter Property="BorderBrush" Value="#F59E0B"/>
+                                    <Setter Property="BorderThickness" Value="1"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsOcrError}" Value="True">
+                                            <Setter Property="Background" Value="#FEE2E2"/>
+                                            <Setter Property="BorderBrush" Value="#EF4444"/>
+                                        </DataTrigger>
+                                        <DataTrigger Binding="{Binding IsDuplicate}" Value="True">
+                                            <Setter Property="Background" Value="#FEE2E2"/>
+                                            <Setter Property="BorderBrush" Value="#EF4444"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <TextBlock Text="{Binding CardReasonHintText}" FontSize="9.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="#92400E"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsOcrError}" Value="True">
+                                                <Setter Property="Foreground" Value="#991B1B"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsDuplicate}" Value="True">
+                                                <Setter Property="Foreground" Value="#991B1B"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </Border>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsCurrentSelection}" Value="True">
+                    <Setter TargetName="RainbowSelectionFrame" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="SelectedCardSheen" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="CardInnerBorder" Property="Margin" Value="2.5"/>
+                    <Setter TargetName="CardInnerBorder" Property="BorderThickness" Value="0"/>
+                    <DataTrigger.EnterActions>
+                        <BeginStoryboard x:Name="RainbowFlowStory">
+                            <Storyboard RepeatBehavior="Forever">
+                                <DoubleAnimation Storyboard.TargetName="RainbowSelectionFrame"
+                                                 Storyboard.TargetProperty="(Border.Background).(LinearGradientBrush.RelativeTransform).(RotateTransform.Angle)"
+                                                 From="0" To="360" Duration="0:0:2.2"/>
+                            </Storyboard>
+                        </BeginStoryboard>
+                    </DataTrigger.EnterActions>
+                    <DataTrigger.ExitActions>
+                        <StopStoryboard BeginStoryboardName="RainbowFlowStory"/>
+                    </DataTrigger.ExitActions>
+                </DataTrigger>
+            </DataTemplate.Triggers>
         </DataTemplate>
     </UserControl.Resources>
     <Grid Margin="6,4,6,4">
@@ -409,7 +515,9 @@
                             </TextBlock>
                         </StackPanel>
                     </Border>
-                    <Border Background="{DynamicResource SuccessSoftBrush}" BorderBrush="{DynamicResource SuccessBrush}" BorderThickness="1" CornerRadius="11" Padding="8,2" Margin="0,0,5,1" ToolTip="{Binding CompletedScopeToolTip}">
+                    <Border Background="{DynamicResource SuccessSoftBrush}" BorderBrush="{DynamicResource SuccessBrush}" BorderThickness="1" CornerRadius="11" Padding="8,2" Margin="0,0,5,1"
+                            Cursor="Hand" MouseLeftButtonUp="ConfirmedPill_MouseLeftButtonUp"
+                            ToolTip="Click to open Confirmed &amp; Rejected Batch History Drawer">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Text="✓ Confirmed" FontSize="11" Foreground="{DynamicResource SuccessTextBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
                             <TextBlock Text="{Binding CompletedCount}" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}" VerticalAlignment="Center"/>
@@ -449,7 +557,8 @@
                         </StackPanel>
                     </Border>
                     <Border CornerRadius="11" BorderThickness="1" Padding="8,2" Margin="0,0,5,1"
-                            ToolTip="Rejected invoices removed in this batch">
+                            Cursor="Hand" MouseLeftButtonUp="RejectedPill_MouseLeftButtonUp"
+                            ToolTip="Click to view Rejected Batch History &amp; Restore accidentally rejected invoices (Ctrl+Z Undo)">
                         <Border.Style>
                             <Style TargetType="Border">
                                 <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}"/>
@@ -686,6 +795,24 @@
                                 </Style>
                             </Button.Style>
                         </Button>
+                        <Button Command="{Binding SetGridFilterReviewCommand}" Padding="7,2.5" Margin="0,0,3,2" FontSize="11" FontWeight="SemiBold">
+                            <Button.Content>
+                                <TextBlock Text="{Binding ReviewCount, StringFormat=Review ({0})}"/>
+                            </Button.Content>
+                            <Button.Style>
+                                <Style TargetType="Button">
+                                    <Setter Property="Background" Value="{DynamicResource WarningSoftBrush}"/>
+                                    <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}"/>
+                                    <Setter Property="BorderBrush" Value="{DynamicResource WarningBrush}"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsGridFilterReview}" Value="True">
+                                            <Setter Property="Background" Value="{DynamicResource WarningBrush}"/>
+                                            <Setter Property="Foreground" Value="White"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Button.Style>
+                        </Button>
                         <Button Command="{Binding SetGridFilterScanningCommand}" Padding="7,2.5" Margin="0,0,3,2" FontSize="11" FontWeight="SemiBold">
                             <Button.Content>
                                 <TextBlock Text="{Binding ScanningCount, StringFormat=Scanning ({0})}"/>
@@ -706,7 +833,7 @@
                         </Button>
                         <Button Command="{Binding SetGridFilterErrorsCommand}" Padding="7,2.5" Margin="0,0,6,2" FontSize="11" FontWeight="SemiBold">
                             <Button.Content>
-                                <TextBlock Text="{Binding ErrorCount, StringFormat=Errors/Dup ({0})}"/>
+                                <TextBlock Text="{Binding RedErrorCount, StringFormat=Errors/Dup ({0})}"/>
                             </Button.Content>
                             <Button.Style>
                                 <Style TargetType="Button">
@@ -724,18 +851,18 @@
                         </Button>
 
                         <!-- Grid Layout Style Selector -->
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,2">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,5,2">
                             <TextBlock Text="Grid:" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,3,0"/>
-                            <ComboBox Width="100" Height="24" Padding="5,1,2,1" FontSize="11"
+                            <ComboBox Width="96" Height="24" Padding="5,1,2,1" FontSize="11"
                                       ItemsSource="{Binding GridLayoutStyleOptions}"
                                       SelectedItem="{Binding GridLayoutStyle, Mode=TwoWay}"
                                       ToolTip="Choose Grid Style: Auto-Fit, Compact, Comfortable, Large, or List (full-width rows)"/>
                         </StackPanel>
 
                         <!-- Manual Per-Screen Invoice Count Selector (Type ANY number or pick Auto-Fit) -->
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,2">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,5,2">
                             <TextBlock Text="Show:" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,3,0"/>
-                            <ComboBox Width="78" Height="24" Padding="5,1,2,1" FontSize="11"
+                            <ComboBox Width="74" Height="24" Padding="5,1,2,1" FontSize="11"
                                       IsEditable="True"
                                       ItemsSource="{Binding GridManualCountPresets}"
                                       Text="{Binding GridManualCountText, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
@@ -747,11 +874,33 @@
                                     ToolTip="Reset manual count back to Auto-Fit (all invoices)"/>
                         </StackPanel>
 
+                        <!-- Sort Mode Selector -->
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,2">
+                            <TextBlock Text="Sort:" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,3,0"/>
+                            <ComboBox Width="118" Height="24" Padding="5,1,2,1" FontSize="11"
+                                      ItemsSource="{Binding GridSortModeOptions}"
+                                      SelectedItem="{Binding GridSortMode, Mode=TwoWay}"
+                                      ToolTip="Sort grid by Queue #, Supplier A–Z, Amount High→Low, Status, or Newest First"/>
+                        </StackPanel>
+
+                        <!-- High-Speed One-Click Batch Actions -->
+                        <Button Content="{Binding BatchConfirmButtonLabel}" Command="{Binding BatchConfirmReadyCommand}"
+                                Padding="7,2.5" Margin="0,0,3,2" FontSize="10.5" FontWeight="Bold"
+                                Background="{DynamicResource SuccessSoftBrush}" Foreground="{DynamicResource SuccessTextBrush}" BorderBrush="{DynamicResource SuccessBrush}"
+                                ToolTip="Confirm &amp; import checked ready invoices (or all visible Ready invoices) with full GST validation"/>
+                        <Button Content="{Binding BatchRemoveDupsButtonLabel}" Command="{Binding BatchRemoveDuplicatesCommand}"
+                                Padding="7,2.5" Margin="0,0,3,2" FontSize="10.5" FontWeight="Bold"
+                                Background="{DynamicResource ActionRequiredSoftBrush}" Foreground="{DynamicResource ActionRequiredTextBrush}" BorderBrush="{DynamicResource ActionRequiredBrush}"
+                                ToolTip="Remove checked duplicates (or all duplicate cards in queue) in 1 click — restorable via ✕ Rejected history"/>
+                        <Button Content="{Binding BatchRerunButtonLabel}" Command="{Binding BatchRerunYellowOcrCommand}"
+                                Padding="7,2.5" Margin="0,0,5,2" FontSize="10.5" FontWeight="Bold"
+                                Background="{DynamicResource WarningSoftBrush}" Foreground="{DynamicResource WarningTextBrush}" BorderBrush="{DynamicResource WarningBrush}"
+                                ToolTip="Re-run deep InvoiceVision OCR on checked cards (or all yellow Review cards) in parallel"/>
+
                         <!-- Queue Action Tools (same commands as Split View) -->
                         <Button Content="Link Pages" Command="{Binding LinkSelectedScansCommand}" Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"/>
                         <Button Content="Auto-Link" Command="{Binding AutoLinkMultiPageCommand}" Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"/>
                         <Button Content="Unlink" Command="{Binding UnlinkSelectedScanCommand}" Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"/>
-                        <Button Content="Remove Dup" Command="{Binding RemoveDuplicateCommand}" Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"/>
                         <Button Content="Import Photos..." Command="{Binding ImportLocalPhotosCommand}" Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"/>
                         <Button Content="Send to Bank OCR" Command="{Binding SendToBankOcrCommand}" Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"/>
                         <Button Content="Backup" Command="{Binding BackupRemainingQueueCommand}" Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"/>
@@ -878,6 +1027,9 @@
                                 </Border>
                                 <Button Content="◀ Prev" Command="{Binding PrevInvoiceCommand}" Padding="7,3" Margin="0,0,3,0" FontSize="11"/>
                                 <Button Content="Next ▶" Command="{Binding NextInvoiceCommand}" Padding="7,3" Margin="0,0,6,0" FontSize="11"/>
+                                <Button Content="↻ Re-run OCR" Click="QuickPeekRerunOcr_Click" Padding="8,3" Margin="0,0,5,0" FontSize="11" FontWeight="SemiBold"
+                                        Background="#FEF3C7" Foreground="#92400E" BorderBrush="#D97706"
+                                        ToolTip="Re-run deep InvoiceVision OCR on this invoice (Alt+O)"/>
                                 <Button Content="✎ Edit in Panel" Command="{Binding EditFromQuickPeekCommand}" Padding="8,3" Margin="0,0,6,0" FontSize="11" FontWeight="SemiBold"/>
                                 <Button Content="✕ Reject" Command="{Binding RejectAndNextCommand}" Padding="9,3" Margin="0,0,5,0" FontSize="11" FontWeight="Bold"
                                         Background="#FEE2E2" Foreground="#B91C1C" BorderBrush="#DC2626"/>
@@ -1133,21 +1285,40 @@
                     <DockPanel.RenderTransform>
                         <TranslateTransform x:Name="InvoiceReviewSlideTransform" X="0"/>
                     </DockPanel.RenderTransform>
-                    <!-- Upfront Verification Modal Header (visible ONLY in Grid Overlay mode; Back button on LEFT so desktop widgets never block it) -->
+                    <!-- Upfront Verification Modal Header (visible ONLY in Grid Overlay mode; Back & Side-by-Side Photo buttons on LEFT so desktop widgets never block them) -->
                     <Border DockPanel.Dock="Top" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}"
                             BorderThickness="0,0,0,1" CornerRadius="5,5,0,0" Padding="6,3" Margin="0,0,0,4"
                             Visibility="{Binding GridVerificationOverlayVisibility}">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <Button Grid.Column="0" Content="◀ Back to Grid (Esc)" Command="{Binding CloseGridVerificationCommand}"
-                                    Padding="9,2.5" FontSize="11" FontWeight="SemiBold" Margin="0,0,10,0"/>
-                            <TextBlock Grid.Column="1" Text="{Binding VerificationOverlayHeaderText}" FontSize="13" FontWeight="Bold"
+                                    Padding="9,2.5" FontSize="11" FontWeight="SemiBold" Margin="0,0,6,0"/>
+                            <Button Grid.Column="1" Content="{Binding SideBySideToggleLabel}" Command="{Binding ToggleSideBySidePhotoCommand}"
+                                    Padding="8,2.5" FontSize="11" FontWeight="SemiBold" Margin="0,0,10,0"
+                                    ToolTip="Pin original invoice photo side-by-side next to editable Mapping fields (Alt+S)">
+                                <Button.Style>
+                                    <Style TargetType="Button">
+                                        <Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+                                        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsSideBySidePhotoOpen}" Value="True">
+                                                <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+                                                <Setter Property="Foreground" Value="White"/>
+                                                <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Button.Style>
+                            </Button>
+                            <TextBlock Grid.Column="2" Text="{Binding VerificationOverlayHeaderText}" FontSize="13" FontWeight="Bold"
                                        Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                            <Button Grid.Column="2" Content="✕" Command="{Binding CloseGridVerificationCommand}"
+                            <Button Grid.Column="3" Content="✕" Command="{Binding CloseGridVerificationCommand}"
                                     Padding="7,2.5" FontSize="11" FontWeight="Bold" Margin="8,0,0,0" ToolTip="Back to Grid (Esc)"/>
                         </Grid>
                     </Border>
@@ -1198,7 +1369,59 @@
                             <Button Grid.Column="1" Content="Link Suggested Pages" Command="{Binding LinkSuggestedGroupCommand}" Padding="9,3" Margin="8,0,0,0" FontSize="11"/>
                         </Grid>
                     </Border>
-                <TabControl x:Name="ReviewTabControl" Padding="5,4">
+                <!-- Optional Side-by-Side Photo Split Pane (when ◫ Side-by-Side Photo is toggled ON in Full-Width Verification Overlay) -->
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <Border Grid.Column="0" Width="540" MinWidth="300" MaxWidth="900" Background="#0F172A" CornerRadius="6" Margin="0,0,2,0"
+                            Visibility="{Binding SideBySidePhotoVisibility}" ClipToBounds="True">
+                        <DockPanel>
+                            <Border DockPanel.Dock="Top" Background="#1E293B" Padding="7,3.5" BorderBrush="#334155" BorderThickness="0,0,0,1">
+                                <DockPanel>
+                                    <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Visibility="{Binding MultiPageViewerToolbarVisibility}">
+                                        <Button Content="◀" Command="{Binding PrevScanPageCommand}" Padding="6,1.5" FontSize="10.5" Margin="0,0,4,0"/>
+                                        <TextBlock Text="{Binding ScanPageIndicatorText}" Foreground="White" FontSize="10.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                        <Button Content="▶" Command="{Binding NextScanPageCommand}" Padding="6,1.5" FontSize="10.5"/>
+                                    </StackPanel>
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                        <Button Content="{Binding QuickPeekZoomLabel}" Command="{Binding ToggleQuickPeekZoomCommand}" Padding="7,1.5" FontSize="10.5" Margin="0,0,4,0"/>
+                                        <Button Content="{Binding QuickPeekPhotoModeLabel}" Command="{Binding ToggleQuickPeekAgentPhotoCommand}" Padding="7,1.5" FontSize="10.5"/>
+                                    </StackPanel>
+                                    <TextBlock Text="Live Bill Photo" Foreground="#94A3B8" FontSize="10.5" VerticalAlignment="Center" Margin="5,0"/>
+                                </DockPanel>
+                            </Border>
+                            <Grid>
+                                <TextBlock Text="No image available." Foreground="#9CA3AF" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding QuickPeekImageSource}" Value="{x:Null}">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <Image Source="{Binding QuickPeekImageSource}" Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality" Margin="5"
+                                       Visibility="{Binding QuickPeekFitVisibility}"/>
+                                <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                              Visibility="{Binding QuickPeekActualVisibility}">
+                                    <Image Source="{Binding QuickPeekImageSource}" Stretch="None" HorizontalAlignment="Left" VerticalAlignment="Top"
+                                           RenderOptions.BitmapScalingMode="HighQuality" Margin="5"/>
+                                </ScrollViewer>
+                            </Grid>
+                        </DockPanel>
+                    </Border>
+
+                    <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Stretch" Background="Transparent" Cursor="SizeWE"
+                                  Visibility="{Binding SideBySidePhotoVisibility}"/>
+
+                    <TabControl x:Name="ReviewTabControl" Grid.Column="2" Padding="5,4" SizeChanged="VerificationMappingPane_SizeChanged">
                     <TabItem Header="Mapping" Padding="11,4">
                         <ScrollViewer x:Name="MappingTabScrollViewer"
                                       VerticalScrollBarVisibility="Auto"
@@ -1567,7 +1790,117 @@
                         </Grid>
                     </TabItem>
                 </TabControl>
+                </Grid>
                 </DockPanel>
+                </Grid>
+            </Border>
+
+            <!-- Clickable Batch History Drawer (Confirmed & Rejected history with 1-click Undo Reject / Restore!) -->
+            <Border x:Name="BatchHistoryDrawer" Grid.Column="0" Grid.ColumnSpan="3" Panel.ZIndex="32"
+                    Style="{StaticResource CardBorderStyle}" Padding="10,8" Margin="0,2,4,2"
+                    Width="470" HorizontalAlignment="Right"
+                    BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5"
+                    Visibility="{Binding BatchHistoryDrawerVisibility}">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="22" ShadowDepth="4" Opacity="0.24" Color="#0F172A"/>
+                </Border.Effect>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Button Content="↩ Undo Last Reject" Command="{Binding UndoLastRejectCommand}" Padding="8,3" FontSize="11" FontWeight="SemiBold" Margin="0,0,6,0"
+                                    ToolTip="Restore the most recently rejected invoice back to the queue (Ctrl+Z)"/>
+                            <Button Content="✕" Command="{Binding CloseBatchHistoryCommand}" Padding="7,3" FontSize="11" FontWeight="Bold" ToolTip="Close History Drawer (Esc)"/>
+                        </StackPanel>
+                        <TextBlock Text="Batch Session History" FontSize="14" FontWeight="Bold" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <TabControl Grid.Row="1" SelectedIndex="{Binding BatchHistoryTabIndex, Mode=TwoWay}" Padding="5,4">
+                        <TabItem Padding="10,4">
+                            <TabItem.Header>
+                                <TextBlock Text="{Binding BatchConfirmedHistory.Count, StringFormat=✓ Confirmed ({0})}" Foreground="{DynamicResource SuccessTextBrush}" FontWeight="Bold"/>
+                            </TabItem.Header>
+                            <Grid>
+                                <TextBlock Text="No invoices confirmed in this batch yet." Foreground="{DynamicResource TextSecondaryBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="12">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasBatchHistoryConfirmed}" Value="False">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <ItemsControl ItemsSource="{Binding BatchConfirmedHistory}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="{DynamicResource SuccessSoftBrush}" BorderBrush="{DynamicResource SuccessBrush}"
+                                                        BorderThickness="1" CornerRadius="5" Padding="7,5" Margin="0,0,0,4">
+                                                    <DockPanel>
+                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding TimestampText}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding SummaryText}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource SuccessTextBrush}" TextWrapping="Wrap"/>
+                                                            <TextBlock Text="Posted directly to Purchase / Sales" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                        </StackPanel>
+                                                    </DockPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </Grid>
+                        </TabItem>
+                        <TabItem Padding="10,4">
+                            <TabItem.Header>
+                                <TextBlock Text="{Binding BatchRejectedHistory.Count, StringFormat=✕ Rejected ({0})}" Foreground="{DynamicResource ActionRequiredTextBrush}" FontWeight="Bold"/>
+                            </TabItem.Header>
+                            <Grid>
+                                <TextBlock Text="No invoices rejected in this batch yet." Foreground="{DynamicResource TextSecondaryBrush}"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="12">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasBatchHistoryRejected}" Value="False">
+                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <ItemsControl ItemsSource="{Binding BatchRejectedHistory}">
+                                        <ItemsControl.ItemTemplate>
+                                            <DataTemplate>
+                                                <Border Background="{DynamicResource ActionRequiredSoftBrush}" BorderBrush="{DynamicResource ActionRequiredBrush}"
+                                                        BorderThickness="1" CornerRadius="5" Padding="7,5" Margin="0,0,0,4">
+                                                    <DockPanel>
+                                                        <Button DockPanel.Dock="Right" Content="↩ Restore" Click="RestoreRejectedRecord_Click"
+                                                                Padding="8,3" Margin="6,0,0,0" FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center"
+                                                                Visibility="{Binding CanRestore, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                                                ToolTip="Restore this rejected invoice and its original photos back into the queue"/>
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding SummaryText}" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource ActionRequiredTextBrush}" TextWrapping="Wrap"/>
+                                                            <TextBlock FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}">
+                                                                <Run Text="Rejected at "/>
+                                                                <Run Text="{Binding TimestampText, Mode=OneWay}"/>
+                                                            </TextBlock>
+                                                        </StackPanel>
+                                                    </DockPanel>
+                                                </Border>
+                                            </DataTemplate>
+                                        </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
+                                </ScrollViewer>
+                            </Grid>
+                        </TabItem>
+                    </TabControl>
                 </Grid>
             </Border>
 

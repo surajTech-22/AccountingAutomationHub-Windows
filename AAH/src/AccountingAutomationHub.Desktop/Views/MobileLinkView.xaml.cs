@@ -718,11 +718,65 @@ public partial class MobileLinkView : UserControl
         }
     }
 
+    private void CardQuickRerunOcr_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (DataContext is MobileLinkViewModel vm &&
+            sender is FrameworkElement fe &&
+            fe.DataContext is AccountingAutomationHub.Desktop.Services.MobileInvoiceQueueItem item)
+        {
+            vm.QuickRerunOcrCard(item);
+        }
+    }
+
+    private void QuickPeekRerunOcr_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (DataContext is MobileLinkViewModel vm && vm.SelectedScan is { } scan)
+            vm.QuickRerunOcrCard(scan);
+    }
+
+    private void ConfirmedPill_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (e.OriginalSource is DependencyObject dep && FindVisualAncestor<Button>(dep) is not null)
+            return;
+        if (DataContext is MobileLinkViewModel vm)
+        {
+            vm.OpenConfirmedHistoryCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void RejectedPill_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (DataContext is MobileLinkViewModel vm)
+        {
+            vm.OpenRejectedHistoryCommand.Execute(null);
+            e.Handled = true;
+        }
+    }
+
+    private void RestoreRejectedRecord_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (DataContext is MobileLinkViewModel vm &&
+            sender is FrameworkElement fe &&
+            fe.DataContext is MobileBatchActionRecord rec)
+        {
+            vm.RestoreRejectedRecord(rec);
+        }
+    }
+
     private void GridBackdrop_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (DataContext is MobileLinkViewModel vm)
         {
-            if (vm.IsGridQuickPeekOpen)
+            if (vm.IsBatchHistoryOpen)
+            {
+                vm.CloseBatchHistoryCommand.Execute(null);
+                e.Handled = true;
+            }
+            else if (vm.IsGridQuickPeekOpen)
             {
                 vm.CloseGridQuickPeek();
                 e.Handled = true;
@@ -733,6 +787,21 @@ public partial class MobileLinkView : UserControl
                 e.Handled = true;
             }
         }
+    }
+
+    private void BringSelectedGridCardIntoView(AccountingAutomationHub.Desktop.Services.MobileInvoiceQueueItem? item)
+    {
+        if (item is null) return;
+        var host = _observedVm is { IsGridManualCountActive: true } ? GridManualUniformItems : GridAutoFitItems;
+        if (host is null || !host.IsVisible) return;
+        if (host.ItemContainerGenerator.ContainerFromItem(item) is FrameworkElement fe)
+            fe.BringIntoView();
+    }
+
+    private void VerificationMappingPane_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (DataContext is MobileLinkViewModel vm && e.NewSize.Width > 100.0)
+            vm.UpdateVerificationViewportWidth(e.NewSize.Width);
     }
 
     private void GridManualCountCombo_KeyDown(object sender, KeyEventArgs e)
@@ -766,6 +835,12 @@ public partial class MobileLinkView : UserControl
 
         if (mods == ModifierKeys.None && key == Key.Escape)
         {
+            if (vm.IsBatchHistoryOpen)
+            {
+                vm.CloseBatchHistoryCommand.Execute(null);
+                e.Handled = true;
+                return;
+            }
             if (vm.IsGridQuickPeekOpen)
             {
                 vm.CloseGridQuickPeek();
@@ -779,6 +854,78 @@ public partial class MobileLinkView : UserControl
                 e.Handled = true;
                 return;
             }
+        }
+
+        // Grid Keyboard Speed-Verify (only when NOT typing in a TextBox / editable ComboBox)
+        var isTypingInInput = Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase or PasswordBox;
+        if (!isTypingInInput && vm.IsGridViewMode && !vm.IsGridVerificationOpen && !vm.IsBatchHistoryOpen)
+        {
+            if (mods == ModifierKeys.None && key == Key.Space)
+            {
+                if (vm.IsGridQuickPeekOpen)
+                    vm.CloseGridQuickPeek();
+                else if (vm.SelectedScan is { } scan)
+                    vm.OpenGridQuickPeek(scan);
+                e.Handled = true;
+                return;
+            }
+            if (!vm.IsGridQuickPeekOpen)
+            {
+                var cols = Math.Max(1, vm.IsGridManualCountActive ? vm.GridComputedColumns : vm.GridResponsiveColumns);
+                if (mods == ModifierKeys.None && key == Key.Right)
+                {
+                    if (vm.MoveGridSelection(1)) { BringSelectedGridCardIntoView(vm.SelectedScan); e.Handled = true; }
+                    return;
+                }
+                if (mods == ModifierKeys.None && key == Key.Left)
+                {
+                    if (vm.MoveGridSelection(-1)) { BringSelectedGridCardIntoView(vm.SelectedScan); e.Handled = true; }
+                    return;
+                }
+                if (mods == ModifierKeys.None && key == Key.Down)
+                {
+                    if (vm.MoveGridSelection(cols)) { BringSelectedGridCardIntoView(vm.SelectedScan); e.Handled = true; }
+                    return;
+                }
+                if (mods == ModifierKeys.None && key == Key.Up)
+                {
+                    if (vm.MoveGridSelection(-cols)) { BringSelectedGridCardIntoView(vm.SelectedScan); e.Handled = true; }
+                    return;
+                }
+                if (mods == ModifierKeys.None && key == Key.Enter && vm.SelectedScan is { } openScan)
+                {
+                    vm.OpenGridVerification(openScan);
+                    e.Handled = true;
+                    return;
+                }
+                if (mods == ModifierKeys.None && key == Key.Delete && vm.SelectedScan is { } delScan)
+                {
+                    vm.QuickRejectCard(delScan);
+                    e.Handled = true;
+                    return;
+                }
+            }
+        }
+
+        if (!isTypingInInput && mods == ModifierKeys.Control && key == Key.Z && vm.UndoLastRejectCommand.CanExecute(null))
+        {
+            vm.UndoLastRejectCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+
+        if (mods == ModifierKeys.Alt && key == Key.O && vm.SelectedScan is { } rerunScan)
+        {
+            vm.QuickRerunOcrCard(rerunScan);
+            e.Handled = true;
+            return;
+        }
+
+        if (mods == ModifierKeys.Alt && key == Key.S && vm.IsGridViewMode && vm.IsGridVerificationOpen)
+        {
+            vm.ToggleSideBySidePhotoCommand.Execute(null);
+            e.Handled = true;
+            return;
         }
 
         if (mods == ModifierKeys.Control && key == Key.Enter)

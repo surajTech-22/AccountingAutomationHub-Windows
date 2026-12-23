@@ -102,6 +102,8 @@ public static class ApplicationSettingKeys
     public const string MobileLinkGridStyle = "MobileLink.GridStyle";
     public const string MobileLinkGridManualCount = "MobileLink.GridManualCount";
     public const string MobileLinkAutoNext = "MobileLink.AutoNext";
+    public const string MobileLinkGridSortMode = "MobileLink.GridSortMode";
+    public const string MobileLinkSideBySidePhoto = "MobileLink.SideBySidePhoto";
     public const string WindowLeft = "Window.Left";
     public const string WindowTop = "Window.Top";
     public const string WindowWidth = "Window.Width";

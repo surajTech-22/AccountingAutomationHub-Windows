@@ -103,6 +103,7 @@ public sealed class SecureLanServerService : IDisposable
     private readonly object _mobileAutoImportLock = new();
     private int _initialAutoImportSwept;
     private readonly ConcurrentDictionary<string, MobileInvoiceQueueItem> _mobileInvoiceQueue = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, (MobileInvoiceQueueItem Snapshot, string UndoFolder)> _rejectedUndoStash = new(StringComparer.OrdinalIgnoreCase);
     // R79: one recognition attempt per authenticated Client/FY scan ID; retry never reuploads or reposts.
     private readonly ConcurrentDictionary<string, byte> _mobileInvoiceOcrInFlight = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, byte> _mobileInvoiceChildOnlyInFlight = new(StringComparer.OrdinalIgnoreCase);
@@ -1072,9 +1073,79 @@ public sealed class SecureLanServerService : IDisposable
         }
 
         _mobileInvoiceQueue.TryRemove(key, out _);
-        TryDeleteMobileEvidence(row.EvidenceFolder);
+        if (!confirmed)
+            StashRejectedScanForUndo(key, row);
+        else
+            TryDeleteMobileEvidence(row.EvidenceFolder);
         RecomputeQueueLinkAndDuplicateFlags(clientId, financialYear);
         MobileLinkChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void StashRejectedScanForUndo(string key, MobileInvoiceQueueItem row)
+    {
+        var undoDir = string.Empty;
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(row.EvidenceFolder) && Directory.Exists(row.EvidenceFolder))
+            {
+                var parent = Path.GetDirectoryName(row.EvidenceFolder);
+                if (!string.IsNullOrWhiteSpace(parent))
+                {
+                    var trashRoot = Path.Combine(parent, "_UndoRejected");
+                    Directory.CreateDirectory(trashRoot);
+                    var safeId = new string((row.ScanId ?? "scan").Select(c => char.IsLetterOrDigit(c) || c == '-' || c == '_' ? c : '_').ToArray());
+                    if (safeId.Length == 0) safeId = "scan";
+                    undoDir = Path.Combine(trashRoot, $"{safeId}_{DateTime.UtcNow.Ticks}");
+                    Directory.Move(row.EvidenceFolder, undoDir);
+                }
+            }
+        }
+        catch
+        {
+            undoDir = string.Empty;
+        }
+        if (string.IsNullOrEmpty(undoDir) && !string.IsNullOrWhiteSpace(row.EvidenceFolder) && Directory.Exists(row.EvidenceFolder))
+            TryDeleteMobileEvidence(row.EvidenceFolder);
+        _rejectedUndoStash[key] = (row, undoDir);
+    }
+
+    public MobileInvoiceQueueItem? RestoreRejectedMobileScan(long clientId, string financialYear, string scanId)
+    {
+        var key = MobileQueueKey(clientId, financialYear, scanId);
+        if (!_rejectedUndoStash.TryRemove(key, out var stashed))
+            return null;
+
+        var row = stashed.Snapshot;
+        var undoDir = stashed.UndoFolder;
+        if (!string.IsNullOrWhiteSpace(undoDir) && Directory.Exists(undoDir) && !string.IsNullOrWhiteSpace(row.EvidenceFolder))
+        {
+            try
+            {
+                var targetParent = Path.GetDirectoryName(row.EvidenceFolder);
+                if (!string.IsNullOrWhiteSpace(targetParent))
+                    Directory.CreateDirectory(targetParent);
+                if (Directory.Exists(row.EvidenceFolder))
+                    TryDeleteMobileEvidence(row.EvidenceFolder);
+                Directory.Move(undoDir, row.EvidenceFolder);
+            }
+            catch { }
+        }
+        row.Status = "Queued";
+        row.IsCheckedForLink = false;
+        _mobileInvoiceQueue[key] = row;
+        RecomputeQueueLinkAndDuplicateFlags(clientId, financialYear);
+        MobileLinkChanged?.Invoke(this, EventArgs.Empty);
+        return row;
+    }
+
+    private void CleanupRejectedUndoStash()
+    {
+        foreach (var entry in _rejectedUndoStash.Values.ToArray())
+        {
+            if (!string.IsNullOrWhiteSpace(entry.UndoFolder))
+                TryDeleteMobileEvidence(entry.UndoFolder);
+        }
+        _rejectedUndoStash.Clear();
     }
 
     internal static int SalvageOrphanedQueuePhotosToAutoImportInbox(string? mobileLinkRootOverride = null)
@@ -5773,7 +5844,7 @@ public sealed class SecureLanServerService : IDisposable
             if (_mobileInvoiceOcrInFlight.ContainsKey(key) || _mobileInvoiceChildOnlyInFlight.ContainsKey(key))
                 throw new InvalidOperationException("Wait for OCR to finish before removing this scan.");
             _mobileInvoiceQueue.TryRemove(key, out _);
-            TryDeleteMobileEvidence(row.EvidenceFolder);
+            StashRejectedScanForUndo(key, row);
         }
         RecomputeQueueLinkAndDuplicateFlags(clientId, financialYear);
         MobileLinkChanged?.Invoke(this, EventArgs.Empty);
@@ -8022,6 +8093,7 @@ public sealed class SecureLanServerService : IDisposable
     {
         if (_disposed) return;
         BackupAllRemainingQueuesForAutoQueue();
+        CleanupRejectedUndoStash();
         _disposed = true;
         try { _mobileInvoiceOcrCancellation.Cancel(); } catch { }
         if (_liveChangeHub is not null) _liveChangeHub.Changed -= OnAccountingLiveChanged;
@@ -8321,6 +8393,7 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
     [JsonIgnore] public string DetectedDocumentBadgeText => IsDetectedBankStatement ? "BANK STATEMENT" : string.Empty;
     private string _payloadJson = string.Empty;
     private bool _hasReviewBlockingFlags;
+    private string _reviewBlockingReason = string.Empty;
     public string InvoiceTotal { get; set; } = string.Empty;
     public string PayloadJson
     {
@@ -8328,7 +8401,7 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
         set
         {
             _payloadJson = value ?? string.Empty;
-            _hasReviewBlockingFlags = HasBlockingFlagsInPayload(_payloadJson);
+            (_hasReviewBlockingFlags, _reviewBlockingReason) = ParseBlockingFlagsFromPayload(_payloadJson);
         }
     }
     public string RawOcr { get; set; } = string.Empty;
@@ -8446,6 +8519,7 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
         DocumentOcrState.Equals("Failed", StringComparison.OrdinalIgnoreCase);
 
     [JsonIgnore] public bool HasReviewBlockingFlags => _hasReviewBlockingFlags;
+    [JsonIgnore] public string ReviewBlockingReason => _reviewBlockingReason;
 
     [JsonIgnore]
     public bool NeedsReviewAttention =>
@@ -8455,26 +8529,72 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
 
     [JsonIgnore] public string QueueStateBadgeText => IsScanning ? "SCANNING" : IsOcrError ? "ERROR" : IsDuplicate ? "DUPLICATE" : NeedsReviewAttention ? "REVIEW" : IsReadyForReview ? "READY" : "IN QUEUE";
 
-    private static bool HasBlockingFlagsInPayload(string? payloadJson)
+    [JsonIgnore]
+    public string CardReasonHintText
+    {
+        get
+        {
+            static string Shorten(string raw, int maxLen = 78)
+            {
+                var clean = (raw ?? string.Empty).Replace("\r", " ").Replace("\n", " ").Trim();
+                while (clean.Contains("  ", StringComparison.Ordinal))
+                    clean = clean.Replace("  ", " ", StringComparison.Ordinal);
+                return clean.Length <= maxLen ? clean : clean[..(maxLen - 1)] + "…";
+            }
+
+            if (IsDuplicate)
+                return !string.IsNullOrWhiteSpace(DuplicateDetail)
+                    ? "⚠ " + Shorten(DuplicateDetail)
+                    : "⚠ " + (string.IsNullOrWhiteSpace(DuplicateBadgeText) ? "Duplicate detected" : DuplicateBadgeText);
+            if (IsOcrError)
+                return !string.IsNullOrWhiteSpace(DocumentOcrMessage)
+                    ? "⚠ " + Shorten(DocumentOcrMessage)
+                    : "⚠ OCR needs attention — click ↻ or open to inspect";
+            if (NeedsReviewAttention)
+                return !string.IsNullOrWhiteSpace(_reviewBlockingReason)
+                    ? "⚠ " + Shorten(_reviewBlockingReason)
+                    : "⚠ Needs review — verify GST & invoice totals";
+            return string.Empty;
+        }
+    }
+
+    [JsonIgnore] public bool HasCardReasonHint => !string.IsNullOrEmpty(CardReasonHintText);
+
+    [JsonIgnore]
+    public decimal ParsedInvoiceTotalAmount
+    {
+        get
+        {
+            if (string.IsNullOrWhiteSpace(InvoiceTotal)) return 0m;
+            var cleaned = InvoiceTotal.Replace("₹", string.Empty, StringComparison.Ordinal)
+                .Replace(",", string.Empty, StringComparison.Ordinal)
+                .Replace("INR", string.Empty, StringComparison.OrdinalIgnoreCase)
+                .Trim();
+            return decimal.TryParse(cleaned, NumberStyles.Any, CultureInfo.InvariantCulture, out var val) ? val : 0m;
+        }
+    }
+
+    private static (bool HasFlags, string FirstReason) ParseBlockingFlagsFromPayload(string? payloadJson)
     {
         if (string.IsNullOrWhiteSpace(payloadJson) ||
             !payloadJson.Contains("ocrBlockingFlags", StringComparison.OrdinalIgnoreCase))
-            return false;
+            return (false, string.Empty);
         try
         {
             using var doc = System.Text.Json.JsonDocument.Parse(payloadJson);
-            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return false;
+            if (doc.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object) return (false, string.Empty);
             if (doc.RootElement.TryGetProperty("ocrBlockingFlags", out var arr) &&
                 arr.ValueKind == System.Text.Json.JsonValueKind.Array)
             {
                 foreach (var el in arr.EnumerateArray())
                 {
-                    if (!string.IsNullOrWhiteSpace(el.GetString())) return true;
+                    var text = el.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(text)) return (true, text);
                 }
             }
         }
         catch { }
-        return false;
+        return (false, string.Empty);
     }
 
     [JsonIgnore]

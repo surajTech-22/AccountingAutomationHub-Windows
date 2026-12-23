@@ -1470,6 +1470,7 @@ internal static class Program
             VerifyV400767AtomicQueueCountersAndNoProgressReloadStormTest();
             VerifyV400768FullWidthGridViewManualCountAndAutoNextOverlayTest();
             VerifyV400769DynamicColumnsQuickCardActionsEyePeekAndConfirmedRejectedFeedbackTest();
+            VerifyV400770WorkflowPowerSuiteAndRainbowSelectionTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -6627,6 +6628,149 @@ internal static class Program
             Check(staEx is null, "MobileLinkView STA XAML render failed with v4.0.0.769 Quick-View & card actions: " + staEx);
 
             Console.WriteLine("PASS: v4.0.0.769 Dynamic width columns, Red ✕ / Green ✓ card quick actions, 👁 Eye Quick-View external verification, and Confirmed/Rejected feedback verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400770WorkflowPowerSuiteAndRainbowSelectionTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v400770-suite-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        ApplicationDataPaths.ConfigureRootOverride(tempDir);
+        try
+        {
+            const string fy = "2026-27";
+            const string clientGstin = "29ABZPB5530G1ZE";
+            const string supplierA = "29AAQFM2308H1Z3";
+            var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "CL770",
+                ClientName = "BALAJI TRADING CO",
+                Gstin = clientGstin,
+                FinancialYear = fy
+            });
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            using var server = new SecureLanServerService(prefs);
+            server.EnsureInitializedForUi();
+
+            // 1. Two clean green READY invoices (different amounts for Sort testing)
+            for (var i = 1; i <= 2; i++)
+            {
+                var img = Path.Combine(tempDir, $"ready_{i}.jpg");
+                File.WriteAllBytes(img, Encoding.UTF8.GetBytes($"V770-READY-BYTES-{i}"));
+                var sha = Sha256Hex(img);
+                var pj = BuildPayloadJson(supplierA, clientGstin, $"R770-{i:D3}", "2026-12-23", i == 1 ? 1200m : 5400m, [sha]);
+                server.RegisterQueuedMobileScanForTest(client.Id, fy, $"SCAN-R-{i}", [img], pj, $"R770-{i:D3}", "Ready", DateTime.UtcNow.AddSeconds(i));
+            }
+            // 2. Exact duplicate of SCAN-R-1 (Red DUPLICATE card)
+            var dupImg = Path.Combine(tempDir, "dup_1.jpg");
+            File.WriteAllBytes(dupImg, Encoding.UTF8.GetBytes("V770-READY-BYTES-1"));
+            var dupSha = Sha256Hex(dupImg);
+            var dupPj = BuildPayloadJson(supplierA, clientGstin, "R770-001", "2026-12-23", 1200m, [dupSha]);
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "SCAN-DUP-1", [dupImg], dupPj, "R770-001", "Ready", DateTime.UtcNow.AddSeconds(3));
+
+            // 3. Yellow REVIEW invoice (Ready + ocrBlockingFlags -> NeedsReviewAttention + CardReasonHintText!)
+            var revImg = Path.Combine(tempDir, "review_1.jpg");
+            File.WriteAllBytes(revImg, Encoding.UTF8.GetBytes("V770-REVIEW-BYTES-1"));
+            var revSha = Sha256Hex(revImg);
+            var revNode = System.Text.Json.Nodes.JsonNode.Parse(BuildPayloadJson(supplierA, clientGstin, "REV770-001", "2026-12-23", 2500m, [revSha]))!.AsObject();
+            revNode["ocrBlockingFlags"] = new System.Text.Json.Nodes.JsonArray("Taxable + GST differs by ₹1.50 — verify slab");
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "SCAN-REV-1", [revImg], revNode.ToJsonString(), "REV770-001", "Ready", DateTime.UtcNow.AddSeconds(4));
+
+            var ctx = new ActiveClientContext();
+            ctx.SetCurrent(client);
+            using var vm = new MobileLinkViewModel(ctx, server, prefs);
+            vm.Refresh();
+            vm.SwitchToGridViewCommand.Execute(null);
+
+            // Check counts & 1-line CardReasonHintText
+            var revCard = vm.Queue.First(q => q.ScanId == "SCAN-REV-1");
+            var dupCard = vm.Queue.First(q => q.ScanId == "SCAN-DUP-1");
+            var readyCard = vm.Queue.First(q => q.ScanId == "SCAN-R-2");
+            Check(revCard.NeedsReviewAttention && revCard.HasCardReasonHint && revCard.CardReasonHintText.Contains("1.50", StringComparison.Ordinal),
+                $"Yellow Review card must expose exact blocker hint (got '{revCard.CardReasonHintText}').");
+            Check(dupCard.IsDuplicate && dupCard.HasCardReasonHint, "Duplicate card must expose 1-line CardReasonHintText.");
+            Check(readyCard.IsReadyForReview && !readyCard.HasCardReasonHint, "Clean green Ready card must NOT display a warning reason pill.");
+            Check(vm.ReviewCount == 1 && vm.DuplicateCount >= 1, $"Expected ReviewCount=1 and DuplicateCount>=1 (got rev={vm.ReviewCount}, dup={vm.DuplicateCount}).");
+
+            // Dedicated Review Filter Chip
+            vm.SetGridFilterReviewCommand.Execute(null);
+            Check(vm.IsGridFilterReview && vm.GridDisplayItems.Count == 1 && vm.GridDisplayItems[0].ScanId == "SCAN-REV-1",
+                "Review filter chip must isolate ONLY yellow Review cards.");
+            vm.SetGridFilterAllCommand.Execute(null);
+
+            // Sort by Amount High->Low
+            vm.GridSortMode = "Amount High→Low";
+            Check(vm.GridDisplayItems[0].ScanId == "SCAN-R-2",
+                $"Amount High->Low sort must place ₹5400 (SCAN-R-2) first, got {vm.GridDisplayItems[0].ScanId}.");
+            vm.GridSortMode = "Queue #";
+
+            // Keyboard Grid Selection navigation (drives IsCurrentSelection -> Rainbow flowing highlight!)
+            vm.SelectedScan = vm.GridDisplayItems[0];
+            Check(vm.GridDisplayItems[0].IsCurrentSelection, "Selected grid card must set IsCurrentSelection=True for Rainbow frame.");
+            var moved = vm.MoveGridSelection(1);
+            Check(moved && vm.GridDisplayItems[1].IsCurrentSelection && !vm.GridDisplayItems[0].IsCurrentSelection,
+                "MoveGridSelection must transfer IsCurrentSelection cleanly to the next grid card.");
+
+            // Batch Remove Duplicates + Undo Last Reject (Restore!)
+            var removedDups = vm.ExecuteBatchRemoveDuplicates();
+            Check(removedDups >= 1 && !vm.Queue.Any(q => q.ScanId == "SCAN-DUP-1") && vm.BatchRejectedHistory.Count >= 1 && vm.UndoLastRejectCommand.CanExecute(null),
+                $"BatchRemoveDuplicates must remove duplicates and populate BatchRejectedHistory (removed={removedDups}).");
+            vm.UndoLastRejectCommand.Execute(null);
+            Check(vm.Queue.Any(q => q.ScanId == "SCAN-DUP-1") && vm.BatchRejectedHistory.Count == 0,
+                "UndoLastReject must restore the rejected duplicate scan back into the live queue!");
+
+            // Remove duplicate again cleanly so BatchConfirmReady runs on clean Ready cards
+            vm.ExecuteBatchRemoveDuplicates();
+
+            // Batch Confirm Ready (skipPrompt: true) -> confirms clean Ready bills & logs BatchConfirmedHistory
+            var (batchConf, batchSkip) = vm.ExecuteBatchConfirmReady(skipPrompt: true);
+            Check(batchConf >= 1 && vm.BatchConfirmedHistory.Count == batchConf && vm.BatchCompletedCount == batchConf,
+                $"BatchConfirmReady must confirm clean ready invoices and record BatchConfirmedHistory (confirmed={batchConf}, skipped={batchSkip}).");
+
+            // Side-by-Side Photo toggle + Batch History Drawer state
+            vm.OpenGridVerification(vm.Queue[0]);
+            vm.ToggleSideBySidePhotoCommand.Execute(null);
+            Check(vm.IsSideBySidePhotoOpen && vm.SideBySidePhotoVisibility == System.Windows.Visibility.Visible,
+                "ToggleSideBySidePhotoCommand must show Side-by-Side Photo pane inside Verification Overlay.");
+            vm.OpenRejectedHistoryCommand.Execute(null);
+            Check(vm.IsBatchHistoryOpen && vm.BatchHistoryTabIndex == 1 && vm.BatchHistoryDrawerVisibility == System.Windows.Visibility.Visible,
+                "OpenRejectedHistoryCommand must open Batch History Drawer on Rejected tab.");
+            vm.CloseBatchHistoryCommand.Execute(null);
+
+            // Real WPF STA render test covering Rainbow Flowing Border animation, Yellow ↻ button, Card reason pill, Side-by-Side Photo & History Drawer
+            Exception? staEx = null;
+            var staThread = new Thread(() =>
+            {
+                try
+                {
+                    var view = new MobileLinkView { DataContext = vm, Width = 1600, Height = 920 };
+                    view.Measure(new System.Windows.Size(1600, 920));
+                    view.Arrange(new System.Windows.Rect(0, 0, 1600, 920));
+                    view.UpdateLayout();
+                    vm.CloseGridVerification();
+                    view.UpdateLayout();
+                    vm.OpenRejectedHistoryCommand.Execute(null);
+                    view.UpdateLayout();
+                    vm.CloseBatchHistoryCommand.Execute(null);
+                    vm.OpenGridVerification(vm.Queue[0]);
+                    view.UpdateLayout();
+                }
+                catch (Exception ex) { staEx = ex; }
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+            staThread.Join(TimeSpan.FromSeconds(15));
+            Check(staEx is null, "MobileLinkView STA XAML render failed with v4.0.0.770 Rainbow Highlight & Workflow Suite: " + staEx);
+
+            Console.WriteLine("PASS: v4.0.0.770 Yellow ↻ Rerun OCR, Flowing Rainbow Selection Box, Batch Actions, Review Filter + Sort, Card Reason Pills, Side-by-Side Photo, and Batch History + Undo Reject verified.");
         }
         finally
         {

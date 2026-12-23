@@ -48,14 +48,22 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private int _scanningCount;
     private int _readyCount;
     private int _errorCount;
+    private int _reviewCount;
+    private int _redErrorCount;
+    private int _duplicateCount;
+    private int _checkedCount;
     private bool _isGridViewMode;
     private bool _isGridVerificationOpen;
     private bool _isGridQuickPeekOpen;
+    private bool _isSideBySidePhotoOpen;
+    private bool _isBatchHistoryOpen;
+    private int _batchHistoryTabIndex;
     private bool _quickPeekActualPixels;
     private bool _quickPeekShowAgentPhoto;
     private bool _autoNextInGridMode = true;
     private string _gridLayoutStyle = "Auto-Fit";
     private string _gridStatusFilter = "All";
+    private string _gridSortMode = "Queue #";
     private int _gridManualCount;
     private string _gridManualCountText = "Auto-Fit";
     private int _gridPageIndex;
@@ -180,10 +188,17 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             }
             var savedAutoNext = _preferences.Get(ApplicationSettingKeys.MobileLinkAutoNext);
             _autoNextInGridMode = !string.Equals(savedAutoNext, "False", StringComparison.OrdinalIgnoreCase);
+            _gridSortMode = NormalizeGridSortMode(_preferences.Get(ApplicationSettingKeys.MobileLinkGridSortMode));
+            _isSideBySidePhotoOpen = string.Equals(
+                _preferences.Get(ApplicationSettingKeys.MobileLinkSideBySidePhoto),
+                "True",
+                StringComparison.OrdinalIgnoreCase);
             _preferences.SettingChanged += OnPreferenceSettingChanged;
         }
         Queue = new ObservableCollection<MobileInvoiceQueueItem>();
         GridDisplayItems = new ObservableCollection<MobileInvoiceQueueItem>();
+        BatchConfirmedHistory = new ObservableCollection<MobileBatchActionRecord>();
+        BatchRejectedHistory = new ObservableCollection<MobileBatchActionRecord>();
         QueueView = System.Windows.Data.CollectionViewSource.GetDefaultView(Queue);
         QueueView.Filter = FilterQueueItem;
         HeaderFields = new ObservableCollection<MobileInvoiceFieldRow>();
@@ -240,8 +255,17 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         ToggleQuickPeekAgentPhotoCommand = new RelayCommand(() => QuickPeekShowAgentPhoto = !QuickPeekShowAgentPhoto);
         SetGridFilterAllCommand = new RelayCommand(() => GridStatusFilter = "All");
         SetGridFilterReadyCommand = new RelayCommand(() => GridStatusFilter = "Ready");
+        SetGridFilterReviewCommand = new RelayCommand(() => GridStatusFilter = "Review");
         SetGridFilterScanningCommand = new RelayCommand(() => GridStatusFilter = "Scanning");
         SetGridFilterErrorsCommand = new RelayCommand(() => GridStatusFilter = "Errors");
+        BatchConfirmReadyCommand = new RelayCommand(() => ExecuteBatchConfirmReady(skipPrompt: false), CanBatchConfirmReady);
+        BatchRemoveDuplicatesCommand = new RelayCommand(() => ExecuteBatchRemoveDuplicates(), CanBatchRemoveDuplicates);
+        BatchRerunYellowOcrCommand = new RelayCommand(() => ExecuteBatchRerunYellowOcr(), CanBatchRerunYellowOcr);
+        ToggleSideBySidePhotoCommand = new RelayCommand(() => IsSideBySidePhotoOpen = !IsSideBySidePhotoOpen);
+        OpenConfirmedHistoryCommand = new RelayCommand(() => { BatchHistoryTabIndex = 0; IsBatchHistoryOpen = true; });
+        OpenRejectedHistoryCommand = new RelayCommand(() => { BatchHistoryTabIndex = 1; IsBatchHistoryOpen = true; });
+        CloseBatchHistoryCommand = new RelayCommand(() => IsBatchHistoryOpen = false);
+        UndoLastRejectCommand = new RelayCommand(UndoLastReject, () => BatchRejectedHistory.Any(r => r.CanRestore));
         PrevGridPageCommand = new RelayCommand(
             () => { if (_gridPageIndex > 0) { _gridPageIndex--; RebuildGridDisplayItems(); } },
             () => _gridManualCount > 0 && _gridPageIndex > 0);
@@ -268,6 +292,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
     public ObservableCollection<MobileInvoiceQueueItem> Queue { get; }
     public ObservableCollection<MobileInvoiceQueueItem> GridDisplayItems { get; }
+    public ObservableCollection<MobileBatchActionRecord> BatchConfirmedHistory { get; }
+    public ObservableCollection<MobileBatchActionRecord> BatchRejectedHistory { get; }
     public System.ComponentModel.ICollectionView QueueView { get; }
     public string QueueSearchText
     {
@@ -415,8 +441,17 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public RelayCommand ToggleQuickPeekAgentPhotoCommand { get; }
     public RelayCommand SetGridFilterAllCommand { get; }
     public RelayCommand SetGridFilterReadyCommand { get; }
+    public RelayCommand SetGridFilterReviewCommand { get; }
     public RelayCommand SetGridFilterScanningCommand { get; }
     public RelayCommand SetGridFilterErrorsCommand { get; }
+    public RelayCommand BatchConfirmReadyCommand { get; }
+    public RelayCommand BatchRemoveDuplicatesCommand { get; }
+    public RelayCommand BatchRerunYellowOcrCommand { get; }
+    public RelayCommand ToggleSideBySidePhotoCommand { get; }
+    public RelayCommand OpenConfirmedHistoryCommand { get; }
+    public RelayCommand OpenRejectedHistoryCommand { get; }
+    public RelayCommand CloseBatchHistoryCommand { get; }
+    public RelayCommand UndoLastRejectCommand { get; }
     public RelayCommand PrevGridPageCommand { get; }
     public RelayCommand NextGridPageCommand { get; }
     public RelayCommand ClearGridManualCountCommand { get; }
@@ -426,6 +461,19 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
     public IReadOnlyList<string> GridManualCountPresets { get; } =
         ["Auto-Fit", "4", "6", "8", "9", "10", "12", "15", "20", "25"];
+
+    public IReadOnlyList<string> GridSortModeOptions { get; } =
+        ["Queue #", "Supplier A–Z", "Amount High→Low", "Status", "Newest First"];
+
+    private static string NormalizeGridSortMode(string? mode) =>
+        mode?.Trim() switch
+        {
+            var s when string.Equals(s, "Supplier A–Z", StringComparison.OrdinalIgnoreCase) => "Supplier A–Z",
+            var s when string.Equals(s, "Amount High→Low", StringComparison.OrdinalIgnoreCase) => "Amount High→Low",
+            var s when string.Equals(s, "Status", StringComparison.OrdinalIgnoreCase) => "Status",
+            var s when string.Equals(s, "Newest First", StringComparison.OrdinalIgnoreCase) => "Newest First",
+            _ => "Queue #"
+        };
 
     private static string NormalizeGridLayoutStyle(string? style) =>
         style?.Trim() switch
@@ -488,8 +536,44 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             OnPropertyChanged(nameof(GridBottomHintVisibility));
             OnPropertyChanged(nameof(VerificationOverlayHeaderText));
             OnPropertyChanged(nameof(MappingFieldColumns));
+            OnPropertyChanged(nameof(SideBySidePhotoVisibility));
         }
     }
+
+    public bool IsSideBySidePhotoOpen
+    {
+        get => _isSideBySidePhotoOpen;
+        set
+        {
+            if (!SetProperty(ref _isSideBySidePhotoOpen, value)) return;
+            _preferences?.Set(ApplicationSettingKeys.MobileLinkSideBySidePhoto, value ? "True" : "False");
+            OnPropertyChanged(nameof(SideBySidePhotoVisibility));
+            OnPropertyChanged(nameof(SideBySideToggleLabel));
+        }
+    }
+
+    public Visibility SideBySidePhotoVisibility =>
+        (_isGridViewMode && _isGridVerificationOpen && _isSideBySidePhotoOpen) ? Visibility.Visible : Visibility.Collapsed;
+    public string SideBySideToggleLabel => _isSideBySidePhotoOpen ? "◫ Hide Photo" : "◫ Side-by-Side Photo";
+
+    public bool IsBatchHistoryOpen
+    {
+        get => _isBatchHistoryOpen;
+        set
+        {
+            if (!SetProperty(ref _isBatchHistoryOpen, value)) return;
+            OnPropertyChanged(nameof(BatchHistoryDrawerVisibility));
+            OnPropertyChanged(nameof(GridAnyOverlayBackdropVisibility));
+        }
+    }
+
+    public int BatchHistoryTabIndex
+    {
+        get => _batchHistoryTabIndex;
+        set => SetProperty(ref _batchHistoryTabIndex, value);
+    }
+
+    public Visibility BatchHistoryDrawerVisibility => _isBatchHistoryOpen ? Visibility.Visible : Visibility.Collapsed;
 
     public bool IsGridQuickPeekOpen
     {
@@ -541,7 +625,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public Visibility VerificationPanelVisibility => IsVerificationPanelVisible ? Visibility.Visible : Visibility.Collapsed;
     public Visibility GridVerificationOverlayVisibility => (_isGridViewMode && _isGridVerificationOpen) ? Visibility.Visible : Visibility.Collapsed;
     public Visibility GridQuickPeekOverlayVisibility => _isGridQuickPeekOpen ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility GridAnyOverlayBackdropVisibility => ((_isGridViewMode && _isGridVerificationOpen) || _isGridQuickPeekOpen) ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility GridAnyOverlayBackdropVisibility => ((_isGridViewMode && _isGridVerificationOpen) || _isGridQuickPeekOpen || _isBatchHistoryOpen) ? Visibility.Visible : Visibility.Collapsed;
     public Visibility FooterActionsVisibility => IsVerificationPanelVisible ? Visibility.Visible : Visibility.Collapsed;
     public Visibility GridBottomHintVisibility => (_isGridViewMode && !_isGridVerificationOpen && !_isGridQuickPeekOpen) ? Visibility.Visible : Visibility.Collapsed;
 
@@ -671,9 +755,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             RebuildGridDisplayItems();
             OnPropertyChanged(nameof(IsGridFilterAll));
             OnPropertyChanged(nameof(IsGridFilterReady));
+            OnPropertyChanged(nameof(IsGridFilterReview));
             OnPropertyChanged(nameof(IsGridFilterScanning));
             OnPropertyChanged(nameof(IsGridFilterErrors));
             OnPropertyChanged(nameof(QueueSearchMatchSummaryText));
+            NotifyBatchActionStates();
             PrevInvoiceCommand.RaiseCanExecuteChanged();
             NextInvoiceCommand.RaiseCanExecuteChanged();
         }
@@ -681,8 +767,22 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
     public bool IsGridFilterAll => _gridStatusFilter.Equals("All", StringComparison.OrdinalIgnoreCase);
     public bool IsGridFilterReady => _gridStatusFilter.Equals("Ready", StringComparison.OrdinalIgnoreCase);
+    public bool IsGridFilterReview => _gridStatusFilter.Equals("Review", StringComparison.OrdinalIgnoreCase);
     public bool IsGridFilterScanning => _gridStatusFilter.Equals("Scanning", StringComparison.OrdinalIgnoreCase);
     public bool IsGridFilterErrors => _gridStatusFilter.Equals("Errors", StringComparison.OrdinalIgnoreCase);
+
+    public string GridSortMode
+    {
+        get => _gridSortMode;
+        set
+        {
+            var norm = NormalizeGridSortMode(value);
+            if (!SetProperty(ref _gridSortMode, norm)) return;
+            _preferences?.Set(ApplicationSettingKeys.MobileLinkGridSortMode, norm);
+            _gridPageIndex = 0;
+            RebuildGridDisplayItems();
+        }
+    }
 
     public int GridManualCount
     {
@@ -845,9 +945,335 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         CompleteCurrent(confirmed: false, allowNoteAdjustmentPosting: false, fromQuickCard: true);
     }
 
+    public void QuickRerunOcrCard(MobileInvoiceQueueItem? item)
+    {
+        if (_server is null || _clientContext.CurrentClient is not { } client) return;
+        var target = item ?? SelectedScan;
+        if (target is null) return;
+        if (target.ImagePaths.Count == 0)
+        {
+            ActionNotice?.Invoke("Cannot Re-run OCR", "No image files attached to this queued scan.");
+            return;
+        }
+        SelectedScan = target;
+        var status = _server.RetryMobileInvoiceChildStage1(client.Id, client.FinancialYear, target.ScanId);
+        Refresh();
+        OnPropertyChanged(nameof(IsScannerProcessing));
+        StatusText = status;
+        var label = !string.IsNullOrWhiteSpace(target.InvoiceNumber) ? target.InvoiceNumber : target.ScanId;
+        ActionNotice?.Invoke("↻ Re-running OCR", $"{label} — fresh deep InvoiceVision extraction queued");
+    }
+
+    public bool MoveGridSelection(int delta)
+    {
+        var list = IsGridViewMode ? GridDisplayItems.ToList() : GetSortedVisibleQueue();
+        if (list.Count == 0) return false;
+        if (SelectedScan is null)
+        {
+            SelectedScan = delta >= 0 ? list[0] : list[^1];
+            return true;
+        }
+        var idx = list.IndexOf(SelectedScan);
+        if (idx < 0)
+        {
+            SelectedScan = list[0];
+            return true;
+        }
+        var nextIdx = Math.Clamp(idx + delta, 0, list.Count - 1);
+        if (nextIdx == idx) return false;
+        SelectedScan = list[nextIdx];
+        return true;
+    }
+
+    private List<MobileInvoiceQueueItem> GetSortedVisibleQueue()
+    {
+        var filtered = QueueView.Cast<MobileInvoiceQueueItem>();
+        return _gridSortMode switch
+        {
+            "Supplier A–Z" => filtered
+                .OrderBy(x => string.IsNullOrWhiteSpace(x.Counterparty) ? "zzzz" : x.Counterparty, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(x => x.InvoiceNumber, StringComparer.OrdinalIgnoreCase)
+                .ToList(),
+            "Amount High→Low" => filtered
+                .OrderByDescending(x => x.ParsedInvoiceTotalAmount)
+                .ThenBy(x => x.QueuePosition)
+                .ToList(),
+            "Status" => filtered
+                .OrderBy(x => x.IsReadyForReview ? 0 : x.NeedsReviewAttention ? 1 : x.IsScanning ? 2 : (x.IsOcrError || x.IsDuplicate) ? 3 : 4)
+                .ThenBy(x => x.QueuePosition)
+                .ToList(),
+            "Newest First" => filtered
+                .OrderByDescending(x => x.ReceivedUtc)
+                .ThenBy(x => x.QueuePosition)
+                .ToList(),
+            _ => filtered.ToList()
+        };
+    }
+
+    private List<MobileInvoiceQueueItem> GetBatchConfirmTargets()
+    {
+        var checkedReady = Queue.Where(x => x.IsCheckedForLink && x.IsReadyForReview).ToList();
+        if (checkedReady.Count > 0) return checkedReady;
+        return GetSortedVisibleQueue().Where(x => x.IsReadyForReview).ToList();
+    }
+
+    private List<MobileInvoiceQueueItem> GetBatchDuplicateTargets()
+    {
+        var checkedDups = Queue.Where(x => x.IsCheckedForLink && x.IsDuplicate).ToList();
+        if (checkedDups.Count > 0) return checkedDups;
+        return Queue.Where(x => x.IsDuplicate).ToList();
+    }
+
+    private List<MobileInvoiceQueueItem> GetBatchRerunTargets()
+    {
+        var checkedItems = Queue.Where(x => x.IsCheckedForLink && x.ImagePaths.Count > 0 && !x.IsScanning).ToList();
+        if (checkedItems.Count > 0) return checkedItems;
+        return Queue.Where(x => x.NeedsReviewAttention && x.ImagePaths.Count > 0 && !x.IsScanning).ToList();
+    }
+
+    private bool CanBatchConfirmReady() => GetBatchConfirmTargets().Count > 0;
+    private bool CanBatchRemoveDuplicates() => GetBatchDuplicateTargets().Count > 0;
+    private bool CanBatchRerunYellowOcr() => GetBatchRerunTargets().Count > 0;
+
+    public string BatchConfirmButtonLabel
+    {
+        get
+        {
+            var checkedReady = Queue.Count(x => x.IsCheckedForLink && x.IsReadyForReview);
+            if (checkedReady > 0) return $"✓ Confirm Checked ({checkedReady})";
+            var visReady = GetSortedVisibleQueue().Count(x => x.IsReadyForReview);
+            return $"✓ Confirm Ready ({visReady})";
+        }
+    }
+
+    public string BatchRemoveDupsButtonLabel
+    {
+        get
+        {
+            var checkedDups = Queue.Count(x => x.IsCheckedForLink && x.IsDuplicate);
+            return checkedDups > 0 ? $"✕ Remove Dups ({checkedDups})" : $"✕ Remove Dups ({_duplicateCount})";
+        }
+    }
+
+    public string BatchRerunButtonLabel
+    {
+        get
+        {
+            var checkedCount = Queue.Count(x => x.IsCheckedForLink && x.ImagePaths.Count > 0 && !x.IsScanning);
+            return checkedCount > 0 ? $"↻ Re-run Checked ({checkedCount})" : $"↻ Re-run Yellow ({_reviewCount})";
+        }
+    }
+
+    private void NotifyBatchActionStates()
+    {
+        OnPropertyChanged(nameof(BatchConfirmButtonLabel));
+        OnPropertyChanged(nameof(BatchRemoveDupsButtonLabel));
+        OnPropertyChanged(nameof(BatchRerunButtonLabel));
+        BatchConfirmReadyCommand.RaiseCanExecuteChanged();
+        BatchRemoveDuplicatesCommand.RaiseCanExecuteChanged();
+        BatchRerunYellowOcrCommand.RaiseCanExecuteChanged();
+        UndoLastRejectCommand.RaiseCanExecuteChanged();
+    }
+
+    public (int Confirmed, int Skipped) ExecuteBatchConfirmReady(bool skipPrompt = false)
+    {
+        if (_server is null || _clientContext.CurrentClient is not { } client) return (0, 0);
+        var targets = GetBatchConfirmTargets();
+        if (targets.Count == 0) return (0, 0);
+
+        var totalAmount = targets.Sum(x => x.ParsedInvoiceTotalAmount);
+        if (!skipPrompt && System.Windows.Application.Current is not null)
+        {
+            var res = System.Windows.MessageBox.Show(
+                $"Confirm and import {targets.Count} ready invoice(s) totaling ₹{totalAmount:N2} directly to Purchase / Sales?\n\nEvery invoice still passes full GST & math validation; any bill with an issue will be skipped safely.",
+                "Confirm Ready Batch",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question);
+            if (res != MessageBoxResult.Yes) return (0, 0);
+        }
+
+        EnsureBatchScopeInitialized(client.Id, client.FinancialYear);
+        var confirmedCount = 0;
+        var skippedCount = 0;
+        var confirmedTotal = 0m;
+        string? firstSkipReason = null;
+
+        foreach (var scan in targets)
+        {
+            try
+            {
+                SelectedScan = scan;
+                ReconcileTaxEvidenceFromLines(isInitialLoad: true);
+                RebuildTaxSlabs();
+                var validation = ValidateCurrentMapping(allowNoteAdjustmentPosting: false);
+                if (validation.Count > 0)
+                {
+                    skippedCount++;
+                    firstSkipReason ??= $"{(string.IsNullOrWhiteSpace(scan.InvoiceNumber) ? scan.ScanId : scan.InvoiceNumber)}: {validation[0]}";
+                    continue;
+                }
+                var mapped = BuildMappedResult(scan, allowNoteAdjustmentPosting: false);
+                _server.CompleteMobileInvoiceReview(client.Id, client.FinancialYear, scan.ScanId, confirmed: true, mapped);
+                _server.SaveMobileInvoiceLearning(client.Id, client.FinancialYear, BuildLearningJson());
+                BatchCompletedCount++;
+                confirmedCount++;
+                confirmedTotal += scan.ParsedInvoiceTotalAmount;
+                RecordBatchHistory(scan, "Confirmed", canRestore: false);
+            }
+            catch (Exception ex)
+            {
+                skippedCount++;
+                firstSkipReason ??= $"{(string.IsNullOrWhiteSpace(scan.InvoiceNumber) ? scan.ScanId : scan.InvoiceNumber)}: {ex.Message}";
+            }
+        }
+
+        Refresh();
+        if (confirmedCount > 0)
+        {
+            var summary = $"Batch confirmed {confirmedCount} invoice(s) · ₹{confirmedTotal:N2}" +
+                          (skippedCount > 0 ? $" ({skippedCount} skipped for review)" : string.Empty);
+            StatusText = summary;
+            InvoiceConfirmed?.Invoke(summary, skippedCount > 0 ? (firstSkipReason ?? string.Empty) : "All posted to Purchase / Sales");
+        }
+        else if (skippedCount > 0)
+        {
+            var msg = firstSkipReason ?? $"{skippedCount} invoice(s) failed validation checks";
+            StatusText = "Batch confirm skipped: " + msg;
+            ActionNotice?.Invoke("Batch Confirm Skipped", msg);
+        }
+        return (confirmedCount, skippedCount);
+    }
+
+    public int ExecuteBatchRemoveDuplicates()
+    {
+        if (_server is null || _clientContext.CurrentClient is not { } client) return 0;
+        var targets = GetBatchDuplicateTargets();
+        if (targets.Count == 0) return 0;
+
+        EnsureBatchScopeInitialized(client.Id, client.FinancialYear);
+        var removed = 0;
+        foreach (var scan in targets)
+        {
+            try
+            {
+                _server.RemoveDuplicateMobileScan(client.Id, client.FinancialYear, scan.ScanId);
+                BatchRejectedCount++;
+                removed++;
+                RecordBatchHistory(scan, "Rejected", canRestore: true);
+            }
+            catch { }
+        }
+        Refresh();
+        if (removed > 0)
+        {
+            var msg = $"Removed {removed} duplicate invoice(s) from queue";
+            StatusText = msg;
+            InvoiceRejected?.Invoke(msg, "Click ✕ Rejected pill to undo / restore if needed");
+        }
+        return removed;
+    }
+
+    public int ExecuteBatchRerunYellowOcr()
+    {
+        if (_server is null || _clientContext.CurrentClient is not { } client) return 0;
+        var targets = GetBatchRerunTargets();
+        if (targets.Count == 0) return 0;
+
+        var queued = 0;
+        foreach (var scan in targets)
+        {
+            try
+            {
+                _server.RetryMobileInvoiceChildStage1(client.Id, client.FinancialYear, scan.ScanId);
+                scan.IsCheckedForLink = false;
+                queued++;
+            }
+            catch { }
+        }
+        Refresh();
+        OnPropertyChanged(nameof(IsScannerProcessing));
+        if (queued > 0)
+        {
+            StatusText = $"Queued {queued} invoice(s) for fresh deep InvoiceVision OCR.";
+            ActionNotice?.Invoke("↻ Re-running OCR", $"Queued {queued} invoice(s) onto GPU worker for fresh extraction");
+        }
+        return queued;
+    }
+
+    private void EnsureBatchScopeInitialized(long clientId, string financialYear)
+    {
+        var scopeKey = $"{clientId}|{financialYear}";
+        if (!string.Equals(_batchScopeKey, scopeKey, StringComparison.OrdinalIgnoreCase))
+        {
+            _batchScopeKey = scopeKey;
+            _queueBecameEmptyAfterBatch = false;
+            BatchCompletedCount = 0;
+            BatchRejectedCount = 0;
+            BatchConfirmedHistory.Clear();
+            BatchRejectedHistory.Clear();
+        }
+        else if (_queueBecameEmptyAfterBatch)
+        {
+            _queueBecameEmptyAfterBatch = false;
+            BatchCompletedCount = 0;
+            BatchRejectedCount = 0;
+        }
+    }
+
+    private void RecordBatchHistory(MobileInvoiceQueueItem scan, string actionKind, bool canRestore)
+    {
+        var rec = new MobileBatchActionRecord(
+            scan.ScanId,
+            string.IsNullOrWhiteSpace(scan.InvoiceNumber) ? scan.ScanId : scan.InvoiceNumber,
+            string.IsNullOrWhiteSpace(scan.Counterparty) ? "(Unknown Party)" : scan.Counterparty,
+            scan.InvoiceTotal,
+            actionKind,
+            DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture),
+            canRestore);
+        if (actionKind == "Confirmed")
+            BatchConfirmedHistory.Insert(0, rec);
+        else
+            BatchRejectedHistory.Insert(0, rec);
+        OnPropertyChanged(nameof(HasBatchHistoryConfirmed));
+        OnPropertyChanged(nameof(HasBatchHistoryRejected));
+        UndoLastRejectCommand.RaiseCanExecuteChanged();
+    }
+
+    public bool HasBatchHistoryConfirmed => BatchConfirmedHistory.Count > 0;
+    public bool HasBatchHistoryRejected => BatchRejectedHistory.Count > 0;
+
+    public bool RestoreRejectedRecord(MobileBatchActionRecord? rec)
+    {
+        if (rec is null || !rec.CanRestore || _server is null || _clientContext.CurrentClient is not { } client)
+            return false;
+        var restored = _server.RestoreRejectedMobileScan(client.Id, client.FinancialYear, rec.ScanId);
+        if (restored is null)
+        {
+            ActionNotice?.Invoke("Restore Unavailable", $"Snapshot for {rec.InvoiceNumber} is no longer available.");
+            return false;
+        }
+        BatchRejectedHistory.Remove(rec);
+        if (BatchRejectedCount > 0) BatchRejectedCount--;
+        OnPropertyChanged(nameof(HasBatchHistoryRejected));
+        UndoLastRejectCommand.RaiseCanExecuteChanged();
+        Refresh();
+        var match = Queue.FirstOrDefault(x => string.Equals(x.ScanId, rec.ScanId, StringComparison.OrdinalIgnoreCase));
+        if (match is not null) SelectedScan = match;
+        StatusText = $"Restored rejected invoice {rec.InvoiceNumber} ({rec.Counterparty}) back to queue.";
+        ActionNotice?.Invoke("↩ Restored to Queue", $"{rec.InvoiceNumber} · {rec.Counterparty}");
+        return true;
+    }
+
+    public void UndoLastReject()
+    {
+        var latest = BatchRejectedHistory.FirstOrDefault(r => r.CanRestore);
+        if (latest is not null)
+            RestoreRejectedRecord(latest);
+    }
+
     private void RebuildGridDisplayItems()
     {
-        var filtered = QueueView.Cast<MobileInvoiceQueueItem>().ToList();
+        var filtered = GetSortedVisibleQueue();
         _gridFilteredTotalCount = filtered.Count;
         List<MobileInvoiceQueueItem> slice;
         if (_gridManualCount > 0)
@@ -900,6 +1326,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         OnPropertyChanged(nameof(GridManualPagerVisibility));
         OnPropertyChanged(nameof(GridPageSummaryText));
         OnPropertyChanged(nameof(GridComputedRows));
+        NotifyBatchActionStates();
         PrevGridPageCommand.RaiseCanExecuteChanged();
         NextGridPageCommand.RaiseCanExecuteChanged();
     }
@@ -1007,8 +1434,14 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private void ToggleCompletedScope() => IsBatchCompletedMode = !IsBatchCompletedMode;
     public int ScanningCount { get => _scanningCount; private set => SetProperty(ref _scanningCount, value); }
     public int ReadyCount { get => _readyCount; private set => SetProperty(ref _readyCount, value); }
+    public int ReviewCount { get => _reviewCount; private set => SetProperty(ref _reviewCount, value); }
+    public int RedErrorCount { get => _redErrorCount; private set => SetProperty(ref _redErrorCount, value); }
+    public int DuplicateCount { get => _duplicateCount; private set => SetProperty(ref _duplicateCount, value); }
+    public int CheckedCount { get => _checkedCount; private set => SetProperty(ref _checkedCount, value); }
     public int ErrorCount { get => _errorCount; private set => SetProperty(ref _errorCount, value); }
     public bool HasErrors => ErrorCount > 0;
+    public bool HasReviewItems => ReviewCount > 0;
+    public bool HasDuplicates => DuplicateCount > 0;
     public bool HasAnyQueueScanning => ScanningCount > 0;
     public string NextInLineText { get => _nextInLineText; private set => SetProperty(ref _nextInLineText, value); }
     public bool HasNextInLine { get => _hasNextInLine; private set => SetProperty(ref _hasNextInLine, value); }
@@ -1701,10 +2134,12 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         if (obj is not MobileInvoiceQueueItem item) return false;
         if (_gridStatusFilter.Equals("Ready", StringComparison.OrdinalIgnoreCase) && !item.IsReadyForReview)
             return false;
+        if (_gridStatusFilter.Equals("Review", StringComparison.OrdinalIgnoreCase) && !item.NeedsReviewAttention)
+            return false;
         if (_gridStatusFilter.Equals("Scanning", StringComparison.OrdinalIgnoreCase) && !item.IsScanning)
             return false;
         if (_gridStatusFilter.Equals("Errors", StringComparison.OrdinalIgnoreCase) &&
-            !(item.IsOcrError || item.IsDuplicate || item.NeedsReviewAttention))
+            !(item.IsOcrError || item.IsDuplicate))
             return false;
         if (string.IsNullOrWhiteSpace(_queueSearchText)) return true;
         var terms = FlexibleFilterMatcher.SplitFilterTerms(_queueSearchText);
@@ -2789,29 +3224,18 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 ? string.Join(" · ", new[] { scan.InvoiceNumber, scan.Counterparty, scan.InvoiceTotal }.Where(s => !string.IsNullOrWhiteSpace(s)))
                 : scan.ScanId;
             var mapped = confirmed ? BuildMappedResult(scan, allowNoteAdjustmentPosting) : null;
-            var scopeKey = $"{client.Id}|{client.FinancialYear}";
-            if (!string.Equals(_batchScopeKey, scopeKey, StringComparison.OrdinalIgnoreCase))
-            {
-                _batchScopeKey = scopeKey;
-                _queueBecameEmptyAfterBatch = false;
-                BatchCompletedCount = 0;
-                BatchRejectedCount = 0;
-            }
-            else if (_queueBecameEmptyAfterBatch)
-            {
-                _queueBecameEmptyAfterBatch = false;
-                BatchCompletedCount = 0;
-                BatchRejectedCount = 0;
-            }
+            EnsureBatchScopeInitialized(client.Id, client.FinancialYear);
             _server.CompleteMobileInvoiceReview(client.Id, client.FinancialYear, scan.ScanId, confirmed, mapped);
             if (confirmed)
             {
                 _server.SaveMobileInvoiceLearning(client.Id, client.FinancialYear, BuildLearningJson());
                 BatchCompletedCount++;
+                RecordBatchHistory(scan, "Confirmed", canRestore: false);
             }
             else
             {
                 BatchRejectedCount++;
+                RecordBatchHistory(scan, "Rejected", canRestore: true);
             }
             var stayingInGrid = fromQuickCard || (IsGridViewMode && !AutoNextInGridMode);
             StatusText = confirmed
@@ -3621,8 +4045,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     {
         if (e.PropertyName == nameof(MobileInvoiceQueueItem.IsCheckedForLink))
         {
+            CheckedCount = Queue.Count(x => x.IsCheckedForLink);
             LinkSelectedScansCommand.RaiseCanExecuteChanged();
             SendToBankOcrCommand.RaiseCanExecuteChanged();
+            NotifyBatchActionStates();
             return;
         }
         if ((e.PropertyName == nameof(MobileInvoiceQueueItem.DocumentOcrMessage) ||
@@ -3669,7 +4095,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
     private void NavigateInvoice(int delta)
     {
-        var visible = QueueView.Cast<MobileInvoiceQueueItem>().ToList();
+        var visible = GetSortedVisibleQueue();
         if (visible.Count == 0) return;
         if (SelectedScan is null)
         {
@@ -4190,9 +4616,15 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         if (_server is null || _clientContext.CurrentClient is not { } client || SelectedScan is null) return;
         try
         {
-            _preferredQueueIndex = Queue.IndexOf(SelectedScan);
-            StatusText = _server.RemoveDuplicateMobileScan(client.Id, client.FinancialYear, SelectedScan.ScanId);
+            var targetScan = SelectedScan;
+            _preferredQueueIndex = Queue.IndexOf(targetScan);
+            EnsureBatchScopeInitialized(client.Id, client.FinancialYear);
+            StatusText = _server.RemoveDuplicateMobileScan(client.Id, client.FinancialYear, targetScan.ScanId);
+            BatchRejectedCount++;
+            RecordBatchHistory(targetScan, "Rejected", canRestore: true);
             Refresh();
+            var dupLabel = !string.IsNullOrWhiteSpace(targetScan.InvoiceNumber) ? $"{targetScan.InvoiceNumber} · {targetScan.Counterparty}" : targetScan.ScanId;
+            InvoiceRejected?.Invoke(dupLabel, "Duplicate removed · click ✕ Rejected pill to restore if needed");
         }
         catch (Exception ex) { StatusText = "Could not remove scan: " + ex.Message; }
     }
@@ -4478,14 +4910,25 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         PendingCount = Queue.Count;
         var nextScanning = Queue.Count(x => x.IsScanning);
         var nextReady = Queue.Count(x => x.IsReadyForReview);
+        var nextReview = Queue.Count(x => x.NeedsReviewAttention);
+        var nextRedErrors = Queue.Count(x => x.IsOcrError || x.IsDuplicate);
+        var nextDuplicates = Queue.Count(x => x.IsDuplicate);
+        var nextChecked = Queue.Count(x => x.IsCheckedForLink);
         var nextErrors = Queue.Count(x => x.IsOcrError || x.IsDuplicate || x.NeedsReviewAttention);
         var prevScanning = ScanningCount;
 
         ScanningCount = nextScanning;
         ReadyCount = nextReady;
+        ReviewCount = nextReview;
+        RedErrorCount = nextRedErrors;
+        DuplicateCount = nextDuplicates;
+        CheckedCount = nextChecked;
         ErrorCount = nextErrors;
         OnPropertyChanged(nameof(InQueueCount));
         OnPropertyChanged(nameof(HasErrors));
+        OnPropertyChanged(nameof(HasReviewItems));
+        OnPropertyChanged(nameof(HasDuplicates));
+        NotifyBatchActionStates();
         if (prevScanning != nextScanning)
             OnPropertyChanged(nameof(HasAnyQueueScanning));
 
@@ -4670,4 +5113,18 @@ internal static class MobileLinkCollectionExtensions
     {
         target.Clear(); foreach (var item in source) target.Add(item);
     }
+}
+
+public sealed record MobileBatchActionRecord(
+    string ScanId,
+    string InvoiceNumber,
+    string Counterparty,
+    string InvoiceTotal,
+    string ActionKind,
+    string TimestampText,
+    bool CanRestore)
+{
+    public string SummaryText =>
+        string.Join(" · ", new[] { InvoiceNumber, Counterparty, string.IsNullOrWhiteSpace(InvoiceTotal) ? string.Empty : $"₹{InvoiceTotal}" }
+            .Where(s => !string.IsNullOrWhiteSpace(s)));
 }
