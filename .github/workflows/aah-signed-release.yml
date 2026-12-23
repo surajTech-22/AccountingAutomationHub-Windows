@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.770)"
+        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.771)"
         required: true
-        default: "v4.0.0.770"
+        default: "v4.0.0.771"
         type: string
       publish_signed_draft:
         description: "Legacy signed DRAFT mode; requires PFX secrets"
@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   build-android-signed:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.770]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.771]') }}
     name: Build signed AAHMobile APK (optional if secrets configured)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -120,16 +120,16 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/aah-upload.jks"
 
-  # v4.0.0.770: Yellow card Re-run OCR icon, Flowing Rainbow selected card highlight, Batch Actions (Confirm Ready/Checked, Remove Dups, Re-run Yellow), Review filter + Sort, 1-line Card Reason Pills, Side-by-Side Photo toggle, Batch History Drawer + Undo Reject Restore, and Grid Keyboard Speed-Verify.
+  # v4.0.0.771: DUP IN QUEUE connecting-line icon + live curved arrow overlay to matching partner invoice in queue, and Rainbow highlight disabled on DUP IN QUEUE (kept on ALREADY IMPORTED).
   build-channel:
     needs: [build-android-signed]
     # pull requests, branch drift, failed builds, or unrelated commits.
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.770]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.771]') }}
     name: Build AAH Setup and verified auto-update release
     runs-on: windows-latest
     timeout-minutes: 85
     env:
-      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.770' }}
+      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.771' }}
       PUBLISH_DRAFT: ${{ inputs.publish_signed_draft }}
       PUBLISH_CHECKSUM: ${{ inputs.publish_checksum_release || github.event_name == 'workflow_run' }}
       AAH_CODESIGN_PFX_B64: ${{ secrets.AAH_CODESIGN_PFX_B64 }}
@@ -439,7 +439,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.770: Yellow card Re-run OCR icon, Flowing Rainbow selected card highlight, One-Click Batch Actions (Confirm Checked/Ready, Remove All Duplicates, Re-run Yellow/Checked OCR), Dedicated Review Filter + Sort (Supplier/Amount/Status/Newest), 1-Line Blocker Reason Pills on Yellow/Red cards, Side-by-Side Photo toggle inside Verification Overlay, Clickable Confirmed/Rejected Batch History Drawer with 1-Click Undo Reject Restore, and Grid Keyboard Speed-Verify; AAHMobile 4.0.0.719-mobile48."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.771: DUP IN QUEUE connecting-line icon + live curved arrow overlay pointing to matching invoice in queue (with partner target highlight, auto-reveal, scroll/resize tracking, and Jump/Hide bar), plus Rainbow selection highlight removed from DUP IN QUEUE cards while kept for ALREADY IMPORTED and normal selected cards; AAHMobile 4.0.0.719-mobile48."
           if ($LASTEXITCODE -ne 0) { throw 'Draft release publishing failed.' }
           Write-Host "Signed DRAFT created. No end-user device was updated. Stable release remains disabled."
 
@@ -473,7 +473,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.770: Yellow card Re-run OCR icon, Flowing Rainbow selected card highlight, One-Click Batch Actions (Confirm Checked/Ready, Remove All Duplicates, Re-run Yellow/Checked OCR), Dedicated Review Filter + Sort (Supplier/Amount/Status/Newest), 1-Line Blocker Reason Pills on Yellow/Red cards, Side-by-Side Photo toggle inside Verification Overlay, Clickable Confirmed/Rejected Batch History Drawer with 1-Click Undo Reject Restore, and Grid Keyboard Speed-Verify; AAHMobile 4.0.0.719-mobile48."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.771: DUP IN QUEUE connecting-line icon + live curved arrow overlay pointing to matching invoice in queue (with partner target highlight, auto-reveal, scroll/resize tracking, and Jump/Hide bar), plus Rainbow selection highlight removed from DUP IN QUEUE cards while kept for ALREADY IMPORTED and normal selected cards; AAHMobile 4.0.0.719-mobile48."
           if ($LASTEXITCODE -ne 0) { throw 'Verified GitHub checksum release creation failed.' }
           $release=gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
           if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or
