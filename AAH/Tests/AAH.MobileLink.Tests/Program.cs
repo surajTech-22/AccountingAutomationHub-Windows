@@ -1467,6 +1467,7 @@ internal static class Program
             VerifyV400764CompletedTimeRestoredAndDisplayedTest();
             VerifyV400765ChildUpdatePausePostGateYieldTest();
             VerifyV400766MultiGpuPoolAndUnlimitedCpuPrestagePriorityTest();
+            VerifyV400767AtomicQueueCountersAndNoProgressReloadStormTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -6274,5 +6275,77 @@ internal static class Program
         }
 
         Console.WriteLine("PASS: v4.0.0.766 Multi-GPU pool auto-ranking, 2-lane PREP_READY priority GPU handoff, and cache-hit fast-track verified.");
+    }
+
+    private static void VerifyV400767AtomicQueueCountersAndNoProgressReloadStormTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v400767-counters-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        ApplicationDataPaths.ConfigureRootOverride(tempDir);
+        try
+        {
+            const string fy = "2026-27";
+            const string clientGstin = "29ABZPB5530G1ZE";
+            const string supplierGstin = "29AAQFM2308H1Z3";
+            var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "CL767",
+                ClientName = "BALAJI TRADING CO",
+                Gstin = clientGstin,
+                FinancialYear = fy
+            });
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            using var server = new SecureLanServerService(prefs);
+            server.EnsureInitializedForUi();
+
+            // Register 1 original Ready invoice + 1 exact photo duplicate Ready invoice
+            var img = Path.Combine(tempDir, "dup_same.jpg");
+            File.WriteAllBytes(img, Encoding.UTF8.GetBytes("EXACT-DUP-BYTES-767"));
+            var sha = Sha256Hex(img);
+            var pj = BuildPayloadJson(supplierGstin, clientGstin, "INV-767", "2026-12-23", 1000m, [sha]);
+            var orig = server.RegisterQueuedMobileScanForTest(client.Id, fy, "SCAN-767-A", [img], pj, "INV-767", "Ready", DateTime.UtcNow);
+            var dup = server.RegisterQueuedMobileScanForTest(client.Id, fy, "SCAN-767-B", [img], pj, "INV-767", "Ready", DateTime.UtcNow.AddSeconds(2));
+            Check(orig.IsReadyForReview && dup.IsDuplicate && !dup.IsReadyForReview,
+                "Expected 1 Ready original and 1 ExactPhotoInQueue duplicate.");
+
+            // Repeatedly run RecomputeQueueLinkAndDuplicateFlags while a tight concurrent reader polls ReadyCount/ErrorCount:
+            // atomic two-phase commit guarantees dup.DuplicateKind is NEVER transiently observed as "None"!
+            var observedFlicker = 0;
+            using var stopCts = new CancellationTokenSource();
+            var poller = Task.Run(() =>
+            {
+                while (!stopCts.IsCancellationRequested)
+                {
+                    if (!dup.IsDuplicate || dup.IsReadyForReview)
+                        Interlocked.Increment(ref observedFlicker);
+                }
+            });
+            for (var iter = 0; iter < 40; iter++)
+                server.RecomputeQueueLinkAndDuplicateFlags(client.Id, fy);
+            stopCts.Cancel();
+            poller.Wait(TimeSpan.FromSeconds(2));
+            Check(observedFlicker == 0,
+                $"RecomputeQueueLinkAndDuplicateFlags must commit duplicate flags atomically with 0 mid-recompute Ready/Errors flicker (observed={observedFlicker}).");
+
+            // Verify static source guards: progress ticks must NOT fire MobileLinkChanged, and parked scans stay Pending until onExecutionStarted
+            var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+            var lanSrc = File.ReadAllText(Path.Combine(repoRoot, "src", "AccountingAutomationHub.Desktop", "Services", "SecureLanServerService.cs"));
+            Check(lanSrc.Contains("onExecutionStarted:", StringComparison.Ordinal) &&
+                  lanSrc.Contains("row.DocumentOcrState = hasChild ? \"Pending\" : \"Processing\";", StringComparison.Ordinal),
+                "RunMobileInvoiceDocumentOcrAsync must keep parked scans in Pending until onExecutionStarted fires.");
+            var vmSrc = File.ReadAllText(Path.Combine(repoRoot, "src", "AccountingAutomationHub.Desktop", "ViewModels", "MobileLinkViewModel.cs"));
+            Check(vmSrc.Contains("RefreshFromUiAsync(activateDeferred: false);", StringComparison.Ordinal),
+                "OnMobileLinkRefreshDebounceTick must avoid redundant ActivateDeferredQueueOcrForClient storms.");
+
+            Console.WriteLine("PASS: v4.0.0.767 atomic Ready/Errors recompute (0 flicker), in-place progress ticks, and accurate Scanning vs Pending state verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
     }
 }

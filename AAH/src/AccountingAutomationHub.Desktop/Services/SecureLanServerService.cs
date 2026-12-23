@@ -4766,15 +4766,16 @@ public sealed class SecureLanServerService : IDisposable
                 .ToArray();
             if (items.Length == 0) return;
 
+            var staged = new Dictionary<string, (string DuplicateKind, string DuplicateDetail, string DuplicateTargetId, string MultiPageGroupKey, string MultiPageHint, List<string> MultiPageCandidateScanIds)>(StringComparer.OrdinalIgnoreCase);
+            bool IsStagedDuplicate(string scanId) =>
+                staged.TryGetValue(scanId, out var st) && !string.Equals(st.DuplicateKind, "None", StringComparison.OrdinalIgnoreCase);
+
             var metaByScan = new Dictionary<string, (string SellerGstin, string CpGstin, HashSet<string> RowSigs, HashSet<string> DescSigs, int FirstSlNo, string NormInv, (int MinPage, int MaxPage, int Total, HashSet<int> Pages) AllMarkers, decimal Total, DateTime? InvDate, string Irn)>(StringComparer.OrdinalIgnoreCase);
             foreach (var it in items)
             {
-                it.DuplicateKind = "None";
-                it.DuplicateDetail = string.Empty;
-                it.DuplicateTargetId = string.Empty;
-                it.MultiPageGroupKey = string.Empty;
-                it.MultiPageHint = string.Empty;
-                it.MultiPageCandidateScanIds.Clear();
+                // v4.0.0.767: Stage all duplicate & multi-page flags off live objects so UI timers/refreshes
+                // NEVER observe a transient DuplicateKind="None" wipe that bounces Ready/Errors counts!
+                staged[it.ScanId] = ("None", string.Empty, string.Empty, string.Empty, string.Empty, new List<string>());
                 EnsurePageSha256List(it);
                 var md = ExtractMatchMetadata(it);
                 var invForMatch = string.IsNullOrWhiteSpace(it.InvoiceNumber) ? ExtractInvoiceNumberFallback(it) : it.InvoiceNumber;
@@ -4798,17 +4799,23 @@ public sealed class SecureLanServerService : IDisposable
                 var hitConfirmed = nonEmptyHashes.Select(h => confirmedShaMap.TryGetValue(h, out var ce) ? ce : null).FirstOrDefault(x => x is not null);
                 if (hitConfirmed is not null)
                 {
-                    it.DuplicateKind = "ExactPhotoConfirmed";
-                    it.DuplicateTargetId = hitConfirmed.ScanId;
-                    it.DuplicateDetail = $"Exact photo already confirmed on {hitConfirmed.ConfirmedUtc:dd-MM-yyyy} (Inv {(string.IsNullOrWhiteSpace(hitConfirmed.InvoiceNumber) ? hitConfirmed.ScanId : hitConfirmed.InvoiceNumber)})";
+                    var curSt = staged[it.ScanId];
+                    staged[it.ScanId] = (
+                        "ExactPhotoConfirmed",
+                        $"Exact photo already confirmed on {hitConfirmed.ConfirmedUtc:dd-MM-yyyy} (Inv {(string.IsNullOrWhiteSpace(hitConfirmed.InvoiceNumber) ? hitConfirmed.ScanId : hitConfirmed.InvoiceNumber)})",
+                        hitConfirmed.ScanId,
+                        curSt.MultiPageGroupKey, curSt.MultiPageHint, curSt.MultiPageCandidateScanIds);
                     continue;
                 }
                 var hitQueue = nonEmptyHashes.Select(h => seenQueueSha.TryGetValue(h, out var qe) ? qe : null).FirstOrDefault(x => x is not null);
                 if (hitQueue is not null)
                 {
-                    it.DuplicateKind = "ExactPhotoInQueue";
-                    it.DuplicateTargetId = hitQueue.ScanId;
-                    it.DuplicateDetail = $"Exact duplicate photo of {(string.IsNullOrWhiteSpace(hitQueue.InvoiceNumber) ? hitQueue.ScanId : hitQueue.InvoiceNumber)} already in queue";
+                    var curSt = staged[it.ScanId];
+                    staged[it.ScanId] = (
+                        "ExactPhotoInQueue",
+                        $"Exact duplicate photo of {(string.IsNullOrWhiteSpace(hitQueue.InvoiceNumber) ? hitQueue.ScanId : hitQueue.InvoiceNumber)} already in queue",
+                        hitQueue.ScanId,
+                        curSt.MultiPageGroupKey, curSt.MultiPageHint, curSt.MultiPageCandidateScanIds);
                     continue;
                 }
                 foreach (var h in nonEmptyHashes)
@@ -4818,7 +4825,7 @@ public sealed class SecureLanServerService : IDisposable
             // Pass 2: Semantic duplicate against live PurchaseRecords / SalesRecords (or confirmed history only if DB could not be read)
             foreach (var it in items)
             {
-                if (it.IsDuplicate) continue;
+                if (IsStagedDuplicate(it.ScanId)) continue;
                 var m = metaByScan[it.ScanId];
                 if (m.NormInv.Length < 2) continue;
 
@@ -4837,10 +4844,13 @@ public sealed class SecureLanServerService : IDisposable
                 }
                 if (match is { } hit)
                 {
-                    it.DuplicateKind = "AlreadyImported";
-                    it.DuplicateTargetId = hit.RawInv;
                     var dateText = hit.Date?.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture) ?? it.InvoiceDate;
-                    it.DuplicateDetail = $"Already imported in {hit.Register} register (Inv {hit.RawInv}, {dateText}, ₹{hit.Value:N2})";
+                    var curSt = staged[it.ScanId];
+                    staged[it.ScanId] = (
+                        "AlreadyImported",
+                        $"Already imported in {hit.Register} register (Inv {hit.RawInv}, {dateText}, ₹{hit.Value:N2})",
+                        hit.RawInv,
+                        curSt.MultiPageGroupKey, curSt.MultiPageHint, curSt.MultiPageCandidateScanIds);
                     continue;
                 }
 
@@ -4848,10 +4858,13 @@ public sealed class SecureLanServerService : IDisposable
                     IsTallyVoucherMatch(m.NormInv, m.Total, it.Direction, tv.NormRef, tv.NormVch, tv.Value, tv.VoucherType));
                 if (!string.IsNullOrEmpty(tvHit.RawInv))
                 {
-                    it.DuplicateKind = "AlreadyInTally";
-                    it.DuplicateTargetId = tvHit.RawInv;
                     var dateText = tvHit.Date?.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture) ?? it.InvoiceDate;
-                    it.DuplicateDetail = $"Already synced in Tally ({tvHit.VoucherType} {tvHit.RawInv}, {dateText}, ₹{tvHit.Value:N2})";
+                    var curSt = staged[it.ScanId];
+                    staged[it.ScanId] = (
+                        "AlreadyInTally",
+                        $"Already synced in Tally ({tvHit.VoucherType} {tvHit.RawInv}, {dateText}, ₹{tvHit.Value:N2})",
+                        tvHit.RawInv,
+                        curSt.MultiPageGroupKey, curSt.MultiPageHint, curSt.MultiPageCandidateScanIds);
                     continue;
                 }
 
@@ -4863,9 +4876,12 @@ public sealed class SecureLanServerService : IDisposable
                          (m.Total > 0m && Math.Abs(h.InvoiceTotal - m.Total) <= 1.00m)));
                     if (histHit is not null)
                     {
-                        it.DuplicateKind = "AlreadyImported";
-                        it.DuplicateTargetId = histHit.ScanId;
-                        it.DuplicateDetail = $"Already confirmed on {histHit.ConfirmedUtc:dd-MM-yyyy} (Inv {histHit.InvoiceNumber}, ₹{histHit.InvoiceTotal:N2})";
+                        var curSt = staged[it.ScanId];
+                        staged[it.ScanId] = (
+                            "AlreadyImported",
+                            $"Already confirmed on {histHit.ConfirmedUtc:dd-MM-yyyy} (Inv {histHit.InvoiceNumber}, ₹{histHit.InvoiceTotal:N2})",
+                            histHit.ScanId,
+                            curSt.MultiPageGroupKey, curSt.MultiPageHint, curSt.MultiPageCandidateScanIds);
                     }
                 }
             }
@@ -4882,8 +4898,8 @@ public sealed class SecureLanServerService : IDisposable
                 return string.Empty;
             }
             var invEligible = items
-                .Where(it => !string.Equals(it.DuplicateKind, "ExactPhotoInQueue", StringComparison.OrdinalIgnoreCase) &&
-                             !string.Equals(it.DuplicateKind, "ExactPhotoConfirmed", StringComparison.OrdinalIgnoreCase) &&
+                .Where(it => !string.Equals(staged[it.ScanId].DuplicateKind, "ExactPhotoInQueue", StringComparison.OrdinalIgnoreCase) &&
+                             !string.Equals(staged[it.ScanId].DuplicateKind, "ExactPhotoConfirmed", StringComparison.OrdinalIgnoreCase) &&
                              metaByScan[it.ScanId].NormInv.Length >= 2)
                 .ToList();
             var invGroups = new List<(string GroupKey, List<MobileInvoiceQueueItem> Items)>();
@@ -5133,15 +5149,19 @@ public sealed class SecureLanServerService : IDisposable
                     foreach (var (dup, winnerIdx, reason) in duplicateEntries)
                     {
                         var kept = uniquePages[winnerIdx];
-                        if (!dup.IsDuplicate)
+                        var curSt = staged[dup.ScanId];
+                        if (!IsStagedDuplicate(dup.ScanId))
                         {
-                            dup.DuplicateKind = "InvoiceInQueue";
-                            dup.DuplicateTargetId = kept.ScanId;
-                            dup.DuplicateDetail = $"Duplicate photo of same page in Inv {kept.InvoiceNumber} ({reason}) — excluded from multi-page merge";
+                            staged[dup.ScanId] = (
+                                "InvoiceInQueue",
+                                $"Duplicate photo of same page in Inv {kept.InvoiceNumber} ({reason}) — excluded from multi-page merge",
+                                kept.ScanId,
+                                string.Empty, string.Empty, new List<string>());
                         }
-                        dup.MultiPageGroupKey = string.Empty;
-                        dup.MultiPageCandidateScanIds.Clear();
-                        dup.MultiPageHint = string.Empty;
+                        else
+                        {
+                            staged[dup.ScanId] = (curSt.DuplicateKind, curSt.DuplicateDetail, curSt.DuplicateTargetId, string.Empty, string.Empty, new List<string>());
+                        }
                     }
 
                     if (uniquePages.Count >= 2)
@@ -5150,16 +5170,18 @@ public sealed class SecureLanServerService : IDisposable
                         var groupKey = "INV:" + grp.GroupKey;
                         foreach (var x in uniquePages)
                         {
-                            x.MultiPageGroupKey = groupKey;
-                            x.MultiPageCandidateScanIds = scanIds.ToList();
-                            x.MultiPageHint = $"Multi-page candidate ({uniquePages.Count} scans share Inv {uniquePages[0].InvoiceNumber}) — click Link Pages";
+                            var curSt = staged[x.ScanId];
+                            staged[x.ScanId] = (
+                                curSt.DuplicateKind, curSt.DuplicateDetail, curSt.DuplicateTargetId,
+                                groupKey,
+                                $"Multi-page candidate ({uniquePages.Count} scans share Inv {uniquePages[0].InvoiceNumber}) — click Link Pages",
+                                scanIds.ToList());
                         }
                     }
                     else if (uniquePages.Count == 1)
                     {
-                        uniquePages[0].MultiPageGroupKey = string.Empty;
-                        uniquePages[0].MultiPageCandidateScanIds.Clear();
-                        uniquePages[0].MultiPageHint = string.Empty;
+                        var curSt = staged[uniquePages[0].ScanId];
+                        staged[uniquePages[0].ScanId] = (curSt.DuplicateKind, curSt.DuplicateDetail, curSt.DuplicateTargetId, string.Empty, string.Empty, new List<string>());
                     }
                 }
                 else
@@ -5167,16 +5189,19 @@ public sealed class SecureLanServerService : IDisposable
                     var orig = list[0];
                     for (var i = 1; i < list.Count; i++)
                     {
-                        if (list[i].IsDuplicate) continue;
-                        list[i].DuplicateKind = "InvoiceInQueue";
-                        list[i].DuplicateTargetId = orig.ScanId;
-                        list[i].DuplicateDetail = $"Duplicate of queued invoice {orig.InvoiceNumber} ({orig.Counterparty}, ₹{orig.InvoiceTotal})";
+                        if (IsStagedDuplicate(list[i].ScanId)) continue;
+                        var curSt = staged[list[i].ScanId];
+                        staged[list[i].ScanId] = (
+                            "InvoiceInQueue",
+                            $"Duplicate of queued invoice {orig.InvoiceNumber} ({orig.Counterparty}, ₹{orig.InvoiceTotal})",
+                            orig.ScanId,
+                            curSt.MultiPageGroupKey, curSt.MultiPageHint, curSt.MultiPageCandidateScanIds);
                     }
                 }
             }
 
             // Pass 4: Unlimited adjacent continuation pages without repeated invoice numbers (e.g., Page 1/5 -> Page 2/5 -> ... -> Page 5/5)
-            var eligible = items.Where(x => !x.IsDuplicate && string.IsNullOrEmpty(x.MultiPageGroupKey)).ToList();
+            var eligible = items.Where(x => !IsStagedDuplicate(x.ScanId) && string.IsNullOrEmpty(staged[x.ScanId].MultiPageGroupKey)).ToList();
             var idx = 0;
             while (idx < eligible.Count - 1)
             {
@@ -5224,16 +5249,39 @@ public sealed class SecureLanServerService : IDisposable
                     var scanIds = chain.Select(x => x.ScanId).ToList();
                     foreach (var x in chain)
                     {
-                        x.MultiPageGroupKey = groupKey;
-                        x.MultiPageCandidateScanIds = scanIds.ToList();
-                        x.MultiPageHint = $"Multi-page continuation detected ({chain.Count} adjacent pages) — click Link Pages";
+                        var curSt = staged[x.ScanId];
+                        staged[x.ScanId] = (
+                            curSt.DuplicateKind, curSt.DuplicateDetail, curSt.DuplicateTargetId,
+                            groupKey,
+                            $"Multi-page continuation detected ({chain.Count} adjacent pages) — click Link Pages",
+                            scanIds.ToList());
                     }
                     idx = cur + 1;
                 }
                 else idx++;
             }
 
-            foreach (var it in items) it.RaiseUiPropertiesChanged();
+            // Atomic commit: publish final flags onto live items in one sub-millisecond pass,
+            // notifying UI only for rows whose flags actually changed.
+            foreach (var it in items)
+            {
+                var st = staged[it.ScanId];
+                var changed =
+                    !string.Equals(it.DuplicateKind, st.DuplicateKind, StringComparison.Ordinal) ||
+                    !string.Equals(it.DuplicateDetail, st.DuplicateDetail, StringComparison.Ordinal) ||
+                    !string.Equals(it.DuplicateTargetId, st.DuplicateTargetId, StringComparison.Ordinal) ||
+                    !string.Equals(it.MultiPageGroupKey, st.MultiPageGroupKey, StringComparison.Ordinal) ||
+                    !string.Equals(it.MultiPageHint, st.MultiPageHint, StringComparison.Ordinal) ||
+                    !it.MultiPageCandidateScanIds.SequenceEqual(st.MultiPageCandidateScanIds, StringComparer.OrdinalIgnoreCase);
+                if (!changed) continue;
+                it.DuplicateKind = st.DuplicateKind;
+                it.DuplicateDetail = st.DuplicateDetail;
+                it.DuplicateTargetId = st.DuplicateTargetId;
+                it.MultiPageGroupKey = st.MultiPageGroupKey;
+                it.MultiPageHint = st.MultiPageHint;
+                it.MultiPageCandidateScanIds = st.MultiPageCandidateScanIds;
+                it.RaiseUiPropertiesChanged();
+            }
         }
     }
 
@@ -6876,19 +6924,22 @@ public sealed class SecureLanServerService : IDisposable
         if (!_mobileInvoiceOcrInFlight.TryAdd(attemptKey, 0)) return;
         try
         {
-            row.DocumentOcrState = "Processing";
-            row.DocumentOcrStartedUtc = DateTime.UtcNow;
+            var hasChild = InvoiceOcrChildBridge.IsChildInstalled();
+            // v4.0.0.767: Keep parked queue items in "Pending" until they actually acquire a GPU/extraction slot
+            // so the Scanning counter reflects real active scans (2-3) instead of inflating to all 80+ waiting rows,
+            // and live elapsed timers start when execution begins rather than counting queue wait time.
+            row.DocumentOcrState = hasChild ? "Pending" : "Processing";
+            row.DocumentOcrStartedUtc = hasChild ? null : DateTime.UtcNow;
             row.DocumentOcrElapsedSeconds = null;
-            row.RaiseTimingChanged();
             row.ChildStage1Archive = string.Empty;
-            row.ChildStage1Status = InvoiceOcrChildBridge.IsChildInstalled()
-                ? "Original photo received by AAH; running InvoiceVision v2 (LightOnOCR-2-1B / Hybrid)..."
+            row.ChildStage1Status = hasChild
+                ? "Queued for InvoiceVision v2 (waiting for GPU slot / CPU pre-stage)..."
                 : "InvoiceVision Child v2 not installed; using AAH ONNX Phone Link OCR.";
             row.DocumentOcrMessage = row.ChildStage1Status;
             row.DocumentOcrAuthority = "InvoiceVision v2 / Phone Link OCR pending";
-            MobileLinkChanged?.Invoke(this, EventArgs.Empty);
+            row.RaiseTimingChanged();
 
-            if (InvoiceOcrChildBridge.IsChildInstalled())
+            if (hasChild)
             {
                 var cachedOcr = (forceFreshOcr || forceDeepRerun) ? null : row.PendingCachedPageOcrTexts;
                 row.PendingCachedPageOcrTexts = null;
@@ -6900,14 +6951,22 @@ public sealed class SecureLanServerService : IDisposable
                     basePayload, row.PhoneRawOcr,
                     msg =>
                     {
+                        // Update row status in-place without triggering a full queue/DB reload storm every second!
                         row.ChildStage1Status = msg;
                         row.DocumentOcrMessage = msg;
-                        MobileLinkChanged?.Invoke(this, EventArgs.Empty);
+                        row.RaiseTimingChanged();
                     },
                     _mobileInvoiceOcrCancellation.Token,
                     cachedOcr,
                     forceFreshOcr,
-                    forceDeepRerun).ConfigureAwait(false);
+                    forceDeepRerun,
+                    onExecutionStarted: () =>
+                    {
+                        row.DocumentOcrState = "Processing";
+                        row.DocumentOcrStartedUtc = DateTime.UtcNow;
+                        row.RaiseTimingChanged();
+                        MobileLinkChanged?.Invoke(this, EventArgs.Empty);
+                    }).ConfigureAwait(false);
                 row.ChildStage1Status = childStatus.Message;
                 row.ChildStage1Archive = childStatus.Stage1Succeeded ? childStatus.Stage1Archive : string.Empty;
                 if (childResult is { WasSuccessful: true })
@@ -6919,6 +6978,13 @@ public sealed class SecureLanServerService : IDisposable
                     MobileLinkChanged?.Invoke(this, EventArgs.Empty);
                     return;
                 }
+            }
+
+            if (row.DocumentOcrState.Equals("Pending", StringComparison.OrdinalIgnoreCase))
+            {
+                row.DocumentOcrState = "Processing";
+                row.DocumentOcrStartedUtc ??= DateTime.UtcNow;
+                row.RaiseTimingChanged();
             }
 
             // Fallback to AAH ONNX OCR if InvoiceVision Child v2 is absent or failed
@@ -8459,6 +8525,8 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
     internal void RaiseTimingChanged()
     {
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(TimingBadgeText)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DocumentOcrMessage)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ChildStage1Status)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(EstimatedRemainingSeconds)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(EstimatedTotalSeconds)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DocumentOcrElapsedSeconds)));

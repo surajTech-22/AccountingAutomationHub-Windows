@@ -500,7 +500,8 @@ internal static class InvoiceOcrChildBridge
         CancellationToken cancellationToken,
         IReadOnlyList<string>? cachedPageOcrTexts = null,
         bool forceFreshOcr = false,
-        bool forceDeepRerun = false)
+        bool forceDeepRerun = false,
+        Action? onExecutionStarted = null)
     {
         var exe = ResolveExecutable();
         if (exe is null)
@@ -675,6 +676,7 @@ internal static class InvoiceOcrChildBridge
                 }
             }
 
+            onExecutionStarted?.Invoke();
             var preHashes = usablePaths.Select(p => new { Path = Path.GetFullPath(p), Sha256 = HashFile(p) }).ToArray();
             var request = new
             {

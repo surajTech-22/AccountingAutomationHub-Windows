@@ -717,9 +717,9 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             StatusText = result;
     }
 
-    private void RefreshFromUi() => _ = RefreshFromUiAsync();
+    private void RefreshFromUi() => _ = RefreshFromUiAsync(activateDeferred: true);
 
-    private async Task RefreshFromUiAsync()
+    private async Task RefreshFromUiAsync(bool activateDeferred = true)
     {
         if (_disposed) return;
         if (_loading)
@@ -742,7 +742,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             var financialYear = client.FinancialYear;
             var snapshot = await Task.Run(() =>
             {
-                server.ActivateDeferredQueueOcrForClient(clientId, financialYear);
+                if (activateDeferred)
+                    server.ActivateDeferredQueueOcrForClient(clientId, financialYear);
                 return FetchRefreshSnapshot(server, clientId, financialYear);
             });
             if (_disposed ||
@@ -761,7 +762,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             if (_refreshPending && !_disposed)
             {
                 _refreshPending = false;
-                _ = RefreshFromUiAsync();
+                _ = RefreshFromUiAsync(activateDeferred: false);
             }
         }
     }
@@ -3001,7 +3002,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     {
         _mobileLinkRefreshDebounceTimer?.Stop();
         if (!_disposed)
-            _ = RefreshFromUiAsync();
+            _ = RefreshFromUiAsync(activateDeferred: false);
     }
 
     private void OnQueueItemPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -3010,6 +3011,22 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         {
             LinkSelectedScansCommand.RaiseCanExecuteChanged();
             SendToBankOcrCommand.RaiseCanExecuteChanged();
+            return;
+        }
+        if ((e.PropertyName == nameof(MobileInvoiceQueueItem.DocumentOcrMessage) ||
+             e.PropertyName == nameof(MobileInvoiceQueueItem.ChildStage1Status)) &&
+            sender is MobileInvoiceQueueItem changedItem &&
+            ReferenceEquals(changedItem, SelectedScan))
+        {
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            void UpdateSelectedStatus()
+            {
+                if (_disposed || !ReferenceEquals(changedItem, SelectedScan)) return;
+                DocumentOcrStatusText = $"Document OCR: {changedItem.DocumentOcrState} · {changedItem.DocumentOcrMessage}";
+                ChildStage1StatusText = changedItem.ChildStage1Status;
+            }
+            if (dispatcher is null || dispatcher.CheckAccess()) UpdateSelectedStatus();
+            else _ = dispatcher.BeginInvoke(new Action(UpdateSelectedStatus), DispatcherPriority.Background);
         }
     }
 
