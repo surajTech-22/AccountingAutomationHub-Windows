@@ -281,7 +281,13 @@ internal sealed class BankOcrGpuShareHostService : IDisposable
         }
 
         if (enabled)
+        {
+            // v4.0.0.763: Bring up the unified InvoiceVision GPU worker (:8081) first if installed on this GPU host
+            // so Bank OCR coexists via deferred_to_invoicevision and InvoiceVision LAN clients stay connected.
+            await InvoiceVisionAutoUpdateService.EnsureLocalGpuWorkerRunningIfConfiguredAsync(
+                gpuHostPreferenceEnabled: true).ConfigureAwait(false);
             await Instance.StartOrReconfigureAsync(port, apiKey, externalRoot, CancellationToken.None).ConfigureAwait(false);
+        }
         else
             await Instance.StopAsync().ConfigureAwait(false);
     }

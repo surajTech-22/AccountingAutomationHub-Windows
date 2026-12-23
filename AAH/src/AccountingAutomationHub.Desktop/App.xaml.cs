@@ -331,7 +331,10 @@ public partial class App : System.Windows.Application
             // Enrolled LAN clients retain their own Main Server approved update route.
             // Unsigned legacy installs fail closed until a trusted signed bootstrap.
             GitHubAutoUpdateService.Start(networkClientMode);
-            InvoiceVisionAutoUpdateService.Start();
+            var localGpuShareEnabled = networkClientMode
+                ? NetworkLocalPreferenceService.Load().BankOcrGpuHostEnabled
+                : (Preferences?.GetBool(ApplicationSettingKeys.BankOcrGpuHostEnabled) ?? false);
+            InvoiceVisionAutoUpdateService.Start(gpuHostPreferenceEnabled: localGpuShareEnabled);
             _ = Task.Run(() => BankOcrGpuShareHostService.ApplyFromPreferencesAsync(Preferences));
 
             if (!string.IsNullOrWhiteSpace(restoreRollback))

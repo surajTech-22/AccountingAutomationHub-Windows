@@ -1463,6 +1463,7 @@ internal static class Program
             VerifyV400760DuplicateSamePageExclusionAndReadySubsetAutoLinkTest();
             VerifyV400761RemoteGpuAutoHealDuplicatePageUnlinkAndUpdateResumeTest();
             VerifyV400762RestoreUnlinksProcessingDuplicateAndPauseBeforeChildDownloadTest();
+            VerifyV400763DetachedGpuWorkerAndStartupWatchdogTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -6020,5 +6021,41 @@ internal static class Program
             SqliteConnection.ClearAllPools();
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
         }
+    }
+
+    private static void VerifyV400763DetachedGpuWorkerAndStartupWatchdogTest()
+    {
+        var repoRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        var ivAuPath = Path.Combine(repoRoot, "src", "AccountingAutomationHub.Desktop", "Services", "InvoiceVisionAutoUpdateService.cs");
+        var bankHostPath = Path.Combine(repoRoot, "src", "AccountingAutomationHub.Desktop", "Services", "BankOcrGpuShareHostService.cs");
+        var appPath = Path.Combine(repoRoot, "src", "AccountingAutomationHub.Desktop", "App.xaml.cs");
+
+        if (File.Exists(ivAuPath))
+        {
+            var ivSrc = File.ReadAllText(ivAuPath);
+            Check(ivSrc.Contains("EnsureLocalGpuWorkerRunningIfConfiguredAsync", StringComparison.Ordinal) &&
+                  ivSrc.Contains("Win32_Process", StringComparison.Ordinal) &&
+                  ivSrc.Contains("Invoke-CimMethod", StringComparison.Ordinal),
+                "InvoiceVisionAutoUpdateService must start the local GPU worker detached via WMI Win32_Process and run startup/periodic health watchdog.");
+        }
+        if (File.Exists(bankHostPath))
+        {
+            var bankSrc = File.ReadAllText(bankHostPath);
+            Check(bankSrc.Contains("EnsureLocalGpuWorkerRunningIfConfiguredAsync", StringComparison.Ordinal),
+                "BankOcrGpuShareHostService.ApplyFromPreferencesAsync must ensure unified InvoiceVision GPU worker (:8081) starts before standalone Bank OCR.");
+        }
+        if (File.Exists(appPath))
+        {
+            var appSrc = File.ReadAllText(appPath);
+            Check(appSrc.Contains("InvoiceVisionAutoUpdateService.Start(gpuHostPreferenceEnabled:", StringComparison.Ordinal),
+                "App.xaml.cs must pass BankOcrGpuHostEnabled into InvoiceVisionAutoUpdateService.Start.");
+        }
+
+        // Negative safety check: non-existent installRoot returns false cleanly without throwing
+        var missingRoot = Path.Combine(Path.GetTempPath(), $"aah-v763-missing-{Guid.NewGuid():N}");
+        var started = InvoiceVisionAutoUpdateService.EnsureLocalGpuWorkerRunningIfConfiguredAsync(missingRoot, gpuHostPreferenceEnabled: true).GetAwaiter().GetResult();
+        Check(!started, "EnsureLocalGpuWorkerRunningIfConfiguredAsync must return false cleanly when worker scripts are absent.");
+
+        Console.WriteLine("PASS: v4.0.0.763 detached WMI GPU worker launch and startup/periodic watchdog verified.");
     }
 }

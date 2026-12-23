@@ -40,10 +40,13 @@ internal static class InvoiceVisionAutoUpdateService
     private static readonly object EtagSync = new();
     private static string? _lastUpToDateEtag;
     private static string? _lastUpToDateTag;
+    private static volatile bool _gpuHostPreferenceEnabled;
     private static int _started;
 
-    internal static void Start(string? installRoot = null)
+    internal static void Start(string? installRoot = null, bool gpuHostPreferenceEnabled = false)
     {
+        if (gpuHostPreferenceEnabled)
+            _gpuHostPreferenceEnabled = true;
         var root = string.IsNullOrWhiteSpace(installRoot) ? DefaultInstallRoot : installRoot.Trim();
         var hasApp = File.Exists(Path.Combine(root, "InvoiceVisionChild.exe"));
         var hasWorker = File.Exists(Path.Combine(root, "gpu_worker", "gpu_worker_server.py"));
@@ -53,6 +56,58 @@ internal static class InvoiceVisionAutoUpdateService
             return;
         _ = Task.Run(() => CheckLoopAsync(root));
         _ = Task.Run(() => PeriodicGitHubFallbackLoopAsync(root));
+    }
+
+    /// <summary>
+    /// v4.0.0.763: Ensures the local InvoiceVision unified GPU worker (port 8081) is running on machines
+    /// configured as a GPU host (startup shortcut present OR AAH GPU Share Host enabled in preferences).
+    /// Recovers automatically if a previous LAN AAH update terminated the old child-tree worker.
+    /// </summary>
+    internal static async Task<bool> EnsureLocalGpuWorkerRunningIfConfiguredAsync(
+        string? installRoot = null,
+        bool gpuHostPreferenceEnabled = false)
+    {
+        try
+        {
+            if (gpuHostPreferenceEnabled)
+                _gpuHostPreferenceEnabled = true;
+            var root = string.IsNullOrWhiteSpace(installRoot) ? DefaultInstallRoot : installRoot.Trim();
+            var workerPy = Path.Combine(root, "gpu_worker", "gpu_worker_server.py");
+            var pythonW = Path.Combine(root, "Runtime", "venv", "Scripts", "pythonw.exe");
+            if (!File.Exists(workerPy) || !File.Exists(pythonW))
+                return false;
+
+            var startupShortcut = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.Startup),
+                "InvoiceVision GPU Service.lnk");
+            var configured = _gpuHostPreferenceEnabled || gpuHostPreferenceEnabled || File.Exists(startupShortcut);
+            if (!configured)
+                return false;
+
+            var probe = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
+            if (probe.Running)
+                return true;
+
+            Log("local InvoiceVision GPU worker (:8081) is not running on configured GPU host; starting detached worker...");
+            StartLocalGpuWorker(pythonW, workerPy);
+
+            for (var i = 0; i < 8; i++)
+            {
+                await Task.Delay(500).ConfigureAwait(false);
+                var recheck = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
+                if (recheck.Running)
+                {
+                    Log($"PASS: local InvoiceVision GPU worker (:8081) ready (version={recheck.WorkerVersion})");
+                    return true;
+                }
+            }
+            return false;
+        }
+        catch (Exception ex)
+        {
+            Log("EnsureLocalGpuWorkerRunningIfConfiguredAsync failed: " + ex.Message);
+            return false;
+        }
     }
 
     internal static bool ShouldSendConditionalEtag(
@@ -149,6 +204,8 @@ internal static class InvoiceVisionAutoUpdateService
         while (true)
         {
             await Task.Delay(PeriodicGitHubCheckInterval).ConfigureAwait(false);
+            try { await EnsureLocalGpuWorkerRunningIfConfiguredAsync(installRoot).ConfigureAwait(false); }
+            catch (Exception ex) { Log("periodic GPU worker health check failed: " + ex.Message); }
             try { await CheckOnceAsync(installRoot).ConfigureAwait(false); }
             catch (Exception ex) { Log("periodic GitHub fallback check failed: " + ex.Message); }
         }
@@ -156,6 +213,8 @@ internal static class InvoiceVisionAutoUpdateService
 
     private static async Task CheckLoopAsync(string installRoot)
     {
+        try { await EnsureLocalGpuWorkerRunningIfConfiguredAsync(installRoot).ConfigureAwait(false); }
+        catch (Exception ex) { Log("startup GPU worker check failed: " + ex.Message); }
         try { await CheckOnceAsync(installRoot).ConfigureAwait(false); }
         catch (Exception ex) { Log("startup check failed: " + ex.Message); }
 
@@ -605,9 +664,35 @@ internal static class InvoiceVisionAutoUpdateService
         try
         {
             var workerDir = Path.GetDirectoryName(workerPy)!;
+            var args = $"-u \"{workerPy}\" --host 0.0.0.0 --port 8081 --idle-unload-sec 180";
+            // v4.0.0.763: Spawn detached via WMI Win32_Process.Create so the GPU worker runs outside
+            // AAH's process tree and survives LAN AAH updates (which may invoke taskkill /T on AAH).
+            try
+            {
+                var wmiPsi = new ProcessStartInfo("powershell.exe")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                wmiPsi.Environment["IV_GPU_CMD"] = $"\"{pythonW}\" {args}";
+                wmiPsi.Environment["IV_GPU_CWD"] = workerDir;
+                wmiPsi.ArgumentList.Add("-NoProfile");
+                wmiPsi.ArgumentList.Add("-NonInteractive");
+                wmiPsi.ArgumentList.Add("-Command");
+                wmiPsi.ArgumentList.Add(
+                    "$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create " +
+                    "-Arguments @{ CommandLine = $env:IV_GPU_CMD; CurrentDirectory = $env:IV_GPU_CWD }; " +
+                    "if (-not $r -or $r.ReturnValue -ne 0) { exit 1 }");
+                using var wp = Process.Start(wmiPsi);
+                if (wp is not null && wp.WaitForExit(8000) && wp.ExitCode == 0)
+                    return;
+            }
+            catch { /* Fall back to direct Process.Start below. */ }
+
             var psi = new ProcessStartInfo(pythonW)
             {
-                Arguments = $"-u \"{workerPy}\" --host 0.0.0.0 --port 8081 --idle-unload-sec 180",
+                Arguments = args,
                 WorkingDirectory = workerDir,
                 UseShellExecute = false,
                 CreateNoWindow = true,
