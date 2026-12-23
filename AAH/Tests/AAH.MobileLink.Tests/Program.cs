@@ -1471,6 +1471,7 @@ internal static class Program
             VerifyV400768FullWidthGridViewManualCountAndAutoNextOverlayTest();
             VerifyV400769DynamicColumnsQuickCardActionsEyePeekAndConfirmedRejectedFeedbackTest();
             VerifyV400770WorkflowPowerSuiteAndRainbowSelectionTest();
+            VerifyV400771DupInQueueConnectorAndRainbowScopeTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -6771,6 +6772,163 @@ internal static class Program
             Check(staEx is null, "MobileLinkView STA XAML render failed with v4.0.0.770 Rainbow Highlight & Workflow Suite: " + staEx);
 
             Console.WriteLine("PASS: v4.0.0.770 Yellow ↻ Rerun OCR, Flowing Rainbow Selection Box, Batch Actions, Review Filter + Sort, Card Reason Pills, Side-by-Side Photo, and Batch History + Undo Reject verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400771DupInQueueConnectorAndRainbowScopeTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v400771-duplink-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        ApplicationDataPaths.ConfigureRootOverride(tempDir);
+        try
+        {
+            const string fy = "2026-27";
+            const string clientGstin = "29ABZPB5530G1ZE";
+            const string supplierA = "29AAQFM2308H1Z3";
+            var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "CL771",
+                ClientName = "BALAJI TRADING CO",
+                Gstin = clientGstin,
+                FinancialYear = fy
+            });
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            using var server = new SecureLanServerService(prefs);
+            server.EnsureInitializedForUi();
+
+            // 1. Original invoice in queue (#1)
+            var origImg = Path.Combine(tempDir, "orig.jpg");
+            File.WriteAllBytes(origImg, Encoding.UTF8.GetBytes("V771-ORIG-PHOTO"));
+            var origSha = Sha256Hex(origImg);
+            var origPj = BuildPayloadJson(supplierA, clientGstin, "INV-771-ORIG", "2026-12-23", 4500m, [origSha]);
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "SCAN-ORIG", [origImg], origPj, "INV-771-ORIG", "Ready", DateTime.UtcNow.AddSeconds(1));
+
+            // 2. Semantic DUP IN QUEUE (different photo bytes, same invoice number & total -> InvoiceInQueue)
+            var dupImg = Path.Combine(tempDir, "dup_queue.jpg");
+            File.WriteAllBytes(dupImg, Encoding.UTF8.GetBytes("V771-DUP-DIFFERENT-BYTES"));
+            var dupSha = Sha256Hex(dupImg);
+            var dupPj = BuildPayloadJson(supplierA, clientGstin, "INV-771-ORIG", "2026-12-23", 4500m, [dupSha]);
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "SCAN-DUP-Q", [dupImg], dupPj, "INV-771-ORIG", "Ready", DateTime.UtcNow.AddSeconds(2));
+
+            // 3. ALREADY IMPORTED duplicate (confirm a real scan first, then upload another photo of the same invoice -> AlreadyImported)
+            var seedImpImg = Path.Combine(tempDir, "seed_imp.jpg");
+            File.WriteAllBytes(seedImpImg, Encoding.UTF8.GetBytes("V771-SEED-CONFIRMED-BYTES"));
+            var seedImpSha = Sha256Hex(seedImpImg);
+            var seedImpPj = BuildPayloadJson(supplierA, clientGstin, "INV-771-IMP", "2026-12-20", 3200m, [seedImpSha]);
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "SCAN-IMP-SEED", [seedImpImg], seedImpPj, "INV-771-IMP", "Ready", DateTime.UtcNow);
+            server.CompleteMobileInvoiceReview(client.Id, fy, "SCAN-IMP-SEED", true, new MobileInvoiceMappedResult
+            {
+                Direction = "Purchase",
+                DocumentType = "Tax Invoice",
+                InvoiceNumber = "INV-771-IMP",
+                InvoiceDate = new DateTime(2026, 12, 20),
+                CounterpartyName = "Seed Supplier",
+                CounterpartyGstin = supplierA,
+                InvoiceTotal = 3200m,
+                TaxableTotal = 3200m,
+                SourceImageSha256 = seedImpSha,
+                SourceImageSha256List = [seedImpSha]
+            });
+            var impImg = Path.Combine(tempDir, "already_imp.jpg");
+            File.WriteAllBytes(impImg, Encoding.UTF8.GetBytes("V771-ALREADY-IMP-BYTES"));
+            var impSha = Sha256Hex(impImg);
+            var impPj = BuildPayloadJson(supplierA, clientGstin, "INV-771-IMP", "2026-12-20", 3200m, [impSha]);
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "SCAN-IMP", [impImg], impPj, "INV-771-IMP", "Ready", DateTime.UtcNow.AddSeconds(3));
+
+            var ctx = new ActiveClientContext();
+            ctx.SetCurrent(client);
+            using var vm = new MobileLinkViewModel(ctx, server, prefs);
+            vm.Refresh();
+            vm.SwitchToGridViewCommand.Execute(null);
+
+            var origItem = vm.Queue.First(q => q.ScanId == "SCAN-ORIG");
+            var dupQueueItem = vm.Queue.First(q => q.ScanId == "SCAN-DUP-Q");
+            var alreadyImpItem = vm.Queue.First(q => q.ScanId == "SCAN-IMP");
+
+            // Verify duplicate classification & live partner queue position
+            Check(dupQueueItem.IsDuplicateInQueue && dupQueueItem.DuplicateBadgeText == "DUP IN QUEUE",
+                $"Expected InvoiceInQueue/DUP IN QUEUE, got kind={dupQueueItem.DuplicateKind}, badge={dupQueueItem.DuplicateBadgeText}.");
+            Check(dupQueueItem.DuplicateMatchQueuePosition == origItem.QueuePosition && dupQueueItem.DuplicateMatchShortLabel == $"#{origItem.QueuePosition}",
+                $"DUP IN QUEUE must expose matching partner position #{origItem.QueuePosition}, got #{dupQueueItem.DuplicateMatchQueuePosition}.");
+            Check(alreadyImpItem.IsAlreadyImportedDuplicate && !alreadyImpItem.IsDuplicateInQueue && alreadyImpItem.DuplicateBadgeText == "ALREADY IMPORTED",
+                $"Expected ALREADY IMPORTED (not DUP IN QUEUE), got kind={alreadyImpItem.DuplicateKind}.");
+
+            // Rainbow selection rule: REMOVED for DUP IN QUEUE, KEPT for ALREADY IMPORTED & Ready!
+            vm.SelectedScan = dupQueueItem;
+            Check(dupQueueItem.IsCurrentSelection && !dupQueueItem.ShowRainbowSelection && dupQueueItem.IsDuplicateInQueueSelected,
+                "DUP IN QUEUE card must NEVER show Rainbow selection effect (ShowRainbowSelection must be False).");
+
+            vm.SelectedScan = alreadyImpItem;
+            Check(alreadyImpItem.IsCurrentSelection && alreadyImpItem.ShowRainbowSelection && !alreadyImpItem.IsDuplicateInQueueSelected,
+                "ALREADY IMPORTED card MUST keep Rainbow selection effect (ShowRainbowSelection must be True).");
+
+            vm.SelectedScan = origItem;
+            Check(origItem.IsCurrentSelection && origItem.ShowRainbowSelection,
+                "Normal Ready card MUST keep Rainbow selection effect.");
+
+            // Toggle connector line from Errors/Dup filter -> auto-reveals All filter & sets Source/Target link state!
+            vm.SetGridFilterErrorsCommand.Execute(null);
+            Check(vm.IsGridFilterErrors, "Errors/Dup filter should be active before clicking Show Line.");
+            var active = vm.ToggleDuplicateLinkLine(dupQueueItem);
+            Check(active && vm.HasActiveDuplicateLink && vm.IsGridFilterAll &&
+                  dupQueueItem.IsDuplicateLinkSource && origItem.IsDuplicateLinkTarget &&
+                  !dupQueueItem.ShowRainbowSelection &&
+                  vm.ActiveDuplicateLinkBannerText.Contains($"#{origItem.QueuePosition}", StringComparison.Ordinal),
+                "ToggleDuplicateLinkLine must reveal All filter, mark source/target cards, keep rainbow off dup-in-queue, and expose banner.");
+
+            // Real WPF STA render test verifying DupLinkOverlayCanvas draws curve + arrowhead + pill!
+            Exception? staEx = null;
+            int overlayChildrenCount = 0;
+            var staThread = new Thread(() =>
+            {
+                try
+                {
+                    var win = new System.Windows.Window
+                    {
+                        Width = 1400,
+                        Height = 820,
+                        ShowInTaskbar = false,
+                        WindowStyle = System.Windows.WindowStyle.None,
+                        Left = -10000,
+                        Top = -10000,
+                        Content = new MobileLinkView { DataContext = vm }
+                    };
+                    win.Show();
+                    win.UpdateLayout();
+                    // Pump Loaded dispatcher callbacks so RedrawDuplicateLinkLine executes
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(
+                        new Action(() => frame.Continue = false),
+                        System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+
+                    var view = (MobileLinkView)win.Content;
+                    var canvas = view.FindName("DupLinkOverlayCanvas") as System.Windows.Controls.Canvas;
+                    overlayChildrenCount = canvas?.Children.Count ?? 0;
+                    win.Close();
+                }
+                catch (Exception ex) { staEx = ex; }
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+            staThread.Join(TimeSpan.FromSeconds(15));
+            Check(staEx is null, "MobileLinkView STA render failed with v4.0.0.771 Dup-in-Queue connector line: " + staEx);
+            Check(overlayChildrenCount >= 4, $"Expected DupLinkOverlayCanvas to draw halo+curve+dot+arrow+pill (>=4 children), got {overlayChildrenCount}.");
+
+            // Second toggle dismisses the line cleanly
+            var activeAfterSecondClick = vm.ToggleDuplicateLinkLine(dupQueueItem);
+            Check(!activeAfterSecondClick && !vm.HasActiveDuplicateLink && !dupQueueItem.IsDuplicateLinkSource && !origItem.IsDuplicateLinkTarget,
+                "Second click on Show Line icon must dismiss connector line cleanly.");
+
+            Console.WriteLine($"PASS: v4.0.0.771 DUP IN QUEUE connector line ({overlayChildrenCount} overlay shapes) & Rainbow disabled on DUP IN QUEUE / kept on ALREADY IMPORTED verified.");
         }
         finally
         {

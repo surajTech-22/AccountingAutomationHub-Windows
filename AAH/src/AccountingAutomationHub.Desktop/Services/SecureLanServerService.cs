@@ -8373,6 +8373,9 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
     private int _queuePosition;
     private bool _isNextInLine;
     private bool _isCurrentSelection;
+    private int _duplicateMatchQueuePosition;
+    private bool _isDuplicateLinkSource;
+    private bool _isDuplicateLinkTarget;
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public string ScanId { get; set; } = string.Empty;
@@ -8443,6 +8446,60 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
     public string DuplicateDetail { get; set; } = string.Empty;
     public string DuplicateTargetId { get; set; } = string.Empty;
     public bool IsDuplicate => !string.Equals(DuplicateKind, "None", StringComparison.OrdinalIgnoreCase);
+    [JsonIgnore]
+    public bool IsDuplicateInQueue =>
+        string.Equals(DuplicateKind, "InvoiceInQueue", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(DuplicateKind, "ExactPhotoInQueue", StringComparison.OrdinalIgnoreCase);
+    [JsonIgnore]
+    public bool IsAlreadyImportedDuplicate =>
+        string.Equals(DuplicateKind, "AlreadyImported", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(DuplicateKind, "AlreadyInTally", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(DuplicateKind, "ExactPhotoConfirmed", StringComparison.OrdinalIgnoreCase);
+    [JsonIgnore]
+    public bool ShowRainbowSelection => _isCurrentSelection && !IsDuplicateInQueue;
+    [JsonIgnore]
+    public bool IsDuplicateInQueueSelected => _isCurrentSelection && IsDuplicateInQueue;
+    [JsonIgnore]
+    public int DuplicateMatchQueuePosition
+    {
+        get => _duplicateMatchQueuePosition;
+        set
+        {
+            if (_duplicateMatchQueuePosition == value) return;
+            _duplicateMatchQueuePosition = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DuplicateMatchQueuePosition)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DuplicateMatchShortLabel)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DuplicateMatchTooltip)));
+        }
+    }
+    [JsonIgnore]
+    public string DuplicateMatchShortLabel => _duplicateMatchQueuePosition > 0 ? $"#{_duplicateMatchQueuePosition}" : string.Empty;
+    [JsonIgnore]
+    public string DuplicateMatchTooltip => _duplicateMatchQueuePosition > 0
+        ? $"Show line to matching invoice #{_duplicateMatchQueuePosition} in queue (click again to hide)"
+        : "Show line to matching invoice in queue (click again to hide)";
+    [JsonIgnore]
+    public bool IsDuplicateLinkSource
+    {
+        get => _isDuplicateLinkSource;
+        set
+        {
+            if (_isDuplicateLinkSource == value) return;
+            _isDuplicateLinkSource = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsDuplicateLinkSource)));
+        }
+    }
+    [JsonIgnore]
+    public bool IsDuplicateLinkTarget
+    {
+        get => _isDuplicateLinkTarget;
+        set
+        {
+            if (_isDuplicateLinkTarget == value) return;
+            _isDuplicateLinkTarget = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsDuplicateLinkTarget)));
+        }
+    }
     public string DuplicateBadgeText => DuplicateKind switch
     {
         "ExactPhotoInQueue" or "ExactPhotoConfirmed" => "DUPLICATE PHOTO",
@@ -8508,6 +8565,8 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
             if (_isCurrentSelection == value) return;
             _isCurrentSelection = value;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsCurrentSelection)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowRainbowSelection)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsDuplicateInQueueSelected)));
         }
     }
 
@@ -8667,7 +8726,14 @@ public sealed class MobileInvoiceQueueItem : INotifyPropertyChanged
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DuplicateKind)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DuplicateDetail)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsDuplicate)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsDuplicateInQueue)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsAlreadyImportedDuplicate)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowRainbowSelection)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsDuplicateInQueueSelected)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DuplicateBadgeText)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DuplicateMatchQueuePosition)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DuplicateMatchShortLabel)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(DuplicateMatchTooltip)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasMultiPageHint)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(MultiPageHint)));
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(MultiPageHintBadgeText)));

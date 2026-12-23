@@ -266,6 +266,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         OpenRejectedHistoryCommand = new RelayCommand(() => { BatchHistoryTabIndex = 1; IsBatchHistoryOpen = true; });
         CloseBatchHistoryCommand = new RelayCommand(() => IsBatchHistoryOpen = false);
         UndoLastRejectCommand = new RelayCommand(UndoLastReject, () => BatchRejectedHistory.Any(r => r.CanRestore));
+        ClearDuplicateLinkLineCommand = new RelayCommand(ClearDuplicateLinkLine, () => HasActiveDuplicateLink);
+        JumpToDuplicateLinkTargetCommand = new RelayCommand(JumpToDuplicateLinkTarget, () => HasActiveDuplicateLink);
         PrevGridPageCommand = new RelayCommand(
             () => { if (_gridPageIndex > 0) { _gridPageIndex--; RebuildGridDisplayItems(); } },
             () => _gridManualCount > 0 && _gridPageIndex > 0);
@@ -452,6 +454,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public RelayCommand OpenRejectedHistoryCommand { get; }
     public RelayCommand CloseBatchHistoryCommand { get; }
     public RelayCommand UndoLastRejectCommand { get; }
+    public RelayCommand ClearDuplicateLinkLineCommand { get; }
+    public RelayCommand JumpToDuplicateLinkTargetCommand { get; }
     public RelayCommand PrevGridPageCommand { get; }
     public RelayCommand NextGridPageCommand { get; }
     public RelayCommand ClearGridManualCountCommand { get; }
@@ -537,6 +541,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             OnPropertyChanged(nameof(VerificationOverlayHeaderText));
             OnPropertyChanged(nameof(MappingFieldColumns));
             OnPropertyChanged(nameof(SideBySidePhotoVisibility));
+            OnPropertyChanged(nameof(ActiveDuplicateLinkVisibility));
         }
     }
 
@@ -564,6 +569,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             if (!SetProperty(ref _isBatchHistoryOpen, value)) return;
             OnPropertyChanged(nameof(BatchHistoryDrawerVisibility));
             OnPropertyChanged(nameof(GridAnyOverlayBackdropVisibility));
+            OnPropertyChanged(nameof(ActiveDuplicateLinkVisibility));
         }
     }
 
@@ -589,6 +595,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             OnPropertyChanged(nameof(VerificationOverlayHeaderText));
             OnPropertyChanged(nameof(QuickPeekFieldColumns));
             OnPropertyChanged(nameof(QuickPeekImageSource));
+            OnPropertyChanged(nameof(ActiveDuplicateLinkVisibility));
         }
     }
 
@@ -1448,6 +1455,164 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public event Action<string, string>? InvoiceConfirmed;
     public event Action<string, string>? InvoiceRejected;
     public event Action<string, string>? ActionNotice;
+    public event EventHandler? DuplicateLinkChanged;
+
+    private string _activeDuplicateLinkSourceScanId = string.Empty;
+    private string _activeDuplicateLinkTargetScanId = string.Empty;
+    public string ActiveDuplicateLinkSourceScanId => _activeDuplicateLinkSourceScanId;
+    public string ActiveDuplicateLinkTargetScanId => _activeDuplicateLinkTargetScanId;
+    public bool HasActiveDuplicateLink =>
+        !string.IsNullOrEmpty(_activeDuplicateLinkSourceScanId) &&
+        !string.IsNullOrEmpty(_activeDuplicateLinkTargetScanId);
+    public Visibility ActiveDuplicateLinkVisibility =>
+        (HasActiveDuplicateLink && !_isGridVerificationOpen && !_isGridQuickPeekOpen && !_isBatchHistoryOpen)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+    public string ActiveDuplicateLinkBannerText
+    {
+        get
+        {
+            if (!HasActiveDuplicateLink) return string.Empty;
+            var src = Queue.FirstOrDefault(x => x.ScanId.Equals(_activeDuplicateLinkSourceScanId, StringComparison.OrdinalIgnoreCase));
+            var tgt = Queue.FirstOrDefault(x => x.ScanId.Equals(_activeDuplicateLinkTargetScanId, StringComparison.OrdinalIgnoreCase));
+            if (src is null || tgt is null) return string.Empty;
+            var invLabel = !string.IsNullOrWhiteSpace(tgt.InvoiceNumber) ? tgt.InvoiceNumber : tgt.ScanId;
+            var party = string.IsNullOrWhiteSpace(tgt.Counterparty) ? string.Empty : $" · {tgt.Counterparty}";
+            return $"Duplicate in queue: #{src.QueuePosition}  ──▶  #{tgt.QueuePosition} ({invLabel}{party})";
+        }
+    }
+
+    public string JumpDuplicateLinkTargetLabel
+    {
+        get
+        {
+            var tgt = Queue.FirstOrDefault(x => x.ScanId.Equals(_activeDuplicateLinkTargetScanId, StringComparison.OrdinalIgnoreCase));
+            return tgt is not null && tgt.QueuePosition > 0 ? $"Jump to #{tgt.QueuePosition}" : "Jump to Match";
+        }
+    }
+
+    public MobileInvoiceQueueItem? ResolveDuplicatePartnerInQueue(MobileInvoiceQueueItem? dupItem)
+    {
+        if (dupItem is null || !dupItem.IsDuplicateInQueue) return null;
+        if (!string.IsNullOrWhiteSpace(dupItem.DuplicateTargetId))
+        {
+            var direct = Queue.FirstOrDefault(x =>
+                !ReferenceEquals(x, dupItem) &&
+                string.Equals(x.ScanId, dupItem.DuplicateTargetId, StringComparison.OrdinalIgnoreCase));
+            if (direct is not null) return direct;
+        }
+        var normInv = NormalizeDuplicateInvKey(dupItem.InvoiceNumber);
+        if (normInv.Length >= 2)
+        {
+            var fallback = Queue
+                .Where(x => !ReferenceEquals(x, dupItem) && NormalizeDuplicateInvKey(x.InvoiceNumber) == normInv)
+                .OrderBy(x => x.IsDuplicate ? 1 : 0)
+                .ThenBy(x => x.QueuePosition)
+                .FirstOrDefault();
+            if (fallback is not null) return fallback;
+        }
+        return null;
+    }
+
+    private static string NormalizeDuplicateInvKey(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var chars = raw.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray();
+        return new string(chars);
+    }
+
+    public bool ToggleDuplicateLinkLine(MobileInvoiceQueueItem? dupItem)
+    {
+        if (dupItem is null || !dupItem.IsDuplicateInQueue)
+        {
+            ClearDuplicateLinkLine();
+            return false;
+        }
+        if (string.Equals(_activeDuplicateLinkSourceScanId, dupItem.ScanId, StringComparison.OrdinalIgnoreCase))
+        {
+            ClearDuplicateLinkLine();
+            return false;
+        }
+        var partner = ResolveDuplicatePartnerInQueue(dupItem);
+        if (partner is null)
+        {
+            ClearDuplicateLinkLine();
+            ActionNotice?.Invoke("Match Not Found in Queue", "The original invoice is no longer in the active queue.");
+            return false;
+        }
+
+        _activeDuplicateLinkSourceScanId = dupItem.ScanId;
+        _activeDuplicateLinkTargetScanId = partner.ScanId;
+
+        // If Grid status filter or search hides the partner (e.g. user is on Errors/Dup filter while original is Ready),
+        // reveal All so BOTH cards are on screen and connected by the live line!
+        if (!IsGridFilterAll)
+            GridStatusFilter = "All";
+        if (!string.IsNullOrEmpty(_queueSearchText) && !QueueView.Cast<MobileInvoiceQueueItem>().Contains(partner))
+            QueueSearchText = string.Empty;
+
+        SelectedScan = dupItem;
+        UpdateQueueStateMetadata();
+        NotifyDuplicateLinkProperties();
+        DuplicateLinkChanged?.Invoke(this, EventArgs.Empty);
+        return true;
+    }
+
+    public void ClearDuplicateLinkLine()
+    {
+        if (string.IsNullOrEmpty(_activeDuplicateLinkSourceScanId) && string.IsNullOrEmpty(_activeDuplicateLinkTargetScanId))
+            return;
+        _activeDuplicateLinkSourceScanId = string.Empty;
+        _activeDuplicateLinkTargetScanId = string.Empty;
+        foreach (var item in Queue)
+        {
+            item.IsDuplicateLinkSource = false;
+            item.IsDuplicateLinkTarget = false;
+        }
+        NotifyDuplicateLinkProperties();
+        DuplicateLinkChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void JumpToDuplicateLinkTarget()
+    {
+        var partner = Queue.FirstOrDefault(x => x.ScanId.Equals(_activeDuplicateLinkTargetScanId, StringComparison.OrdinalIgnoreCase));
+        if (partner is null)
+        {
+            ClearDuplicateLinkLine();
+            return;
+        }
+        if (!IsGridFilterAll)
+            GridStatusFilter = "All";
+        if (_gridManualCount > 0)
+        {
+            var sorted = GetSortedVisibleQueue();
+            var idx = sorted.IndexOf(partner);
+            if (idx >= 0)
+            {
+                var targetPage = idx / _gridManualCount;
+                if (targetPage != _gridPageIndex)
+                {
+                    _gridPageIndex = targetPage;
+                    RebuildGridDisplayItems();
+                }
+            }
+        }
+        SelectedScan = partner;
+        DuplicateLinkChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void NotifyDuplicateLinkProperties()
+    {
+        OnPropertyChanged(nameof(ActiveDuplicateLinkSourceScanId));
+        OnPropertyChanged(nameof(ActiveDuplicateLinkTargetScanId));
+        OnPropertyChanged(nameof(HasActiveDuplicateLink));
+        OnPropertyChanged(nameof(ActiveDuplicateLinkVisibility));
+        OnPropertyChanged(nameof(ActiveDuplicateLinkBannerText));
+        OnPropertyChanged(nameof(JumpDuplicateLinkTargetLabel));
+        ClearDuplicateLinkLineCommand.RaiseCanExecuteChanged();
+        JumpToDuplicateLinkTargetCommand.RaiseCanExecuteChanged();
+    }
     public string QueueSummary
     {
         get
@@ -4899,13 +5064,57 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 nextItem = Queue[0];
         }
 
+        var byScanId = new Dictionary<string, MobileInvoiceQueueItem>(Queue.Count, StringComparer.OrdinalIgnoreCase);
         for (var i = 0; i < Queue.Count; i++)
         {
             var item = Queue[i];
             item.QueuePosition = i + 1;
             item.IsCurrentSelection = ReferenceEquals(item, current);
             item.IsNextInLine = ReferenceEquals(item, nextItem);
+            if (!string.IsNullOrWhiteSpace(item.ScanId))
+                byScanId[item.ScanId] = item;
         }
+
+        // Resolve live #N partner queue position for every DUP IN QUEUE card and validate active link endpoints
+        if (HasActiveDuplicateLink &&
+            (!byScanId.ContainsKey(_activeDuplicateLinkSourceScanId) || !byScanId.ContainsKey(_activeDuplicateLinkTargetScanId)))
+        {
+            _activeDuplicateLinkSourceScanId = string.Empty;
+            _activeDuplicateLinkTargetScanId = string.Empty;
+            NotifyDuplicateLinkProperties();
+            DuplicateLinkChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        for (var i = 0; i < Queue.Count; i++)
+        {
+            var item = Queue[i];
+            if (item.IsDuplicateInQueue)
+            {
+                MobileInvoiceQueueItem? partner = null;
+                if (!string.IsNullOrWhiteSpace(item.DuplicateTargetId) &&
+                    byScanId.TryGetValue(item.DuplicateTargetId, out var direct) &&
+                    !ReferenceEquals(direct, item))
+                {
+                    partner = direct;
+                }
+                else
+                {
+                    partner = ResolveDuplicatePartnerInQueue(item);
+                }
+                item.DuplicateMatchQueuePosition = partner?.QueuePosition ?? 0;
+            }
+            else
+            {
+                item.DuplicateMatchQueuePosition = 0;
+            }
+
+            item.IsDuplicateLinkSource = HasActiveDuplicateLink &&
+                item.ScanId.Equals(_activeDuplicateLinkSourceScanId, StringComparison.OrdinalIgnoreCase);
+            item.IsDuplicateLinkTarget = HasActiveDuplicateLink &&
+                item.ScanId.Equals(_activeDuplicateLinkTargetScanId, StringComparison.OrdinalIgnoreCase);
+        }
+        if (HasActiveDuplicateLink)
+            NotifyDuplicateLinkProperties();
 
         PendingCount = Queue.Count;
         var nextScanning = Queue.Count(x => x.IsScanning);

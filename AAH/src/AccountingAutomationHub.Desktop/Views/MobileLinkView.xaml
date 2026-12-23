@@ -31,6 +31,13 @@
                         </LinearGradientBrush>
                     </Border.Background>
                 </Border>
+                <!-- Glowing Sky-Blue Target Highlight Ring when pointed to by a DUP IN QUEUE connector line -->
+                <Border x:Name="DupLinkTargetRing" CornerRadius="8" BorderBrush="#0284C7" BorderThickness="2.5"
+                        Background="#180284C7" Visibility="Collapsed" IsHitTestVisible="False">
+                    <Border.Effect>
+                        <DropShadowEffect Color="#0284C7" BlurRadius="14" ShadowDepth="0" Opacity="0.65"/>
+                    </Border.Effect>
+                </Border>
                 <Border x:Name="CardInnerBorder" CornerRadius="6" Padding="6,4" ClipToBounds="True">
                     <Border.Style>
                         <Style TargetType="Border">
@@ -67,8 +74,59 @@
                         <Border x:Name="SelectedCardSheen" Visibility="Collapsed" IsHitTestVisible="False" Margin="-6,-4" Background="#24FFFFFF"/>
                         <StackPanel>
                             <DockPanel LastChildFill="True" Margin="0,0,0,2">
-                                <!-- Card Top-Right Quick Actions: Eye Preview (all cards) + Green ✓ Confirm / Amber ↻ Re-run OCR / Red ✕ Reject -->
+                                <!-- Card Top-Right Quick Actions: Dup-in-Queue Match Line Icon + Eye Preview + Green ✓ / Amber ↻ / Red ✕ -->
                                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="4,0,0,0">
+                                    <!-- DUP IN QUEUE: Show Connecting Line to Matching Invoice in Queue -->
+                                    <Button Click="CardShowDupLine_Click" MinWidth="24" Height="19" Margin="0,0,3,0" Cursor="Hand"
+                                            ToolTip="{Binding DuplicateMatchTooltip}">
+                                        <Button.Style>
+                                            <Style TargetType="Button">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding IsDuplicateInQueue}" Value="True">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Button.Style>
+                                        <Button.Template>
+                                            <ControlTemplate TargetType="Button">
+                                                <Border x:Name="DupLineBg" Background="#E0F2FE" BorderBrush="#0284C7" BorderThickness="1" CornerRadius="4" Padding="4,0">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                                        <Path x:Name="DupLineIcon" Data="M 1.5,6.5 A 1.5,1.5 0 1 1 4.5,6.5 A 1.5,1.5 0 1 1 1.5,6.5 M 4.5,6.5 C 7,6.5 7,2.5 10.5,2.5 M 8.5,0.8 L 11,2.5 L 8.5,4.2"
+                                                              Stroke="#0369A1" StrokeThickness="1.35" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
+                                                              Width="12" Height="9" Stretch="Uniform" VerticalAlignment="Center"/>
+                                                        <TextBlock x:Name="DupLineText" Text="{Binding DuplicateMatchShortLabel}" FontSize="9.5" FontWeight="Bold"
+                                                                   Foreground="#0369A1" VerticalAlignment="Center" Margin="2.5,0,0,0">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Visibility" Value="Visible"/>
+                                                                    <Style.Triggers>
+                                                                        <Trigger Property="Text" Value="">
+                                                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                                                        </Trigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </StackPanel>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <DataTrigger Binding="{Binding IsDuplicateLinkSource}" Value="True">
+                                                        <Setter TargetName="DupLineBg" Property="Background" Value="#0284C7"/>
+                                                        <Setter TargetName="DupLineBg" Property="BorderBrush" Value="#0369A1"/>
+                                                        <Setter TargetName="DupLineIcon" Property="Stroke" Value="White"/>
+                                                        <Setter TargetName="DupLineText" Property="Foreground" Value="White"/>
+                                                    </DataTrigger>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="DupLineBg" Property="Background" Value="#0284C7"/>
+                                                        <Setter TargetName="DupLineIcon" Property="Stroke" Value="White"/>
+                                                        <Setter TargetName="DupLineText" Property="Foreground" Value="White"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Button.Template>
+                                    </Button>
                                     <Button Click="CardQuickPeek_Click" Width="22" Height="19" Margin="0,0,3,0" Cursor="Hand"
                                             ToolTip="Quick View full invoice photo &amp; summary without opening the edit panel — verify directly from outside">
                                         <Button.Template>
@@ -274,6 +332,11 @@
                                 </Border.Style>
                                 <TextBlock Text="{Binding DuplicateBadgeText}" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource ActionRequiredTextBrush}"/>
                             </Border>
+                            <Border Background="#0284C7" CornerRadius="3" Padding="5,0.5" Margin="0,0,4,1"
+                                    Visibility="{Binding IsDuplicateLinkTarget, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                    ToolTip="This is the matching invoice in the queue linked to the selected duplicate">
+                                <TextBlock Text="MATCHED IN QUEUE" FontSize="9.5" FontWeight="Bold" Foreground="White"/>
+                            </Border>
                             </WrapPanel>
                         </DockPanel>
                         <TextBlock Text="{Binding DisplayName}" TextWrapping="Wrap" FontSize="12" FontWeight="SemiBold" LineHeight="15.5"/>
@@ -336,7 +399,8 @@
                 </Border>
             </Grid>
             <DataTemplate.Triggers>
-                <DataTrigger Binding="{Binding IsCurrentSelection}" Value="True">
+                <!-- Rainbow flowing highlight on selected cards EXCEPT DUP IN QUEUE (kept for ALREADY IMPORTED & all other cards) -->
+                <DataTrigger Binding="{Binding ShowRainbowSelection}" Value="True">
                     <Setter TargetName="RainbowSelectionFrame" Property="Visibility" Value="Visible"/>
                     <Setter TargetName="SelectedCardSheen" Property="Visibility" Value="Visible"/>
                     <Setter TargetName="CardInnerBorder" Property="Margin" Value="2.5"/>
@@ -353,6 +417,16 @@
                     <DataTrigger.ExitActions>
                         <StopStoryboard BeginStoryboardName="RainbowFlowStory"/>
                     </DataTrigger.ExitActions>
+                </DataTrigger>
+                <!-- Clean non-rainbow selection highlight for DUP IN QUEUE cards -->
+                <DataTrigger Binding="{Binding IsDuplicateInQueueSelected}" Value="True">
+                    <Setter TargetName="SelectedCardSheen" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="CardInnerBorder" Property="BorderThickness" Value="2"/>
+                </DataTrigger>
+                <!-- Sky-blue glowing highlight on the matching partner card when connector line is active -->
+                <DataTrigger Binding="{Binding IsDuplicateLinkTarget}" Value="True">
+                    <Setter TargetName="DupLinkTargetRing" Property="Visibility" Value="Visible"/>
+                    <Setter TargetName="CardInnerBorder" Property="Margin" Value="2.5"/>
                 </DataTrigger>
             </DataTemplate.Triggers>
         </DataTemplate>
@@ -928,6 +1002,7 @@
                     <ScrollViewer x:Name="GridAutoFitScrollViewer" Grid.Row="2"
                                   Visibility="{Binding GridAutoFitVisibility}"
                                   SizeChanged="GridAutoFitScrollViewer_SizeChanged"
+                                  ScrollChanged="QueueScrollViewer_ScrollChanged"
                                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <ItemsControl x:Name="GridAutoFitItems" ItemsSource="{Binding GridDisplayItems}">
                             <ItemsControl.Style>
@@ -964,7 +1039,9 @@
                     </ScrollViewer>
 
                     <!-- Mode B: Manual Count Exact-Screen Grid (compact, zero over-stretching, scrollable if N is large) -->
-                    <ScrollViewer Grid.Row="2" Visibility="{Binding GridManualUniformVisibility}"
+                    <ScrollViewer x:Name="GridManualUniformScrollViewer" Grid.Row="2" Visibility="{Binding GridManualUniformVisibility}"
+                                  ScrollChanged="QueueScrollViewer_ScrollChanged"
+                                  SizeChanged="QueueScrollViewer_SizeChanged"
                                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <ItemsControl x:Name="GridManualUniformItems" ItemsSource="{Binding GridDisplayItems}">
                             <ItemsControl.ItemsPanel>
@@ -982,6 +1059,34 @@
                         </ItemsControl>
                     </ScrollViewer>
                 </Grid>
+            </Border>
+
+            <!-- Live Curved Connector Line Overlay connecting DUP IN QUEUE card -> Matching Invoice Card in Queue -->
+            <Canvas x:Name="DupLinkOverlayCanvas" Grid.Column="0" Grid.ColumnSpan="3" Panel.ZIndex="15"
+                    IsHitTestVisible="False" ClipToBounds="True"/>
+
+            <!-- Floating Interactive Match Bar when a DUP IN QUEUE connector line is active -->
+            <Border Grid.Column="0" Grid.ColumnSpan="3" Panel.ZIndex="16"
+                    HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,8,0,0"
+                    Background="#F20C4A6E" BorderBrush="#38BDF8" BorderThickness="1.5"
+                    CornerRadius="16" Padding="10,4"
+                    Visibility="{Binding ActiveDuplicateLinkVisibility}">
+                <Border.Effect>
+                    <DropShadowEffect Color="#0F172A" BlurRadius="12" ShadowDepth="2" Opacity="0.32"/>
+                </Border.Effect>
+                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock Text="🔗 " FontSize="11.5" Foreground="#7DD3FC" VerticalAlignment="Center"/>
+                    <TextBlock Text="{Binding ActiveDuplicateLinkBannerText}" FontSize="11" FontWeight="SemiBold"
+                               Foreground="White" VerticalAlignment="Center" MaxWidth="480" TextTrimming="CharacterEllipsis"/>
+                    <Button Content="{Binding JumpDuplicateLinkTargetLabel}" Command="{Binding JumpToDuplicateLinkTargetCommand}"
+                            Padding="8,1.5" Margin="8,0,4,0" FontSize="10.5" FontWeight="Bold"
+                            Background="#0284C7" Foreground="White" BorderBrush="#7DD3FC" Cursor="Hand"
+                            ToolTip="Scroll/switch to the matching invoice card in the queue"/>
+                    <Button Content="✕ Hide Line" Command="{Binding ClearDuplicateLinkLineCommand}"
+                            Padding="7,1.5" FontSize="10.5" FontWeight="SemiBold"
+                            Background="#1E293B" Foreground="#E2E8F0" BorderBrush="#475569" Cursor="Hand"
+                            ToolTip="Hide connecting line (Esc)"/>
+                </StackPanel>
             </Border>
 
             <!-- Dimmed Backdrop when Upfront Verification Panel OR Eye Quick-View is open -->

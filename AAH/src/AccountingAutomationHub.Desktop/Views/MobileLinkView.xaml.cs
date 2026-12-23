@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -45,11 +46,17 @@ public partial class MobileLinkView : UserControl
             Interval = TimeSpan.FromMilliseconds(33)
         };
         _scannerAnimTimer.Tick += OnScannerAnimationTick;
-        Loaded += (_, _) => UpdateScannerAnimationTimer(triggerBurst: true);
+        Loaded += (_, _) =>
+        {
+            UpdateScannerAnimationTimer(triggerBurst: true);
+            AttachQueueListScrollHook();
+            ScheduleRedrawDuplicateLinkLine(ensureVisible: false);
+        };
         Unloaded += (_, _) =>
         {
             StopScannerAnimation();
             ResetConfirmedOverlay();
+            DupLinkOverlayCanvas?.Children.Clear();
         };
         IsVisibleChanged += (_, _) =>
         {
@@ -95,7 +102,12 @@ public partial class MobileLinkView : UserControl
                 var sv = FindDescendantScrollViewer(QueueListBox);
                 if (sv is not null)
                     sv.ScrollToVerticalOffset(Math.Min(off, sv.ScrollableHeight));
+                RedrawDuplicateLinkLine(ensureVisible: false);
             }), DispatcherPriority.Loaded);
+        }
+        else
+        {
+            ScheduleRedrawDuplicateLinkLine(ensureVisible: false);
         }
     }
 
@@ -109,6 +121,7 @@ public partial class MobileLinkView : UserControl
             _observedVm.ActionNotice -= OnVmActionNotice;
             _observedVm.QueueRefreshStarting -= OnVmQueueRefreshStarting;
             _observedVm.QueueRefreshCompleted -= OnVmQueueRefreshCompleted;
+            _observedVm.DuplicateLinkChanged -= OnVmDuplicateLinkChanged;
         }
         _observedVm = DataContext as MobileLinkViewModel;
         if (_observedVm is not null)
@@ -119,8 +132,10 @@ public partial class MobileLinkView : UserControl
             _observedVm.ActionNotice += OnVmActionNotice;
             _observedVm.QueueRefreshStarting += OnVmQueueRefreshStarting;
             _observedVm.QueueRefreshCompleted += OnVmQueueRefreshCompleted;
+            _observedVm.DuplicateLinkChanged += OnVmDuplicateLinkChanged;
         }
         UpdateScannerAnimationTimer(triggerBurst: true);
+        ScheduleRedrawDuplicateLinkLine(ensureVisible: false);
     }
 
     private void OnObservedViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -135,6 +150,16 @@ public partial class MobileLinkView : UserControl
                  nameof(MobileLinkViewModel.HasAnyQueueScanning))
         {
             UpdateScannerAnimationTimer(triggerBurst: false);
+        }
+        else if (e.PropertyName is nameof(MobileLinkViewModel.IsGridViewMode) or
+                 nameof(MobileLinkViewModel.IsGridVerificationOpen) or
+                 nameof(MobileLinkViewModel.IsGridQuickPeekOpen) or
+                 nameof(MobileLinkViewModel.IsBatchHistoryOpen) or
+                 nameof(MobileLinkViewModel.GridResponsiveColumns) or
+                 nameof(MobileLinkViewModel.GridPageSummaryText) or
+                 nameof(MobileLinkViewModel.ActiveDuplicateLinkVisibility))
+        {
+            ScheduleRedrawDuplicateLinkLine(ensureVisible: false);
         }
     }
 
@@ -729,6 +754,297 @@ public partial class MobileLinkView : UserControl
         }
     }
 
+    private ScrollViewer? _hookedQueueListScrollViewer;
+
+    private void AttachQueueListScrollHook()
+    {
+        var sv = FindDescendantScrollViewer(QueueListBox);
+        if (sv is null || ReferenceEquals(sv, _hookedQueueListScrollViewer)) return;
+        if (_hookedQueueListScrollViewer is not null)
+            _hookedQueueListScrollViewer.ScrollChanged -= QueueScrollViewer_ScrollChanged;
+        _hookedQueueListScrollViewer = sv;
+        _hookedQueueListScrollViewer.ScrollChanged += QueueScrollViewer_ScrollChanged;
+    }
+
+    private void CardShowDupLine_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (DataContext is MobileLinkViewModel vm &&
+            sender is FrameworkElement fe &&
+            fe.DataContext is AccountingAutomationHub.Desktop.Services.MobileInvoiceQueueItem item)
+        {
+            var shown = vm.ToggleDuplicateLinkLine(item);
+            if (shown)
+                ScheduleRedrawDuplicateLinkLine(ensureVisible: true);
+            else
+                DupLinkOverlayCanvas?.Children.Clear();
+        }
+    }
+
+    private void OnVmDuplicateLinkChanged(object? sender, EventArgs e)
+    {
+        ScheduleRedrawDuplicateLinkLine(ensureVisible: false);
+    }
+
+    private void QueueScrollViewer_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        if (_observedVm is { HasActiveDuplicateLink: true })
+            RedrawDuplicateLinkLine(ensureVisible: false);
+    }
+
+    private void QueueScrollViewer_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (_observedVm is { HasActiveDuplicateLink: true })
+            ScheduleRedrawDuplicateLinkLine(ensureVisible: false);
+    }
+
+    private void ScheduleRedrawDuplicateLinkLine(bool ensureVisible)
+    {
+        Dispatcher.BeginInvoke(new Action(() => RedrawDuplicateLinkLine(ensureVisible)), DispatcherPriority.Loaded);
+    }
+
+    private static readonly Brush DupLinkHaloBrush = FreezeBrush("#EBFFFFFF");
+    private static readonly Brush DupLinkStrokeBrush = FreezeBrush("#0284C7");
+    private static readonly Brush DupLinkSourceDotBrush = FreezeBrush("#DC2626");
+    private static readonly Brush DupLinkPillBgBrush = FreezeBrush("#F00284C7");
+    private static readonly Brush DupLinkPillBorderBrush = FreezeBrush("#BAE6FD");
+
+    private void RedrawDuplicateLinkLine(bool ensureVisible)
+    {
+        if (DupLinkOverlayCanvas is null) return;
+        DupLinkOverlayCanvas.Children.Clear();
+        DupLinkOverlayCanvas.Clip = null;
+
+        if (!IsLoaded || !IsVisible || _observedVm is null || !_observedVm.HasActiveDuplicateLink ||
+            _observedVm.IsGridVerificationOpen || _observedVm.IsGridQuickPeekOpen || _observedVm.IsBatchHistoryOpen)
+            return;
+
+        var srcItem = _observedVm.Queue.FirstOrDefault(x =>
+            x.ScanId.Equals(_observedVm.ActiveDuplicateLinkSourceScanId, StringComparison.OrdinalIgnoreCase));
+        var tgtItem = _observedVm.Queue.FirstOrDefault(x =>
+            x.ScanId.Equals(_observedVm.ActiveDuplicateLinkTargetScanId, StringComparison.OrdinalIgnoreCase));
+        if (srcItem is null || tgtItem is null) return;
+
+        ItemsControl? host;
+        ScrollViewer? scrollViewer;
+        if (_observedVm.IsGridViewMode)
+        {
+            if (_observedVm.IsGridManualCountActive)
+            {
+                host = GridManualUniformItems;
+                scrollViewer = GridManualUniformScrollViewer;
+            }
+            else
+            {
+                host = GridAutoFitItems;
+                scrollViewer = GridAutoFitScrollViewer;
+            }
+        }
+        else
+        {
+            AttachQueueListScrollHook();
+            host = QueueListBox;
+            scrollViewer = _hookedQueueListScrollViewer ?? FindDescendantScrollViewer(QueueListBox);
+        }
+
+        if (host is null || !host.IsVisible) return;
+
+        var srcFe = host.ItemContainerGenerator.ContainerFromItem(srcItem) as FrameworkElement;
+        var tgtFe = host.ItemContainerGenerator.ContainerFromItem(tgtItem) as FrameworkElement;
+
+        if (tgtFe is null && ensureVisible && _observedVm.IsSplitViewMode && host is ListBox lb)
+        {
+            lb.ScrollIntoView(tgtItem);
+            Dispatcher.BeginInvoke(new Action(() => RedrawDuplicateLinkLine(ensureVisible: false)), DispatcherPriority.Loaded);
+            return;
+        }
+
+        Rect? viewportRect = null;
+        if (scrollViewer is not null && scrollViewer.IsVisible && scrollViewer.ActualWidth > 10 && scrollViewer.ActualHeight > 10)
+        {
+            var vpTopLeft = scrollViewer.TransformToVisual(DupLinkOverlayCanvas).Transform(new Point(0, 0));
+            viewportRect = new Rect(vpTopLeft, new Size(scrollViewer.ActualWidth, scrollViewer.ActualHeight));
+            DupLinkOverlayCanvas.Clip = new RectangleGeometry(viewportRect.Value);
+        }
+
+        if (srcFe is null || tgtFe is null || srcFe.ActualWidth < 4 || tgtFe.ActualWidth < 4)
+        {
+            // Target may be on another Manual Count page — show directional pill near source card
+            if (srcFe is not null && srcFe.ActualWidth >= 4)
+            {
+                var sPt = srcFe.TransformToVisual(DupLinkOverlayCanvas).Transform(new Point(srcFe.ActualWidth * 0.5, 6));
+                var hintPill = new Border
+                {
+                    Background = DupLinkPillBgBrush,
+                    BorderBrush = DupLinkPillBorderBrush,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(8, 2, 8, 2),
+                    Child = new TextBlock
+                    {
+                        Text = $"Match #{tgtItem.QueuePosition} on another page — click Jump above",
+                        Foreground = Brushes.White,
+                        FontSize = 10,
+                        FontWeight = FontWeights.Bold
+                    }
+                };
+                hintPill.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                Canvas.SetLeft(hintPill, Math.Max(6, sPt.X - hintPill.DesiredSize.Width * 0.5));
+                Canvas.SetTop(hintPill, Math.Max(6, sPt.Y - hintPill.DesiredSize.Height - 4));
+                DupLinkOverlayCanvas.Children.Add(hintPill);
+            }
+            return;
+        }
+
+        var srcPos = srcFe.TransformToVisual(DupLinkOverlayCanvas).Transform(new Point(0, 0));
+        var tgtPos = tgtFe.TransformToVisual(DupLinkOverlayCanvas).Transform(new Point(0, 0));
+        var srcRect = new Rect(srcPos, new Size(srcFe.ActualWidth, srcFe.ActualHeight));
+        var tgtRect = new Rect(tgtPos, new Size(tgtFe.ActualWidth, tgtFe.ActualHeight));
+
+        // If target is scrolled outside the viewport on initial click, gently scroll so target comes into view
+        if (ensureVisible && viewportRect is { } vp &&
+            (tgtRect.Bottom < vp.Top + 12 || tgtRect.Top > vp.Bottom - 12))
+        {
+            tgtFe.BringIntoView();
+            Dispatcher.BeginInvoke(new Action(() => RedrawDuplicateLinkLine(ensureVisible: false)), DispatcherPriority.Loaded);
+            return;
+        }
+
+        var srcCenter = new Point(srcRect.Left + srcRect.Width * 0.5, srcRect.Top + srcRect.Height * 0.5);
+        var tgtCenter = new Point(tgtRect.Left + tgtRect.Width * 0.5, tgtRect.Top + tgtRect.Height * 0.5);
+        var dx = tgtCenter.X - srcCenter.X;
+        var dy = tgtCenter.Y - srcCenter.Y;
+
+        Point startPt, endPt, ctrl1, ctrl2;
+        if (Math.Abs(dx) >= Math.Abs(dy) * 0.85 && Math.Abs(dx) > 40)
+        {
+            // Horizontal / Grid-row connection: exit nearest left/right edge
+            var goRight = dx >= 0;
+            startPt = new Point(goRight ? srcRect.Right - 4 : srcRect.Left + 4, srcCenter.Y);
+            endPt = new Point(goRight ? tgtRect.Left + 4 : tgtRect.Right - 4, tgtCenter.Y);
+            var spanX = Math.Max(42.0, Math.Abs(endPt.X - startPt.X) * 0.42);
+            var dirX = goRight ? 1.0 : -1.0;
+            var liftY = Math.Abs(dy) < 28 ? -Math.Min(48.0, Math.Max(22.0, Math.Abs(endPt.X - startPt.X) * 0.14)) : 0.0;
+            ctrl1 = new Point(startPt.X + dirX * spanX, startPt.Y + liftY);
+            ctrl2 = new Point(endPt.X - dirX * spanX, endPt.Y + liftY);
+        }
+        else if (!_observedVm.IsGridViewMode)
+        {
+            // Vertical Split-View queue list: graceful arc along the right gutter of the queue column
+            var goDown = dy >= 0;
+            startPt = new Point(srcRect.Right - 10, srcCenter.Y);
+            endPt = new Point(tgtRect.Right - 10, tgtCenter.Y);
+            var bulge = Math.Clamp(Math.Abs(dy) * 0.16, 20.0, 44.0);
+            var xOut = Math.Min((viewportRect?.Right ?? (srcRect.Right + 20)) - 10, srcRect.Right + bulge * 0.25);
+            ctrl1 = new Point(xOut, startPt.Y + (goDown ? 1 : -1) * Math.Abs(dy) * 0.25);
+            ctrl2 = new Point(xOut, endPt.Y - (goDown ? 1 : -1) * Math.Abs(dy) * 0.25);
+        }
+        else
+        {
+            // Vertical Grid-column connection: exit bottom/top edge cleanly
+            var goDown = dy >= 0;
+            startPt = new Point(srcCenter.X, goDown ? srcRect.Bottom - 3 : srcRect.Top + 3);
+            endPt = new Point(tgtCenter.X, goDown ? tgtRect.Top + 3 : tgtRect.Bottom - 3);
+            var spanY = Math.Max(36.0, Math.Abs(endPt.Y - startPt.Y) * 0.42);
+            var dirY = goDown ? 1.0 : -1.0;
+            ctrl1 = new Point(startPt.X, startPt.Y + dirY * spanY);
+            ctrl2 = new Point(endPt.X, endPt.Y - dirY * spanY);
+        }
+
+        var fig = new PathFigure { StartPoint = startPt, IsClosed = false, IsFilled = false };
+        fig.Segments.Add(new BezierSegment(ctrl1, ctrl2, endPt, isStroked: true));
+        var geom = new PathGeometry();
+        geom.Figures.Add(fig);
+        geom.Freeze();
+
+        // 1. White luminous halo underlay so the line pops cleanly over red/green/amber cards
+        DupLinkOverlayCanvas.Children.Add(new System.Windows.Shapes.Path
+        {
+            Data = geom,
+            Stroke = DupLinkHaloBrush,
+            StrokeThickness = 6.5,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round
+        });
+
+        // 2. Crisp vibrant sky-blue dashed curve
+        DupLinkOverlayCanvas.Children.Add(new System.Windows.Shapes.Path
+        {
+            Data = geom,
+            Stroke = DupLinkStrokeBrush,
+            StrokeThickness = 3.0,
+            StrokeDashArray = new DoubleCollection { 6, 3 },
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round
+        });
+
+        // 3. Start anchor dot on source DUP IN QUEUE card
+        var startDot = new Ellipse
+        {
+            Width = 11,
+            Height = 11,
+            Fill = DupLinkSourceDotBrush,
+            Stroke = Brushes.White,
+            StrokeThickness = 2
+        };
+        Canvas.SetLeft(startDot, startPt.X - 5.5);
+        Canvas.SetTop(startDot, startPt.Y - 5.5);
+        DupLinkOverlayCanvas.Children.Add(startDot);
+
+        // 4. Filled arrowhead aligned with the Bezier end-tangent pointing directly into the partner card
+        var tanX = endPt.X - ctrl2.X;
+        var tanY = endPt.Y - ctrl2.Y;
+        var tanLen = Math.Sqrt(tanX * tanX + tanY * tanY);
+        if (tanLen < 0.001) { tanX = endPt.X - startPt.X; tanY = endPt.Y - startPt.Y; tanLen = Math.Max(1.0, Math.Sqrt(tanX * tanX + tanY * tanY)); }
+        var ux = tanX / tanLen;
+        var uy = tanY / tanLen;
+        var px = -uy;
+        var py = ux;
+        const double arrowLen = 13.0;
+        const double arrowHalfW = 6.5;
+        var tip = endPt;
+        var baseL = new Point(tip.X - ux * arrowLen + px * arrowHalfW, tip.Y - uy * arrowLen + py * arrowHalfW);
+        var baseR = new Point(tip.X - ux * arrowLen - px * arrowHalfW, tip.Y - uy * arrowLen - py * arrowHalfW);
+        DupLinkOverlayCanvas.Children.Add(new Polygon
+        {
+            Points = new PointCollection { tip, baseL, baseR },
+            Fill = DupLinkStrokeBrush,
+            Stroke = Brushes.White,
+            StrokeThickness = 1.4,
+            StrokeLineJoin = PenLineJoin.Round
+        });
+
+        // 5. Compact midpoint pill label on the curve ("DUP OF #N")
+        var midX = 0.125 * startPt.X + 0.375 * ctrl1.X + 0.375 * ctrl2.X + 0.125 * endPt.X;
+        var midY = 0.125 * startPt.Y + 0.375 * ctrl1.Y + 0.375 * ctrl2.Y + 0.125 * endPt.Y;
+        var labelPill = new Border
+        {
+            Background = DupLinkPillBgBrush,
+            BorderBrush = DupLinkPillBorderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(6, 1.5, 6, 1.5),
+            Child = new TextBlock
+            {
+                Text = $"DUP OF #{tgtItem.QueuePosition}",
+                Foreground = Brushes.White,
+                FontSize = 9.5,
+                FontWeight = FontWeights.Bold
+            }
+        };
+        labelPill.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var pillX = midX - labelPill.DesiredSize.Width * 0.5;
+        var pillY = midY - labelPill.DesiredSize.Height * 0.5;
+        if (viewportRect is { } clipVp)
+        {
+            pillX = Math.Clamp(pillX, clipVp.Left + 4, Math.Max(clipVp.Left + 4, clipVp.Right - labelPill.DesiredSize.Width - 4));
+            pillY = Math.Clamp(pillY, clipVp.Top + 4, Math.Max(clipVp.Top + 4, clipVp.Bottom - labelPill.DesiredSize.Height - 4));
+        }
+        Canvas.SetLeft(labelPill, pillX);
+        Canvas.SetTop(labelPill, pillY);
+        DupLinkOverlayCanvas.Children.Add(labelPill);
+    }
+
     private void QuickPeekRerunOcr_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
@@ -817,6 +1133,8 @@ public partial class MobileLinkView : UserControl
     {
         if (DataContext is MobileLinkViewModel vm && e.NewSize.Width > 100.0)
             vm.UpdateGridViewportWidth(e.NewSize.Width);
+        if (_observedVm is { HasActiveDuplicateLink: true })
+            ScheduleRedrawDuplicateLinkLine(ensureVisible: false);
     }
 
     private void VerificationWorkspaceCard_SizeChanged(object sender, SizeChangedEventArgs e)
@@ -851,6 +1169,12 @@ public partial class MobileLinkView : UserControl
             {
                 CommitActiveEdits();
                 vm.CloseGridVerification();
+                e.Handled = true;
+                return;
+            }
+            if (vm.HasActiveDuplicateLink)
+            {
+                vm.ClearDuplicateLinkLine();
                 e.Handled = true;
                 return;
             }
