@@ -407,10 +407,10 @@
                     <Setter TargetName="CardInnerBorder" Property="BorderThickness" Value="0"/>
                     <DataTrigger.EnterActions>
                         <BeginStoryboard x:Name="RainbowFlowStory">
-                            <Storyboard RepeatBehavior="Forever">
+                            <Storyboard RepeatBehavior="Forever" Timeline.DesiredFrameRate="24">
                                 <DoubleAnimation Storyboard.TargetName="RainbowSelectionFrame"
                                                  Storyboard.TargetProperty="(Border.Background).(LinearGradientBrush.RelativeTransform).(RotateTransform.Angle)"
-                                                 From="0" To="360" Duration="0:0:2.2"/>
+                                                 From="0" To="360" Duration="0:0:3.2"/>
                             </Storyboard>
                         </BeginStoryboard>
                     </DataTrigger.EnterActions>

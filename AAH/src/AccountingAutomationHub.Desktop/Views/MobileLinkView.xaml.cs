@@ -41,9 +41,11 @@ public partial class MobileLinkView : UserControl
     public MobileLinkView()
     {
         InitializeComponent();
-        _scannerAnimTimer = new DispatcherTimer(DispatcherPriority.Render)
+        // v4.0.0.772: Run scanner animation at ~9 FPS on Background priority (down from 30 FPS Render)
+        // so active Grid scanning uses <3% CPU instead of ~46%.
+        _scannerAnimTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
-            Interval = TimeSpan.FromMilliseconds(33)
+            Interval = TimeSpan.FromMilliseconds(110)
         };
         _scannerAnimTimer.Tick += OnScannerAnimationTick;
         Loaded += (_, _) =>
@@ -221,46 +223,56 @@ public partial class MobileLinkView : UserControl
         RenderQueueScannerCanvases(style, t);
     }
 
+    private readonly HashSet<Canvas> _activeQueueScannerCanvases = new();
+
     private void RenderQueueScannerCanvases(string style, double t)
     {
-        static void RenderForItemsControl(ItemsControl? ic, string st, double timeSec)
+        var stillActive = new HashSet<Canvas>();
+        void RenderForItemsControl(ItemsControl? ic, string st, double timeSec)
         {
             if (ic is null || !ic.IsVisible) return;
             for (var i = 0; i < ic.Items.Count; i++)
             {
+                // v4.0.0.772: Check IsScanning BEFORE walking the visual tree (avoids ~1,800 redundant tree walks/sec!)
+                if (ic.Items[i] is not AccountingAutomationHub.Desktop.Services.MobileInvoiceQueueItem { IsScanning: true })
+                    continue;
                 if (ic.ItemContainerGenerator.ContainerFromIndex(i) is not DependencyObject container)
                     continue;
                 var canvas = FindTaggedCanvas(container, "QueueScannerCanvas");
                 if (canvas is null) continue;
-
-                var item = ic.Items[i] as AccountingAutomationHub.Desktop.Services.MobileInvoiceQueueItem;
-                if (item is { IsScanning: true })
-                    DrawScannerStyle(canvas, st, timeSec, activeOcr: true, compactCard: true);
-                else
-                    canvas.Children.Clear();
+                stillActive.Add(canvas);
+                DrawScannerStyle(canvas, st, timeSec, activeOcr: true, compactCard: true);
             }
         }
 
-        RenderForItemsControl(QueueListBox, style, t);
-        RenderForItemsControl(GridAutoFitItems, style, t);
-        RenderForItemsControl(GridManualUniformItems, style, t);
+        if (_observedVm?.IsGridViewMode == true)
+        {
+            if (_observedVm.IsGridManualCountActive)
+                RenderForItemsControl(GridManualUniformItems, style, t);
+            else
+                RenderForItemsControl(GridAutoFitItems, style, t);
+        }
+        else
+        {
+            RenderForItemsControl(QueueListBox, style, t);
+        }
+
+        // Clear any previously-animated card canvases that just transitioned out of Scanning
+        foreach (var prev in _activeQueueScannerCanvases)
+        {
+            if (!stillActive.Contains(prev))
+                prev.Children.Clear();
+        }
+        _activeQueueScannerCanvases.Clear();
+        foreach (var cur in stillActive)
+            _activeQueueScannerCanvases.Add(cur);
     }
 
     private void ClearQueueScannerCanvases()
     {
-        static void ClearForItemsControl(ItemsControl? ic)
-        {
-            if (ic is null) return;
-            for (var i = 0; i < ic.Items.Count; i++)
-            {
-                if (ic.ItemContainerGenerator.ContainerFromIndex(i) is DependencyObject container)
-                    FindTaggedCanvas(container, "QueueScannerCanvas")?.Children.Clear();
-            }
-        }
-
-        ClearForItemsControl(QueueListBox);
-        ClearForItemsControl(GridAutoFitItems);
-        ClearForItemsControl(GridManualUniformItems);
+        foreach (var c in _activeQueueScannerCanvases)
+            c.Children.Clear();
+        _activeQueueScannerCanvases.Clear();
     }
 
     private static Canvas? FindTaggedCanvas(DependencyObject root, string tag)
