@@ -86,8 +86,14 @@ internal static class InvoiceOcrChildBridge
             ct.ThrowIfCancellationRequested();
         }
     }
-    // Remote GPU dynamic multi-slot gate: scales automatically to (ocrParallelSlots + 1) when remote CUDA GPU worker is healthy.
+    // Remote GPU dynamic multi-slot priority gate: Priority-0 PREP_READY invoices ALWAYS run on GPU before unprepared ones.
     internal static readonly DynamicExtractionSlotGate RemoteGpuExtractionGate = new();
+    // Bounded CPU pre-stage workers (max 2 concurrent so CPU stays snappy; NO cap on how many pending bills get pre-staged!)
+    private static readonly SemaphoreSlim PrestageCpuGate = new(2, 2);
+    // Fast-track CPU lane for pre-staged invoices that already hit ocr_cache (finish in ~2s without waiting for slow GPU bills)
+    private static readonly SemaphoreSlim CachedFastTrackGate = new(2, 2);
+    private static readonly HttpClient WarmDaemonHttpClient = new() { Timeout = TimeSpan.FromMinutes(5) };
+    internal static readonly double SlowInvoiceTriggerSeconds = 20.0;
     private static readonly TimeSpan ExtractionInactivityTimeout = TimeSpan.FromMinutes(8);
 
     internal static string NormalizeInvoiceDateForAah(string? isoOrRaw)
@@ -111,64 +117,190 @@ internal static class InvoiceOcrChildBridge
         return clean;
     }
 
+    internal sealed class SlotWaiterHandle
+    {
+        internal SlotWaiterHandle(long sequence, bool priorityReady)
+        {
+            Sequence = sequence;
+            IsPriorityReady = priorityReady;
+            Tcs = new TaskCompletionSource<long>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        internal long Sequence { get; }
+        internal bool IsPriorityReady { get; set; }
+        internal bool IsRemoved { get; set; }
+        internal LinkedListNode<SlotWaiterHandle>? ListNode { get; set; }
+        internal TaskCompletionSource<long> Tcs { get; }
+    }
+
     internal sealed class DynamicExtractionSlotGate
     {
         private readonly object _sync = new();
-        private readonly Queue<TaskCompletionSource<bool>> _waiters = new();
+        private readonly LinkedList<SlotWaiterHandle> _readyWaiters = new();
+        private readonly LinkedList<SlotWaiterHandle> _normalWaiters = new();
+        private readonly Dictionary<long, DateTime> _activeSlotStartUtc = new();
+        private long _waiterSeq;
+        private long _slotIdSeq;
         private int _inFlight;
         private int _limit = 2;
 
         public int CurrentLimit { get { lock (_sync) return _limit; } }
         public int InFlight { get { lock (_sync) return _inFlight; } }
+        public int WaitingCount { get { lock (_sync) return _readyWaiters.Count + _normalWaiters.Count; } }
+        public int ReadyWaitingCount { get { lock (_sync) return _readyWaiters.Count; } }
+
+        public double LongestActiveElapsedSec
+        {
+            get
+            {
+                lock (_sync)
+                {
+                    if (_activeSlotStartUtc.Count == 0) return 0.0;
+                    var oldest = DateTime.UtcNow;
+                    foreach (var dt in _activeSlotStartUtc.Values)
+                        if (dt < oldest) oldest = dt;
+                    return Math.Max(0.0, (DateTime.UtcNow - oldest).TotalSeconds);
+                }
+            }
+        }
+
+        private void WakeNextLocked()
+        {
+            while (_inFlight < _limit)
+            {
+                // Always wake Priority-0 PREP_READY invoices FIRST before unprepared invoices!
+                var list = _readyWaiters.Count > 0 ? _readyWaiters : _normalWaiters;
+                if (list.Count == 0) break;
+                var firstNode = list.First!;
+                list.RemoveFirst();
+                var cand = firstNode.Value;
+                cand.IsRemoved = true;
+                cand.ListNode = null;
+                var newSlotId = ++_slotIdSeq;
+                if (cand.Tcs.TrySetResult(newSlotId))
+                {
+                    _inFlight++;
+                    _activeSlotStartUtc[newSlotId] = DateTime.UtcNow;
+                }
+            }
+        }
 
         public void SetLimit(int limit)
         {
-            var eff = Math.Clamp(limit, 1, 8);
+            var eff = Math.Clamp(limit, 1, 16);
             lock (_sync)
             {
                 _limit = eff;
-                while (_inFlight < _limit && _waiters.Count > 0)
+                WakeNextLocked();
+            }
+        }
+
+        public (Task<long> WaitTask, SlotWaiterHandle? Handle, bool AcquiredImmediately, long ImmediateSlotId) BeginWait(
+            int desiredLimit,
+            CancellationToken ct,
+            bool priorityReady = false)
+        {
+            SlotWaiterHandle? waiter;
+            lock (_sync)
+            {
+                _limit = Math.Clamp(desiredLimit, 1, 16);
+                if (_inFlight < _limit && _readyWaiters.Count == 0 && (priorityReady || _normalWaiters.Count == 0))
                 {
-                    var cand = _waiters.Dequeue();
-                    if (cand.TrySetResult(true))
-                        _inFlight++;
+                    _inFlight++;
+                    var sid = ++_slotIdSeq;
+                    _activeSlotStartUtc[sid] = DateTime.UtcNow;
+                    return (Task.FromResult(sid), null, true, sid);
+                }
+                waiter = new SlotWaiterHandle(++_waiterSeq, priorityReady);
+                var target = priorityReady ? _readyWaiters : _normalWaiters;
+                waiter.ListNode = target.AddLast(waiter);
+            }
+
+            if (ct.CanBeCanceled)
+            {
+                ct.Register(state =>
+                {
+                    var (self, h) = ((DynamicExtractionSlotGate, SlotWaiterHandle))state!;
+                    self.CancelWaiter(h);
+                }, (this, waiter));
+            }
+            return (waiter.Tcs.Task, waiter, false, 0);
+        }
+
+        public bool PromoteToReady(SlotWaiterHandle? handle)
+        {
+            if (handle is null) return false;
+            lock (_sync)
+            {
+                if (handle.IsRemoved || handle.IsPriorityReady || handle.ListNode is null)
+                    return false;
+                if (handle.ListNode.List == _normalWaiters)
+                    _normalWaiters.Remove(handle.ListNode);
+                handle.IsPriorityReady = true;
+                // Insert in original FIFO sequence order inside Priority-0 ready queue
+                var cur = _readyWaiters.First;
+                while (cur is not null && cur.Value.Sequence < handle.Sequence)
+                    cur = cur.Next;
+                handle.ListNode = cur is null ? _readyWaiters.AddLast(handle) : _readyWaiters.AddBefore(cur, handle);
+                return true;
+            }
+        }
+
+        public bool TryWithdrawWaiter(SlotWaiterHandle? handle)
+        {
+            if (handle is null) return false;
+            lock (_sync)
+            {
+                if (handle.IsRemoved) return false;
+                if (handle.ListNode?.List is { } list)
+                    list.Remove(handle.ListNode);
+                handle.ListNode = null;
+                handle.IsRemoved = true;
+                return handle.Tcs.TrySetResult(-1L);
+            }
+        }
+
+        private void CancelWaiter(SlotWaiterHandle handle)
+        {
+            lock (_sync)
+            {
+                if (!handle.IsRemoved)
+                {
+                    if (handle.ListNode?.List is { } list)
+                        list.Remove(handle.ListNode);
+                    handle.ListNode = null;
+                    handle.IsRemoved = true;
                 }
             }
+            handle.Tcs.TrySetCanceled();
         }
 
         public async Task WaitAsync(int desiredLimit, CancellationToken ct)
         {
-            TaskCompletionSource<bool>? waiter = null;
-            lock (_sync)
-            {
-                _limit = Math.Clamp(desiredLimit, 1, 8);
-                if (_inFlight < _limit)
-                {
-                    _inFlight++;
-                    return;
-                }
-                waiter = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                _waiters.Enqueue(waiter);
-            }
-
-            using var reg = ct.Register(static state => ((TaskCompletionSource<bool>)state!).TrySetCanceled(), waiter);
-            await waiter.Task.ConfigureAwait(false);
+            var (task, _, _, _) = BeginWait(desiredLimit, ct, priorityReady: false);
+            _ = await task.ConfigureAwait(false);
         }
 
-        public void Release()
+        public void Release(long slotId = 0)
         {
             lock (_sync)
             {
                 _inFlight = Math.Max(0, _inFlight - 1);
-                while (_inFlight < _limit && _waiters.Count > 0)
+                if (slotId > 0)
                 {
-                    var cand = _waiters.Dequeue();
-                    if (cand.TrySetResult(true))
-                    {
-                        _inFlight++;
-                        break;
-                    }
+                    _activeSlotStartUtc.Remove(slotId);
                 }
+                else if (_activeSlotStartUtc.Count > 0)
+                {
+                    long oldestKey = 0;
+                    var oldestDt = DateTime.MaxValue;
+                    foreach (var kv in _activeSlotStartUtc)
+                    {
+                        if (kv.Value < oldestDt) { oldestDt = kv.Value; oldestKey = kv.Key; }
+                    }
+                    if (oldestKey > 0) _activeSlotStartUtc.Remove(oldestKey);
+                }
+                WakeNextLocked();
             }
         }
     }
@@ -177,9 +309,101 @@ internal static class InvoiceOcrChildBridge
     {
         if (status is null || !status.IsRemoteGpu)
             return 1;
-        var gpuSlots = Math.Clamp(status.OcrParallelSlots <= 0 ? 1 : status.OcrParallelSlots, 1, 8);
-        // +1 overlap slot keeps this PC's CPU Prep/startup overlapped with all remote GPU decode slots.
-        return Math.Clamp(gpuSlots + 1, 2, 8);
+        var gpuSlots = Math.Clamp(status.OcrParallelSlots <= 0 ? 1 : status.OcrParallelSlots, 1, 16);
+        var maxCap = status.OnlineGpuCount > 1 ? 16 : 8;
+        // +1 overlap slot keeps CPU Audit/Handoff overlapped with all remote GPU decode slots (clamped 2..8 single-GPU, up to 16 multi-GPU).
+        return Math.Clamp(gpuSlots + 1, 2, maxCap);
+    }
+
+    internal static int TryReadWarmDaemonPort()
+    {
+        try
+        {
+            var localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrWhiteSpace(localApp)) return 0;
+            var infoPath = Path.Combine(localApp, "InvoiceVisionChild", "Cache", "warm_daemon.json");
+            if (!File.Exists(infoPath)) return 0;
+            using var doc = JsonDocument.Parse(File.ReadAllText(infoPath));
+            if (doc.RootElement.TryGetProperty("port", out var pEl) && pEl.TryGetInt32(out var port) && port > 0)
+                return port;
+        }
+        catch { }
+        return 0;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct MemoryStatusEx
+    {
+        public uint dwLength;
+        public uint dwMemoryLoad;
+        public ulong ullTotalPhys;
+        public ulong ullAvailPhys;
+        public ulong ullTotalPageFile;
+        public ulong ullAvailPageFile;
+        public ulong ullTotalVirtual;
+        public ulong ullAvailVirtual;
+        public ulong ullAvailExtendedVirtual;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static extern bool GlobalMemoryStatusEx(ref MemoryStatusEx lpBuffer);
+
+    internal static bool HasSufficientRamForPrestage(double minAvailableGb = 2.0)
+    {
+        try
+        {
+            var ms = new MemoryStatusEx { dwLength = (uint)System.Runtime.InteropServices.Marshal.SizeOf<MemoryStatusEx>() };
+            if (GlobalMemoryStatusEx(ref ms) && ms.ullTotalPhys > 0)
+            {
+                var availGb = ms.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
+                return availGb >= minAvailableGb;
+            }
+        }
+        catch { }
+        return true;
+    }
+
+    internal static async Task<(bool Prepared, bool AllCachedReady, int ReadyCount)> TryCpuPrestageOnWarmDaemonAsync(
+        string scanId,
+        IReadOnlyList<string> usablePaths,
+        string workDir,
+        bool bypassOcrCache,
+        bool forceDeepRerun,
+        CancellationToken ct)
+    {
+        if (IsChildUpdatePaused || !HasSufficientRamForPrestage(2.0))
+            return (false, false, 0);
+        var port = TryReadWarmDaemonPort();
+        if (port <= 0)
+            return (false, false, 0);
+        try
+        {
+            var payload = new
+            {
+                invoiceId = scanId,
+                inputs = usablePaths.Select(Path.GetFullPath).ToArray(),
+                workDir,
+                bypassOcrCache,
+                forceDeepRerun
+            };
+            using var content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+            using var resp = await WarmDaemonHttpClient.PostAsync($"http://127.0.0.1:{port}/prestage", content, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                return (false, false, 0);
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(body);
+            var r = doc.RootElement;
+            var ok = r.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+            var prep = r.TryGetProperty("prepared", out var pEl) && pEl.ValueKind == JsonValueKind.True;
+            var cached = r.TryGetProperty("allCachedReady", out var cEl) && cEl.ValueKind == JsonValueKind.True;
+            var readyN = r.TryGetProperty("readyCount", out var rcEl) && rcEl.TryGetInt32(out var rc) ? rc : 0;
+            return (ok && prep, cached, readyN);
+        }
+        catch
+        {
+            return (false, false, 0);
+        }
     }
 
     internal sealed class Status
@@ -292,6 +516,9 @@ internal static class InvoiceOcrChildBridge
 
         var acquiredLocalQueue = false;
         var acquiredRemoteGate = false;
+        var acquiredFastTrackGate = false;
+        long remoteSlotId = 0;
+        var wasPrestagedOnCpu = false;
         try
         {
             await WaitWhileChildUpdatePausedAsync(cancellationToken).ConfigureAwait(false);
@@ -309,17 +536,119 @@ internal static class InvoiceOcrChildBridge
                 computeStatus = null;
             }
 
+            var runDir = Path.Combine(evidenceFolder, "ChildHandoff");
+            Directory.CreateDirectory(runDir);
+            var requestId = Guid.NewGuid().ToString("N");
+            var requestPath = Path.Combine(runDir, "request.json");
+            var resultPath = Path.Combine(runDir, "result.json");
+            var workDir = Path.Combine(runDir, "Work", requestId);
+            Directory.CreateDirectory(workDir);
+
             var targetConcurrency = ResolveEffectiveExtractionConcurrency(computeStatus);
-            // v4.0.0.765: Re-check IsChildUpdatePaused AFTER acquiring the extraction gate so tasks that were
-            // already parked inside RemoteGpuExtractionGate before BeginChildUpdatePause() immediately yield
-            // their slot instead of spawning new InvoiceVisionChild processes and starving Child auto-updates.
+            // v4.0.0.765/766: Re-check IsChildUpdatePaused AFTER acquiring the extraction gate, AND
+            // while queued behind busy/slow GPU slots, continuously pre-stage CPU steps (Render/QR/P2/RapidOCR)
+            // with NO buffer limit and promote prepared invoices into Priority-0 so the GPU runs them FIRST!
             while (true)
             {
                 await WaitWhileChildUpdatePausedAsync(cancellationToken).ConfigureAwait(false);
                 if (targetConcurrency > 1)
                 {
-                    await RemoteGpuExtractionGate.WaitAsync(targetConcurrency, cancellationToken).ConfigureAwait(false);
-                    acquiredRemoteGate = true;
+                    var (waitTask, waiterHandle, acquiredImmediately, immediateSlotId) =
+                        RemoteGpuExtractionGate.BeginWait(targetConcurrency, cancellationToken, priorityReady: wasPrestagedOnCpu);
+                    if (acquiredImmediately)
+                    {
+                        acquiredRemoteGate = true;
+                        remoteSlotId = immediateSlotId;
+                    }
+                    else
+                    {
+                        var fastTrackedCached = false;
+                        using var prestageCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        Task? prestageTask = null;
+                        if (!wasPrestagedOnCpu && waiterHandle is not null)
+                        {
+                            prestageTask = Task.Run(async () =>
+                            {
+                                try
+                                {
+                                    // Brief settle so quick GPU turns skip redundant prestage; if GPU stays busy/slow, pre-stage immediately!
+                                    await Task.Delay(750, prestageCts.Token).ConfigureAwait(false);
+                                    if (waitTask.IsCompleted || prestageCts.IsCancellationRequested || IsChildUpdatePaused)
+                                        return;
+                                    // Wait until warm_daemon is up (started by the active GPU slot invoices)
+                                    for (var wTry = 0; wTry < 12 && TryReadWarmDaemonPort() <= 0; wTry++)
+                                    {
+                                        if (waitTask.IsCompleted || prestageCts.IsCancellationRequested || IsChildUpdatePaused)
+                                            return;
+                                        await Task.Delay(500, prestageCts.Token).ConfigureAwait(false);
+                                    }
+                                    if (TryReadWarmDaemonPort() <= 0 || waitTask.IsCompleted || IsChildUpdatePaused)
+                                        return;
+                                    await PrestageCpuGate.WaitAsync(prestageCts.Token).ConfigureAwait(false);
+                                    try
+                                    {
+                                        if (waitTask.IsCompleted || prestageCts.IsCancellationRequested || IsChildUpdatePaused)
+                                            return;
+                                        var slowTag = RemoteGpuExtractionGate.LongestActiveElapsedSec >= SlowInvoiceTriggerSeconds
+                                            ? "GPU busy on slow bill -> "
+                                            : string.Empty;
+                                        progress?.Invoke($"{slowTag}CPU AutoSwitch pre-staging (Render/QR/Dewarp/Index)...");
+                                        var (prepared, allCachedReady, readyCount) = await TryCpuPrestageOnWarmDaemonAsync(
+                                            scanId,
+                                            usablePaths,
+                                            workDir,
+                                            forceFreshOcr || forceDeepRerun,
+                                            forceDeepRerun,
+                                            prestageCts.Token).ConfigureAwait(false);
+                                        if (prepared && !waitTask.IsCompleted)
+                                        {
+                                            wasPrestagedOnCpu = true;
+                                            if (allCachedReady && !forceFreshOcr && !forceDeepRerun &&
+                                                RemoteGpuExtractionGate.TryWithdrawWaiter(waiterHandle))
+                                            {
+                                                fastTrackedCached = true;
+                                                progress?.Invoke("CPU Pre-Staged (OCR cache hit) · Fast-tracking completion...");
+                                            }
+                                            else
+                                            {
+                                                RemoteGpuExtractionGate.PromoteToReady(waiterHandle);
+                                                var readyLabel = Math.Max(1, Math.Max(readyCount, RemoteGpuExtractionGate.ReadyWaitingCount));
+                                                progress?.Invoke($"CPU Pre-Staged · Ready for GPU priority queue ({readyLabel} ready)...");
+                                            }
+                                        }
+                                    }
+                                    finally
+                                    {
+                                        PrestageCpuGate.Release();
+                                    }
+                                }
+                                catch (OperationCanceledException) { }
+                                catch { }
+                            }, prestageCts.Token);
+                        }
+
+                        var obtainedSlotId = await waitTask.ConfigureAwait(false);
+                        try { prestageCts.Cancel(); } catch { }
+                        if (prestageTask is not null)
+                        {
+                            try { await Task.WhenAny(prestageTask, Task.Delay(250)).ConfigureAwait(false); } catch { }
+                        }
+
+                        if (obtainedSlotId > 0)
+                        {
+                            acquiredRemoteGate = true;
+                            remoteSlotId = obtainedSlotId;
+                        }
+                        else if (fastTrackedCached)
+                        {
+                            await CachedFastTrackGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                            acquiredFastTrackGate = true;
+                        }
+                        else
+                        {
+                            continue;
+                        }
+                    }
                 }
                 else
                 {
@@ -330,8 +659,14 @@ internal static class InvoiceOcrChildBridge
                     break;
                 if (acquiredRemoteGate)
                 {
-                    RemoteGpuExtractionGate.Release();
+                    RemoteGpuExtractionGate.Release(remoteSlotId);
                     acquiredRemoteGate = false;
+                    remoteSlotId = 0;
+                }
+                if (acquiredFastTrackGate)
+                {
+                    CachedFastTrackGate.Release();
+                    acquiredFastTrackGate = false;
                 }
                 if (acquiredLocalQueue)
                 {
@@ -339,13 +674,6 @@ internal static class InvoiceOcrChildBridge
                     acquiredLocalQueue = false;
                 }
             }
-            var runDir = Path.Combine(evidenceFolder, "ChildHandoff");
-            Directory.CreateDirectory(runDir);
-            var requestId = Guid.NewGuid().ToString("N");
-            var requestPath = Path.Combine(runDir, "request.json");
-            var resultPath = Path.Combine(runDir, "result.json");
-            var workDir = Path.Combine(runDir, "Work", requestId);
-            Directory.CreateDirectory(workDir);
 
             var preHashes = usablePaths.Select(p => new { Path = Path.GetFullPath(p), Sha256 = HashFile(p) }).ToArray();
             var request = new
@@ -378,10 +706,18 @@ internal static class InvoiceOcrChildBridge
             File.Move(tempReq, requestPath, overwrite: true);
             if (File.Exists(resultPath)) File.Delete(resultPath);
 
-            if (acquiredRemoteGate && computeStatus is { IsRemoteGpu: true })
+            if (acquiredFastTrackGate)
+            {
+                progress?.Invoke("InvoiceVision v2 · CPU Cache Fast-Track (instant stitch)...");
+            }
+            else if (acquiredRemoteGate && computeStatus is { IsRemoteGpu: true })
             {
                 var gpuSlots = Math.Max(1, computeStatus.OcrParallelSlots);
-                progress?.Invoke($"InvoiceVision v2 · Remote GPU ({computeStatus.ActiveHostName}, {gpuSlots} GPU slot(s) · {targetConcurrency} in-flight)...");
+                var poolTag = computeStatus.OnlineGpuCount > 1
+                    ? $"{computeStatus.OnlineGpuCount} GPUs · {gpuSlots} GPU slot(s)"
+                    : $"{computeStatus.ActiveHostName}, {gpuSlots} GPU slot(s)";
+                var preTag = wasPrestagedOnCpu ? " · GPU Priority (CPU Pre-Staged)" : string.Empty;
+                progress?.Invoke($"InvoiceVision v2 · Remote GPU ({poolTag} · {targetConcurrency} in-flight{preTag})...");
             }
             else
             {
@@ -479,7 +815,8 @@ internal static class InvoiceOcrChildBridge
         finally
         {
             if (acquiredLocalQueue) ExtractionQueue.Release();
-            if (acquiredRemoteGate) RemoteGpuExtractionGate.Release();
+            if (acquiredFastTrackGate) CachedFastTrackGate.Release();
+            if (acquiredRemoteGate) RemoteGpuExtractionGate.Release(remoteSlotId);
         }
     }
 
@@ -965,6 +1302,24 @@ internal static class InvoiceOcrChildBridge
             || w.Contains("qr", StringComparison.OrdinalIgnoreCase) && (w.Contains("differ", StringComparison.OrdinalIgnoreCase) || w.Contains("disagree", StringComparison.OrdinalIgnoreCase) || w.Contains("conflict", StringComparison.OrdinalIgnoreCase));
     }
 
+    internal sealed record InvoiceVisionGpuNode(
+        string Url,
+        string HostName,
+        string ApiKey,
+        string GpuName,
+        double VramGb,
+        string CpuName,
+        double RamGb,
+        int OcrParallelSlots,
+        bool CoResidencyEnabled,
+        string ActiveRole,
+        int BusyRequests,
+        int QueueDepth,
+        bool Swapping,
+        string TargetRole,
+        bool IsLocal,
+        double TierScore);
+
     internal sealed record ComputeSystemStatus(
         bool IsRemoteGpu,
         string ActiveHostName,
@@ -976,7 +1331,236 @@ internal static class InvoiceOcrChildBridge
         string EndpointUrl,
         string BadgeText,
         string SpecsText,
-        int OcrParallelSlots = 1);
+        int OcrParallelSlots = 1,
+        int OnlineGpuCount = 1,
+        bool IsAllGpuBusyHeavy = false,
+        string PoolSummaryText = "");
+
+    internal static double ComputeGpuTierScore(double vramGb, bool coResidencyEnabled, int ocrParallelSlots, bool isLocal) =>
+        Math.Round(
+            (vramGb * 12.0) +
+            (coResidencyEnabled ? 25.0 : 0.0) +
+            (Math.Max(1, ocrParallelSlots) * 6.0) +
+            (isLocal ? 15.0 : 0.0),
+            1);
+
+    private static bool IsLoopbackEndpoint(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri))
+            return false;
+        return uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("::1", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool TryUpsertRemoteGpuPoolNode(
+        string? cfgPath,
+        string nodeUrl,
+        string? hostName,
+        double vramGb = 0.0,
+        bool coResidencyEnabled = false,
+        int ocrParallelSlots = 1,
+        string? apiKey = null,
+        bool promoteIfHigher = true)
+    {
+        if (string.IsNullOrWhiteSpace(cfgPath) || string.IsNullOrWhiteSpace(nodeUrl)) return false;
+        try
+        {
+            JsonObject obj;
+            if (File.Exists(cfgPath))
+            {
+                var parsed = JsonNode.Parse(File.ReadAllText(cfgPath)) as JsonObject;
+                obj = parsed ?? new JsonObject();
+            }
+            else
+            {
+                obj = new JsonObject
+                {
+                    ["enabled"] = true,
+                    ["healthTimeoutSec"] = 2.0,
+                    ["fallbackToLocalCpu"] = true,
+                    ["autoDetectLocalGpu"] = true
+                };
+            }
+
+            var cleanUrl = nodeUrl.Trim().TrimEnd('/');
+            var cleanHost = (hostName ?? string.Empty).Trim();
+            var topKey = (obj["apiKey"]?.GetValue<string>() ?? string.Empty).Trim();
+            var effKey = string.IsNullOrWhiteSpace(apiKey) ? topKey : apiKey.Trim();
+            var score = ComputeGpuTierScore(vramGb, coResidencyEnabled, ocrParallelSlots, IsLoopbackEndpoint(cleanUrl));
+
+            var nodesArr = obj["nodes"] as JsonArray ?? new JsonArray();
+            // Seed legacy top-level url into nodes array if not already present
+            var existingTopUrl = (obj["url"]?.GetValue<string>() ?? string.Empty).Trim().TrimEnd('/');
+            var existingTopHost = (obj["hostName"]?.GetValue<string>() ?? string.Empty).Trim();
+            if (existingTopUrl.Length > 0 && !nodesArr.OfType<JsonObject>().Any(n =>
+                string.Equals((n["url"]?.GetValue<string>() ?? string.Empty).Trim().TrimEnd('/'), existingTopUrl, StringComparison.OrdinalIgnoreCase)))
+            {
+                nodesArr.Add(new JsonObject
+                {
+                    ["enabled"] = true,
+                    ["url"] = existingTopUrl,
+                    ["hostName"] = existingTopHost,
+                    ["apiKey"] = topKey,
+                    ["vramGb"] = 0.0,
+                    ["tierScore"] = 0.0
+                });
+            }
+
+            // Upsert by hostName (DHCP IP update) or exact URL
+            JsonObject? match = null;
+            foreach (var nd in nodesArr.OfType<JsonObject>())
+            {
+                var ndUrl = (nd["url"]?.GetValue<string>() ?? string.Empty).Trim().TrimEnd('/');
+                var ndHost = (nd["hostName"]?.GetValue<string>() ?? string.Empty).Trim();
+                if (ndUrl.Equals(cleanUrl, StringComparison.OrdinalIgnoreCase) ||
+                    (cleanHost.Length > 0 && ndHost.Equals(cleanHost, StringComparison.OrdinalIgnoreCase)))
+                {
+                    match = nd;
+                    break;
+                }
+            }
+
+            if (match is null)
+            {
+                match = new JsonObject { ["enabled"] = true };
+                nodesArr.Add(match);
+            }
+
+            match["enabled"] = true;
+            match["url"] = cleanUrl;
+            if (cleanHost.Length > 0) match["hostName"] = cleanHost;
+            if (effKey.Length > 0) match["apiKey"] = effKey;
+            if (vramGb > 0.0) match["vramGb"] = Math.Round(vramGb, 1);
+            if (ocrParallelSlots > 0) match["ocrParallelSlots"] = ocrParallelSlots;
+            match["coResidencyEnabled"] = coResidencyEnabled;
+            match["tierScore"] = score;
+
+            // Sort nodes by tierScore descending so the highest GPU is ALWAYS first
+            var sortedNodes = nodesArr.OfType<JsonObject>()
+                .OrderByDescending(n => n["tierScore"]?.GetValue<double>() ?? 0.0)
+                .ThenByDescending(n => n["vramGb"]?.GetValue<double>() ?? 0.0)
+                .Select(n => n.DeepClone())
+                .ToList();
+            var newNodesArr = new JsonArray();
+            foreach (var sn in sortedNodes) newNodesArr.Add(sn);
+
+            obj["enabled"] = true;
+            obj["autoDetectLocalGpu"] = true;
+            obj["nodes"] = newNodesArr;
+
+            if (promoteIfHigher && sortedNodes.Count > 0 && sortedNodes[0] is JsonObject best)
+            {
+                var bestUrl = (best["url"]?.GetValue<string>() ?? string.Empty).Trim().TrimEnd('/');
+                var bestHost = (best["hostName"]?.GetValue<string>() ?? string.Empty).Trim();
+                if (bestUrl.Length > 0) obj["url"] = bestUrl;
+                if (bestHost.Length > 0) obj["hostName"] = bestHost;
+            }
+            else if (string.IsNullOrWhiteSpace(existingTopUrl))
+            {
+                obj["url"] = cleanUrl;
+                if (cleanHost.Length > 0) obj["hostName"] = cleanHost;
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(cfgPath)!);
+            var tmp = cfgPath + ".tmp";
+            File.WriteAllText(tmp, obj.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            File.Move(tmp, cfgPath, true);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static readonly ConcurrentDictionary<string, DateTime> LanGpuDiscoveryCooldownUtc = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// v4.0.0.766: Always-on Multi-GPU LAN discovery. Whenever ANY enrolled Windows LAN PC heartbeats,
+    /// probes its :8081 InvoiceVision GPU worker and automatically registers it into remote_gpu.json's
+    /// ranked multi-GPU pool (even while another GPU like Suraj is already online!).
+    /// </summary>
+    internal static async Task<bool> TryDiscoverAndRegisterLanGpuNodeAsync(
+        string? deviceName,
+        string? remoteIpAddress,
+        string? overrideConfigPath = null,
+        CancellationToken ct = default)
+    {
+        var ipRaw = (remoteIpAddress ?? string.Empty).Trim();
+        if (ipRaw.StartsWith("::ffff:", StringComparison.OrdinalIgnoreCase))
+            ipRaw = ipRaw[7..];
+        if (!IPAddress.TryParse(ipRaw, out var ipObj) ||
+            ipObj.AddressFamily != AddressFamily.InterNetwork ||
+            IPAddress.IsLoopback(ipObj))
+        {
+            return false;
+        }
+
+        var ipv4 = ipObj.ToString();
+        if (string.IsNullOrWhiteSpace(overrideConfigPath) &&
+            LanGpuDiscoveryCooldownUtc.TryGetValue(ipv4, out var nextAllowed) &&
+            DateTime.UtcNow < nextAllowed)
+        {
+            return false;
+        }
+        LanGpuDiscoveryCooldownUtc[ipv4] = DateTime.UtcNow.AddSeconds(60);
+
+        var cfgPath = string.IsNullOrWhiteSpace(overrideConfigPath) ? DefaultRemoteGpuConfigPath() : overrideConfigPath;
+        var apiKey = string.Empty;
+        var port = 8081;
+        if (File.Exists(cfgPath))
+        {
+            try
+            {
+                using var cfgDoc = JsonDocument.Parse(await File.ReadAllTextAsync(cfgPath, ct).ConfigureAwait(false));
+                var root = cfgDoc.RootElement;
+                if (root.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.False)
+                    return false;
+                if (root.TryGetProperty("apiKey", out var k) && k.ValueKind == JsonValueKind.String)
+                    apiKey = (k.GetString() ?? string.Empty).Trim();
+                if (root.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String &&
+                    Uri.TryCreate((u.GetString() ?? string.Empty).Trim(), UriKind.Absolute, out var parsedU) &&
+                    parsedU.Port > 0)
+                {
+                    port = parsedU.Port;
+                }
+            }
+            catch { }
+        }
+
+        var candidateUrl = $"http://{ipv4}:{port}";
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, candidateUrl + "/health");
+            if (apiKey.Length > 0) req.Headers.TryAddWithoutValidation("X-API-Key", apiKey);
+            using var resp = await HealthHttpClient.SendAsync(req, ct).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return false;
+            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(body);
+            var r = doc.RootElement;
+            var isIvWorker = r.TryGetProperty("ocrModelReady", out _) || r.TryGetProperty("supportedRoles", out _);
+            if (!isIvWorker) return false;
+            var hostName = r.TryGetProperty("hostName", out var hn) && hn.ValueKind == JsonValueKind.String
+                ? (hn.GetString() ?? string.Empty).Trim()
+                : string.Empty;
+            if (hostName.Length == 0) hostName = (deviceName ?? string.Empty).Trim();
+            var vramGb = r.TryGetProperty("vramGb", out var vr) && vr.TryGetDouble(out var vd) ? vd : 0.0;
+            var coRes = r.TryGetProperty("coResidencyEnabled", out var cr) && cr.ValueKind == JsonValueKind.True;
+            var slots = r.TryGetProperty("ocrParallelSlots", out var sl) && sl.TryGetInt32(out var si) ? Math.Clamp(si, 1, 16) : 1;
+
+            if (TryUpsertRemoteGpuPoolNode(cfgPath, candidateUrl, hostName, vramGb, coRes, slots, apiKey, promoteIfHigher: true))
+            {
+                InvalidateComputeSystemStatusCache();
+                return true;
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private static readonly HttpClient HealthHttpClient = new() { Timeout = TimeSpan.FromSeconds(5.0) };
     private static readonly SemaphoreSlim ComputeStatusProbeGate = new(1, 1);
@@ -1225,15 +1809,35 @@ internal static class InvoiceOcrChildBridge
         var remoteApiKey = string.Empty;
         var savedHostName = string.Empty;
         var loadedCfgPath = string.Empty;
+        var autoDetectLocalGpu = false;
+        var candidateEntries = new List<(string Url, string ApiKey, string HostName, bool IsAutoLocal)>();
 
+        var envUrls = (Environment.GetEnvironmentVariable("AAH_REMOTE_GPU_URLS") ?? string.Empty).Trim();
         var envUrl = (Environment.GetEnvironmentVariable("AAH_REMOTE_GPU_URL") ?? string.Empty).Trim();
+        var envKey = (Environment.GetEnvironmentVariable("AAH_REMOTE_GPU_KEY") ?? string.Empty).Trim();
+        if (envUrls.Length > 0)
+        {
+            remoteEnabled = true;
+            remoteApiKey = envKey;
+            foreach (var part in envUrls.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                var u = part.TrimEnd('/');
+                if (u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (remoteUrl.Length == 0) remoteUrl = u;
+                    candidateEntries.Add((u, envKey, string.Empty, false));
+                }
+            }
+        }
         if (envUrl.Length > 0)
         {
             remoteEnabled = true;
             remoteUrl = envUrl.TrimEnd('/');
-            remoteApiKey = (Environment.GetEnvironmentVariable("AAH_REMOTE_GPU_KEY") ?? string.Empty).Trim();
+            remoteApiKey = envKey;
+            candidateEntries.Add((remoteUrl, envKey, string.Empty, false));
         }
-        else
+
+        if (candidateEntries.Count == 0)
         {
             var candidates = new[]
             {
@@ -1249,13 +1853,40 @@ internal static class InvoiceOcrChildBridge
                     using var cfgDoc = JsonDocument.Parse(await File.ReadAllTextAsync(cfgPath, ct).ConfigureAwait(false));
                     var root = cfgDoc.RootElement;
                     remoteEnabled = root.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True;
+                    if (!remoteEnabled) continue;
                     if (root.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String)
                         remoteUrl = (u.GetString() ?? string.Empty).Trim().TrimEnd('/');
                     if (root.TryGetProperty("apiKey", out var k) && k.ValueKind == JsonValueKind.String)
                         remoteApiKey = (k.GetString() ?? string.Empty).Trim();
                     if (root.TryGetProperty("hostName", out var hn) && hn.ValueKind == JsonValueKind.String)
                         savedHostName = (hn.GetString() ?? string.Empty).Trim();
-                    if (remoteEnabled && remoteUrl.Length > 0)
+                    if (root.TryGetProperty("autoDetectLocalGpu", out var ad) && ad.ValueKind == JsonValueKind.True)
+                        autoDetectLocalGpu = true;
+
+                    if (root.TryGetProperty("nodes", out var nodesEl) && nodesEl.ValueKind == JsonValueKind.Array)
+                    {
+                        autoDetectLocalGpu = true;
+                        foreach (var nd in nodesEl.EnumerateArray())
+                        {
+                            if (nd.ValueKind != JsonValueKind.Object) continue;
+                            if (nd.TryGetProperty("enabled", out var nen) && nen.ValueKind == JsonValueKind.False) continue;
+                            var nu = nd.TryGetProperty("url", out var nUrlEl) && nUrlEl.ValueKind == JsonValueKind.String
+                                ? (nUrlEl.GetString() ?? string.Empty).Trim().TrimEnd('/')
+                                : string.Empty;
+                            if (nu.Length == 0) continue;
+                            var nk = nd.TryGetProperty("apiKey", out var nKeyEl) && nKeyEl.ValueKind == JsonValueKind.String
+                                ? (nKeyEl.GetString() ?? string.Empty).Trim()
+                                : remoteApiKey;
+                            var nh = nd.TryGetProperty("hostName", out var nHostEl) && nHostEl.ValueKind == JsonValueKind.String
+                                ? (nHostEl.GetString() ?? string.Empty).Trim()
+                                : string.Empty;
+                            candidateEntries.Add((nu, string.IsNullOrWhiteSpace(nk) ? remoteApiKey : nk, nh, false));
+                        }
+                    }
+                    if (remoteUrl.Length > 0)
+                        candidateEntries.Add((remoteUrl, remoteApiKey, savedHostName, false));
+
+                    if (candidateEntries.Count > 0)
                     {
                         loadedCfgPath = cfgPath;
                         break;
@@ -1265,120 +1896,197 @@ internal static class InvoiceOcrChildBridge
             }
         }
 
-        if (remoteEnabled && !string.IsNullOrWhiteSpace(remoteUrl))
+        if (autoDetectLocalGpu &&
+            !candidateEntries.Any(e => IsLoopbackEndpoint(e.Url)))
         {
-            var probeUrls = new List<string>();
-            var primaryUrl = remoteUrl;
-            var origUriHost = Uri.TryCreate(remoteUrl, UriKind.Absolute, out var origUri) ? origUri.Host : string.Empty;
-            if (!string.IsNullOrWhiteSpace(origUriHost) && !IPAddress.TryParse(origUriHost, out _))
-            {
-                var v4Orig = await ResolveIpv4ForHostAsync(origUriHost, ct).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(v4Orig))
-                    primaryUrl = BuildIpv4UrlForHost(remoteUrl, v4Orig);
-            }
-            probeUrls.Add(primaryUrl);
+            candidateEntries.Add(("http://127.0.0.1:8081", remoteApiKey, Environment.MachineName, true));
+        }
 
-            // v4.0.0.761: If primary IP times out (DHCP lease change), also try IPv4 resolved from saved hostName
-            if (!string.IsNullOrWhiteSpace(savedHostName))
+        if (remoteEnabled && candidateEntries.Count > 0)
+        {
+            var dedupEntries = candidateEntries
+                .GroupBy(e => e.Url, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .ToList();
+
+            async Task<InvoiceVisionGpuNode?> ProbeCandidateAsync((string Url, string ApiKey, string HostName, bool IsAutoLocal) entry)
             {
-                var v4Saved = await ResolveIpv4ForHostAsync(savedHostName, ct).ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(v4Saved))
+                var probeUrls = new List<string>();
+                var primaryUrl = entry.Url;
+                var origUriHost = Uri.TryCreate(entry.Url, UriKind.Absolute, out var origUri) ? origUri.Host : string.Empty;
+                if (!entry.IsAutoLocal && !string.IsNullOrWhiteSpace(origUriHost) && !IPAddress.TryParse(origUriHost, out _))
                 {
-                    var healedUrl = BuildIpv4UrlForHost(remoteUrl, v4Saved);
-                    if (!probeUrls.Contains(healedUrl, StringComparer.OrdinalIgnoreCase))
-                        probeUrls.Add(healedUrl);
+                    var v4Orig = await ResolveIpv4ForHostAsync(origUriHost, ct).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(v4Orig))
+                        primaryUrl = BuildIpv4UrlForHost(entry.Url, v4Orig);
                 }
-            }
+                probeUrls.Add(primaryUrl);
 
-            foreach (var targetBaseUrl in probeUrls)
-            {
-                var healthUrl = targetBaseUrl + "/health";
-                for (var attempt = 0; attempt < 2; attempt++)
+                if (!entry.IsAutoLocal && !string.IsNullOrWhiteSpace(entry.HostName))
                 {
-                    try
+                    var v4Saved = await ResolveIpv4ForHostAsync(entry.HostName, ct).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(v4Saved))
                     {
-                        using var req = new HttpRequestMessage(HttpMethod.Get, healthUrl);
-                        if (remoteApiKey.Length > 0)
-                            req.Headers.TryAddWithoutValidation("X-API-Key", remoteApiKey);
-                        using var resp = await HealthHttpClient.SendAsync(req, ct).ConfigureAwait(false);
-                        if (resp.IsSuccessStatusCode)
+                        var healedUrl = BuildIpv4UrlForHost(entry.Url, v4Saved);
+                        if (!probeUrls.Contains(healedUrl, StringComparer.OrdinalIgnoreCase))
+                            probeUrls.Add(healedUrl);
+                    }
+                }
+
+                var maxAttempts = entry.IsAutoLocal ? 1 : 2;
+                foreach (var targetBaseUrl in probeUrls)
+                {
+                    var healthUrl = targetBaseUrl + "/health";
+                    for (var attempt = 0; attempt < maxAttempts; attempt++)
+                    {
+                        try
                         {
-                            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                            using var doc = JsonDocument.Parse(body);
-                            var r = doc.RootElement;
-                            static string RS(JsonElement el, string prop) =>
-                                el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? string.Empty).Trim() : string.Empty;
-                            static double RD(JsonElement el, string prop) =>
-                                el.TryGetProperty(prop, out var v) && v.TryGetDouble(out var d) ? d : 0.0;
-                            static int RI(JsonElement el, string prop, int fallback) =>
-                                el.TryGetProperty(prop, out var v) && v.TryGetInt32(out var i) ? i : fallback;
-                            static bool RB(JsonElement el, string prop) =>
-                                el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.True;
-
-                            var hostName = RS(r, "hostName");
-                            if (hostName.Length == 0 && !string.IsNullOrWhiteSpace(savedHostName))
-                                hostName = savedHostName;
-                            if (hostName.Length == 0 && Uri.TryCreate(targetBaseUrl, UriKind.Absolute, out var uri))
-                                hostName = uri.Host;
-                            if (hostName.Length == 0) hostName = "Remote GPU";
-
-                            if (!string.IsNullOrWhiteSpace(loadedCfgPath))
-                                TryPersistRemoteGpuEndpoint(loadedCfgPath, targetBaseUrl, RS(r, "hostName").Length > 0 ? RS(r, "hostName") : savedHostName);
-
-                            var gpuName = RS(r, "gpuName");
-                            var vramGb = RD(r, "vramGb");
-                            var cpuName = RS(r, "cpuName");
-                            var ramGb = RD(r, "ramGb");
-                            var ocrParallelSlots = Math.Clamp(RI(r, "ocrParallelSlots", 1), 1, 16);
-                            var ocrReady = RB(r, "ocrModelReady");
-                            var qwenReady = RB(r, "qwenModelReady");
-                            var swapping = RB(r, "swapping");
-                            var targetRole = RS(r, "targetRole");
-
-                            var specParts = new List<string>();
-                            if (gpuName.Length > 0)
-                                specParts.Add(vramGb > 0 ? $"{gpuName} ({vramGb:0.#} GB VRAM)" : gpuName);
-                            if (ocrParallelSlots > 1)
-                                specParts.Add($"{ocrParallelSlots} parallel OCR slots");
-                            if (cpuName.Length > 0) specParts.Add(cpuName);
-                            if (ramGb > 0) specParts.Add($"{ramGb:0.#} GB RAM");
-                            if (swapping && targetRole.Length > 0)
-                                specParts.Add($"switching to {targetRole}");
-
-                            string fallbackModelStatus = (ocrReady, qwenReady) switch
+                            using var localTimeout = entry.IsAutoLocal
+                                ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+                                : null;
+                            localTimeout?.CancelAfter(TimeSpan.FromMilliseconds(450));
+                            var effCt = localTimeout?.Token ?? ct;
+                            using var req = new HttpRequestMessage(HttpMethod.Get, healthUrl);
+                            if (entry.ApiKey.Length > 0)
+                                req.Headers.TryAddWithoutValidation("X-API-Key", entry.ApiKey);
+                            using var resp = await HealthHttpClient.SendAsync(req, effCt).ConfigureAwait(false);
+                            if (resp.IsSuccessStatusCode)
                             {
-                                (true, true) => "OCR + Qwen models ready",
-                                (true, false) => "OCR model ready",
-                                (false, true) => "Qwen model ready",
-                                _ => "worker healthy"
-                            };
-                            var specsText = specParts.Count > 0
-                                ? string.Join(" · ", specParts)
-                                : $"CUDA GPU Worker online at {targetBaseUrl} · {fallbackModelStatus} (restart worker to show GPU/CPU/RAM specs)";
+                                var body = await resp.Content.ReadAsStringAsync(effCt).ConfigureAwait(false);
+                                using var doc = JsonDocument.Parse(body);
+                                var r = doc.RootElement;
+                                static string RS(JsonElement el, string prop) =>
+                                    el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? string.Empty).Trim() : string.Empty;
+                                static double RD(JsonElement el, string prop) =>
+                                    el.TryGetProperty(prop, out var v) && v.TryGetDouble(out var d) ? d : 0.0;
+                                static int RI(JsonElement el, string prop, int fallback) =>
+                                    el.TryGetProperty(prop, out var v) && v.TryGetInt32(out var i) ? i : fallback;
+                                static bool RB(JsonElement el, string prop) =>
+                                    el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.True;
 
-                            var remoteStatus = new ComputeSystemStatus(
-                                true,
-                                hostName,
-                                "Remote CUDA GPU",
-                                gpuName,
-                                vramGb,
-                                cpuName,
-                                ramGb,
-                                targetBaseUrl,
-                                $"Remote GPU Active · {hostName}",
-                                specsText,
-                                ocrParallelSlots);
-                            _cachedComputeStatus = remoteStatus;
-                            _cachedComputeStatusUtc = DateTime.UtcNow;
-                            return remoteStatus;
+                                var hostName = RS(r, "hostName");
+                                if (hostName.Length == 0 && !string.IsNullOrWhiteSpace(entry.HostName))
+                                    hostName = entry.HostName;
+                                if (hostName.Length == 0 && Uri.TryCreate(targetBaseUrl, UriKind.Absolute, out var uri))
+                                    hostName = uri.Host;
+                                if (hostName.Length == 0) hostName = "Remote GPU";
+
+                                var gpuName = RS(r, "gpuName");
+                                var vramGb = RD(r, "vramGb");
+                                var cpuName = RS(r, "cpuName");
+                                var ramGb = RD(r, "ramGb");
+                                var ocrParallelSlots = Math.Clamp(RI(r, "ocrParallelSlots", 1), 1, 16);
+                                var coRes = RB(r, "coResidencyEnabled");
+                                var activeRole = RS(r, "activeRole");
+                                var busyRequests = Math.Max(0, RI(r, "busyRequests", 0));
+                                var queueDepth = Math.Max(0, RI(r, "queueDepth", 0));
+                                var swapping = RB(r, "swapping");
+                                var targetRole = RS(r, "targetRole");
+                                var isLocal = IsLoopbackEndpoint(targetBaseUrl);
+                                var tierScore = ComputeGpuTierScore(vramGb, coRes, ocrParallelSlots, isLocal);
+
+                                if (!string.IsNullOrWhiteSpace(loadedCfgPath) && !entry.IsAutoLocal)
+                                    TryPersistRemoteGpuEndpoint(loadedCfgPath, targetBaseUrl, RS(r, "hostName").Length > 0 ? RS(r, "hostName") : entry.HostName);
+
+                                return new InvoiceVisionGpuNode(
+                                    targetBaseUrl,
+                                    hostName,
+                                    entry.ApiKey,
+                                    gpuName,
+                                    vramGb,
+                                    cpuName,
+                                    ramGb,
+                                    ocrParallelSlots,
+                                    coRes,
+                                    activeRole,
+                                    busyRequests,
+                                    queueDepth,
+                                    swapping,
+                                    targetRole,
+                                    isLocal,
+                                    tierScore);
+                            }
+                        }
+                        catch { /* Retry once on transient timeout/swap jitter */ }
+                        if (attempt + 1 < maxAttempts)
+                        {
+                            try { await Task.Delay(350, ct).ConfigureAwait(false); } catch { break; }
                         }
                     }
-                    catch { /* Retry once on transient timeout/swap jitter before trying DHCP-healed IPv4 */ }
-                    if (attempt == 0)
-                    {
-                        try { await Task.Delay(350, ct).ConfigureAwait(false); } catch { break; }
-                    }
                 }
+                return null;
+            }
+
+            var probedNodes = await Task.WhenAll(dedupEntries.Select(ProbeCandidateAsync)).ConfigureAwait(false);
+            var onlineNodes = probedNodes
+                .Where(n => n is not null)
+                .Select(n => n!)
+                .GroupBy(n => n.Url, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.First())
+                .OrderByDescending(n => n.TierScore)
+                .ThenByDescending(n => n.VramGb)
+                .ToList();
+
+            if (onlineNodes.Count > 0)
+            {
+                var primary = onlineNodes[0];
+                var totalOcrSlots = Math.Clamp(onlineNodes.Sum(n => Math.Clamp(n.OcrParallelSlots, 1, 16)), 1, 16);
+                var allBusyHeavy = onlineNodes.All(n =>
+                    n.ActiveRole.Equals("qwen", StringComparison.OrdinalIgnoreCase) ||
+                    n.ActiveRole.Equals("bank_ocr", StringComparison.OrdinalIgnoreCase) ||
+                    n.TargetRole.Equals("qwen", StringComparison.OrdinalIgnoreCase) ||
+                    n.TargetRole.Equals("bank_ocr", StringComparison.OrdinalIgnoreCase));
+
+                string badgeText;
+                string specsText;
+                string poolSummaryText;
+
+                if (onlineNodes.Count > 1)
+                {
+                    var nodeLabels = onlineNodes.Select(n =>
+                        n.VramGb > 0
+                            ? $"{n.HostName} ({(n.GpuName.Length > 0 ? n.GpuName : "GPU")} {n.VramGb:0.#} GB · {n.OcrParallelSlots}s)"
+                            : $"{n.HostName} ({n.OcrParallelSlots}s)");
+                    poolSummaryText = string.Join(" + ", nodeLabels);
+                    badgeText = $"Multi-GPU Pool ({onlineNodes.Count} GPUs · {totalOcrSlots} slots) · Primary: {primary.HostName}";
+                    specsText = $"{totalOcrSlots} parallel OCR slots · {poolSummaryText}";
+                }
+                else
+                {
+                    var specParts = new List<string>();
+                    if (primary.GpuName.Length > 0)
+                        specParts.Add(primary.VramGb > 0 ? $"{primary.GpuName} ({primary.VramGb:0.#} GB VRAM)" : primary.GpuName);
+                    if (primary.OcrParallelSlots > 1)
+                        specParts.Add($"{primary.OcrParallelSlots} parallel OCR slots");
+                    if (primary.CpuName.Length > 0) specParts.Add(primary.CpuName);
+                    if (primary.RamGb > 0) specParts.Add($"{primary.RamGb:0.#} GB RAM");
+                    if (primary.Swapping && primary.TargetRole.Length > 0)
+                        specParts.Add($"switching to {primary.TargetRole}");
+                    specsText = specParts.Count > 0
+                        ? string.Join(" · ", specParts)
+                        : $"CUDA GPU Worker online at {primary.Url} · worker healthy";
+                    poolSummaryText = specsText;
+                    badgeText = $"Remote GPU Active · {primary.HostName}";
+                }
+
+                var remoteStatus = new ComputeSystemStatus(
+                    true,
+                    primary.HostName,
+                    onlineNodes.Count > 1 ? $"Multi-GPU Pool ({onlineNodes.Count})" : "Remote CUDA GPU",
+                    primary.GpuName,
+                    primary.VramGb,
+                    primary.CpuName,
+                    primary.RamGb,
+                    primary.Url,
+                    badgeText,
+                    specsText,
+                    totalOcrSlots,
+                    onlineNodes.Count,
+                    allBusyHeavy,
+                    poolSummaryText);
+                _cachedComputeStatus = remoteStatus;
+                _cachedComputeStatusUtc = DateTime.UtcNow;
+                return remoteStatus;
             }
         }
 

@@ -3140,7 +3140,10 @@ public sealed class SecureLanServerService : IDisposable
         {
             var peerName=device.DeviceName;
             var peerIp=context.Connection.RemoteIpAddress.ToString();
-            _=Task.Run(()=>InvoiceOcrChildBridge.TryAutoHealRemoteGpuFromLanPeerAsync(peerName,peerIp));
+            _=Task.Run(async ()=>{
+                await InvoiceOcrChildBridge.TryDiscoverAndRegisterLanGpuNodeAsync(peerName,peerIp).ConfigureAwait(false);
+                await InvoiceOcrChildBridge.TryAutoHealRemoteGpuFromLanPeerAsync(peerName,peerIp).ConfigureAwait(false);
+            });
         }
         _enterpriseControl.TouchDevicePresence(new DevicePresenceRecord{DeviceId=device.DeviceId,UserName=liveUser.WindowsUserName,ClientId=heartbeat?.ClientId??0,FinancialYear=heartbeat?.FinancialYear??string.Empty,Module=heartbeat?.Module??string.Empty,AppVersion=device.AppVersion,LastSeenUtc=DateTime.UtcNow});
         // R42 Mobile Link status is event-driven from the existing authenticated heartbeat.

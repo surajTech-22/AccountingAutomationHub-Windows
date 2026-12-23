@@ -1466,6 +1466,7 @@ internal static class Program
             VerifyV400763DetachedGpuWorkerAndStartupWatchdogTest();
             VerifyV400764CompletedTimeRestoredAndDisplayedTest();
             VerifyV400765ChildUpdatePausePostGateYieldTest();
+            VerifyV400766MultiGpuPoolAndUnlimitedCpuPrestagePriorityTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -6185,9 +6186,93 @@ internal static class Program
         {
             var src = File.ReadAllText(bridgePath);
             Check(src.Contains("if (!IsChildUpdatePaused)", StringComparison.Ordinal) &&
-                  src.Contains("RemoteGpuExtractionGate.Release();", StringComparison.Ordinal),
+                  src.Contains("RemoteGpuExtractionGate.Release(", StringComparison.Ordinal),
                 "InvoiceOcrChildBridge must re-check IsChildUpdatePaused after acquiring RemoteGpuExtractionGate and release the slot immediately when paused.");
         }
         Console.WriteLine("PASS: v4.0.0.765 Child update pause post-gate yield verified.");
+    }
+
+    private static void VerifyV400766MultiGpuPoolAndUnlimitedCpuPrestagePriorityTest()
+    {
+        // 1. DynamicExtractionSlotGate 2-lane Priority Queue: PREP_READY promoted waiters ALWAYS win freed GPU slots before unprepared waiters (preserving FIFO among ready)
+        var gate = new InvoiceOcrChildBridge.DynamicExtractionSlotGate();
+        var (t1, _, ok1, sid1) = gate.BeginWait(2, CancellationToken.None);
+        var (t2, _, ok2, sid2) = gate.BeginWait(2, CancellationToken.None);
+        Check(ok1 && ok2 && sid1 > 0 && sid2 > 0 && gate.InFlight == 2,
+            $"Expected 2 immediate GPU slots acquired (inFlight={gate.InFlight}).");
+
+        var (wNormalA, hNormalA, immA, _) = gate.BeginWait(2, CancellationToken.None);
+        var (wReadyB, hReadyB, immB, _) = gate.BeginWait(2, CancellationToken.None);
+        var (wNormalC, hNormalC, immC, _) = gate.BeginWait(2, CancellationToken.None);
+        var (wReadyD, hReadyD, immD, _) = gate.BeginWait(2, CancellationToken.None);
+        Check(!immA && !immB && !immC && !immD && gate.WaitingCount == 4 && gate.ReadyWaitingCount == 0,
+            $"Expected 4 waiters parked cleanly (waiting={gate.WaitingCount}, ready={gate.ReadyWaitingCount}).");
+
+        // Promote D then B -> FIFO original sequence order must keep B ahead of D inside Priority-0 ready queue!
+        Check(gate.PromoteToReady(hReadyD) && gate.PromoteToReady(hReadyB) && gate.ReadyWaitingCount == 2,
+            $"Expected both D and B promoted to Priority-0 ready queue (ready={gate.ReadyWaitingCount}).");
+
+        // Release slot 1 -> MUST wake B first (NOT A!)
+        gate.Release(sid1);
+        var sidB = wReadyB.GetAwaiter().GetResult();
+        Check(sidB > 0 && !wNormalA.IsCompleted && !wReadyD.IsCompleted,
+            "Freed GPU slot #1 must be handed to oldest PREP_READY invoice (B) ahead of unprepared A.");
+
+        // Release slot 2 -> MUST wake D next (still ahead of unprepared A!)
+        gate.Release(sid2);
+        var sidD = wReadyD.GetAwaiter().GetResult();
+        Check(sidD > 0 && !wNormalA.IsCompleted && !wNormalC.IsCompleted,
+            "Freed GPU slot #2 must be handed to next PREP_READY invoice (D) ahead of unprepared A and C.");
+
+        // TryWithdrawWaiter cleanly cancels cache-hit fast-track waiter C without leaking slots
+        Check(gate.TryWithdrawWaiter(hNormalC) && wNormalC.GetAwaiter().GetResult() == -1L,
+            "TryWithdrawWaiter must remove fast-tracked cache-hit waiter cleanly with sentinel -1.");
+
+        // Release B -> now unprepared A wakes
+        gate.Release(sidB);
+        var sidA = wNormalA.GetAwaiter().GetResult();
+        Check(sidA > 0, "Unprepared waiter A must wake after PREP_READY queue drains.");
+        gate.Release(sidD);
+        gate.Release(sidA);
+        Check(gate.InFlight == 0 && gate.WaitingCount == 0,
+            $"Expected clean drain to 0/0, got {gate.InFlight}/{gate.WaitingCount}.");
+
+        // 2. Multi-GPU Pool persistence & higher-GPU auto-ranking
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v400766-pool-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var cfgPath = Path.Combine(tempDir, "remote_gpu.json");
+            Check(InvoiceOcrChildBridge.TryUpsertRemoteGpuPoolNode(
+                    cfgPath, "http://192.168.1.11:8081", "Suraj", vramGb: 6.0, coResidencyEnabled: false, ocrParallelSlots: 2),
+                "Expected 6 GB Suraj GPU node upsert to succeed.");
+            Check(InvoiceOcrChildBridge.TryUpsertRemoteGpuPoolNode(
+                    cfgPath, "http://192.168.1.22:8081", "Workstation", vramGb: 12.0, coResidencyEnabled: true, ocrParallelSlots: 5),
+                "Expected 12 GB Workstation GPU node upsert to succeed.");
+
+            using var doc = JsonDocument.Parse(File.ReadAllText(cfgPath));
+            var root = doc.RootElement;
+            Check(root.GetProperty("url").GetString() == "http://192.168.1.22:8081" &&
+                  root.GetProperty("hostName").GetString() == "Workstation",
+                "Higher 12 GB GPU must automatically promote to primary url/hostName in remote_gpu.json.");
+            var nodes = root.GetProperty("nodes").EnumerateArray().ToList();
+            Check(nodes.Count == 2 &&
+                  nodes[0].GetProperty("hostName").GetString() == "Workstation" &&
+                  nodes[1].GetProperty("hostName").GetString() == "Suraj",
+                $"Expected ranked 2-GPU pool [Workstation, Suraj] in remote_gpu.json (count={nodes.Count}).");
+
+            // Multi-GPU concurrency allows summing all GPU slots (up to 16)
+            var multiPoolStatus = new InvoiceOcrChildBridge.ComputeSystemStatus(
+                true, "Workstation", "Multi-GPU Pool (2)", "RTX 3060 12GB", 12.0, "CPU", 32.0,
+                "http://192.168.1.22:8081", "Multi-GPU Pool", "7 parallel OCR slots", OcrParallelSlots: 7, OnlineGpuCount: 2);
+            Check(InvoiceOcrChildBridge.ResolveEffectiveExtractionConcurrency(multiPoolStatus) == 8,
+                "Multi-GPU pool with 7 total OCR slots must scale concurrency cleanly to 8.");
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+
+        Console.WriteLine("PASS: v4.0.0.766 Multi-GPU pool auto-ranking, 2-lane PREP_READY priority GPU handoff, and cache-hit fast-track verified.");
     }
 }
