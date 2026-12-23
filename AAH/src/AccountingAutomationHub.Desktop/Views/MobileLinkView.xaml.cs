@@ -105,6 +105,8 @@ public partial class MobileLinkView : UserControl
         {
             _observedVm.PropertyChanged -= OnObservedViewModelPropertyChanged;
             _observedVm.InvoiceConfirmed -= OnVmInvoiceConfirmed;
+            _observedVm.InvoiceRejected -= OnVmInvoiceRejected;
+            _observedVm.ActionNotice -= OnVmActionNotice;
             _observedVm.QueueRefreshStarting -= OnVmQueueRefreshStarting;
             _observedVm.QueueRefreshCompleted -= OnVmQueueRefreshCompleted;
         }
@@ -113,6 +115,8 @@ public partial class MobileLinkView : UserControl
         {
             _observedVm.PropertyChanged += OnObservedViewModelPropertyChanged;
             _observedVm.InvoiceConfirmed += OnVmInvoiceConfirmed;
+            _observedVm.InvoiceRejected += OnVmInvoiceRejected;
+            _observedVm.ActionNotice += OnVmActionNotice;
             _observedVm.QueueRefreshStarting += OnVmQueueRefreshStarting;
             _observedVm.QueueRefreshCompleted += OnVmQueueRefreshCompleted;
         }
@@ -361,18 +365,89 @@ public partial class MobileLinkView : UserControl
         }
     }
 
-    private void OnVmInvoiceConfirmed(string confirmedSummary, string nextSummary)
+    private static readonly Brush ConfirmedBgBrush = FreezeBrush("#F5ECFDF5");
+    private static readonly Brush ConfirmedBorderBrush = FreezeBrush("#16A34A");
+    private static readonly Brush ConfirmedTitleBrush = FreezeBrush("#065F46");
+    private static readonly Brush ConfirmedSubBrush = FreezeBrush("#047857");
+    private static readonly Brush ConfirmedPillBorderBrush = FreezeBrush("#A7F3D0");
+    private static readonly Brush RejectedBgBrush = FreezeBrush("#F5FEF2F2");
+    private static readonly Brush RejectedBorderBrush = FreezeBrush("#DC2626");
+    private static readonly Brush RejectedTitleBrush = FreezeBrush("#991B1B");
+    private static readonly Brush RejectedSubBrush = FreezeBrush("#B91C1C");
+    private static readonly Brush RejectedPillBorderBrush = FreezeBrush("#FECACA");
+    private static readonly Brush NoticeBgBrush = FreezeBrush("#F5FFFBEB");
+    private static readonly Brush NoticeBorderBrush = FreezeBrush("#D97706");
+    private static readonly Brush NoticeTitleBrush = FreezeBrush("#92400E");
+    private static readonly Brush NoticeSubBrush = FreezeBrush("#B45309");
+    private static readonly Brush NoticePillBorderBrush = FreezeBrush("#FDE68A");
+
+    private void OnVmInvoiceConfirmed(string confirmedSummary, string nextSummary) =>
+        ShowFeedbackOverlay(
+            kind: "confirmed",
+            title: "Invoice Confirmed!",
+            detail: string.IsNullOrWhiteSpace(confirmedSummary) ? "Handed to Purchase / Sales" : confirmedSummary,
+            footer: string.IsNullOrWhiteSpace(nextSummary) ? "Returned to queue · handed directly to Purchase / Sales" : $"Next in line: {nextSummary}",
+            holdMs: 650);
+
+    private void OnVmInvoiceRejected(string rejectedSummary, string nextSummary) =>
+        ShowFeedbackOverlay(
+            kind: "rejected",
+            title: "Invoice Rejected!",
+            detail: string.IsNullOrWhiteSpace(rejectedSummary) ? "Removed from queue" : rejectedSummary,
+            footer: string.IsNullOrWhiteSpace(nextSummary) ? "Removed from queue" : $"Next in line: {nextSummary}",
+            holdMs: 650);
+
+    private void OnVmActionNotice(string title, string detail) =>
+        ShowFeedbackOverlay(
+            kind: "notice",
+            title: string.IsNullOrWhiteSpace(title) ? "Review Required" : title,
+            detail: detail,
+            footer: "Click the card or 👁 Eye Quick View to inspect details",
+            holdMs: 1800);
+
+    private void ShowFeedbackOverlay(string kind, string title, string detail, string footer, int holdMs)
     {
-        if (!IsLoaded || !IsVisible) return;
+        if (!IsLoaded || !IsVisible || InvoiceConfirmedOverlay is null) return;
         _confirmAnimVersion++;
         var version = _confirmAnimVersion;
 
-        ConfirmedInvoiceDetailText.Text = string.IsNullOrWhiteSpace(confirmedSummary)
-            ? "Handed to Purchase / Sales"
-            : confirmedSummary;
-        ConfirmedNextLineText.Text = string.IsNullOrWhiteSpace(nextSummary)
-            ? "Queue complete — all invoices verified"
-            : $"Next in line: {nextSummary}";
+        if (kind == "rejected")
+        {
+            InvoiceConfirmedOverlay.Background = RejectedBgBrush;
+            InvoiceConfirmedOverlay.BorderBrush = RejectedBorderBrush;
+            FeedbackIconCircle.Background = RejectedBorderBrush;
+            FeedbackIconPath.Data = Geometry.Parse("M 18,18 L 50,50 M 50,18 L 18,50");
+            ConfirmedOverlayTitleText.Foreground = RejectedTitleBrush;
+            ConfirmedInvoiceDetailText.Foreground = RejectedSubBrush;
+            ConfirmedNextLineBorder.BorderBrush = RejectedPillBorderBrush;
+            ConfirmedNextLineText.Foreground = RejectedTitleBrush;
+        }
+        else if (kind == "notice")
+        {
+            InvoiceConfirmedOverlay.Background = NoticeBgBrush;
+            InvoiceConfirmedOverlay.BorderBrush = NoticeBorderBrush;
+            FeedbackIconCircle.Background = NoticeBorderBrush;
+            FeedbackIconPath.Data = Geometry.Parse("M 34,14 L 34,40 M 34,50 L 34,53");
+            ConfirmedOverlayTitleText.Foreground = NoticeTitleBrush;
+            ConfirmedInvoiceDetailText.Foreground = NoticeSubBrush;
+            ConfirmedNextLineBorder.BorderBrush = NoticePillBorderBrush;
+            ConfirmedNextLineText.Foreground = NoticeTitleBrush;
+        }
+        else
+        {
+            InvoiceConfirmedOverlay.Background = ConfirmedBgBrush;
+            InvoiceConfirmedOverlay.BorderBrush = ConfirmedBorderBrush;
+            FeedbackIconCircle.Background = ConfirmedBorderBrush;
+            FeedbackIconPath.Data = Geometry.Parse("M 14,34 L 28,48 L 54,20");
+            ConfirmedOverlayTitleText.Foreground = ConfirmedTitleBrush;
+            ConfirmedInvoiceDetailText.Foreground = ConfirmedSubBrush;
+            ConfirmedNextLineBorder.BorderBrush = ConfirmedPillBorderBrush;
+            ConfirmedNextLineText.Foreground = ConfirmedTitleBrush;
+        }
+
+        ConfirmedOverlayTitleText.Text = title;
+        ConfirmedInvoiceDetailText.Text = detail;
+        ConfirmedNextLineText.Text = footer;
 
         InvoiceConfirmedOverlay.BeginAnimation(OpacityProperty, null);
         ConfirmedOverlayScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
@@ -389,11 +464,12 @@ public partial class MobileLinkView : UserControl
 
         var easeOut = new CubicEase { EasingMode = EasingMode.EaseOut };
         var popEase = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.45 };
-        InvoiceConfirmedOverlay.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(160)) { EasingFunction = easeOut });
-        ConfirmedOverlayScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.86, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = popEase });
-        ConfirmedOverlayScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.86, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = popEase });
+        InvoiceConfirmedOverlay.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150)) { EasingFunction = easeOut });
+        ConfirmedOverlayScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.86, 1.0, TimeSpan.FromMilliseconds(210)) { EasingFunction = popEase });
+        ConfirmedOverlayScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.86, 1.0, TimeSpan.FromMilliseconds(210)) { EasingFunction = popEase });
 
-        var holdTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(480) };
+        var slideReview = kind != "notice" && InvoiceReviewContentHost.IsVisible;
+        var holdTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(holdMs) };
         holdTimer.Tick += (_, _) =>
         {
             holdTimer.Stop();
@@ -406,12 +482,15 @@ public partial class MobileLinkView : UserControl
                     ResetConfirmedOverlay();
             };
             InvoiceConfirmedOverlay.BeginAnimation(OpacityProperty, fadeOut);
-            ConfirmedOverlaySlide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, -48, TimeSpan.FromMilliseconds(220)) { EasingFunction = easeOut });
+            ConfirmedOverlaySlide.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(0, -40, TimeSpan.FromMilliseconds(220)) { EasingFunction = easeOut });
 
-            InvoiceReviewSlideTransform.X = 36;
-            InvoiceReviewContentHost.Opacity = 0.25;
-            InvoiceReviewSlideTransform.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(36, 0, TimeSpan.FromMilliseconds(240)) { EasingFunction = easeOut });
-            InvoiceReviewContentHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1.0, TimeSpan.FromMilliseconds(240)) { EasingFunction = easeOut });
+            if (slideReview)
+            {
+                InvoiceReviewSlideTransform.X = 36;
+                InvoiceReviewContentHost.Opacity = 0.25;
+                InvoiceReviewSlideTransform.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(36, 0, TimeSpan.FromMilliseconds(240)) { EasingFunction = easeOut });
+                InvoiceReviewContentHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0.25, 1.0, TimeSpan.FromMilliseconds(240)) { EasingFunction = easeOut });
+            }
         };
         holdTimer.Start();
     }
@@ -593,8 +672,9 @@ public partial class MobileLinkView : UserControl
 
     private void GridCard_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        // Ignore clicks on the multi-select CheckBox so checking cards for Link Pages never opens the popup
-        if (e.OriginalSource is DependencyObject dep && FindVisualAncestor<CheckBox>(dep) is not null)
+        // Ignore clicks on the multi-select CheckBox or top-right card quick-action buttons (Eye, ✓, ✕)
+        if (e.OriginalSource is DependencyObject dep &&
+            (FindVisualAncestor<CheckBox>(dep) is not null || FindVisualAncestor<Button>(dep) is not null))
             return;
         if (DataContext is MobileLinkViewModel vm &&
             sender is FrameworkElement fe &&
@@ -605,12 +685,53 @@ public partial class MobileLinkView : UserControl
         }
     }
 
+    private void CardQuickPeek_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (DataContext is MobileLinkViewModel vm &&
+            sender is FrameworkElement fe &&
+            fe.DataContext is AccountingAutomationHub.Desktop.Services.MobileInvoiceQueueItem item)
+        {
+            vm.OpenGridQuickPeek(item);
+        }
+    }
+
+    private void CardQuickConfirm_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (DataContext is MobileLinkViewModel vm &&
+            sender is FrameworkElement fe &&
+            fe.DataContext is AccountingAutomationHub.Desktop.Services.MobileInvoiceQueueItem item)
+        {
+            vm.QuickConfirmCard(item);
+        }
+    }
+
+    private void CardQuickReject_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        if (DataContext is MobileLinkViewModel vm &&
+            sender is FrameworkElement fe &&
+            fe.DataContext is AccountingAutomationHub.Desktop.Services.MobileInvoiceQueueItem item)
+        {
+            vm.QuickRejectCard(item);
+        }
+    }
+
     private void GridBackdrop_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        if (DataContext is MobileLinkViewModel vm && vm.IsGridVerificationOpen)
+        if (DataContext is MobileLinkViewModel vm)
         {
-            vm.CloseGridVerification();
-            e.Handled = true;
+            if (vm.IsGridQuickPeekOpen)
+            {
+                vm.CloseGridQuickPeek();
+                e.Handled = true;
+            }
+            else if (vm.IsGridVerificationOpen)
+            {
+                vm.CloseGridVerification();
+                e.Handled = true;
+            }
         }
     }
 
@@ -623,6 +744,18 @@ public partial class MobileLinkView : UserControl
         }
     }
 
+    private void GridAutoFitScrollViewer_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (DataContext is MobileLinkViewModel vm && e.NewSize.Width > 100.0)
+            vm.UpdateGridViewportWidth(e.NewSize.Width);
+    }
+
+    private void VerificationWorkspaceCard_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (DataContext is MobileLinkViewModel vm && e.NewSize.Width > 100.0)
+            vm.UpdateVerificationViewportWidth(e.NewSize.Width);
+    }
+
     private void MobileLinkView_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (DataContext is not MobileLinkViewModel vm)
@@ -631,12 +764,21 @@ public partial class MobileLinkView : UserControl
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         var mods = Keyboard.Modifiers;
 
-        if (mods == ModifierKeys.None && key == Key.Escape && vm.IsGridViewMode && vm.IsGridVerificationOpen)
+        if (mods == ModifierKeys.None && key == Key.Escape)
         {
-            CommitActiveEdits();
-            vm.CloseGridVerification();
-            e.Handled = true;
-            return;
+            if (vm.IsGridQuickPeekOpen)
+            {
+                vm.CloseGridQuickPeek();
+                e.Handled = true;
+                return;
+            }
+            if (vm.IsGridViewMode && vm.IsGridVerificationOpen)
+            {
+                CommitActiveEdits();
+                vm.CloseGridVerification();
+                e.Handled = true;
+                return;
+            }
         }
 
         if (mods == ModifierKeys.Control && key == Key.Enter)

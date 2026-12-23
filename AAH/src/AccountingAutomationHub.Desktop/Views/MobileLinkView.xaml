@@ -8,7 +8,7 @@
              PreviewKeyDown="MobileLinkView_PreviewKeyDown">
     <UserControl.Resources>
         <DataTemplate x:Key="MobileQueueCardTemplate">
-            <Border CornerRadius="6" Padding="7,6" ClipToBounds="True">
+            <Border CornerRadius="6" Padding="6,4" ClipToBounds="True">
                 <Border.Style>
                     <Style TargetType="Border">
                         <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}"/>
@@ -43,138 +43,215 @@
                     </Style>
                 </Border.Style>
                 <Grid>
-                    <Canvas Tag="QueueScannerCanvas" IsHitTestVisible="False" ClipToBounds="True" Margin="-7,-6"/>
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <CheckBox Grid.Column="0" IsChecked="{Binding IsCheckedForLink, Mode=TwoWay}" VerticalAlignment="Top" Margin="0,2,6,0"
-                                  ToolTip="Check 2 or more scans to link into one multi-page invoice"/>
-                        <StackPanel Grid.Column="1">
-                            <WrapPanel Margin="0,0,0,3">
-                                <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="3" Padding="4,1" Margin="0,0,4,2">
-                                    <TextBlock Text="{Binding QueuePositionBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                </Border>
-                                <Border CornerRadius="3" Padding="5,1" Margin="0,0,4,2">
-                                    <Border.Style>
-                                        <Style TargetType="Border">
-                                            <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+                    <Canvas Tag="QueueScannerCanvas" IsHitTestVisible="False" ClipToBounds="True" Margin="-6,-4"/>
+                    <StackPanel>
+                        <DockPanel LastChildFill="True" Margin="0,0,0,2">
+                            <!-- Card Top-Right Quick Actions: Eye Preview (all cards) + Green ✓ Confirm (green cards) / Red ✕ Reject (red cards) -->
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="4,0,0,0">
+                                <Button Click="CardQuickPeek_Click" Width="22" Height="19" Margin="0,0,3,0" Cursor="Hand"
+                                        ToolTip="Quick View full invoice photo &amp; summary without opening the edit panel — verify directly from outside">
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border x:Name="EyeBg" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                                                    BorderThickness="1" CornerRadius="4">
+                                                <TextBlock Text="👁" FontSize="10.5" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                                           Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="EyeBg" Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+                                                    <Setter TargetName="EyeBg" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                </Button>
+                                <!-- Green ✓ Quick Confirm (shown ONLY on green Ready cards) -->
+                                <Button Click="CardQuickConfirm_Click" Width="22" Height="19" Cursor="Hand"
+                                        ToolTip="Accept &amp; Confirm this ready invoice directly from here">
+                                    <Button.Style>
+                                        <Style TargetType="Button">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
                                             <Style.Triggers>
-                                                <DataTrigger Binding="{Binding IsScanning}" Value="True">
-                                                    <Setter Property="Background" Value="{DynamicResource InfoBrush}"/>
-                                                </DataTrigger>
                                                 <DataTrigger Binding="{Binding IsReadyForReview}" Value="True">
-                                                    <Setter Property="Background" Value="{DynamicResource SuccessBrush}"/>
+                                                    <Setter Property="Visibility" Value="Visible"/>
                                                 </DataTrigger>
-                                                <DataTrigger Binding="{Binding NeedsReviewAttention}" Value="True">
-                                                    <Setter Property="Background" Value="{DynamicResource WarningBrush}"/>
-                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border x:Name="TickBg" Background="#16A34A" BorderBrush="#15803D" BorderThickness="1" CornerRadius="4">
+                                                <TextBlock Text="✓" FontSize="11.5" FontWeight="Bold" Foreground="White"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="TickBg" Property="Background" Value="#15803D"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                </Button>
+                                <!-- Red ✕ Quick Reject (shown ONLY on red Error / Duplicate cards) -->
+                                <Button Click="CardQuickReject_Click" Width="22" Height="19" Cursor="Hand"
+                                        ToolTip="Reject &amp; remove this invoice directly from here">
+                                    <Button.Style>
+                                        <Style TargetType="Button">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                            <Style.Triggers>
                                                 <DataTrigger Binding="{Binding IsOcrError}" Value="True">
-                                                    <Setter Property="Background" Value="{DynamicResource ActionRequiredBrush}"/>
+                                                    <Setter Property="Visibility" Value="Visible"/>
                                                 </DataTrigger>
                                                 <DataTrigger Binding="{Binding IsDuplicate}" Value="True">
-                                                    <Setter Property="Background" Value="{DynamicResource ActionRequiredBrush}"/>
+                                                    <Setter Property="Visibility" Value="Visible"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
-                                    </Border.Style>
-                                    <TextBlock Text="{Binding QueueStateBadgeText}" FontSize="9.5" FontWeight="Bold">
-                                        <TextBlock.Style>
-                                            <Style TargetType="TextBlock">
-                                                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
-                                                <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding IsScanning}" Value="True">
-                                                        <Setter Property="Foreground" Value="White"/>
-                                                    </DataTrigger>
-                                                    <DataTrigger Binding="{Binding IsReadyForReview}" Value="True">
-                                                        <Setter Property="Foreground" Value="White"/>
-                                                    </DataTrigger>
-                                                    <DataTrigger Binding="{Binding NeedsReviewAttention}" Value="True">
-                                                        <Setter Property="Foreground" Value="White"/>
-                                                    </DataTrigger>
-                                                    <DataTrigger Binding="{Binding IsOcrError}" Value="True">
-                                                        <Setter Property="Foreground" Value="White"/>
-                                                    </DataTrigger>
-                                                    <DataTrigger Binding="{Binding IsDuplicate}" Value="True">
-                                                        <Setter Property="Foreground" Value="White"/>
-                                                    </DataTrigger>
-                                                </Style.Triggers>
-                                            </Style>
-                                        </TextBlock.Style>
-                                    </TextBlock>
-                                </Border>
-                                <Border Background="{DynamicResource WarningBrush}" CornerRadius="3" Padding="5,1" Margin="0,0,4,2"
-                                        Visibility="{Binding IsNextInLine, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                    <TextBlock Text="NEXT IN LINE" FontSize="9.5" FontWeight="Bold" Foreground="White"/>
-                                </Border>
-                                <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2">
-                                    <Border.Style>
-                                        <Style TargetType="Border">
-                                            <Setter Property="Visibility" Value="Visible"/>
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding PageBadgeText}" Value="">
-                                                    <Setter Property="Visibility" Value="Collapsed"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Border.Style>
-                                    <TextBlock Text="{Binding PageBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/>
-                                </Border>
-                                <Border Background="{DynamicResource SuccessSoftBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2" ToolTip="{Binding MultiPageHint}">
-                                    <Border.Style>
-                                        <Style TargetType="Border">
-                                            <Setter Property="Visibility" Value="Visible"/>
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding MultiPageHintBadgeText}" Value="">
-                                                    <Setter Property="Visibility" Value="Collapsed"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Border.Style>
-                                    <TextBlock Text="{Binding MultiPageHintBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}"/>
-                                </Border>
-                                <Border Background="{DynamicResource InfoBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2"
-                                        Visibility="{Binding IsDetectedBankStatement, Converter={StaticResource BooleanToVisibilityConverter}}"
-                                        ToolTip="Detected as a Bank Statement. Check all pages if multi-page and click 'Send to Bank OCR'.">
-                                    <TextBlock Text="BANK STATEMENT" FontSize="9.5" FontWeight="Bold" Foreground="White"/>
-                                </Border>
-                                <Border Background="{DynamicResource ActionRequiredSoftBrush}" CornerRadius="3" Padding="4,1" Margin="0,0,4,2" ToolTip="{Binding DuplicateDetail}">
-                                    <Border.Style>
-                                        <Style TargetType="Border">
-                                            <Setter Property="Visibility" Value="Visible"/>
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding DuplicateBadgeText}" Value="">
-                                                    <Setter Property="Visibility" Value="Collapsed"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </Border.Style>
-                                    <TextBlock Text="{Binding DuplicateBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource ActionRequiredTextBrush}"/>
-                                </Border>
-                            </WrapPanel>
-                            <TextBlock Text="{Binding DisplayName}" TextWrapping="Wrap" FontWeight="SemiBold"/>
-                            <TextBlock Text="{Binding RecognitionMode}" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                            <TextBlock Text="{Binding TimingBadgeText}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Margin="0,1,0,0">
-                                <TextBlock.Style>
-                                    <Style TargetType="TextBlock">
-                                        <Setter Property="Visibility" Value="Visible"/>
+                                    </Button.Style>
+                                    <Button.Template>
+                                        <ControlTemplate TargetType="Button">
+                                            <Border x:Name="CrossBg" Background="#DC2626" BorderBrush="#B91C1C" BorderThickness="1" CornerRadius="4">
+                                                <TextBlock Text="✕" FontSize="10.5" FontWeight="Bold" Foreground="White"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                            <ControlTemplate.Triggers>
+                                                <Trigger Property="IsMouseOver" Value="True">
+                                                    <Setter TargetName="CrossBg" Property="Background" Value="#B91C1C"/>
+                                                </Trigger>
+                                            </ControlTemplate.Triggers>
+                                        </ControlTemplate>
+                                    </Button.Template>
+                                </Button>
+                            </StackPanel>
+                            <WrapPanel VerticalAlignment="Center">
+                            <CheckBox IsChecked="{Binding IsCheckedForLink, Mode=TwoWay}" VerticalAlignment="Center" Margin="0,0,5,1"
+                                      ToolTip="Check 2 or more scans to link into one multi-page invoice"/>
+                            <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="3" Padding="4,0.5" Margin="0,0,4,1">
+                                <TextBlock Text="{Binding QueuePositionBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                            </Border>
+                            <Border CornerRadius="3" Padding="5,0.5" Margin="0,0,4,1">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
                                         <Style.Triggers>
-                                            <Trigger Property="Text" Value="">
-                                                <Setter Property="Visibility" Value="Collapsed"/>
-                                            </Trigger>
+                                            <DataTrigger Binding="{Binding IsScanning}" Value="True">
+                                                <Setter Property="Background" Value="{DynamicResource InfoBrush}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsReadyForReview}" Value="True">
+                                                <Setter Property="Background" Value="{DynamicResource SuccessBrush}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding NeedsReviewAttention}" Value="True">
+                                                <Setter Property="Background" Value="{DynamicResource WarningBrush}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsOcrError}" Value="True">
+                                                <Setter Property="Background" Value="{DynamicResource ActionRequiredBrush}"/>
+                                            </DataTrigger>
+                                            <DataTrigger Binding="{Binding IsDuplicate}" Value="True">
+                                                <Setter Property="Background" Value="{DynamicResource ActionRequiredBrush}"/>
+                                            </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
-                                </TextBlock.Style>
-                            </TextBlock>
-                            <TextBlock Text="{Binding ReceivedUtc, StringFormat={}{0:dd.MM.yyyy HH:mm:ss}}" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                        </StackPanel>
-                    </Grid>
+                                </Border.Style>
+                                <TextBlock Text="{Binding QueueStateBadgeText}" FontSize="9.5" FontWeight="Bold">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsScanning}" Value="True">
+                                                    <Setter Property="Foreground" Value="White"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsReadyForReview}" Value="True">
+                                                    <Setter Property="Foreground" Value="White"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding NeedsReviewAttention}" Value="True">
+                                                    <Setter Property="Foreground" Value="White"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsOcrError}" Value="True">
+                                                    <Setter Property="Foreground" Value="White"/>
+                                                </DataTrigger>
+                                                <DataTrigger Binding="{Binding IsDuplicate}" Value="True">
+                                                    <Setter Property="Foreground" Value="White"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Border>
+                            <Border Background="{DynamicResource WarningBrush}" CornerRadius="3" Padding="5,0.5" Margin="0,0,4,1"
+                                    Visibility="{Binding IsNextInLine, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                <TextBlock Text="NEXT IN LINE" FontSize="9.5" FontWeight="Bold" Foreground="White"/>
+                            </Border>
+                            <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="3" Padding="4,0.5" Margin="0,0,4,1">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding PageBadgeText}" Value="">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <TextBlock Text="{Binding PageBadgeText}" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/>
+                            </Border>
+                            <Border Background="{DynamicResource SuccessSoftBrush}" CornerRadius="3" Padding="4,0.5" Margin="0,0,4,1" ToolTip="{Binding MultiPageHint}">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding MultiPageHintBadgeText}" Value="">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <TextBlock Text="{Binding MultiPageHintBadgeText}" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}"/>
+                            </Border>
+                            <Border Background="{DynamicResource InfoBrush}" CornerRadius="3" Padding="4,0.5" Margin="0,0,4,1"
+                                    Visibility="{Binding IsDetectedBankStatement, Converter={StaticResource BooleanToVisibilityConverter}}"
+                                    ToolTip="Detected as a Bank Statement. Check all pages if multi-page and click 'Send to Bank OCR'.">
+                                <TextBlock Text="BANK STATEMENT" FontSize="9.5" FontWeight="Bold" Foreground="White"/>
+                            </Border>
+                            <Border Background="{DynamicResource ActionRequiredSoftBrush}" CornerRadius="3" Padding="4,0.5" Margin="0,0,4,1" ToolTip="{Binding DuplicateDetail}">
+                                <Border.Style>
+                                    <Style TargetType="Border">
+                                        <Setter Property="Visibility" Value="Visible"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding DuplicateBadgeText}" Value="">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Border.Style>
+                                <TextBlock Text="{Binding DuplicateBadgeText}" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource ActionRequiredTextBrush}"/>
+                            </Border>
+                            </WrapPanel>
+                        </DockPanel>
+                        <TextBlock Text="{Binding DisplayName}" TextWrapping="Wrap" FontSize="12" FontWeight="SemiBold" LineHeight="15.5"/>
+                        <TextBlock Text="{Binding TimingBadgeText}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" Margin="0,1,0,0" TextTrimming="CharacterEllipsis">
+                            <TextBlock.Style>
+                                <Style TargetType="TextBlock">
+                                    <Setter Property="Visibility" Value="Visible"/>
+                                    <Style.Triggers>
+                                        <Trigger Property="Text" Value="">
+                                            <Setter Property="Visibility" Value="Collapsed"/>
+                                        </Trigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </TextBlock.Style>
+                        </TextBlock>
+                        <TextBlock FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0">
+                            <Run Text="{Binding RecognitionMode, Mode=OneWay}"/>
+                            <Run Text=" · "/>
+                            <Run Text="{Binding ReceivedUtc, Mode=OneWay, StringFormat={}{0:dd.MM.yy HH:mm}}"/>
+                        </TextBlock>
+                    </StackPanel>
                 </Grid>
             </Border>
         </DataTemplate>
     </UserControl.Resources>
-    <Grid Margin="10">
+    <Grid Margin="6,4,6,4">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -182,7 +259,7 @@
         </Grid.RowDefinitions>
 
         <!-- Responsive 2-row header controls so buttons wrap gracefully when restored/narrower -->
-        <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,7" Padding="8,5">
+        <Border Grid.Row="0" Style="{StaticResource CardBorderStyle}" Margin="0,0,0,4" Padding="7,4">
             <StackPanel>
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -249,29 +326,29 @@
                         </StackPanel>
                     </Border>
                 </Grid>
-                <WrapPanel Orientation="Horizontal" Margin="0,5,0,0" Visibility="Visible">
-                    <Button Content="Refresh" Command="{Binding RefreshCommand}" behaviors:MotionBehaviors.SpinOnClick="True" Padding="10,4" Margin="0,0,6,2"/>
-                    <Button Content="Retry OCR" Command="{Binding RetryOcrCommand}" behaviors:MotionBehaviors.SpinOnClick="True" Padding="10,4" Margin="0,0,6,2"
+                <WrapPanel Orientation="Horizontal" Margin="0,3,0,0" Visibility="Visible">
+                    <Button Content="Refresh" Command="{Binding RefreshCommand}" behaviors:MotionBehaviors.SpinOnClick="True" Padding="8,2.5" Margin="0,0,5,1"/>
+                    <Button Content="Retry OCR" Command="{Binding RetryOcrCommand}" behaviors:MotionBehaviors.SpinOnClick="True" Padding="8,2.5" Margin="0,0,5,1"
                             ToolTip="Force a fresh deep OCR re-run on the selected queued scan (bypasses caches and repeats full extraction); no duplicate import."/>
-                    <Button Content="Run InvoiceVision OCR" Command="{Binding RetryChildStage1Command}" behaviors:MotionBehaviors.SpinOnClick="True" Padding="9,4" Margin="0,0,6,2"
+                    <Button Content="Run InvoiceVision OCR" Command="{Binding RetryChildStage1Command}" behaviors:MotionBehaviors.SpinOnClick="True" Padding="8,2.5" Margin="0,0,5,1"
                             ToolTip="Force a fresh deep InvoiceVision v2 re-run (bypasses OCR &amp; region caches, ignores unconfirmed rules, and runs full cross-check)."/>
-                    <Button Content="View in InvoiceVision" Command="{Binding OpenInInvoiceOcrCommand}" Padding="9,4" Margin="0,0,6,2"
+                    <Button Content="View in InvoiceVision" Command="{Binding OpenInInvoiceOcrCommand}" Padding="8,2.5" Margin="0,0,5,1"
                             ToolTip="Open the original Phone Link photo and extracted rows side-by-side in InvoiceVision Child v2."/>
-                    <Button Content="Reload IV Edits" Command="{Binding ReloadFromInvoiceVisionCommand}" Padding="9,4" Margin="0,0,6,2"
+                    <Button Content="Reload IV Edits" Command="{Binding ReloadFromInvoiceVisionCommand}" Padding="8,2.5" Margin="0,0,5,1"
                             ToolTip="Reload edits saved from InvoiceVision Child (Save &amp; Pass to AAH / Save Verified JSON) into this Mapping view."/>
-                    <Button Content="AI Analyze" Command="{Binding AnalyzeWithAiCommand}" Padding="9,4" Margin="0,0,6,2"
+                    <Button Content="AI Analyze" Command="{Binding AnalyzeWithAiCommand}" Padding="8,2.5" Margin="0,0,5,1"
                             ToolTip="Run offline AI GST diagnostic + local Qwen3-VL-4B explanation on this invoice."/>
-                    <Button Content="Teach AI" Command="{Binding TeachAiMemoryCommand}" Padding="9,4" Margin="0,0,6,2"
+                    <Button Content="Teach AI" Command="{Binding TeachAiMemoryCommand}" Padding="8,2.5" Margin="0,0,5,1"
                             ToolTip="Save verified supplier name, GSTIN, mode &amp; HSN rates into local Self-Learning AI Memory."/>
-                    <Button Content="Party Ledger Mapping" Command="{Binding OpenPartyLedgerMappingCommand}" Padding="9,4" Margin="0,0,6,2"
+                    <Button Content="Party Ledger Mapping" Command="{Binding OpenPartyLedgerMappingCommand}" Padding="8,2.5" Margin="0,0,5,1"
                             ToolTip="Open Party Ledger Mapping &amp; alias consolidation for Purchase / Sales."/>
-                    <Button Content="ⓘ" Width="22" Height="22" Padding="0" Margin="0,0,0,2" VerticalAlignment="Center"
+                    <Button Content="ⓘ" Width="21" Height="21" Padding="0" Margin="0,0,0,1" VerticalAlignment="Center"
                             Tag="AAH sends the authenticated Phone Link photo to InvoiceVision Child v2 (LightOnOCR-2-1B + Qwen3-VL-4B hybrid) and uses Offline AI Memory + AI Analyst for 1-shot supplier learning."
                             Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
                 </WrapPanel>
                 <!-- Live Queue Telemetry Strip: In Queue / Scanning / Ready / Errors / Completed -->
-                <WrapPanel Orientation="Horizontal" Margin="0,6,0,0">
-                    <Border Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="12" Padding="9,3" Margin="0,0,6,2">
+                <WrapPanel Orientation="Horizontal" Margin="0,3,0,0">
+                    <Border Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="11" Padding="8,2" Margin="0,0,5,1">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Text="In Queue" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
                             <TextBlock Text="{Binding InQueueCount}" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
@@ -332,9 +409,9 @@
                             </TextBlock>
                         </StackPanel>
                     </Border>
-                    <Border Background="{DynamicResource SuccessSoftBrush}" BorderBrush="{DynamicResource SuccessBrush}" BorderThickness="1" CornerRadius="12" Padding="9,3" Margin="0,0,6,2" ToolTip="{Binding CompletedScopeToolTip}">
+                    <Border Background="{DynamicResource SuccessSoftBrush}" BorderBrush="{DynamicResource SuccessBrush}" BorderThickness="1" CornerRadius="11" Padding="8,2" Margin="0,0,5,1" ToolTip="{Binding CompletedScopeToolTip}">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <TextBlock Text="✓ Completed" FontSize="11" Foreground="{DynamicResource SuccessTextBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                            <TextBlock Text="✓ Confirmed" FontSize="11" Foreground="{DynamicResource SuccessTextBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
                             <TextBlock Text="{Binding CompletedCount}" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource SuccessTextBrush}" VerticalAlignment="Center"/>
                             <Button Command="{Binding ToggleCompletedScopeCommand}"
                                     Content="{Binding CompletedScopeLabel}"
@@ -371,8 +448,49 @@
                             </Button>
                         </StackPanel>
                     </Border>
+                    <Border CornerRadius="11" BorderThickness="1" Padding="8,2" Margin="0,0,5,1"
+                            ToolTip="Rejected invoices removed in this batch">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}"/>
+                                <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding HasRejectedCount}" Value="True">
+                                        <Setter Property="Background" Value="{DynamicResource ActionRequiredSoftBrush}"/>
+                                        <Setter Property="BorderBrush" Value="{DynamicResource ActionRequiredBrush}"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock Text="✕ Rejected" FontSize="11" Margin="0,0,5,0" VerticalAlignment="Center">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding HasRejectedCount}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource ActionRequiredTextBrush}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                            <TextBlock Text="{Binding BatchRejectedCount}" FontSize="12" FontWeight="Bold" VerticalAlignment="Center">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding HasRejectedCount}" Value="True">
+                                                <Setter Property="Foreground" Value="{DynamicResource ActionRequiredTextBrush}"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </StackPanel>
+                    </Border>
                 </WrapPanel>
-                <Border Margin="0,5,0,0" Padding="8,4" CornerRadius="4"
+                <Border Margin="0,3,0,0" Padding="7,2.5" CornerRadius="4"
                         Background="{Binding ComputeBannerBackground}"
                         BorderBrush="{Binding ComputeBannerBorder}" BorderThickness="1">
                     <Grid>
@@ -392,8 +510,8 @@
         </Border>
 
         <Grid Grid.Row="1">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="275"/><ColumnDefinition Width="12"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-            <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Visibility="{Binding SplitViewVisibility}">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="270"/><ColumnDefinition Width="8"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Style="{StaticResource CardBorderStyle}" Padding="8,6" Visibility="{Binding SplitViewVisibility}">
                 <Grid>
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                     <StackPanel Margin="0,0,0,8">
@@ -489,9 +607,9 @@
                 </Grid>
             </Border>
 
-            <!-- NEW Full-Width Merged Bottom Panel (Grid Mode: exact current card style + Grid Styles + Manual Count) -->
+            <!-- NEW Full-Width Merged Bottom Panel (Grid Mode: edge-to-edge responsive card grid + Grid Styles + Manual Count) -->
             <Border x:Name="GridQueueCard" Grid.Column="0" Grid.ColumnSpan="3" Style="{StaticResource CardBorderStyle}"
-                    Visibility="{Binding GridViewVisibility}" Padding="10,8">
+                    Visibility="{Binding GridViewVisibility}" Padding="6,5">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -500,8 +618,8 @@
                     </Grid.RowDefinitions>
 
                     <!-- Slim Unified Grid Toolbar: Search + Status Filters + Grid Style + Manual Count + Queue Tools -->
-                    <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,8" VerticalAlignment="Center">
-                        <Grid Width="210" Margin="0,0,6,4">
+                    <WrapPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,4" VerticalAlignment="Center">
+                        <Grid Width="195" Margin="0,0,5,2">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
@@ -509,11 +627,11 @@
                             <Grid Grid.Column="0">
                                 <TextBox x:Name="GridSearchBox"
                                          Text="{Binding QueueSearchText, UpdateSourceTrigger=PropertyChanged}"
-                                         Padding="6,4" FontSize="11.5"
+                                         Padding="5,2.5" FontSize="11"
                                          ToolTip="Search queue by counterparty, invoice number, file name, GSTIN, PAN, date, or total."/>
                                 <TextBlock Text="Search queue (name, inv #, total)..."
                                            Foreground="{DynamicResource TextSecondaryBrush}"
-                                           Margin="8,5,6,4" FontSize="11" IsHitTestVisible="False" Opacity="0.7">
+                                           Margin="7,3.5,5,2.5" FontSize="10.5" IsHitTestVisible="False" Opacity="0.7">
                                     <TextBlock.Style>
                                         <Style TargetType="TextBlock">
                                             <Setter Property="Visibility" Value="Collapsed"/>
@@ -527,11 +645,11 @@
                                 </TextBlock>
                             </Grid>
                             <Button Grid.Column="1" Content="✕" Command="{Binding ClearQueueSearchCommand}"
-                                    Padding="6,4" Margin="3,0,0,0" FontSize="11" ToolTip="Clear search filter"/>
+                                    Padding="5,2.5" Margin="2,0,0,0" FontSize="10.5" ToolTip="Clear search filter"/>
                         </Grid>
 
                         <!-- Status Filter Chips -->
-                        <Button Command="{Binding SetGridFilterAllCommand}" Padding="9,4" Margin="0,0,4,4" FontSize="11" FontWeight="SemiBold">
+                        <Button Command="{Binding SetGridFilterAllCommand}" Padding="7,2.5" Margin="0,0,3,2" FontSize="11" FontWeight="SemiBold">
                             <Button.Content>
                                 <TextBlock Text="{Binding InQueueCount, StringFormat=All ({0})}"/>
                             </Button.Content>
@@ -550,7 +668,7 @@
                                 </Style>
                             </Button.Style>
                         </Button>
-                        <Button Command="{Binding SetGridFilterReadyCommand}" Padding="9,4" Margin="0,0,4,4" FontSize="11" FontWeight="SemiBold">
+                        <Button Command="{Binding SetGridFilterReadyCommand}" Padding="7,2.5" Margin="0,0,3,2" FontSize="11" FontWeight="SemiBold">
                             <Button.Content>
                                 <TextBlock Text="{Binding ReadyCount, StringFormat=Ready ({0})}"/>
                             </Button.Content>
@@ -568,7 +686,7 @@
                                 </Style>
                             </Button.Style>
                         </Button>
-                        <Button Command="{Binding SetGridFilterScanningCommand}" Padding="9,4" Margin="0,0,4,4" FontSize="11" FontWeight="SemiBold">
+                        <Button Command="{Binding SetGridFilterScanningCommand}" Padding="7,2.5" Margin="0,0,3,2" FontSize="11" FontWeight="SemiBold">
                             <Button.Content>
                                 <TextBlock Text="{Binding ScanningCount, StringFormat=Scanning ({0})}"/>
                             </Button.Content>
@@ -586,7 +704,7 @@
                                 </Style>
                             </Button.Style>
                         </Button>
-                        <Button Command="{Binding SetGridFilterErrorsCommand}" Padding="9,4" Margin="0,0,8,4" FontSize="11" FontWeight="SemiBold">
+                        <Button Command="{Binding SetGridFilterErrorsCommand}" Padding="7,2.5" Margin="0,0,6,2" FontSize="11" FontWeight="SemiBold">
                             <Button.Content>
                                 <TextBlock Text="{Binding ErrorCount, StringFormat=Errors/Dup ({0})}"/>
                             </Button.Content>
@@ -606,43 +724,43 @@
                         </Button>
 
                         <!-- Grid Layout Style Selector -->
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,4">
-                            <TextBlock Text="Grid:" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                            <ComboBox Width="106" Height="26" Padding="6,2,2,2" FontSize="11"
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,2">
+                            <TextBlock Text="Grid:" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,3,0"/>
+                            <ComboBox Width="100" Height="24" Padding="5,1,2,1" FontSize="11"
                                       ItemsSource="{Binding GridLayoutStyleOptions}"
                                       SelectedItem="{Binding GridLayoutStyle, Mode=TwoWay}"
                                       ToolTip="Choose Grid Style: Auto-Fit, Compact, Comfortable, Large, or List (full-width rows)"/>
                         </StackPanel>
 
                         <!-- Manual Per-Screen Invoice Count Selector (Type ANY number or pick Auto-Fit) -->
-                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,4">
-                            <TextBlock Text="Show:" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
-                            <ComboBox Width="84" Height="26" Padding="6,2,2,2" FontSize="11"
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,2">
+                            <TextBlock Text="Show:" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="0,0,3,0"/>
+                            <ComboBox Width="78" Height="24" Padding="5,1,2,1" FontSize="11"
                                       IsEditable="True"
                                       ItemsSource="{Binding GridManualCountPresets}"
                                       Text="{Binding GridManualCountText, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
                                       SelectedItem="{Binding GridManualCountText, Mode=OneWay}"
                                       KeyDown="GridManualCountCombo_KeyDown"
-                                      ToolTip="Enter any manual number (e.g. 6, 9, 12, 15, 20) to display ONLY that exact number of invoices fitted on screen, or choose Auto-Fit to show all."/>
+                                      ToolTip="Enter any manual number (e.g. 6, 9, 10, 12, 15, 20) to display ONLY that exact number of invoices fitted on screen, or choose Auto-Fit to show all."/>
                             <Button Content="Auto" Command="{Binding ClearGridManualCountCommand}"
-                                    Padding="6,3" Margin="3,0,0,0" FontSize="10.5"
+                                    Padding="5,2" Margin="2,0,0,0" FontSize="10.5"
                                     ToolTip="Reset manual count back to Auto-Fit (all invoices)"/>
                         </StackPanel>
 
                         <!-- Queue Action Tools (same commands as Split View) -->
-                        <Button Content="Link Pages" Command="{Binding LinkSelectedScansCommand}" Padding="7,4" Margin="0,0,4,4" FontSize="11"/>
-                        <Button Content="Auto-Link" Command="{Binding AutoLinkMultiPageCommand}" Padding="7,4" Margin="0,0,4,4" FontSize="11"/>
-                        <Button Content="Unlink" Command="{Binding UnlinkSelectedScanCommand}" Padding="7,4" Margin="0,0,4,4" FontSize="11"/>
-                        <Button Content="Remove Dup" Command="{Binding RemoveDuplicateCommand}" Padding="7,4" Margin="0,0,4,4" FontSize="11"/>
-                        <Button Content="Import Photos..." Command="{Binding ImportLocalPhotosCommand}" Padding="7,4" Margin="0,0,4,4" FontSize="11"/>
-                        <Button Content="Send to Bank OCR" Command="{Binding SendToBankOcrCommand}" Padding="7,4" Margin="0,0,4,4" FontSize="11"/>
-                        <Button Content="Backup" Command="{Binding BackupRemainingQueueCommand}" Padding="7,4" Margin="0,0,4,4" FontSize="11"/>
-                        <Button Content="Import Backup" Command="{Binding ImportBackupQueueCommand}" Padding="7,4" Margin="0,0,0,4" FontSize="11"/>
+                        <Button Content="Link Pages" Command="{Binding LinkSelectedScansCommand}" Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"/>
+                        <Button Content="Auto-Link" Command="{Binding AutoLinkMultiPageCommand}" Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"/>
+                        <Button Content="Unlink" Command="{Binding UnlinkSelectedScanCommand}" Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"/>
+                        <Button Content="Remove Dup" Command="{Binding RemoveDuplicateCommand}" Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"/>
+                        <Button Content="Import Photos..." Command="{Binding ImportLocalPhotosCommand}" Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"/>
+                        <Button Content="Send to Bank OCR" Command="{Binding SendToBankOcrCommand}" Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"/>
+                        <Button Content="Backup" Command="{Binding BackupRemainingQueueCommand}" Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"/>
+                        <Button Content="Import Backup" Command="{Binding ImportBackupQueueCommand}" Padding="6,2.5" Margin="0,0,0,2" FontSize="10.5"/>
                     </WrapPanel>
 
                     <!-- Manual Count Pagination Bar (visible when user entered a manual count N > 0) -->
                     <Border Grid.Row="1" Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource BorderBrush}"
-                            BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,0,0,7"
+                            BorderThickness="1" CornerRadius="5" Padding="6,2.5" Margin="0,0,0,4"
                             Visibility="{Binding GridManualPagerVisibility}">
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -650,16 +768,17 @@
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <Button Grid.Column="0" Content="◀ Prev Page" Command="{Binding PrevGridPageCommand}" Padding="9,3" FontSize="11" FontWeight="SemiBold"/>
+                            <Button Grid.Column="0" Content="◀ Prev Page" Command="{Binding PrevGridPageCommand}" Padding="8,2" FontSize="11" FontWeight="SemiBold"/>
                             <TextBlock Grid.Column="1" Text="{Binding GridPageSummaryText}" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                       FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/>
-                            <Button Grid.Column="2" Content="Next Page ▶" Command="{Binding NextGridPageCommand}" Padding="9,3" FontSize="11" FontWeight="SemiBold"/>
+                                       FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}"/>
+                            <Button Grid.Column="2" Content="Next Page ▶" Command="{Binding NextGridPageCommand}" Padding="8,2" FontSize="11" FontWeight="SemiBold"/>
                         </Grid>
                     </Border>
 
-                    <!-- Mode A: Auto-Fit Responsive Scrolling Grid / Wide List (when Manual Count is Auto-Fit / 0) -->
+                    <!-- Mode A: Edge-to-Edge Responsive Scrolling Grid / Wide List (ZERO dead right-side margin!) -->
                     <ScrollViewer x:Name="GridAutoFitScrollViewer" Grid.Row="2"
                                   Visibility="{Binding GridAutoFitVisibility}"
+                                  SizeChanged="GridAutoFitScrollViewer_SizeChanged"
                                   VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <ItemsControl x:Name="GridAutoFitItems" ItemsSource="{Binding GridDisplayItems}">
                             <ItemsControl.Style>
@@ -667,7 +786,7 @@
                                     <Setter Property="ItemsPanel">
                                         <Setter.Value>
                                             <ItemsPanelTemplate>
-                                                <WrapPanel Orientation="Horizontal" IsItemsHost="True"/>
+                                                <UniformGrid Columns="{Binding GridResponsiveColumns}" Rows="0" VerticalAlignment="Top" IsItemsHost="True"/>
                                             </ItemsPanelTemplate>
                                         </Setter.Value>
                                     </Setter>
@@ -686,8 +805,7 @@
                             </ItemsControl.Style>
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border Margin="4" Cursor="Hand"
-                                            Width="{Binding DataContext.GridCardWidth, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                    <Border Margin="2.5" Cursor="Hand" HorizontalAlignment="Stretch"
                                             MouseLeftButtonUp="GridCard_MouseLeftButtonUp">
                                         <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource MobileQueueCardTemplate}"/>
                                     </Border>
@@ -696,40 +814,295 @@
                         </ItemsControl>
                     </ScrollViewer>
 
-                    <!-- Mode B: Manual Count Exact-Screen UniformGrid (ONLY N invoices fitted cleanly on screen!) -->
-                    <ItemsControl x:Name="GridManualUniformItems" Grid.Row="2"
-                                  Visibility="{Binding GridManualUniformVisibility}"
-                                  ItemsSource="{Binding GridDisplayItems}">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <UniformGrid Columns="{Binding GridComputedColumns}" Rows="{Binding GridComputedRows}" IsItemsHost="True"/>
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <Border Margin="4" Cursor="Hand" MouseLeftButtonUp="GridCard_MouseLeftButtonUp">
-                                    <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource MobileQueueCardTemplate}"/>
-                                </Border>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
+                    <!-- Mode B: Manual Count Exact-Screen Grid (compact, zero over-stretching, scrollable if N is large) -->
+                    <ScrollViewer Grid.Row="2" Visibility="{Binding GridManualUniformVisibility}"
+                                  VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl x:Name="GridManualUniformItems" ItemsSource="{Binding GridDisplayItems}">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate>
+                                    <UniformGrid Columns="{Binding GridComputedColumns}" Rows="{Binding GridComputedRows}" VerticalAlignment="Top" IsItemsHost="True"/>
+                                </ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Margin="2.5" Cursor="Hand" HorizontalAlignment="Stretch" MouseLeftButtonUp="GridCard_MouseLeftButtonUp">
+                                        <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource MobileQueueCardTemplate}"/>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                    </ScrollViewer>
                 </Grid>
             </Border>
 
-            <!-- Dimmed Backdrop when Upfront Verification Panel is open over Grid View -->
+            <!-- Dimmed Backdrop when Upfront Verification Panel OR Eye Quick-View is open -->
             <Border Grid.Column="0" Grid.ColumnSpan="3" Panel.ZIndex="20"
                     Background="#8C0F172A" CornerRadius="8"
-                    Visibility="{Binding GridVerificationOverlayVisibility}"
+                    Visibility="{Binding GridAnyOverlayBackdropVisibility}"
                     MouseLeftButtonDown="GridBackdrop_MouseLeftButtonDown"/>
 
-            <!-- Shared Verification Workspace: Right Column in Split View OR Upfront Centered Overlay in Grid View -->
-            <Border x:Name="VerificationWorkspaceCard" ClipToBounds="True">
+            <!-- Eye Quick-View Full Lightbox (view full photo + extracted details + verify/reject right from outside!) -->
+            <Border x:Name="GridQuickPeekCard" Grid.Column="0" Grid.ColumnSpan="3" Panel.ZIndex="28"
+                    Style="{StaticResource CardBorderStyle}" Padding="8,6" Margin="4,2"
+                    BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1.5"
+                    Visibility="{Binding GridQuickPeekOverlayVisibility}" ClipToBounds="True">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <!-- Quick-View Header Bar: Back + Title + Auto-Next + Prev/Next + Edit + Reject + Confirm -->
+                    <Border Grid.Row="0" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                            BorderThickness="0,0,0,1" CornerRadius="5,5,0,0" Padding="6,4" Margin="0,0,0,5">
+                        <DockPanel LastChildFill="True">
+                            <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Content="◀ Back (Esc)" Command="{Binding CloseGridQuickPeekCommand}"
+                                        Padding="8,3" FontSize="11" FontWeight="SemiBold" Margin="0,0,8,0"/>
+                                <Border Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1"
+                                        CornerRadius="4" Padding="6,1.5" Margin="0,0,8,0" VerticalAlignment="Center">
+                                    <TextBlock FontSize="10.5" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}">
+                                        <Run Text="👁 QUICK VIEW · "/>
+                                        <Run Text="{Binding VerifiedDirection, Mode=OneWay}"/>
+                                        <Run Text=" · "/>
+                                        <Run Text="{Binding VerifiedRecognitionMode, Mode=OneWay}"/>
+                                    </TextBlock>
+                                </Border>
+                            </StackPanel>
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                <Border Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1"
+                                        CornerRadius="5" Padding="6,2.5" Margin="0,0,6,0" VerticalAlignment="Center"
+                                        ToolTip="When checked, Confirm or Reject advances to the next invoice inside Quick View; untick to return to the Grid.">
+                                    <CheckBox Content="Auto-Next" IsChecked="{Binding AutoNextInGridMode, Mode=TwoWay}"
+                                              FontWeight="Bold" FontSize="11" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
+                                </Border>
+                                <Button Content="◀ Prev" Command="{Binding PrevInvoiceCommand}" Padding="7,3" Margin="0,0,3,0" FontSize="11"/>
+                                <Button Content="Next ▶" Command="{Binding NextInvoiceCommand}" Padding="7,3" Margin="0,0,6,0" FontSize="11"/>
+                                <Button Content="✎ Edit in Panel" Command="{Binding EditFromQuickPeekCommand}" Padding="8,3" Margin="0,0,6,0" FontSize="11" FontWeight="SemiBold"/>
+                                <Button Content="✕ Reject" Command="{Binding RejectAndNextCommand}" Padding="9,3" Margin="0,0,5,0" FontSize="11" FontWeight="Bold"
+                                        Background="#FEE2E2" Foreground="#B91C1C" BorderBrush="#DC2626"/>
+                                <Button Content="✓ Confirm &amp; Accept" Command="{Binding ConfirmAndNextCommand}" Style="{StaticResource PrimaryButtonStyle}"
+                                        Padding="10,3" Margin="0,0,5,0" FontSize="11" FontWeight="Bold"/>
+                                <Button Content="✕" Command="{Binding CloseGridQuickPeekCommand}" Padding="7,3" FontSize="11" FontWeight="Bold" ToolTip="Close Quick View (Esc)"/>
+                            </StackPanel>
+                            <TextBlock Text="{Binding VerificationOverlayHeaderText}" FontSize="12.5" FontWeight="Bold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Side-by-Side Body: Full Invoice Photo (Left) + Full Extracted Verification Summary (Right) -->
+                    <Grid Grid.Row="1">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="1.1*" MinWidth="280"/>
+                            <ColumnDefinition Width="6"/>
+                            <ColumnDefinition Width="1*" MinWidth="320"/>
+                        </Grid.ColumnDefinitions>
+
+                        <!-- Left Pane: Full Original Invoice Photo / Agent Photo -->
+                        <Border Grid.Column="0" Background="#0F172A" CornerRadius="6" ClipToBounds="True">
+                            <DockPanel>
+                                <Border DockPanel.Dock="Top" Background="#1E293B" Padding="8,4" BorderBrush="#334155" BorderThickness="0,0,0,1">
+                                    <DockPanel>
+                                        <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center" Visibility="{Binding MultiPageViewerToolbarVisibility}">
+                                            <Button Content="◀ Prev Pg" Command="{Binding PrevScanPageCommand}" Padding="7,2" FontSize="10.5" Margin="0,0,6,0"/>
+                                            <TextBlock Text="{Binding ScanPageIndicatorText}" Foreground="White" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                            <Button Content="Next Pg ▶" Command="{Binding NextScanPageCommand}" Padding="7,2" FontSize="10.5"/>
+                                        </StackPanel>
+                                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <Button Content="{Binding QuickPeekZoomLabel}" Command="{Binding ToggleQuickPeekZoomCommand}"
+                                                    Padding="8,2" FontSize="10.5" Margin="0,0,5,0"/>
+                                            <Button Content="{Binding QuickPeekPhotoModeLabel}" Command="{Binding ToggleQuickPeekAgentPhotoCommand}"
+                                                    Padding="8,2" FontSize="10.5"/>
+                                        </StackPanel>
+                                        <TextBlock Text="Invoice Scan Preview" Foreground="#94A3B8" FontSize="11" VerticalAlignment="Center" Margin="6,0"/>
+                                    </DockPanel>
+                                </Border>
+                                <Grid>
+                                    <TextBlock Text="No image evidence is available for this queued scan." Foreground="#9CA3AF"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center">
+                                        <TextBlock.Style>
+                                            <Style TargetType="TextBlock">
+                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding QuickPeekImageSource}" Value="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Visible"/>
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </TextBlock.Style>
+                                    </TextBlock>
+                                    <Image Source="{Binding QuickPeekImageSource}" Stretch="Uniform"
+                                           RenderOptions.BitmapScalingMode="HighQuality" Margin="6"
+                                           Visibility="{Binding QuickPeekFitVisibility}"/>
+                                    <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                                  Visibility="{Binding QuickPeekActualVisibility}">
+                                        <Image Source="{Binding QuickPeekImageSource}" Stretch="None"
+                                               HorizontalAlignment="Left" VerticalAlignment="Top"
+                                               RenderOptions.BitmapScalingMode="HighQuality" Margin="6"/>
+                                    </ScrollViewer>
+                                </Grid>
+                            </DockPanel>
+                        </Border>
+
+                        <GridSplitter Grid.Column="1" Width="6" HorizontalAlignment="Stretch" Background="Transparent" Cursor="SizeWE"/>
+
+                        <!-- Right Pane: Full Read-Only Verification Summary & Direct Override Checkboxes -->
+                        <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel Margin="4,0,2,4">
+                                <!-- OCR & AI Memory Strip -->
+                                <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="4" Padding="7,4" Margin="0,0,0,4">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding ChildStage1StatusText}" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                        <TextBlock Text="{Binding AiMemoryBadgeText}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SuccessTextBrush}" TextTrimming="CharacterEllipsis" Margin="0,1,0,0"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Validation Status Banner -->
+                                <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="4" Padding="7,4" Margin="0,0,0,4">
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding MappingValidationText}" FontSize="11.5" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                        <CheckBox Content="I checked the original invoice photo and resolved OCR discrepancies"
+                                                  IsChecked="{Binding ReviewedOcrDiscrepancies, UpdateSourceTrigger=PropertyChanged}"
+                                                  FontSize="11" FontWeight="SemiBold" Margin="0,4,0,0"
+                                                  Visibility="{Binding OcrDiscrepancyVisibility}"/>
+                                        <CheckBox Content="I verified this is NOT an accidental double entry — allow duplicate confirmation"
+                                                  IsChecked="{Binding AllowDuplicateOverride, UpdateSourceTrigger=PropertyChanged}"
+                                                  FontSize="11" FontWeight="SemiBold" Foreground="#991B1B" Margin="0,4,0,0"
+                                                  Visibility="{Binding DuplicateBannerVisibility}"/>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Party Identity Summary -->
+                                <Border Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="4" Padding="7,5" Margin="0,0,0,4"
+                                        Visibility="{Binding CounterpartyRowVisibility}">
+                                    <StackPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel>
+                                                <TextBlock Text="COUNTERPARTY / TALLY LEDGER" FontSize="9.5" FontWeight="Bold" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                <TextBlock Text="{Binding CounterpartyField.SelectedValue}" FontSize="13" FontWeight="Bold" TextWrapping="Wrap"/>
+                                                <TextBlock FontSize="11" Foreground="{DynamicResource AccentBrush}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis">
+                                                    <Run Text="Tally: "/>
+                                                    <Run Text="{Binding TallyPartyLedgerField.SelectedValue, Mode=OneWay}"/>
+                                                </TextBlock>
+                                            </StackPanel>
+                                            <Border Grid.Column="1" CornerRadius="8" Padding="7,2" BorderThickness="1" VerticalAlignment="Top"
+                                                    Background="{DynamicResource InfoSoftBrush}" BorderBrush="{DynamicResource InfoBrush}"
+                                                    Visibility="{Binding TallyPartyMatchBadgeVisibility}">
+                                                <TextBlock Text="{Binding TallyPartyMatchBadgeText}" FontSize="10" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}"/>
+                                            </Border>
+                                        </Grid>
+                                        <WrapPanel Margin="0,3,0,0">
+                                            <TextBlock FontSize="11" Margin="0,0,14,0">
+                                                <Run Text="GSTIN: " Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                <Run Text="{Binding CounterpartyGstinField.SelectedValue, Mode=OneWay}" FontWeight="SemiBold"/>
+                                            </TextBlock>
+                                            <TextBlock FontSize="11">
+                                                <Run Text="PAN: " Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                                <Run Text="{Binding CounterpartyPanField.SelectedValue, Mode=OneWay}" FontWeight="SemiBold"/>
+                                            </TextBlock>
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Dynamic Multi-Column Extracted Header Totals & Numbers -->
+                                <ItemsControl ItemsSource="{Binding PrimaryHeaderFields}" Margin="0,0,0,5">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <UniformGrid Columns="{Binding QuickPeekFieldColumns}" IsItemsHost="True"/>
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                                                    BorderThickness="1" CornerRadius="4" Padding="6,3.5" Margin="0,0,4,4">
+                                                <StackPanel>
+                                                    <TextBlock Text="{Binding Label}" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}"/>
+                                                    <TextBlock Text="{Binding SelectedValue}" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource TextPrimaryBrush}" TextTrimming="CharacterEllipsis" ToolTip="{Binding SelectedValue}"/>
+                                                </StackPanel>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <!-- GST Slab Verification Summary -->
+                                <Border BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="5,4" Margin="0,0,0,5" Visibility="{Binding AccountingRowsVisibility}">
+                                    <StackPanel>
+                                        <TextBlock Text="GST Slab Verification" FontSize="12" FontWeight="Bold" Margin="0,0,0,3"/>
+                                        <DataGrid ItemsSource="{Binding TaxSlabs}" AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True"
+                                                  HeadersVisibility="Column" MaxHeight="145" FontSize="11">
+                                            <DataGrid.Columns>
+                                                <DataGridTextColumn Header="GST %" Binding="{Binding GstRateDisplay}" Width="62"/>
+                                                <DataGridTextColumn Header="Taxable" Binding="{Binding Taxable, StringFormat=N2}" Width="88"/>
+                                                <DataGridTextColumn Header="CGST" Binding="{Binding Cgst, StringFormat=N2}" Width="74"/>
+                                                <DataGridTextColumn Header="SGST" Binding="{Binding Sgst, StringFormat=N2}" Width="74"/>
+                                                <DataGridTextColumn Header="IGST" Binding="{Binding Igst, StringFormat=N2}" Width="74"/>
+                                                <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="*" MinWidth="90"/>
+                                            </DataGrid.Columns>
+                                        </DataGrid>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Extracted Line Items Summary -->
+                                <Border BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="5,4" Margin="0,0,0,5">
+                                    <StackPanel>
+                                        <TextBlock Text="Extracted Invoice Rows" FontSize="12" FontWeight="Bold" Margin="0,0,0,3"/>
+                                        <DataGrid ItemsSource="{Binding Lines}" AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True"
+                                                  HeadersVisibility="Column" MaxHeight="220" FontSize="11">
+                                            <DataGrid.Columns>
+                                                <DataGridTextColumn Header="Description" Binding="{Binding Description}" Width="2*" MinWidth="120"/>
+                                                <DataGridTextColumn Header="HSN" Binding="{Binding HsnSac}" Width="68"/>
+                                                <DataGridTextColumn Header="Taxable" Binding="{Binding Taxable}" Width="80"/>
+                                                <DataGridTextColumn Header="GST%" Binding="{Binding GstRate}" Width="56"/>
+                                                <DataGridTextColumn Header="Total" Binding="{Binding LineTotal}" Width="84"/>
+                                            </DataGrid.Columns>
+                                        </DataGrid>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Additional Info (IRN / POS / Cess) -->
+                                <Border BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Background="#F8FAFC" Padding="5,4"
+                                        Visibility="{Binding AdditionalInfoVisibility}">
+                                    <StackPanel>
+                                        <TextBlock Text="Additional Information" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,3"/>
+                                        <ItemsControl ItemsSource="{Binding AdditionalInfoFields}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <UniformGrid Columns="{Binding QuickPeekFieldColumns}" IsItemsHost="True"/>
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Border Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}"
+                                                            BorderThickness="1" CornerRadius="4" Padding="5,3" Margin="0,0,4,4">
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding Label}" FontSize="9.5" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
+                                                            <TextBlock Text="{Binding SelectedValue}" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </Grid>
+            </Border>
+
+            <!-- Shared Verification Workspace: Right Column in Split View OR Compact Full-Width Overlay in Grid View -->
+            <Border x:Name="VerificationWorkspaceCard" ClipToBounds="True" SizeChanged="VerificationWorkspaceCard_SizeChanged">
                 <Border.Style>
                     <Style TargetType="Border" BasedOn="{StaticResource CardBorderStyle}">
                         <Setter Property="Grid.Column" Value="2"/>
                         <Setter Property="Grid.ColumnSpan" Value="1"/>
                         <Setter Property="Panel.ZIndex" Value="1"/>
                         <Setter Property="Margin" Value="0"/>
+                        <Setter Property="Padding" Value="8,6"/>
                         <Setter Property="Visibility" Value="Visible"/>
                         <Style.Triggers>
                             <MultiDataTrigger>
@@ -747,7 +1120,8 @@
                                 <Setter Property="Grid.Column" Value="0"/>
                                 <Setter Property="Grid.ColumnSpan" Value="3"/>
                                 <Setter Property="Panel.ZIndex" Value="25"/>
-                                <Setter Property="Margin" Value="18,10"/>
+                                <Setter Property="Margin" Value="4,2"/>
+                                <Setter Property="Padding" Value="8,5"/>
                                 <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
                                 <Setter Property="BorderThickness" Value="1.5"/>
                             </MultiDataTrigger>
@@ -759,31 +1133,34 @@
                     <DockPanel.RenderTransform>
                         <TranslateTransform x:Name="InvoiceReviewSlideTransform" X="0"/>
                     </DockPanel.RenderTransform>
-                    <!-- Upfront Verification Modal Header (visible ONLY in Grid Overlay mode) -->
+                    <!-- Upfront Verification Modal Header (visible ONLY in Grid Overlay mode; Back button on LEFT so desktop widgets never block it) -->
                     <Border DockPanel.Dock="Top" Background="{DynamicResource SurfaceAltBrush}" BorderBrush="{DynamicResource BorderBrush}"
-                            BorderThickness="0,0,0,1" CornerRadius="6,6,0,0" Padding="10,6" Margin="0,0,0,6"
+                            BorderThickness="0,0,0,1" CornerRadius="5,5,0,0" Padding="6,3" Margin="0,0,0,4"
                             Visibility="{Binding GridVerificationOverlayVisibility}">
                         <Grid>
                             <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{Binding VerificationOverlayHeaderText}" FontSize="13.5" FontWeight="Bold"
+                            <Button Grid.Column="0" Content="◀ Back to Grid (Esc)" Command="{Binding CloseGridVerificationCommand}"
+                                    Padding="9,2.5" FontSize="11" FontWeight="SemiBold" Margin="0,0,10,0"/>
+                            <TextBlock Grid.Column="1" Text="{Binding VerificationOverlayHeaderText}" FontSize="13" FontWeight="Bold"
                                        Foreground="{DynamicResource TextPrimaryBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
-                            <Button Grid.Column="1" Content="✕ Back to Grid (Esc)" Command="{Binding CloseGridVerificationCommand}"
-                                    Padding="10,4" FontSize="11.5" FontWeight="SemiBold" Margin="10,0,0,0"/>
+                            <Button Grid.Column="2" Content="✕" Command="{Binding CloseGridVerificationCommand}"
+                                    Padding="7,2.5" FontSize="11" FontWeight="Bold" Margin="8,0,0,0" ToolTip="Back to Grid (Esc)"/>
                         </Grid>
                     </Border>
-                    <Border DockPanel.Dock="Top" Background="{DynamicResource AccentSoftBrush}" CornerRadius="5" Padding="8,5" Margin="0,0,0,5" Visibility="Visible">
+                    <Border DockPanel.Dock="Top" Background="{DynamicResource AccentSoftBrush}" CornerRadius="4" Padding="7,3" Margin="0,0,0,4" Visibility="Visible">
                         <StackPanel>
                             <TextBlock Text="{Binding ChildStage1StatusText}" FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"
-                                       FontSize="11.5" TextTrimming="CharacterEllipsis" ToolTip="{Binding ChildStage1StatusText}"/>
-                            <TextBlock Text="{Binding AiMemoryBadgeText}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource SuccessTextBrush}"
-                                       Margin="0,2,0,0" TextWrapping="Wrap" ToolTip="{Binding AiMemoryBadgeText}"/>
+                                       FontSize="11" TextTrimming="CharacterEllipsis" ToolTip="{Binding ChildStage1StatusText}"/>
+                            <TextBlock Text="{Binding AiMemoryBadgeText}" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SuccessTextBrush}"
+                                       Margin="0,1,0,0" TextTrimming="CharacterEllipsis" ToolTip="{Binding AiMemoryBadgeText}"/>
                             <ProgressBar x:Name="OcrScanProgressBar"
                                          IsIndeterminate="True"
-                                         Height="3"
-                                         Margin="0,4,0,0"
+                                         Height="2.5"
+                                         Margin="0,3,0,0"
                                          Foreground="{DynamicResource AccentBrush}"
                                          Background="Transparent"
                                          BorderThickness="0"
@@ -821,58 +1198,56 @@
                             <Button Grid.Column="1" Content="Link Suggested Pages" Command="{Binding LinkSuggestedGroupCommand}" Padding="9,3" Margin="8,0,0,0" FontSize="11"/>
                         </Grid>
                     </Border>
-                <TabControl x:Name="ReviewTabControl">
-                    <TabItem Header="Mapping">
+                <TabControl x:Name="ReviewTabControl" Padding="5,4">
+                    <TabItem Header="Mapping" Padding="11,4">
                         <ScrollViewer x:Name="MappingTabScrollViewer"
                                       VerticalScrollBarVisibility="Auto"
                                       CanContentScroll="False"
                                       PreviewMouseWheel="MappingTabScrollViewer_PreviewMouseWheel">
-                            <StackPanel Margin="3">
-                                <!-- R94 compact mapping: actual editable fields first, guides behind info. -->
-                                <StackPanel Margin="0,0,0,5">
-                                    <WrapPanel Orientation="Horizontal" Margin="0,0,0,3">
-                                        <TextBlock Text="Direction:" VerticalAlignment="Center" Margin="0,0,6,2" FontWeight="SemiBold"/>
-                                        <ComboBox Width="118" ItemsSource="{Binding InvoiceDirectionOptions}"
-                                                  SelectedItem="{Binding VerifiedDirection, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,12,2"/>
-                                        <TextBlock Text="Mode:" VerticalAlignment="Center" Margin="0,0,6,2" FontWeight="SemiBold"/>
-                                        <ComboBox Width="154" ItemsSource="{Binding InvoiceModeOptions}"
-                                                  SelectedItem="{Binding VerifiedRecognitionMode, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,8,2"
+                            <StackPanel Margin="2,1">
+                                <!-- Compact single-row Direction + Mode + OCR Status + Source info (zero vertical bloat) -->
+                                <StackPanel Margin="0,0,0,3">
+                                    <WrapPanel Orientation="Horizontal" Margin="0,0,0,2" VerticalAlignment="Center">
+                                        <TextBlock Text="Direction:" VerticalAlignment="Center" Margin="0,0,5,1" FontSize="11.5" FontWeight="SemiBold"/>
+                                        <ComboBox Width="112" ItemsSource="{Binding InvoiceDirectionOptions}"
+                                                  SelectedItem="{Binding VerifiedDirection, UpdateSourceTrigger=PropertyChanged}" Padding="5,2" Margin="0,0,10,1"/>
+                                        <TextBlock Text="Mode:" VerticalAlignment="Center" Margin="0,0,5,1" FontSize="11.5" FontWeight="SemiBold"/>
+                                        <ComboBox Width="168" ItemsSource="{Binding InvoiceModeOptions}"
+                                                  SelectedItem="{Binding VerifiedRecognitionMode, UpdateSourceTrigger=PropertyChanged}" Padding="5,2" Margin="0,0,6,1"
                                                   ToolTip="Accounting Invoice imports GST-slab ledger rows with ZERO inventory items. Item Invoice imports per-item Qty/Unit/Rate inventory entries."/>
-                                        <Button Content="ⓘ" Width="25" Height="23" Padding="0" Margin="0,0,0,2" VerticalAlignment="Center"
+                                        <Button Content="ⓘ" Width="22" Height="21" Padding="0" Margin="0,0,12,1" VerticalAlignment="Center"
                                                 Tag="Android camera → authorised Client/FY queue → Windows invoice OCR → manual verification → existing Purchase/Sales import. No Excel staging or alternate accounting exit."
                                                 Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
+                                        <TextBlock Text="OCR status" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,4,1"/>
+                                        <Button Content="ⓘ" Width="22" Height="21" Padding="0" Margin="0,0,4,1" VerticalAlignment="Center" Tag="{Binding DocumentOcrStatusText}"
+                                                Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
+                                        <TextBlock Text="Source review required" Foreground="DarkRed" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"
+                                                   Margin="6,0,4,1" Visibility="{Binding OcrDiscrepancyVisibility}"/>
+                                        <Button Content="ⓘ" Width="22" Height="21" Padding="0" Margin="0,0,4,1" VerticalAlignment="Center" Tag="{Binding OcrDiscrepancyText}"
+                                                Visibility="{Binding OcrDiscrepancyVisibility}"
+                                                Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
+                                        <Button Content="ⓘ" Width="22" Height="21" Padding="0" Margin="0,0,10,1" VerticalAlignment="Center"
+                                                Tag="Each field is populated from OCR candidates. Windows document OCR authority is the independent RapidOCR/ONNX pipeline, not Banking OCR. The phone text is secondary preview evidence only. Select original-image evidence and review unverified values. Item and Ledger allocation remains deferred to Sales/Purchase."
+                                                Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
+                                        <TextBlock Text="{Binding PostingModePreviewText}" FontSize="10.5" FontWeight="SemiBold"
+                                                   Foreground="#1D4ED8" VerticalAlignment="Center" Margin="0,0,0,1" TextTrimming="CharacterEllipsis"/>
+                                        <!-- R46 historical proof: PP-StructureV3/PP-DocLayout preserve 2D words; real wired/wireless table cells; Banking OCR is not used; Phone ML Kit remains secondary preview/text-repair evidence only. -->
                                     </WrapPanel>
-                                    <TextBlock Text="{Binding InvoiceSourceParties}" FontSize="11.5"
+                                    <TextBlock Text="{Binding InvoiceSourceParties}" FontSize="11"
                                                TextTrimming="CharacterEllipsis" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                    <TextBlock Text="{Binding PostingModePreviewText}" FontSize="11" FontWeight="SemiBold"
-                                               Foreground="#1D4ED8" Margin="0,2,0,0" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
-                                <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
-                                    <TextBlock Text="OCR status" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,5,0"/>
-                                    <Button Content="ⓘ" Width="24" Height="22" Padding="0" Tag="{Binding DocumentOcrStatusText}"
-                                            Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
-                                    <TextBlock Text="Source review required" Foreground="DarkRed" VerticalAlignment="Center"
-                                               Margin="12,0,5,0" Visibility="{Binding OcrDiscrepancyVisibility}"/>
-                                    <Button Content="ⓘ" Width="24" Height="22" Padding="0" Tag="{Binding OcrDiscrepancyText}"
-                                            Visibility="{Binding OcrDiscrepancyVisibility}"
-                                            Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
-                                    <Button Content="ⓘ" Width="24" Height="22" Padding="0" Margin="8,0,0,0"
-                                            Tag="Each field is populated from OCR candidates. Windows document OCR authority is the independent RapidOCR/ONNX pipeline, not Banking OCR. The phone text is secondary preview evidence only. Select original-image evidence and review unverified values. Item and Ledger allocation remains deferred to Sales/Purchase."
-                                            Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
-                                    <!-- R46 historical proof: PP-StructureV3/PP-DocLayout preserve 2D words; real wired/wireless table cells; Banking OCR is not used; Phone ML Kit remains secondary preview/text-repair evidence only. -->
-                                </StackPanel>
-                                <!-- Responsive 2-row Counterparty Name + Tally Name + GSTIN / PAN block so PAN never clips off-screen -->
-                                <Grid Margin="0,1,0,4" Visibility="{Binding CounterpartyRowVisibility}">
+                                <!-- Compact 2-row Counterparty Name + Tally Name + GSTIN / PAN block -->
+                                <Grid Margin="0,1,0,3" Visibility="{Binding CounterpartyRowVisibility}">
                                     <Grid.RowDefinitions>
                                         <RowDefinition Height="Auto"/>
                                         <RowDefinition Height="Auto"/>
                                     </Grid.RowDefinitions>
                                     <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="172"/>
+                                        <ColumnDefinition Width="138"/>
                                         <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="34"/>
+                                        <ColumnDefinition Width="30"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Counterparty" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="Counterparty" FontSize="11.5" VerticalAlignment="Center" FontWeight="SemiBold"/>
                                     <Grid Grid.Row="0" Grid.Column="1">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" MinWidth="135"/>
@@ -882,8 +1257,8 @@
                                         <ComboBox Grid.Column="0" IsEditable="True"
                                                   ItemsSource="{Binding CounterpartyField.Candidates}"
                                                   Text="{Binding CounterpartyField.SelectedValue, UpdateSourceTrigger=PropertyChanged}"
-                                                  Padding="5,3"/>
-                                        <TextBlock Grid.Column="1" Text="Tally Name" VerticalAlignment="Center"
+                                                  Padding="5,2"/>
+                                        <TextBlock Grid.Column="1" Text="Tally Name" FontSize="11.5" VerticalAlignment="Center"
                                                    Margin="10,0,6,0" FontWeight="SemiBold"
                                                    Foreground="{DynamicResource TextSecondaryBrush}"/>
                                         <controls:SearchableComboBox Grid.Column="2"
@@ -896,7 +1271,7 @@
                                                                      EnableMouseWheelSelection="False"
                                                                      UpdateSourceWhileTyping="True"
                                                                      SelectFirstVisibleOnNoMatch="False"
-                                                                     Padding="5,3"
+                                                                     Padding="5,2"
                                                                      ToolTip="{Binding TallyPartyMatchTooltip}">
                                             <controls:SearchableComboBox.ItemTemplate>
                                                 <DataTemplate>
@@ -927,25 +1302,25 @@
                                             </controls:SearchableComboBox.ItemTemplate>
                                         </controls:SearchableComboBox>
                                     </Grid>
-                                    <Button Grid.Row="0" Grid.Column="2" Content="ⓘ" Width="26" Height="23" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center"
+                                    <Button Grid.Row="0" Grid.Column="2" Content="ⓘ" Width="24" Height="21" Padding="0" Margin="4,0,0,0" VerticalAlignment="Center"
                                             Tag="{Binding CounterpartyIdentityInfoText}" Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
 
-                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="GSTIN / PAN" VerticalAlignment="Center" Margin="0,4,0,0"
+                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="GSTIN / PAN" FontSize="11.5" VerticalAlignment="Center" Margin="0,3,0,0"
                                                Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                    <WrapPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,4,0,0">
-                                        <TextBlock Text="GSTIN" VerticalAlignment="Center" Margin="0,0,6,2"
-                                                   FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                        <ComboBox IsEditable="True" Width="190" Margin="0,0,14,2"
+                                    <WrapPanel Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,3,0,0">
+                                        <TextBlock Text="GSTIN" VerticalAlignment="Center" Margin="0,0,5,1"
+                                                   FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                        <ComboBox IsEditable="True" Width="185" Margin="0,0,12,1"
                                                   ItemsSource="{Binding CounterpartyGstinField.Candidates}"
                                                   Text="{Binding CounterpartyGstinField.SelectedValue, UpdateSourceTrigger=PropertyChanged}"
-                                                  Padding="5,3"/>
-                                        <TextBlock Text="PAN" VerticalAlignment="Center" Margin="0,0,6,2"
-                                                   FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}"/>
-                                        <ComboBox IsEditable="True" Width="140" Margin="0,0,10,2"
+                                                  Padding="5,2"/>
+                                        <TextBlock Text="PAN" VerticalAlignment="Center" Margin="0,0,5,1"
+                                                   FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                        <ComboBox IsEditable="True" Width="135" Margin="0,0,10,1"
                                                   ItemsSource="{Binding CounterpartyPanField.Candidates}"
                                                   Text="{Binding CounterpartyPanField.SelectedValue, UpdateSourceTrigger=PropertyChanged}"
-                                                  Padding="5,3"/>
-                                        <Border CornerRadius="8" Padding="7,2" Margin="0,0,0,2" BorderThickness="1"
+                                                  Padding="5,2"/>
+                                        <Border CornerRadius="8" Padding="7,1.5" Margin="0,0,0,1" BorderThickness="1"
                                                 VerticalAlignment="Center"
                                                 Background="{DynamicResource InfoSoftBrush}"
                                                 BorderBrush="{DynamicResource InfoBrush}"
@@ -957,31 +1332,39 @@
                                         </Border>
                                     </WrapPanel>
                                 </Grid>
-                                <ItemsControl ItemsSource="{Binding PrimaryHeaderFields}" Margin="0,0,0,6">
+                                <!-- Responsive 1 / 2 / 3-column Header Fields (eliminates giant stretched single-column boxes in Full-Width Overlay!) -->
+                                <ItemsControl ItemsSource="{Binding PrimaryHeaderFields}" Margin="0,0,0,4">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <UniformGrid Columns="{Binding MappingFieldColumns}" IsItemsHost="True"/>
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate>
-                                            <Grid Margin="0,1.5">
-                                                <Grid.ColumnDefinitions><ColumnDefinition Width="172"/><ColumnDefinition Width="*"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
-                                                <TextBlock Text="{Binding Label}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}"/>
-                                                <ComboBox Grid.Column="1" IsEditable="True" ItemsSource="{Binding Candidates}" Text="{Binding SelectedValue, UpdateSourceTrigger=PropertyChanged}" Padding="5,3"/>
-                                                <Button Grid.Column="2" Content="ⓘ" Width="26" Height="23" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center" Tag="{Binding RelationshipText}" Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
+                                            <Grid Margin="0,1.5,10,1.5">
+                                                <Grid.ColumnDefinitions><ColumnDefinition Width="138"/><ColumnDefinition Width="*"/><ColumnDefinition Width="28"/></Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Label}" FontSize="11.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}"/>
+                                                <ComboBox Grid.Column="1" IsEditable="True" ItemsSource="{Binding Candidates}" Text="{Binding SelectedValue, UpdateSourceTrigger=PropertyChanged}" Padding="5,2"/>
+                                                <Button Grid.Column="2" Content="ⓘ" Width="23" Height="21" Padding="0" Margin="4,0,0,0" VerticalAlignment="Center" Tag="{Binding RelationshipText}" Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
                                             </Grid>
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
 
-                                <Border BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="8" Margin="0,0,0,10" Visibility="{Binding AccountingRowsVisibility}">
+                                <Border BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Padding="6,4" Margin="0,0,0,6" Visibility="{Binding AccountingRowsVisibility}">
                                     <StackPanel>
-                                        <TextBlock Text="GST slab verification - compulsory" FontSize="16" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                        <Button Content="ⓘ" Width="28" Height="24" Padding="0" HorizontalAlignment="Left" Margin="0,0,0,6"
-                                                Tag="Recognized GST slabs remain separately verified. Taxable × GST % must reconcile with CGST/SGST/IGST; item and Ledger allocation remains deferred to Sales/Purchase." Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,3" VerticalAlignment="Center">
+                                            <TextBlock Text="GST slab verification - compulsory" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <Button Content="ⓘ" Width="22" Height="21" Padding="0" Margin="8,0,0,0" VerticalAlignment="Center"
+                                                    Tag="Recognized GST slabs remain separately verified. Taxable × GST % must reconcile with CGST/SGST/IGST; item and Ledger allocation remains deferred to Sales/Purchase." Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
+                                        </StackPanel>
                                         <DataGrid x:Name="TaxSlabsGrid"
                                                   ItemsSource="{Binding TaxSlabs}"
                                                   AutoGenerateColumns="False"
                                                   CanUserAddRows="False"
                                                   IsReadOnly="True"
-                                                  MinHeight="96"
-                                                  MaxHeight="190"
+                                                  MinHeight="68"
+                                                  MaxHeight="165"
                                                   ScrollViewer.VerticalScrollBarVisibility="Auto"
                                                   ScrollViewer.HorizontalScrollBarVisibility="Auto"
                                                   ScrollViewer.CanContentScroll="True"
@@ -1062,22 +1445,27 @@
                                 </DataGrid>
 
                                 <!-- Bottom Additional Information: Place of Supply, Cess, Other Charges & e-Invoice IRN/Ack -->
-                                <Border BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Background="#F8FAFC" Padding="8,6" Margin="0,10,0,4"
+                                <Border BorderBrush="#CBD5E1" BorderThickness="1" CornerRadius="4" Background="#F8FAFC" Padding="6,4" Margin="0,6,0,2"
                                         Visibility="{Binding AdditionalInfoVisibility}">
                                     <StackPanel>
-                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                            <TextBlock Text="Additional Information" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                            <TextBlock Text="Place of Supply · Cess · Other Charges · e-Invoice IRN / Ack (flows directly to Purchase / Sales &amp; Tally)"
-                                                       FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="8,0,0,0" TextTrimming="CharacterEllipsis"/>
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                            <TextBlock Text="Additional Information" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <TextBlock Text="Place of Supply · Cess · Other Charges · e-Invoice IRN / Ack"
+                                                       FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" Margin="8,0,0,0" TextTrimming="CharacterEllipsis"/>
                                         </StackPanel>
                                         <ItemsControl ItemsSource="{Binding AdditionalInfoFields}">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <UniformGrid Columns="{Binding MappingFieldColumns}" IsItemsHost="True"/>
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate>
-                                                    <Grid Margin="0,1.5">
-                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="172"/><ColumnDefinition Width="*"/><ColumnDefinition Width="34"/></Grid.ColumnDefinitions>
-                                                        <TextBlock Text="{Binding Label}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}"/>
-                                                        <ComboBox Grid.Column="1" IsEditable="True" ItemsSource="{Binding Candidates}" Text="{Binding SelectedValue, UpdateSourceTrigger=PropertyChanged}" Padding="5,3"/>
-                                                        <Button Grid.Column="2" Content="ⓘ" Width="26" Height="23" Padding="0" Margin="6,0,0,0" VerticalAlignment="Center" Tag="{Binding RelationshipText}" Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
+                                                    <Grid Margin="0,1.5,10,1.5">
+                                                        <Grid.ColumnDefinitions><ColumnDefinition Width="138"/><ColumnDefinition Width="*"/><ColumnDefinition Width="28"/></Grid.ColumnDefinitions>
+                                                        <TextBlock Text="{Binding Label}" FontSize="11.5" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding Label}"/>
+                                                        <ComboBox Grid.Column="1" IsEditable="True" ItemsSource="{Binding Candidates}" Text="{Binding SelectedValue, UpdateSourceTrigger=PropertyChanged}" Padding="5,2"/>
+                                                        <Button Grid.Column="2" Content="ⓘ" Width="23" Height="21" Padding="0" Margin="4,0,0,0" VerticalAlignment="Center" Tag="{Binding RelationshipText}" Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
                                                     </Grid>
                                                 </DataTemplate>
                                             </ItemsControl.ItemTemplate>
@@ -1087,7 +1475,7 @@
                             </StackPanel>
                         </ScrollViewer>
                     </TabItem>
-                    <TabItem Header="Scan Image">
+                    <TabItem Header="Scan Image" Padding="11,4">
                         <!-- R93: preserve/source-display original pixels. Fit does not downsample
                              the stored file; Actual pixels permits checking small characters. -->
                         <DockPanel Background="#111827">
@@ -1166,10 +1554,10 @@
                             </TabControl>
                         </DockPanel>
                     </TabItem>
-                    <TabItem Header="Raw OCR">
+                    <TabItem Header="Raw OCR" Padding="11,4">
                         <TextBox Text="{Binding RawOcr, Mode=OneWay}" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" FontFamily="Consolas" ContextMenu="{x:Null}" ToolTipService.IsEnabled="False" behaviors:OverflowToolTipManager.SuppressAutoToolTip="True"/>
                     </TabItem>
-                    <TabItem Header="Structured Payload">
+                    <TabItem Header="Structured Payload" Padding="11,4">
                         <Grid>
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                             <Button Grid.Row="0" Content="Copy JSON" Click="CopyPayload_Click" HorizontalAlignment="Right" Padding="12,5" Margin="0,0,0,6"/>
@@ -1180,76 +1568,71 @@
                     </TabItem>
                 </TabControl>
                 </DockPanel>
-                <!-- Confirmed Green Tick & Next-in-Line Transition Overlay -->
-                <Border x:Name="InvoiceConfirmedOverlay"
-                        Visibility="Collapsed"
-                        IsHitTestVisible="False"
-                        Background="#EBECFDF5"
-                        CornerRadius="8"
-                        RenderTransformOrigin="0.5,0.5">
-                    <Border.RenderTransform>
-                        <TransformGroup>
-                            <ScaleTransform x:Name="ConfirmedOverlayScale" ScaleX="1" ScaleY="1"/>
-                            <TranslateTransform x:Name="ConfirmedOverlaySlide" X="0"/>
-                        </TransformGroup>
-                    </Border.RenderTransform>
-                    <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Margin="24">
-                        <Border Width="88" Height="88" CornerRadius="44" Background="#16A34A" HorizontalAlignment="Center" Margin="0,0,0,14">
-                            <Viewbox Width="52" Height="52">
-                                <Path Data="M 14,34 L 28,48 L 54,20"
-                                      Stroke="White"
-                                      StrokeThickness="7"
-                                      StrokeStartLineCap="Round"
-                                      StrokeEndLineCap="Round"
-                                      StrokeLineJoin="Round"
-                                      Width="68" Height="68"/>
-                            </Viewbox>
-                        </Border>
-                        <TextBlock Text="Invoice Confirmed!" FontSize="22" FontWeight="Bold" Foreground="#065F46" HorizontalAlignment="Center"/>
-                        <TextBlock x:Name="ConfirmedInvoiceDetailText" Text="" FontSize="13.5" FontWeight="SemiBold" Foreground="#047857" HorizontalAlignment="Center" Margin="0,4,0,0" TextWrapping="Wrap"/>
-                        <Border Background="White" BorderBrush="#A7F3D0" BorderThickness="1" CornerRadius="14" Padding="14,6" Margin="0,12,0,0" HorizontalAlignment="Center">
-                            <TextBlock x:Name="ConfirmedNextLineText" Text="" FontSize="12.5" FontWeight="SemiBold" Foreground="#065F46"/>
-                        </Border>
-                    </StackPanel>
-                </Border>
                 </Grid>
+            </Border>
+
+            <!-- Global Non-Blocking Confirmed / Rejected / Notice Toast Overlay (ALWAYS visible in Split View, Grid View, Overlay & Quick-View!) -->
+            <Border x:Name="InvoiceConfirmedOverlay"
+                    Grid.Column="0" Grid.ColumnSpan="3" Panel.ZIndex="45"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False"
+                    HorizontalAlignment="Center" VerticalAlignment="Center"
+                    MaxWidth="520" MinWidth="320"
+                    Background="#F5ECFDF5" BorderBrush="#16A34A" BorderThickness="2"
+                    CornerRadius="12" Padding="24,18"
+                    RenderTransformOrigin="0.5,0.5">
+                <Border.Effect>
+                    <DropShadowEffect BlurRadius="22" ShadowDepth="6" Opacity="0.28" Color="#0F172A"/>
+                </Border.Effect>
+                <Border.RenderTransform>
+                    <TransformGroup>
+                        <ScaleTransform x:Name="ConfirmedOverlayScale" ScaleX="1" ScaleY="1"/>
+                        <TranslateTransform x:Name="ConfirmedOverlaySlide" X="0"/>
+                    </TransformGroup>
+                </Border.RenderTransform>
+                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Border x:Name="FeedbackIconCircle" Width="64" Height="64" CornerRadius="32" Background="#16A34A" HorizontalAlignment="Center" Margin="0,0,0,10">
+                        <Viewbox Width="38" Height="38">
+                            <Path x:Name="FeedbackIconPath"
+                                  Data="M 14,34 L 28,48 L 54,20"
+                                  Stroke="White"
+                                  StrokeThickness="7"
+                                  StrokeStartLineCap="Round"
+                                  StrokeEndLineCap="Round"
+                                  StrokeLineJoin="Round"
+                                  Width="68" Height="68"/>
+                        </Viewbox>
+                    </Border>
+                    <TextBlock x:Name="ConfirmedOverlayTitleText" Text="Invoice Confirmed!" FontSize="20" FontWeight="Bold" Foreground="#065F46" HorizontalAlignment="Center"/>
+                    <TextBlock x:Name="ConfirmedInvoiceDetailText" Text="" FontSize="13" FontWeight="SemiBold" Foreground="#047857" HorizontalAlignment="Center" Margin="0,4,0,0" TextWrapping="Wrap" TextAlignment="Center"/>
+                    <Border x:Name="ConfirmedNextLineBorder" Background="White" BorderBrush="#A7F3D0" BorderThickness="1" CornerRadius="12" Padding="12,5" Margin="0,10,0,0" HorizontalAlignment="Center">
+                        <TextBlock x:Name="ConfirmedNextLineText" Text="" FontSize="12" FontWeight="SemiBold" Foreground="#065F46" TextWrapping="Wrap" TextAlignment="Center"/>
+                    </Border>
+                </StackPanel>
             </Border>
         </Grid>
 
-        <Grid Grid.Row="2" Margin="0,5,0,0">
-            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <!-- Compact Grid Mode Hint Bar when Grid is open without Verification Overlay -->
-            <Grid Grid.Row="0" Visibility="{Binding GridBottomHintVisibility}" Margin="2,1,2,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <TextBlock Grid.Column="0" Text="Click any invoice card to open Verification Panel upfront · Checkboxes select multiple cards for Link Pages / Bank OCR · Alt+Q Search"
-                           FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
-                <TextBlock Grid.Column="1" Text="{Binding QueueSummary}" FontSize="11" FontWeight="SemiBold"
-                           Foreground="{DynamicResource TextSecondaryBrush}" Margin="12,0,0,0" VerticalAlignment="Center"/>
-            </Grid>
+        <Grid Grid.Row="2" Margin="0,3,0,0" Visibility="{Binding FooterActionsVisibility}">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <!-- R93: review authority is always visible immediately above Confirm. The
                  checkbox still triggers the original validation and server-side gates. -->
-            <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,5"
-                        Visibility="{Binding FooterActionsVisibility}">
+            <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,3">
                 <StackPanel Orientation="Horizontal" Visibility="{Binding OcrDiscrepancyVisibility}">
                     <CheckBox Content="I checked the original invoice photograph and manually resolved the R89 discrepancies"
                               IsChecked="{Binding ReviewedOcrDiscrepancies, UpdateSourceTrigger=PropertyChanged}" FontWeight="SemiBold"
                               VerticalAlignment="Center"/>
-                    <Button Content="ⓘ" Width="26" Height="24" Padding="0" Margin="8,0,0,0"
+                    <Button Content="ⓘ" Width="24" Height="22" Padding="0" Margin="8,0,0,0"
                             Tag="Acknowledgement applies only to the exact selected source scan. It cannot override missing fields, invalid identity, unreconciled GST/totals or server validation." Click="InfoButton_Click" ToolTipService.IsEnabled="False"/>
                 </StackPanel>
             </StackPanel>
-            <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="0,0,0,5"
-                        Visibility="{Binding FooterActionsVisibility}">
+            <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,3">
                 <StackPanel Orientation="Horizontal" Visibility="{Binding DuplicateBannerVisibility}">
                     <CheckBox Content="I verified this is NOT an accidental double entry — allow duplicate confirmation"
                               IsChecked="{Binding AllowDuplicateOverride, UpdateSourceTrigger=PropertyChanged}" FontWeight="SemiBold"
                               Foreground="#991B1B" VerticalAlignment="Center"/>
                 </StackPanel>
             </StackPanel>
-            <Grid Grid.Row="3" Visibility="{Binding FooterActionsVisibility}">
+            <Grid Grid.Row="2">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="*" MinWidth="180"/><ColumnDefinition Width="1.45*"/></Grid.ColumnDefinitions>
                 <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                     <TextBlock Text="{Binding MappingValidationText}" TextTrimming="CharacterEllipsis" FontWeight="SemiBold" Margin="0,0,0,2"/>

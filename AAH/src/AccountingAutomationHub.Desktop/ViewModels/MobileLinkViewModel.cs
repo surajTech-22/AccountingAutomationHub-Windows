@@ -41,6 +41,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private int _pendingCount;
     private int _batchCompletedCount;
     private int _totalCompletedCount;
+    private int _batchRejectedCount;
     private bool _isBatchCompletedMode = true;
     private string? _batchScopeKey;
     private bool _queueBecameEmptyAfterBatch;
@@ -49,6 +50,9 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private int _errorCount;
     private bool _isGridViewMode;
     private bool _isGridVerificationOpen;
+    private bool _isGridQuickPeekOpen;
+    private bool _quickPeekActualPixels;
+    private bool _quickPeekShowAgentPhoto;
     private bool _autoNextInGridMode = true;
     private string _gridLayoutStyle = "Auto-Fit";
     private string _gridStatusFilter = "All";
@@ -57,6 +61,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private int _gridPageIndex;
     private int _gridTotalPages = 1;
     private int _gridFilteredTotalCount;
+    private double _gridViewportWidth = 1560.0;
+    private double _verificationViewportWidth;
     private string _nextInLineText = string.Empty;
     private bool _hasNextInLine;
     private MobileInvoiceQueueItem? _selectedScan;
@@ -228,6 +234,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         SwitchToSplitViewCommand = new RelayCommand(() => IsGridViewMode = false);
         SwitchToGridViewCommand = new RelayCommand(() => IsGridViewMode = true);
         CloseGridVerificationCommand = new RelayCommand(CloseGridVerification);
+        CloseGridQuickPeekCommand = new RelayCommand(CloseGridQuickPeek);
+        EditFromQuickPeekCommand = new RelayCommand(EditFromQuickPeek, () => SelectedScan is not null);
+        ToggleQuickPeekZoomCommand = new RelayCommand(() => QuickPeekActualPixels = !QuickPeekActualPixels);
+        ToggleQuickPeekAgentPhotoCommand = new RelayCommand(() => QuickPeekShowAgentPhoto = !QuickPeekShowAgentPhoto);
         SetGridFilterAllCommand = new RelayCommand(() => GridStatusFilter = "All");
         SetGridFilterReadyCommand = new RelayCommand(() => GridStatusFilter = "Ready");
         SetGridFilterScanningCommand = new RelayCommand(() => GridStatusFilter = "Scanning");
@@ -399,6 +409,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public RelayCommand SwitchToSplitViewCommand { get; }
     public RelayCommand SwitchToGridViewCommand { get; }
     public RelayCommand CloseGridVerificationCommand { get; }
+    public RelayCommand CloseGridQuickPeekCommand { get; }
+    public RelayCommand EditFromQuickPeekCommand { get; }
+    public RelayCommand ToggleQuickPeekZoomCommand { get; }
+    public RelayCommand ToggleQuickPeekAgentPhotoCommand { get; }
     public RelayCommand SetGridFilterAllCommand { get; }
     public RelayCommand SetGridFilterReadyCommand { get; }
     public RelayCommand SetGridFilterScanningCommand { get; }
@@ -429,7 +443,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         set
         {
             if (!SetProperty(ref _isGridViewMode, value)) return;
-            if (!value) IsGridVerificationOpen = false;
+            if (!value)
+            {
+                IsGridVerificationOpen = false;
+                IsGridQuickPeekOpen = false;
+            }
             _preferences?.Set(ApplicationSettingKeys.MobileLinkLayoutMode, value ? "Grid" : "Split");
             OnPropertyChanged(nameof(IsSplitViewMode));
             OnPropertyChanged(nameof(SplitViewVisibility));
@@ -437,10 +455,15 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             OnPropertyChanged(nameof(IsVerificationPanelVisible));
             OnPropertyChanged(nameof(VerificationPanelVisibility));
             OnPropertyChanged(nameof(GridVerificationOverlayVisibility));
+            OnPropertyChanged(nameof(GridQuickPeekOverlayVisibility));
+            OnPropertyChanged(nameof(GridAnyOverlayBackdropVisibility));
             OnPropertyChanged(nameof(FooterActionsVisibility));
             OnPropertyChanged(nameof(GridBottomHintVisibility));
             OnPropertyChanged(nameof(ConfirmButtonLabel));
             OnPropertyChanged(nameof(RejectButtonLabel));
+            OnPropertyChanged(nameof(GridResponsiveColumns));
+            OnPropertyChanged(nameof(MappingFieldColumns));
+            OnPropertyChanged(nameof(QuickPeekFieldColumns));
             RebuildGridDisplayItems();
         }
     }
@@ -455,20 +478,72 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         set
         {
             if (!SetProperty(ref _isGridVerificationOpen, value)) return;
+            if (value && _isGridQuickPeekOpen)
+                IsGridQuickPeekOpen = false;
             OnPropertyChanged(nameof(IsVerificationPanelVisible));
             OnPropertyChanged(nameof(VerificationPanelVisibility));
             OnPropertyChanged(nameof(GridVerificationOverlayVisibility));
+            OnPropertyChanged(nameof(GridAnyOverlayBackdropVisibility));
             OnPropertyChanged(nameof(FooterActionsVisibility));
             OnPropertyChanged(nameof(GridBottomHintVisibility));
             OnPropertyChanged(nameof(VerificationOverlayHeaderText));
+            OnPropertyChanged(nameof(MappingFieldColumns));
         }
     }
+
+    public bool IsGridQuickPeekOpen
+    {
+        get => _isGridQuickPeekOpen;
+        set
+        {
+            if (!SetProperty(ref _isGridQuickPeekOpen, value)) return;
+            if (value && _isGridVerificationOpen)
+                IsGridVerificationOpen = false;
+            OnPropertyChanged(nameof(GridQuickPeekOverlayVisibility));
+            OnPropertyChanged(nameof(GridAnyOverlayBackdropVisibility));
+            OnPropertyChanged(nameof(GridBottomHintVisibility));
+            OnPropertyChanged(nameof(VerificationOverlayHeaderText));
+            OnPropertyChanged(nameof(QuickPeekFieldColumns));
+            OnPropertyChanged(nameof(QuickPeekImageSource));
+        }
+    }
+
+    public bool QuickPeekActualPixels
+    {
+        get => _quickPeekActualPixels;
+        set
+        {
+            if (!SetProperty(ref _quickPeekActualPixels, value)) return;
+            OnPropertyChanged(nameof(QuickPeekZoomLabel));
+            OnPropertyChanged(nameof(QuickPeekFitVisibility));
+            OnPropertyChanged(nameof(QuickPeekActualVisibility));
+        }
+    }
+
+    public bool QuickPeekShowAgentPhoto
+    {
+        get => _quickPeekShowAgentPhoto;
+        set
+        {
+            if (!SetProperty(ref _quickPeekShowAgentPhoto, value)) return;
+            OnPropertyChanged(nameof(QuickPeekPhotoModeLabel));
+            OnPropertyChanged(nameof(QuickPeekImageSource));
+        }
+    }
+
+    public string QuickPeekZoomLabel => _quickPeekActualPixels ? "Fit Page" : "100% Zoom";
+    public string QuickPeekPhotoModeLabel => _quickPeekShowAgentPhoto ? "Original Photo" : "Agent Photo";
+    public Visibility QuickPeekFitVisibility => _quickPeekActualPixels ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility QuickPeekActualVisibility => _quickPeekActualPixels ? Visibility.Visible : Visibility.Collapsed;
+    public ImageSource? QuickPeekImageSource => (_quickPeekShowAgentPhoto && AgentPhotoSource is not null) ? AgentPhotoSource : ScanImageSource;
 
     public bool IsVerificationPanelVisible => !_isGridViewMode || _isGridVerificationOpen;
     public Visibility VerificationPanelVisibility => IsVerificationPanelVisible ? Visibility.Visible : Visibility.Collapsed;
     public Visibility GridVerificationOverlayVisibility => (_isGridViewMode && _isGridVerificationOpen) ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility GridQuickPeekOverlayVisibility => _isGridQuickPeekOpen ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility GridAnyOverlayBackdropVisibility => ((_isGridViewMode && _isGridVerificationOpen) || _isGridQuickPeekOpen) ? Visibility.Visible : Visibility.Collapsed;
     public Visibility FooterActionsVisibility => IsVerificationPanelVisible ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility GridBottomHintVisibility => (_isGridViewMode && !_isGridVerificationOpen) ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility GridBottomHintVisibility => (_isGridViewMode && !_isGridVerificationOpen && !_isGridQuickPeekOpen) ? Visibility.Visible : Visibility.Collapsed;
 
     public bool AutoNextInGridMode
     {
@@ -511,6 +586,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             _preferences?.Set(ApplicationSettingKeys.MobileLinkGridStyle, norm);
             OnPropertyChanged(nameof(IsGridListStyle));
             OnPropertyChanged(nameof(GridCardWidth));
+            OnPropertyChanged(nameof(GridResponsiveColumns));
             OnPropertyChanged(nameof(GridComputedColumns));
             OnPropertyChanged(nameof(GridComputedRows));
         }
@@ -520,12 +596,68 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
     public double GridCardWidth => _gridLayoutStyle switch
     {
-        "Compact" => 195.0,
-        "Comfortable" => 265.0,
-        "Large" => 330.0,
+        "Compact" => 188.0,
+        "Comfortable" => 260.0,
+        "Large" => 325.0,
         "List" => double.NaN,
-        _ => 232.0
+        _ => 222.0
     };
+
+    public int GridResponsiveColumns
+    {
+        get
+        {
+            if (IsGridListStyle) return 1;
+            var target = double.IsNaN(GridCardWidth) ? 222.0 : GridCardWidth;
+            var avail = Math.Max(260.0, _gridViewportWidth - 18.0);
+            return Math.Clamp((int)Math.Floor(avail / target), 1, 10);
+        }
+    }
+
+    public int MappingFieldColumns
+    {
+        get
+        {
+            var width = _verificationViewportWidth > 100.0
+                ? _verificationViewportWidth
+                : (_isGridViewMode ? _gridViewportWidth : 640.0);
+            var usable = Math.Max(280.0, width - 32.0);
+            return Math.Clamp((int)Math.Floor(usable / 335.0), 1, 8);
+        }
+    }
+
+    public int QuickPeekFieldColumns
+    {
+        get
+        {
+            var rightPaneWidth = Math.Max(340.0, (_gridViewportWidth * 0.45) - 24.0);
+            return Math.Clamp((int)Math.Floor(rightPaneWidth / 175.0), 2, 5);
+        }
+    }
+
+    public void UpdateGridViewportWidth(double actualWidth)
+    {
+        if (actualWidth <= 100.0 || double.IsNaN(actualWidth) || double.IsInfinity(actualWidth)) return;
+        var prevCols = GridResponsiveColumns;
+        var prevMapCols = MappingFieldColumns;
+        var prevPeekCols = QuickPeekFieldColumns;
+        _gridViewportWidth = actualWidth;
+        if (GridResponsiveColumns != prevCols)
+            OnPropertyChanged(nameof(GridResponsiveColumns));
+        if (MappingFieldColumns != prevMapCols)
+            OnPropertyChanged(nameof(MappingFieldColumns));
+        if (QuickPeekFieldColumns != prevPeekCols)
+            OnPropertyChanged(nameof(QuickPeekFieldColumns));
+    }
+
+    public void UpdateVerificationViewportWidth(double actualWidth)
+    {
+        if (actualWidth <= 100.0 || double.IsNaN(actualWidth) || double.IsInfinity(actualWidth)) return;
+        var prevMapCols = MappingFieldColumns;
+        _verificationViewportWidth = actualWidth;
+        if (MappingFieldColumns != prevMapCols)
+            OnPropertyChanged(nameof(MappingFieldColumns));
+    }
 
     public string GridStatusFilter
     {
@@ -610,21 +742,31 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     {
         get
         {
-            if (_gridManualCount <= 0) return 5;
+            if (_gridManualCount <= 0) return GridResponsiveColumns;
             if (IsGridListStyle) return 1;
-            var n = _gridManualCount;
-            if (n <= 1) return 1;
-            if (n <= 3) return n;
-            if (n == 4) return 2;
-            if (n <= 6) return 3;
-            if (n <= 8) return 4;
-            if (n == 9) return 3;
-            if (n <= 12) return 4;
-            if (n <= 15) return 5;
-            if (n == 16) return 4;
-            if (n <= 25) return 5;
-            if (n <= 30) return 6;
-            return 7;
+            return _gridManualCount switch
+            {
+                <= 1 => 1,
+                <= 3 => _gridManualCount,
+                4 => 2,
+                5 => 5,
+                6 => 3,
+                <= 8 => 4,
+                9 => 3,
+                10 => 5,
+                <= 12 => 4,
+                <= 14 => 7,
+                15 => 5,
+                16 => 4,
+                <= 18 => 6,
+                <= 20 => 5,
+                21 => 7,
+                <= 24 => 6,
+                25 => 5,
+                <= 28 => 7,
+                <= 30 => 6,
+                _ => 7
+            };
         }
     }
 
@@ -655,12 +797,52 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         if (item is null) return;
         SelectedScan = item;
         if (IsGridViewMode)
+        {
+            IsGridQuickPeekOpen = false;
             IsGridVerificationOpen = true;
+        }
     }
 
     public void CloseGridVerification()
     {
         IsGridVerificationOpen = false;
+    }
+
+    public void OpenGridQuickPeek(MobileInvoiceQueueItem? item)
+    {
+        if (item is null) return;
+        SelectedScan = item;
+        QuickPeekActualPixels = false;
+        QuickPeekShowAgentPhoto = false;
+        IsGridVerificationOpen = false;
+        IsGridQuickPeekOpen = true;
+    }
+
+    public void CloseGridQuickPeek()
+    {
+        IsGridQuickPeekOpen = false;
+    }
+
+    public void EditFromQuickPeek()
+    {
+        if (SelectedScan is null) return;
+        IsGridQuickPeekOpen = false;
+        if (IsGridViewMode)
+            IsGridVerificationOpen = true;
+    }
+
+    public void QuickConfirmCard(MobileInvoiceQueueItem? item)
+    {
+        if (item is null) return;
+        SelectedScan = item;
+        CompleteCurrent(confirmed: true, allowNoteAdjustmentPosting: false, fromQuickCard: true);
+    }
+
+    public void QuickRejectCard(MobileInvoiceQueueItem? item)
+    {
+        if (item is null) return;
+        SelectedScan = item;
+        CompleteCurrent(confirmed: false, allowNoteAdjustmentPosting: false, fromQuickCard: true);
     }
 
     private void RebuildGridDisplayItems()
@@ -783,6 +965,17 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             OnPropertyChanged(nameof(QueueSummary));
         }
     }
+    public int BatchRejectedCount
+    {
+        get => _batchRejectedCount;
+        private set
+        {
+            if (!SetProperty(ref _batchRejectedCount, value)) return;
+            OnPropertyChanged(nameof(HasRejectedCount));
+            OnPropertyChanged(nameof(QueueSummary));
+        }
+    }
+    public bool HasRejectedCount => _batchRejectedCount > 0;
     public int TotalCompletedCount
     {
         get => _totalCompletedCount;
@@ -820,6 +1013,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public string NextInLineText { get => _nextInLineText; private set => SetProperty(ref _nextInLineText, value); }
     public bool HasNextInLine { get => _hasNextInLine; private set => SetProperty(ref _hasNextInLine, value); }
     public event Action<string, string>? InvoiceConfirmed;
+    public event Action<string, string>? InvoiceRejected;
+    public event Action<string, string>? ActionNotice;
     public string QueueSummary
     {
         get
@@ -829,7 +1024,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             if (ReadyCount > 0) extra.Add($"{ReadyCount} ready");
             if (ScanningCount > 0) extra.Add($"{ScanningCount} scanning");
             if (ErrorCount > 0) extra.Add($"{ErrorCount} error{(ErrorCount == 1 ? string.Empty : "s")}");
-            if (CompletedCount > 0) extra.Add($"{CompletedCount:N0} completed ({CompletedScopeLabel.ToLowerInvariant()})");
+            if (CompletedCount > 0) extra.Add($"{CompletedCount:N0} confirmed ({CompletedScopeLabel.ToLowerInvariant()})");
+            if (BatchRejectedCount > 0) extra.Add($"{BatchRejectedCount:N0} rejected");
             var linkable = Queue.Count(x => x.HasMultiPageHint);
             if (linkable > 0) extra.Add($"{linkable} linkable");
             return extra.Count > 0 ? baseText + " · " + string.Join(" · ", extra) : baseText;
@@ -912,8 +1108,24 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public string RawOcr { get => _rawOcr; private set => SetProperty(ref _rawOcr, value); }
     public string PayloadPreview { get => _payloadPreview; private set => SetProperty(ref _payloadPreview, value); }
     public string ScanImagePath { get => _scanImagePath; private set => SetProperty(ref _scanImagePath, value); }
-    public ImageSource? ScanImageSource { get => _scanImageSource; private set => SetProperty(ref _scanImageSource, value); }
-    public ImageSource? AgentPhotoSource { get => _agentPhotoSource; private set => SetProperty(ref _agentPhotoSource, value); }
+    public ImageSource? ScanImageSource
+    {
+        get => _scanImageSource;
+        private set
+        {
+            if (SetProperty(ref _scanImageSource, value))
+                OnPropertyChanged(nameof(QuickPeekImageSource));
+        }
+    }
+    public ImageSource? AgentPhotoSource
+    {
+        get => _agentPhotoSource;
+        private set
+        {
+            if (SetProperty(ref _agentPhotoSource, value))
+                OnPropertyChanged(nameof(QuickPeekImageSource));
+        }
+    }
     public string AgentPhotoStatusText { get => _agentPhotoStatusText; private set => SetProperty(ref _agentPhotoStatusText, value); }
     internal string VerifiedCounterpartyAddress => _verifiedCounterpartyAddress;
     internal string VerifiedCounterpartyPincode => _verifiedCounterpartyPincode;
@@ -1043,6 +1255,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             BindHandoffWatcher(value);
             ConfirmAndNextCommand.RaiseCanExecuteChanged();
             RejectAndNextCommand.RaiseCanExecuteChanged();
+            EditFromQuickPeekCommand.RaiseCanExecuteChanged();
             PrevInvoiceCommand.RaiseCanExecuteChanged();
             NextInvoiceCommand.RaiseCanExecuteChanged();
             RetryOcrCommand.RaiseCanExecuteChanged();
@@ -2553,7 +2766,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
     private int _preferredQueueIndex = -1;
 
-    private void CompleteCurrent(bool confirmed, bool allowNoteAdjustmentPosting = false)
+    private void CompleteCurrent(bool confirmed, bool allowNoteAdjustmentPosting = false, bool fromQuickCard = false)
     {
         var client = _clientContext.CurrentClient; var scan = SelectedScan; if (client is null || scan is null || _server is null) return;
         try
@@ -2565,7 +2778,9 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 var validation = ValidateCurrentMapping(allowNoteAdjustmentPosting);
                 if (validation.Count > 0)
                 {
-                    StatusText = "Cannot confirm this invoice yet: " + string.Join(" · ", validation.Take(8));
+                    var reason = string.Join(" · ", validation.Take(8));
+                    StatusText = "Cannot confirm this invoice yet: " + reason;
+                    ActionNotice?.Invoke("Cannot Confirm Yet", reason);
                     return;
                 }
             }
@@ -2574,20 +2789,19 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 ? string.Join(" · ", new[] { scan.InvoiceNumber, scan.Counterparty, scan.InvoiceTotal }.Where(s => !string.IsNullOrWhiteSpace(s)))
                 : scan.ScanId;
             var mapped = confirmed ? BuildMappedResult(scan, allowNoteAdjustmentPosting) : null;
-            if (confirmed)
+            var scopeKey = $"{client.Id}|{client.FinancialYear}";
+            if (!string.Equals(_batchScopeKey, scopeKey, StringComparison.OrdinalIgnoreCase))
             {
-                var scopeKey = $"{client.Id}|{client.FinancialYear}";
-                if (!string.Equals(_batchScopeKey, scopeKey, StringComparison.OrdinalIgnoreCase))
-                {
-                    _batchScopeKey = scopeKey;
-                    _queueBecameEmptyAfterBatch = false;
-                    BatchCompletedCount = 0;
-                }
-                else if (_queueBecameEmptyAfterBatch)
-                {
-                    _queueBecameEmptyAfterBatch = false;
-                    BatchCompletedCount = 0;
-                }
+                _batchScopeKey = scopeKey;
+                _queueBecameEmptyAfterBatch = false;
+                BatchCompletedCount = 0;
+                BatchRejectedCount = 0;
+            }
+            else if (_queueBecameEmptyAfterBatch)
+            {
+                _queueBecameEmptyAfterBatch = false;
+                BatchCompletedCount = 0;
+                BatchRejectedCount = 0;
             }
             _server.CompleteMobileInvoiceReview(client.Id, client.FinancialYear, scan.ScanId, confirmed, mapped);
             if (confirmed)
@@ -2595,26 +2809,40 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 _server.SaveMobileInvoiceLearning(client.Id, client.FinancialYear, BuildLearningJson());
                 BatchCompletedCount++;
             }
+            else
+            {
+                BatchRejectedCount++;
+            }
+            var stayingInGrid = fromQuickCard || (IsGridViewMode && !AutoNextInGridMode);
             StatusText = confirmed
-                ? ((IsGridViewMode && !AutoNextInGridMode) ? "Invoice verified and handed directly to Sales/Purchase · returned to grid." : "Invoice verified and handed directly to Sales/Purchase · opening next queued scan.")
-                : ((IsGridViewMode && !AutoNextInGridMode) ? "Invoice rejected and removed · returned to grid." : "Invoice rejected · opening next queued scan.");
+                ? (stayingInGrid ? $"Confirmed: {confirmedLabel} · handed directly to Sales/Purchase." : "Invoice verified and handed directly to Sales/Purchase · opening next queued scan.")
+                : (stayingInGrid ? $"Rejected: {confirmedLabel} · removed from queue." : "Invoice rejected · opening next queued scan.");
             Refresh();
-            if (IsGridViewMode && IsGridVerificationOpen)
+            if (!fromQuickCard && IsGridViewMode && IsGridVerificationOpen)
             {
                 if (!AutoNextInGridMode || Queue.Count == 0 || SelectedScan is null)
                     IsGridVerificationOpen = false;
             }
-            if (confirmed)
+            if (!fromQuickCard && IsGridQuickPeekOpen)
             {
-                var nextLabel = SelectedScan is { } next
-                    ? (!string.IsNullOrWhiteSpace(next.Counterparty) || !string.IsNullOrWhiteSpace(next.InvoiceNumber)
-                        ? string.Join(" · ", new[] { next.InvoiceNumber, next.Counterparty, next.InvoiceTotal }.Where(s => !string.IsNullOrWhiteSpace(s)))
-                        : next.ScanId)
-                    : string.Empty;
-                InvoiceConfirmed?.Invoke(confirmedLabel, nextLabel);
+                if (!AutoNextInGridMode || Queue.Count == 0 || SelectedScan is null)
+                    IsGridQuickPeekOpen = false;
             }
+            var nextLabel = (!fromQuickCard && AutoNextInGridMode && SelectedScan is { } next)
+                ? (!string.IsNullOrWhiteSpace(next.Counterparty) || !string.IsNullOrWhiteSpace(next.InvoiceNumber)
+                    ? string.Join(" · ", new[] { next.InvoiceNumber, next.Counterparty, next.InvoiceTotal }.Where(s => !string.IsNullOrWhiteSpace(s)))
+                    : next.ScanId)
+                : string.Empty;
+            if (confirmed)
+                InvoiceConfirmed?.Invoke(confirmedLabel, nextLabel);
+            else
+                InvoiceRejected?.Invoke(confirmedLabel, nextLabel);
         }
-        catch (Exception exception) { StatusText = "Could not complete mobile invoice review: " + exception.Message; }
+        catch (Exception exception)
+        {
+            StatusText = "Could not complete mobile invoice review: " + exception.Message;
+            ActionNotice?.Invoke("Review Error", exception.Message);
+        }
     }
 
     private List<string> ValidateCurrentMapping(bool allowNoteAdjustmentPosting = false)

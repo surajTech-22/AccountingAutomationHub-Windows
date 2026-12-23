@@ -1469,6 +1469,7 @@ internal static class Program
             VerifyV400766MultiGpuPoolAndUnlimitedCpuPrestagePriorityTest();
             VerifyV400767AtomicQueueCountersAndNoProgressReloadStormTest();
             VerifyV400768FullWidthGridViewManualCountAndAutoNextOverlayTest();
+            VerifyV400769DynamicColumnsQuickCardActionsEyePeekAndConfirmedRejectedFeedbackTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -6468,6 +6469,164 @@ internal static class Program
             Check(staEx is null, "MobileLinkView STA XAML render failed in Grid View: " + staEx);
 
             Console.WriteLine("PASS: v4.0.0.768 Full-Width Grid View, Grid Styles, Manual Count pagination, Auto-Next toggle, and STA XAML render verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400769DynamicColumnsQuickCardActionsEyePeekAndConfirmedRejectedFeedbackTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v400769-grid-ux-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        ApplicationDataPaths.ConfigureRootOverride(tempDir);
+        try
+        {
+            const string fy = "2026-27";
+            const string clientGstin = "29ABZPB5530G1ZE";
+            const string supplierGstin = "29AAQFM2308H1Z3";
+            var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "CL769",
+                ClientName = "BALAJI TRADING CO",
+                Gstin = clientGstin,
+                FinancialYear = fy
+            });
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            using var server = new SecureLanServerService(prefs);
+            server.EnsureInitializedForUi();
+
+            for (var i = 1; i <= 5; i++)
+            {
+                var img = Path.Combine(tempDir, $"q_{i:D2}.jpg");
+                File.WriteAllBytes(img, Encoding.UTF8.GetBytes($"QUICK-ACTION-INVOICE-{i}"));
+                var sha = Sha256Hex(img);
+                var pj = BuildPayloadJson(supplierGstin, clientGstin, $"QINV-{i:D3}", "2026-12-23", 1000m + i * 100m, [sha]);
+                server.RegisterQueuedMobileScanForTest(client.Id, fy, $"SCAN-Q-{i:D2}", [img], pj, $"QINV-{i:D3}", "Ready", DateTime.UtcNow.AddSeconds(i));
+            }
+            // Add an error card (NeedsAction -> Red X card)
+            var errImg = Path.Combine(tempDir, "q_err.jpg");
+            File.WriteAllBytes(errImg, Encoding.UTF8.GetBytes("ERR-INVOICE-BYTES"));
+            var errSha = Sha256Hex(errImg);
+            var errPj = BuildPayloadJson(supplierGstin, clientGstin, "QINV-ERR", "2026-12-23", 500m, [errSha]);
+            server.RegisterQueuedMobileScanForTest(client.Id, fy, "SCAN-Q-ERR", [errImg], errPj, "QINV-ERR", "NeedsAction", DateTime.UtcNow.AddSeconds(10));
+
+            var ctx = new ActiveClientContext();
+            ctx.SetCurrent(client);
+            using var vm = new MobileLinkViewModel(ctx, server, prefs);
+            vm.Refresh();
+            vm.SwitchToGridViewCommand.Execute(null);
+
+            // 1. Dynamic MappingFieldColumns scales smoothly with ANY screen width (not fixed 3)
+            vm.UpdateVerificationViewportWidth(620);
+            Check(vm.MappingFieldColumns == 1, $"Expected 1 column at 620px, got {vm.MappingFieldColumns}.");
+            vm.UpdateVerificationViewportWidth(900);
+            Check(vm.MappingFieldColumns == 2, $"Expected 2 columns at 900px, got {vm.MappingFieldColumns}.");
+            vm.UpdateVerificationViewportWidth(1120);
+            Check(vm.MappingFieldColumns == 3, $"Expected 3 columns at 1120px, got {vm.MappingFieldColumns}.");
+            vm.UpdateVerificationViewportWidth(1520);
+            Check(vm.MappingFieldColumns == 4, $"Expected 4 columns at 1520px, got {vm.MappingFieldColumns}.");
+            vm.UpdateVerificationViewportWidth(2100);
+            Check(vm.MappingFieldColumns == 6, $"Expected 6 columns at 2100px, got {vm.MappingFieldColumns}.");
+
+            // 2. Dynamic GridResponsiveColumns fills screen width edge-to-edge across styles
+            vm.UpdateGridViewportWidth(1600);
+            vm.GridLayoutStyle = "Auto-Fit";
+            Check(vm.GridResponsiveColumns >= 6, $"Expected >=6 edge-to-edge columns on 1600px Auto-Fit, got {vm.GridResponsiveColumns}.");
+            vm.GridLayoutStyle = "Compact";
+            Check(vm.GridResponsiveColumns >= 7, $"Expected >=7 edge-to-edge columns on 1600px Compact, got {vm.GridResponsiveColumns}.");
+            vm.GridLayoutStyle = "List";
+            Check(vm.GridResponsiveColumns == 1, $"Expected 1 column for List style, got {vm.GridResponsiveColumns}.");
+            vm.GridLayoutStyle = "Auto-Fit";
+
+            // 3. Track InvoiceConfirmed & InvoiceRejected events (even in Grid Mode with overlay closed!)
+            var confirmedEvents = new List<string>();
+            var rejectedEvents = new List<string>();
+            vm.InvoiceConfirmed += (detail, _) => confirmedEvents.Add(detail);
+            vm.InvoiceRejected += (detail, _) => rejectedEvents.Add(detail);
+
+            // 4. Red card quick ✕ Reject directly from Grid (no overlay opened, BatchRejectedCount increments, event fires)
+            var redCard = vm.Queue.First(q => q.ScanId == "SCAN-Q-ERR");
+            Check(redCard.IsOcrError, "Expected SCAN-Q-ERR to be red OCR error card.");
+            vm.QuickRejectCard(redCard);
+            Check(!vm.Queue.Any(q => q.ScanId == "SCAN-Q-ERR") &&
+                  !vm.IsGridVerificationOpen && !vm.IsGridQuickPeekOpen &&
+                  vm.BatchRejectedCount == 1 && vm.HasRejectedCount &&
+                  rejectedEvents.Count == 1,
+                $"QuickRejectCard must remove red card, stay in grid, increment BatchRejectedCount (got {vm.BatchRejectedCount}), and fire InvoiceRejected (got {rejectedEvents.Count}).");
+
+            // 5. Green card quick ✓ Confirm directly from Grid (no overlay opened, BatchCompletedCount increments, event fires)
+            var greenCard = vm.Queue.First(q => q.ScanId == "SCAN-Q-01");
+            Check(greenCard.IsReadyForReview, "Expected SCAN-Q-01 to be green ready card.");
+            vm.QuickConfirmCard(greenCard);
+            Check(!vm.Queue.Any(q => q.ScanId == "SCAN-Q-01") &&
+                  !vm.IsGridVerificationOpen && !vm.IsGridQuickPeekOpen &&
+                  vm.BatchCompletedCount == 1 &&
+                  confirmedEvents.Count == 1,
+                $"QuickConfirmCard must confirm green card directly from grid, stay in grid, increment BatchCompletedCount (got {vm.BatchCompletedCount}), and fire InvoiceConfirmed (got {confirmedEvents.Count}).");
+
+            // 6. Eye 👁 Quick-View opens full preview WITHOUT opening edit overlay, and verifies directly from outside!
+            var peekCard = vm.Queue.First(q => q.ScanId == "SCAN-Q-02");
+            vm.OpenGridQuickPeek(peekCard);
+            Check(vm.IsGridQuickPeekOpen && !vm.IsGridVerificationOpen &&
+                  vm.GridQuickPeekOverlayVisibility == System.Windows.Visibility.Visible &&
+                  vm.GridAnyOverlayBackdropVisibility == System.Windows.Visibility.Visible,
+                "OpenGridQuickPeek must open Quick-View Lightbox without opening the Verification Edit Panel.");
+
+            // Confirm from inside Eye Quick-View with Auto-Next ON -> removes SCAN-Q-02, stays in Quick-View on next card, fires InvoiceConfirmed
+            vm.AutoNextInGridMode = true;
+            vm.ConfirmAndNextCommand.Execute(null);
+            Check(!vm.Queue.Any(q => q.ScanId == "SCAN-Q-02") &&
+                  vm.IsGridQuickPeekOpen && !vm.IsGridVerificationOpen &&
+                  vm.BatchCompletedCount == 2 && confirmedEvents.Count == 2,
+                "Confirm inside Eye Quick-View with Auto-Next ON must confirm, stay in Quick-View on next card, and fire InvoiceConfirmed.");
+
+            // Reject from inside Eye Quick-View with Auto-Next OFF -> removes card, closes Quick-View back to Grid, fires InvoiceRejected
+            vm.AutoNextInGridMode = false;
+            var rejectPeekId = vm.SelectedScan!.ScanId;
+            vm.RejectAndNextCommand.Execute(null);
+            Check(!vm.Queue.Any(q => q.ScanId == rejectPeekId) &&
+                  !vm.IsGridQuickPeekOpen && !vm.IsGridVerificationOpen &&
+                  vm.BatchRejectedCount == 2 && rejectedEvents.Count == 2,
+                "Reject inside Eye Quick-View with Auto-Next OFF must remove card, close Quick-View back to grid, and fire InvoiceRejected.");
+
+            // 7. EditFromQuickPeek jumps cleanly from Quick-View -> Verification Edit Panel
+            vm.OpenGridQuickPeek(vm.Queue[0]);
+            vm.EditFromQuickPeekCommand.Execute(null);
+            Check(!vm.IsGridQuickPeekOpen && vm.IsGridVerificationOpen,
+                "EditFromQuickPeekCommand must switch cleanly from Quick-View to full Verification Edit Panel.");
+
+            // 8. Real WPF STA XAML render test covering Grid + Quick-View + Verification Overlay + Global Confirmed/Rejected Toast
+            Exception? staEx = null;
+            var staThread = new Thread(() =>
+            {
+                try
+                {
+                    var view = new MobileLinkView { DataContext = vm, Width = 1520, Height = 900 };
+                    view.Measure(new System.Windows.Size(1520, 900));
+                    view.Arrange(new System.Windows.Rect(0, 0, 1520, 900));
+                    view.UpdateLayout();
+                    vm.OpenGridQuickPeek(vm.Queue[0]);
+                    view.UpdateLayout();
+                    vm.ToggleQuickPeekZoomCommand.Execute(null);
+                    vm.ToggleQuickPeekAgentPhotoCommand.Execute(null);
+                    view.UpdateLayout();
+                    vm.CloseGridQuickPeekCommand.Execute(null);
+                    view.UpdateLayout();
+                }
+                catch (Exception ex) { staEx = ex; }
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+            staThread.Join(TimeSpan.FromSeconds(15));
+            Check(staEx is null, "MobileLinkView STA XAML render failed with v4.0.0.769 Quick-View & card actions: " + staEx);
+
+            Console.WriteLine("PASS: v4.0.0.769 Dynamic width columns, Red ✕ / Green ✓ card quick actions, 👁 Eye Quick-View external verification, and Confirmed/Rejected feedback verified.");
         }
         finally
         {
