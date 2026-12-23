@@ -1461,6 +1461,7 @@ internal static class Program
             VerifyV400758DeferredStartupOcrAndClientActivationTest();
             VerifyV400759LanAutoUpdateAndLiveSyncTest();
             VerifyV400760DuplicateSamePageExclusionAndReadySubsetAutoLinkTest();
+            VerifyV400761RemoteGpuAutoHealDuplicatePageUnlinkAndUpdateResumeTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -5761,6 +5762,151 @@ internal static class Program
                 $"Ready E87029 Page 1 + Page 2 MUST auto-link immediately without waiting for Pending duplicate re-uploads (count={qE87.Count}, pages={string.Join(",", qE87.Select(x => $"{x.ScanId}:{x.ImagePaths.Count}"))}).");
 
             Console.WriteLine("PASS: v4.0.0.760 duplicate same-page merge exclusion (E89660) and Ready-subset multi-page auto-link (E87029) verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400761RemoteGpuAutoHealDuplicatePageUnlinkAndUpdateResumeTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v400761-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        ApplicationDataPaths.ConfigureRootOverride(tempDir);
+        try
+        {
+            // 1. Remote GPU LAN peer DHCP auto-heal updates stale remote_gpu.json IPv4 atomically
+            var rgPath = Path.Combine(tempDir, "remote_gpu.json");
+            File.WriteAllText(rgPath, JsonSerializer.Serialize(new
+            {
+                enabled = true,
+                url = "http://192.168.1.17:8081",
+                hostName = "Suraj",
+                healthTimeoutSec = 1.5,
+                fallbackToLocalCpu = true
+            }));
+            var healed = InvoiceOcrChildBridge.TryAutoHealRemoteGpuFromLanPeerAsync(
+                "SURAJ",
+                "::ffff:192.168.1.11",
+                rgPath,
+                (url, _, _) => Task.FromResult((url == "http://192.168.1.11:8081", "Suraj"))).GetAwaiter().GetResult();
+            Check(healed, "TryAutoHealRemoteGpuFromLanPeerAsync must auto-heal stale 192.168.1.17 -> 192.168.1.11.");
+            using (var cfgDoc = JsonDocument.Parse(File.ReadAllText(rgPath)))
+            {
+                Check(cfgDoc.RootElement.GetProperty("url").GetString() == "http://192.168.1.11:8081",
+                    "Updated remote_gpu.json must persist http://192.168.1.11:8081.");
+                Check(cfgDoc.RootElement.GetProperty("hostName").GetString() == "Suraj",
+                    "Updated remote_gpu.json must preserve hostName Suraj.");
+            }
+
+            // 2. Already-merged duplicate same-page scan (E89660: 2 photos of Page 1, roundOff=-22476.14, 40 duplicated rows)
+            //    MUST be detected by DetectDistinctInvoicesInMultiPageScan and auto-unlinked on ActivateDeferredQueueOcrForClient!
+            const string fy = "2026-27";
+            const string clientGstin = "29ABZPB5530G1ZE";
+            const string supplierGstin = "29AAQFM2308H1Z3";
+            var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "CL761",
+                ClientName = "BALAJI TRADING CO",
+                Gstin = clientGstin,
+                FinancialYear = fy
+            });
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            using var server = new SecureLanServerService(prefs);
+            server.EnsureInitializedForUi();
+
+            var img1 = Path.Combine(tempDir, "e89660_dup_p1.jpg");
+            var img2 = Path.Combine(tempDir, "e89660_dup_p2.jpg");
+            File.WriteAllBytes(img1, Encoding.UTF8.GetBytes("E89660-PHOTO-1"));
+            File.WriteAllBytes(img2, Encoding.UTF8.GetBytes("E89660-PHOTO-2"));
+            var dupMergedPayload = JsonSerializer.Serialize(new
+            {
+                ocrEngine = "AAH-INVOICEVISION-V2",
+                direction = "Purchase",
+                invoiceNumber = "E89660",
+                invoiceDate = "2026-12-07",
+                taxableTotal = 39067.86m,
+                cgstTotal = 2942.14m,
+                sgstTotal = 2942.14m,
+                roundOff = -22476.14m,
+                invoiceTotal = 22476.00m,
+                seller = new { name = "NANDI MARKETING", gstin = supplierGstin },
+                buyer = new { name = client.ClientName, gstin = clientGstin },
+                counterparty = new { name = "NANDI MARKETING", gstin = supplierGstin },
+                rows = new[]
+                {
+                    new { description = "COMFORT BLUE 18 ML SOUTH ED", hsnSac = "34025000", taxable = "29.77" },
+                    new { description = "COMFORT ED PINK JACONET 18ML", hsnSac = "34025000", taxable = "31.08" },
+                    new { description = "DOMEX SPECL TOILET CLEANING PWD", hsnSac = "34025000", taxable = "440.49" },
+                    new { description = "COMFORT BLUE 18 ML SOUTH ED", hsnSac = "34025000", taxable = "29.77" },
+                    new { description = "COMFORT ED PINK JACONET 18ML", hsnSac = "34025000", taxable = "31.08" },
+                    new { description = "DOMEX SPECL TOILET CLEANING PWD", hsnSac = "34025000", taxable = "440.49" },
+                }
+            });
+            var dupRawOcr =
+                "Page 1 of 2\nInvoice No: E89660\n<table><tbody><tr><td>1</td><td>COMFORT BLUE 18 ML SOUTH ED</td></tr><tr><td>2</td><td>COMFORT ED PINK JACONET 18ML</td></tr><tr><td>3</td><td>DOMEX SPECL TOILET CLEANING PWD</td></tr></tbody></table>\n\n<!-- PAGE BREAK -->\n\n" +
+                "Invoice No: E89660\n<table><tbody><tr><td>1</td><td>COMFORT BLUE 18 ML SOUTH ED</td></tr><tr><td>2</td><td>COMFORT ED PINK JACONET 18ML</td></tr><tr><td>3</td><td>DOMEX SPECL TOILET CLEANING PWD</td></tr></tbody></table>";
+            var mergedRow = server.RegisterQueuedMobileScanForTest(client.Id, fy, "E89660-MERGED", [img1, img2], dupMergedPayload, dupRawOcr, "Ready", DateTime.UtcNow);
+            Check(SecureLanServerService.DetectDistinctInvoicesInMultiPageScan(mergedRow),
+                "DetectDistinctInvoicesInMultiPageScan MUST flag already-merged E89660 duplicate same-page scan.");
+
+            // Genuine 2-page scan (Page 1 of 2 SL 1..3 + Page 2 of 2 SL 27..29) MUST NOT be flagged
+            var gen1 = Path.Combine(tempDir, "e72903_p1.jpg");
+            var gen2 = Path.Combine(tempDir, "e72903_p2.jpg");
+            File.WriteAllBytes(gen1, Encoding.UTF8.GetBytes("E72903-P1"));
+            File.WriteAllBytes(gen2, Encoding.UTF8.GetBytes("E72903-P2"));
+            var genPayload = JsonSerializer.Serialize(new
+            {
+                ocrEngine = "AAH-INVOICEVISION-V2",
+                direction = "Purchase",
+                invoiceNumber = "E72903",
+                invoiceDate = "2026-10-22",
+                roundOff = -0.18m,
+                invoiceTotal = 50422.00m,
+                rows = new[]
+                {
+                    new { description = "3 ROSES DUST 100G RELAUNCH", hsnSac = "09023010", taxable = "1000.00" },
+                    new { description = "RED LABEL LEAF BLEND 100G", hsnSac = "09023010", taxable = "2000.00" },
+                }
+            });
+            var genRaw =
+                "Page 1 of 2\nInvoice No: E72903\n<table><tbody><tr><td>1</td><td>3 ROSES DUST 100G RELAUNCH</td></tr></tbody></table>\n\n<!-- PAGE BREAK -->\n\n" +
+                "Page 2 of 2\nInvoice No: E72903\n<table><tbody><tr><td>27</td><td>RED LABEL LEAF BLEND 100G</td></tr></tbody></table>";
+            var genRow = server.RegisterQueuedMobileScanForTest(client.Id, fy, "E72903-GENUINE", [gen1, gen2], genPayload, genRaw, "Ready", DateTime.UtcNow.AddSeconds(5));
+            Check(!SecureLanServerService.DetectDistinctInvoicesInMultiPageScan(genRow),
+                "Genuine 2-page E72903 scan must NOT be falsely flagged for unlink.");
+
+            server.ActivateDeferredQueueOcrForClient(client.Id, fy, triggerOcr: false);
+            var afterActivate = server.GetMobileInvoiceQueue(client.Id, fy);
+            var e89Scans = afterActivate.Where(x => x.ScanId.StartsWith("E89660", StringComparison.Ordinal)).ToList();
+            var e72Scan = afterActivate.FirstOrDefault(x => x.ScanId == "E72903-GENUINE");
+            Check(e89Scans.Count == 2 && e89Scans.All(x => x.ImagePaths.Count == 1),
+                $"ActivateDeferredQueueOcrForClient must auto-unlink duplicate E89660 into 2 single-page scans (got {e89Scans.Count}).");
+            Check(e72Scan is not null && e72Scan.ImagePaths.Count == 2,
+                "Genuine 2-page E72903 must stay merged as 2 pages.");
+
+            // 3. Post-update resume state roundtrip (save -> consume once -> expired rejected)
+            var saved = new AccountingAutomationHub.Desktop.App.UpdateResumeWorkspaceState(DateTime.UtcNow, "Accounting", client.Id, fy, "Mobile Link", 0, "");
+            AccountingAutomationHub.Desktop.App.WriteUpdateResumeState(saved);
+            Check(AccountingAutomationHub.Desktop.App.TryConsumeUpdateResumeState(out var consumed) &&
+                  consumed.Workspace == "Accounting" &&
+                  consumed.ClientId == client.Id &&
+                  consumed.PageTitle == "Mobile Link",
+                "TryConsumeUpdateResumeState must return saved Accounting client & page.");
+            Check(!AccountingAutomationHub.Desktop.App.TryConsumeUpdateResumeState(out _),
+                "TryConsumeUpdateResumeState must be one-shot (deleted after first read).");
+
+            var stale = new AccountingAutomationHub.Desktop.App.UpdateResumeWorkspaceState(DateTime.UtcNow.AddHours(-2), "Accounting", client.Id, fy, "Mobile Link", 0, "");
+            AccountingAutomationHub.Desktop.App.WriteUpdateResumeState(stale);
+            Check(!AccountingAutomationHub.Desktop.App.TryConsumeUpdateResumeState(out _),
+                "Expired (>30 min) post-update resume state must be ignored.");
+
+            Console.WriteLine("PASS: v4.0.0.761 remote GPU LAN DHCP auto-heal, duplicate same-page auto-unlink (E89660), and post-update active page resume verified.");
         }
         finally
         {

@@ -1,10 +1,13 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -956,6 +959,222 @@ internal static class InvoiceOcrChildBridge
         _cachedComputeStatusUtc = DateTime.MinValue;
     }
 
+    private static readonly ConcurrentDictionary<string, DateTime> LanGpuAutoHealCooldownUtc = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly SemaphoreSlim LanGpuAutoHealGate = new(1, 1);
+
+    internal static string DefaultRemoteGpuConfigPath()
+    {
+        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return string.IsNullOrWhiteSpace(localAppData)
+            ? Path.Combine(Path.GetDirectoryName(ResolveExecutable() ?? InstalledExe) ?? @"C:\AccountingAutomationHub\InvoiceVisionChild", "remote_gpu.json")
+            : Path.Combine(localAppData, "InvoiceVisionChild", "remote_gpu.json");
+    }
+
+    internal static async Task<string?> ResolveIpv4ForHostAsync(string? host, CancellationToken ct = default)
+    {
+        var h = (host ?? string.Empty).Trim().Trim('[', ']');
+        if (h.Length == 0) return null;
+        if (IPAddress.TryParse(h, out var parsed))
+            return parsed.AddressFamily == AddressFamily.InterNetwork ? parsed.ToString() : null;
+        try
+        {
+            var addrs = await Dns.GetHostAddressesAsync(h, ct).ConfigureAwait(false);
+            var ipv4s = addrs.Where(a => a.AddressFamily == AddressFamily.InterNetwork).Select(a => a.ToString()).ToArray();
+            var nonLoop = ipv4s.FirstOrDefault(ip => !ip.StartsWith("127.", StringComparison.Ordinal));
+            return nonLoop ?? ipv4s.FirstOrDefault();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static string BuildIpv4UrlForHost(string baseUrl, string ipv4)
+    {
+        if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri))
+            return $"http://{ipv4}:8081";
+        var scheme = string.IsNullOrWhiteSpace(uri.Scheme) ? "http" : uri.Scheme;
+        return uri.IsDefaultPort ? $"{scheme}://{ipv4}" : $"{scheme}://{ipv4}:{uri.Port}";
+    }
+
+    internal static bool TryPersistRemoteGpuEndpoint(string? cfgPath, string newUrl, string? hostName)
+    {
+        if (string.IsNullOrWhiteSpace(cfgPath) || string.IsNullOrWhiteSpace(newUrl)) return false;
+        try
+        {
+            JsonObject obj;
+            if (File.Exists(cfgPath))
+            {
+                var parsed = JsonNode.Parse(File.ReadAllText(cfgPath)) as JsonObject;
+                obj = parsed ?? new JsonObject();
+            }
+            else
+            {
+                obj = new JsonObject
+                {
+                    ["enabled"] = true,
+                    ["healthTimeoutSec"] = 1.5,
+                    ["fallbackToLocalCpu"] = true
+                };
+            }
+            var cleanUrl = newUrl.Trim().TrimEnd('/');
+            var cleanHost = (hostName ?? string.Empty).Trim();
+            var curUrl = (obj["url"]?.GetValue<string>() ?? string.Empty).Trim().TrimEnd('/');
+            var curHost = (obj["hostName"]?.GetValue<string>() ?? string.Empty).Trim();
+            var changed = false;
+            if (!string.Equals(curUrl, cleanUrl, StringComparison.OrdinalIgnoreCase))
+            {
+                obj["url"] = cleanUrl;
+                changed = true;
+            }
+            if (cleanHost.Length > 0 && !string.Equals(curHost, cleanHost, StringComparison.OrdinalIgnoreCase))
+            {
+                obj["hostName"] = cleanHost;
+                changed = true;
+            }
+            if (!changed) return false;
+            Directory.CreateDirectory(Path.GetDirectoryName(cfgPath)!);
+            var tmp = cfgPath + ".tmp";
+            File.WriteAllText(tmp, obj.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            File.Move(tmp, cfgPath, true);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// v4.0.0.761: When an enrolled Windows LAN PC (e.g. Suraj) heartbeats from a new DHCP IPv4 address,
+    /// probe its GPU worker port (:8081 or configured port) and auto-heal remote_gpu.json automatically.
+    /// </summary>
+    internal static async Task<bool> TryAutoHealRemoteGpuFromLanPeerAsync(
+        string? deviceName,
+        string? remoteIpAddress,
+        string? overrideConfigPath = null,
+        Func<string, string, CancellationToken, Task<(bool Ok, string HostName)>>? probeOverride = null,
+        CancellationToken ct = default)
+    {
+        var ipRaw = (remoteIpAddress ?? string.Empty).Trim();
+        if (ipRaw.StartsWith("::ffff:", StringComparison.OrdinalIgnoreCase))
+            ipRaw = ipRaw[7..];
+        if (!IPAddress.TryParse(ipRaw, out var ipObj) ||
+            ipObj.AddressFamily != AddressFamily.InterNetwork ||
+            IPAddress.IsLoopback(ipObj))
+        {
+            return false;
+        }
+        var ipv4 = ipObj.ToString();
+        var cfgPath = string.IsNullOrWhiteSpace(overrideConfigPath) ? DefaultRemoteGpuConfigPath() : overrideConfigPath;
+        if (!File.Exists(cfgPath)) return false;
+
+        var enabled = false;
+        var currentUrl = string.Empty;
+        var savedHost = string.Empty;
+        var apiKey = string.Empty;
+        try
+        {
+            using var cfgDoc = JsonDocument.Parse(await File.ReadAllTextAsync(cfgPath, ct).ConfigureAwait(false));
+            var root = cfgDoc.RootElement;
+            enabled = root.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True;
+            if (root.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String)
+                currentUrl = (u.GetString() ?? string.Empty).Trim().TrimEnd('/');
+            if (root.TryGetProperty("hostName", out var h) && h.ValueKind == JsonValueKind.String)
+                savedHost = (h.GetString() ?? string.Empty).Trim();
+            if (root.TryGetProperty("apiKey", out var k) && k.ValueKind == JsonValueKind.String)
+                apiKey = (k.GetString() ?? string.Empty).Trim();
+        }
+        catch { return false; }
+
+        if (!enabled || string.IsNullOrWhiteSpace(currentUrl)) return false;
+        var candidateUrl = BuildIpv4UrlForHost(currentUrl, ipv4);
+        if (string.Equals(candidateUrl, currentUrl, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        if (probeOverride is null &&
+            LanGpuAutoHealCooldownUtc.TryGetValue(ipv4, out var nextAllowed) &&
+            DateTime.UtcNow < nextAllowed)
+        {
+            return false;
+        }
+
+        if (!await LanGpuAutoHealGate.WaitAsync(0, ct).ConfigureAwait(false))
+            return false;
+        try
+        {
+            LanGpuAutoHealCooldownUtc[ipv4] = DateTime.UtcNow.AddSeconds(60);
+            var nameMatches = !string.IsNullOrWhiteSpace(savedHost) &&
+                              !string.IsNullOrWhiteSpace(deviceName) &&
+                              savedHost.Equals(deviceName.Trim(), StringComparison.OrdinalIgnoreCase);
+
+            // If device name doesn't match savedHost, only probe when current configured URL is unreachable
+            if (!nameMatches)
+            {
+                var currentAlive = false;
+                if (probeOverride is not null)
+                {
+                    var curProbe = await probeOverride(currentUrl, apiKey, ct).ConfigureAwait(false);
+                    currentAlive = curProbe.Ok;
+                }
+                else
+                {
+                    try
+                    {
+                        using var curReq = new HttpRequestMessage(HttpMethod.Get, currentUrl + "/health");
+                        if (apiKey.Length > 0) curReq.Headers.TryAddWithoutValidation("X-API-Key", apiKey);
+                        using var curResp = await HealthHttpClient.SendAsync(curReq, ct).ConfigureAwait(false);
+                        currentAlive = curResp.IsSuccessStatusCode;
+                    }
+                    catch { currentAlive = false; }
+                }
+                if (currentAlive) return false;
+            }
+
+            bool ok;
+            string reportedHost;
+            if (probeOverride is not null)
+            {
+                (ok, reportedHost) = await probeOverride(candidateUrl, apiKey, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                ok = false;
+                reportedHost = string.Empty;
+                try
+                {
+                    using var candReq = new HttpRequestMessage(HttpMethod.Get, candidateUrl + "/health");
+                    if (apiKey.Length > 0) candReq.Headers.TryAddWithoutValidation("X-API-Key", apiKey);
+                    using var candResp = await HealthHttpClient.SendAsync(candReq, ct).ConfigureAwait(false);
+                    if (candResp.IsSuccessStatusCode)
+                    {
+                        ok = true;
+                        var body = await candResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                        using var doc = JsonDocument.Parse(body);
+                        if (doc.RootElement.TryGetProperty("hostName", out var hn) && hn.ValueKind == JsonValueKind.String)
+                            reportedHost = (hn.GetString() ?? string.Empty).Trim();
+                    }
+                }
+                catch { ok = false; }
+            }
+
+            if (!ok) return false;
+            var finalHost = !string.IsNullOrWhiteSpace(reportedHost)
+                ? reportedHost
+                : (!string.IsNullOrWhiteSpace(deviceName) ? deviceName.Trim() : savedHost);
+            if (TryPersistRemoteGpuEndpoint(cfgPath, candidateUrl, finalHost))
+            {
+                InvalidateComputeSystemStatusCache();
+                return true;
+            }
+            return false;
+        }
+        finally
+        {
+            LanGpuAutoHealGate.Release();
+        }
+    }
+
     internal static async Task<ComputeSystemStatus> GetComputeSystemStatusAsync(CancellationToken ct = default)
     {
         if (_cachedComputeStatus is { } cached && (DateTime.UtcNow - _cachedComputeStatusUtc).TotalSeconds < 10)
@@ -974,6 +1193,8 @@ internal static class InvoiceOcrChildBridge
         var remoteEnabled = false;
         var remoteUrl = string.Empty;
         var remoteApiKey = string.Empty;
+        var savedHostName = string.Empty;
+        var loadedCfgPath = string.Empty;
 
         var envUrl = (Environment.GetEnvironmentVariable("AAH_REMOTE_GPU_URL") ?? string.Empty).Trim();
         if (envUrl.Length > 0)
@@ -1002,7 +1223,13 @@ internal static class InvoiceOcrChildBridge
                         remoteUrl = (u.GetString() ?? string.Empty).Trim().TrimEnd('/');
                     if (root.TryGetProperty("apiKey", out var k) && k.ValueKind == JsonValueKind.String)
                         remoteApiKey = (k.GetString() ?? string.Empty).Trim();
-                    if (remoteEnabled && remoteUrl.Length > 0) break;
+                    if (root.TryGetProperty("hostName", out var hn) && hn.ValueKind == JsonValueKind.String)
+                        savedHostName = (hn.GetString() ?? string.Empty).Trim();
+                    if (remoteEnabled && remoteUrl.Length > 0)
+                    {
+                        loadedCfgPath = cfgPath;
+                        break;
+                    }
                 }
                 catch { /* try next remote_gpu.json candidate */ }
             }
@@ -1010,86 +1237,117 @@ internal static class InvoiceOcrChildBridge
 
         if (remoteEnabled && !string.IsNullOrWhiteSpace(remoteUrl))
         {
-            var healthUrl = remoteUrl + "/health";
-            for (var attempt = 0; attempt < 2; attempt++)
+            var probeUrls = new List<string>();
+            var primaryUrl = remoteUrl;
+            var origUriHost = Uri.TryCreate(remoteUrl, UriKind.Absolute, out var origUri) ? origUri.Host : string.Empty;
+            if (!string.IsNullOrWhiteSpace(origUriHost) && !IPAddress.TryParse(origUriHost, out _))
             {
-                try
+                var v4Orig = await ResolveIpv4ForHostAsync(origUriHost, ct).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(v4Orig))
+                    primaryUrl = BuildIpv4UrlForHost(remoteUrl, v4Orig);
+            }
+            probeUrls.Add(primaryUrl);
+
+            // v4.0.0.761: If primary IP times out (DHCP lease change), also try IPv4 resolved from saved hostName
+            if (!string.IsNullOrWhiteSpace(savedHostName))
+            {
+                var v4Saved = await ResolveIpv4ForHostAsync(savedHostName, ct).ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(v4Saved))
                 {
-                    using var req = new HttpRequestMessage(HttpMethod.Get, healthUrl);
-                    if (remoteApiKey.Length > 0)
-                        req.Headers.TryAddWithoutValidation("X-API-Key", remoteApiKey);
-                    using var resp = await HealthHttpClient.SendAsync(req, ct).ConfigureAwait(false);
-                    if (resp.IsSuccessStatusCode)
-                    {
-                        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-                        using var doc = JsonDocument.Parse(body);
-                        var r = doc.RootElement;
-                        static string RS(JsonElement el, string prop) =>
-                            el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? string.Empty).Trim() : string.Empty;
-                        static double RD(JsonElement el, string prop) =>
-                            el.TryGetProperty(prop, out var v) && v.TryGetDouble(out var d) ? d : 0.0;
-                        static int RI(JsonElement el, string prop, int fallback) =>
-                            el.TryGetProperty(prop, out var v) && v.TryGetInt32(out var i) ? i : fallback;
-                        static bool RB(JsonElement el, string prop) =>
-                            el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.True;
-
-                        var hostName = RS(r, "hostName");
-                        if (hostName.Length == 0 && Uri.TryCreate(remoteUrl, UriKind.Absolute, out var uri))
-                            hostName = uri.Host;
-                        if (hostName.Length == 0) hostName = "Remote GPU";
-
-                        var gpuName = RS(r, "gpuName");
-                        var vramGb = RD(r, "vramGb");
-                        var cpuName = RS(r, "cpuName");
-                        var ramGb = RD(r, "ramGb");
-                        var ocrParallelSlots = Math.Clamp(RI(r, "ocrParallelSlots", 1), 1, 16);
-                        var ocrReady = RB(r, "ocrModelReady");
-                        var qwenReady = RB(r, "qwenModelReady");
-                        var swapping = RB(r, "swapping");
-                        var targetRole = RS(r, "targetRole");
-
-                        var specParts = new List<string>();
-                        if (gpuName.Length > 0)
-                            specParts.Add(vramGb > 0 ? $"{gpuName} ({vramGb:0.#} GB VRAM)" : gpuName);
-                        if (ocrParallelSlots > 1)
-                            specParts.Add($"{ocrParallelSlots} parallel OCR slots");
-                        if (cpuName.Length > 0) specParts.Add(cpuName);
-                        if (ramGb > 0) specParts.Add($"{ramGb:0.#} GB RAM");
-                        if (swapping && targetRole.Length > 0)
-                            specParts.Add($"switching to {targetRole}");
-
-                        string fallbackModelStatus = (ocrReady, qwenReady) switch
-                        {
-                            (true, true) => "OCR + Qwen models ready",
-                            (true, false) => "OCR model ready",
-                            (false, true) => "Qwen model ready",
-                            _ => "worker healthy"
-                        };
-                        var specsText = specParts.Count > 0
-                            ? string.Join(" · ", specParts)
-                            : $"CUDA GPU Worker online at {remoteUrl} · {fallbackModelStatus} (restart worker to show GPU/CPU/RAM specs)";
-
-                        var remoteStatus = new ComputeSystemStatus(
-                            true,
-                            hostName,
-                            "Remote CUDA GPU",
-                            gpuName,
-                            vramGb,
-                            cpuName,
-                            ramGb,
-                            remoteUrl,
-                            $"Remote GPU Active · {hostName}",
-                            specsText,
-                            ocrParallelSlots);
-                        _cachedComputeStatus = remoteStatus;
-                        _cachedComputeStatusUtc = DateTime.UtcNow;
-                        return remoteStatus;
-                    }
+                    var healedUrl = BuildIpv4UrlForHost(remoteUrl, v4Saved);
+                    if (!probeUrls.Contains(healedUrl, StringComparer.OrdinalIgnoreCase))
+                        probeUrls.Add(healedUrl);
                 }
-                catch { /* Retry once on transient timeout/swap jitter before reporting local CPU fallback */ }
-                if (attempt == 0)
+            }
+
+            foreach (var targetBaseUrl in probeUrls)
+            {
+                var healthUrl = targetBaseUrl + "/health";
+                for (var attempt = 0; attempt < 2; attempt++)
                 {
-                    try { await Task.Delay(350, ct).ConfigureAwait(false); } catch { break; }
+                    try
+                    {
+                        using var req = new HttpRequestMessage(HttpMethod.Get, healthUrl);
+                        if (remoteApiKey.Length > 0)
+                            req.Headers.TryAddWithoutValidation("X-API-Key", remoteApiKey);
+                        using var resp = await HealthHttpClient.SendAsync(req, ct).ConfigureAwait(false);
+                        if (resp.IsSuccessStatusCode)
+                        {
+                            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                            using var doc = JsonDocument.Parse(body);
+                            var r = doc.RootElement;
+                            static string RS(JsonElement el, string prop) =>
+                                el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String ? (v.GetString() ?? string.Empty).Trim() : string.Empty;
+                            static double RD(JsonElement el, string prop) =>
+                                el.TryGetProperty(prop, out var v) && v.TryGetDouble(out var d) ? d : 0.0;
+                            static int RI(JsonElement el, string prop, int fallback) =>
+                                el.TryGetProperty(prop, out var v) && v.TryGetInt32(out var i) ? i : fallback;
+                            static bool RB(JsonElement el, string prop) =>
+                                el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.True;
+
+                            var hostName = RS(r, "hostName");
+                            if (hostName.Length == 0 && !string.IsNullOrWhiteSpace(savedHostName))
+                                hostName = savedHostName;
+                            if (hostName.Length == 0 && Uri.TryCreate(targetBaseUrl, UriKind.Absolute, out var uri))
+                                hostName = uri.Host;
+                            if (hostName.Length == 0) hostName = "Remote GPU";
+
+                            if (!string.IsNullOrWhiteSpace(loadedCfgPath))
+                                TryPersistRemoteGpuEndpoint(loadedCfgPath, targetBaseUrl, RS(r, "hostName").Length > 0 ? RS(r, "hostName") : savedHostName);
+
+                            var gpuName = RS(r, "gpuName");
+                            var vramGb = RD(r, "vramGb");
+                            var cpuName = RS(r, "cpuName");
+                            var ramGb = RD(r, "ramGb");
+                            var ocrParallelSlots = Math.Clamp(RI(r, "ocrParallelSlots", 1), 1, 16);
+                            var ocrReady = RB(r, "ocrModelReady");
+                            var qwenReady = RB(r, "qwenModelReady");
+                            var swapping = RB(r, "swapping");
+                            var targetRole = RS(r, "targetRole");
+
+                            var specParts = new List<string>();
+                            if (gpuName.Length > 0)
+                                specParts.Add(vramGb > 0 ? $"{gpuName} ({vramGb:0.#} GB VRAM)" : gpuName);
+                            if (ocrParallelSlots > 1)
+                                specParts.Add($"{ocrParallelSlots} parallel OCR slots");
+                            if (cpuName.Length > 0) specParts.Add(cpuName);
+                            if (ramGb > 0) specParts.Add($"{ramGb:0.#} GB RAM");
+                            if (swapping && targetRole.Length > 0)
+                                specParts.Add($"switching to {targetRole}");
+
+                            string fallbackModelStatus = (ocrReady, qwenReady) switch
+                            {
+                                (true, true) => "OCR + Qwen models ready",
+                                (true, false) => "OCR model ready",
+                                (false, true) => "Qwen model ready",
+                                _ => "worker healthy"
+                            };
+                            var specsText = specParts.Count > 0
+                                ? string.Join(" · ", specParts)
+                                : $"CUDA GPU Worker online at {targetBaseUrl} · {fallbackModelStatus} (restart worker to show GPU/CPU/RAM specs)";
+
+                            var remoteStatus = new ComputeSystemStatus(
+                                true,
+                                hostName,
+                                "Remote CUDA GPU",
+                                gpuName,
+                                vramGb,
+                                cpuName,
+                                ramGb,
+                                targetBaseUrl,
+                                $"Remote GPU Active · {hostName}",
+                                specsText,
+                                ocrParallelSlots);
+                            _cachedComputeStatus = remoteStatus;
+                            _cachedComputeStatusUtc = DateTime.UtcNow;
+                            return remoteStatus;
+                        }
+                    }
+                    catch { /* Retry once on transient timeout/swap jitter before trying DHCP-healed IPv4 */ }
+                    if (attempt == 0)
+                    {
+                        try { await Task.Delay(350, ct).ConfigureAwait(false); } catch { break; }
+                    }
                 }
             }
         }

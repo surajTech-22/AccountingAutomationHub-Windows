@@ -3,6 +3,7 @@ using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Threading;
@@ -12,6 +13,7 @@ using AccountingAutomationHub.Desktop.ViewModels;
 using AccountingAutomationHub.Desktop.Views;
 using AccountingAutomationHub.Domain.Automation;
 using AccountingAutomationHub.Domain.Governance;
+using AccountingAutomationHub.Infrastructure.Clients;
 using AccountingAutomationHub.Infrastructure.Settings;
 using AccountingAutomationHub.Infrastructure.Automation;
 using AccountingAutomationHub.Infrastructure.Finance;
@@ -362,7 +364,14 @@ public partial class App : System.Windows.Application
                 if (!host.IsVisible) host.Show();
                 host.Activate();
                 host.Focus();
-                ShowWorkspaceSelectorInHost(initial: true);
+                if (TryConsumeUpdateResumeState(out var updateResumeState))
+                {
+                    ApplyUpdateResumeState(updateResumeState);
+                }
+                else
+                {
+                    ShowWorkspaceSelectorInHost(initial: true);
+                }
                 _ = Dispatcher.BeginInvoke(new Action(HandlePendingPortalCredentialPrompt), DispatcherPriority.Loaded);
 
                 // Fix130: global Accounting Client/FY cache preparation belongs to application
@@ -1041,6 +1050,7 @@ public partial class App : System.Windows.Application
         if (_isExiting) return;
         _isExiting = true;
         _lanSelfUpdateExit = true;
+        SaveUpdateResumeState();
         try
         {
             CleanupRuntime();
@@ -1508,6 +1518,7 @@ public partial class App : System.Windows.Application
                 else if (++quietSamples >= 3)
                 {
                     WriteShutdownDiagnostic("Verified updater: in-flight accounting/Tally idle for 3 checks; exiting.");
+                    SaveUpdateResumeState();
                     _verifiedUpdaterExit = true;
                     exitStarted = true;
                     ExitApplication();
@@ -1529,6 +1540,137 @@ public partial class App : System.Windows.Application
                 catch (Exception exception) { WriteShutdownDiagnostic("Verified updater resume failed: " + exception); }
             }
             Interlocked.Exchange(ref _updateShutdownRequestInProgress, 0);
+        }
+    }
+
+    internal sealed record UpdateResumeWorkspaceState(
+        DateTime SavedUtc,
+        string Workspace,
+        long ClientId,
+        string FinancialYear,
+        string PageTitle,
+        long AuditClientId,
+        string AuditModuleTitle);
+
+    internal static string GetUpdateResumeStatePath() =>
+        Path.Combine(ApplicationDataPaths.RootFolder, "resume-after-update.json");
+
+    internal static void WriteUpdateResumeState(UpdateResumeWorkspaceState state)
+    {
+        try
+        {
+            var path = GetUpdateResumeStatePath();
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            File.Move(tmp, path, true);
+        }
+        catch { }
+    }
+
+    internal static bool TryConsumeUpdateResumeState(out UpdateResumeWorkspaceState state)
+    {
+        state = null!;
+        var path = GetUpdateResumeStatePath();
+        if (!File.Exists(path)) return false;
+        try
+        {
+            var json = File.ReadAllText(path, Encoding.UTF8);
+            try { File.Delete(path); } catch { }
+            var parsed = JsonSerializer.Deserialize<UpdateResumeWorkspaceState>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (parsed is null || string.IsNullOrWhiteSpace(parsed.Workspace))
+                return false;
+            var age = DateTime.UtcNow - parsed.SavedUtc.ToUniversalTime();
+            if (age < TimeSpan.FromMinutes(-5) || age > TimeSpan.FromMinutes(30))
+                return false;
+            state = parsed;
+            return true;
+        }
+        catch
+        {
+            try { File.Delete(path); } catch { }
+            return false;
+        }
+    }
+
+    private void SaveUpdateResumeState()
+    {
+        try
+        {
+            if (_workspaceSelectorVisible) return;
+            var workspace = _activeWorkspace switch
+            {
+                AahWorkspaceKind.Audit => "Audit",
+                AahWorkspaceKind.FinancialStatementsIncomeTax => "FinancialTax",
+                _ => "Accounting"
+            };
+            var clientId = _mainViewModel?.CurrentClientId ?? 0;
+            var fy = string.Empty;
+            var pageTitle = _mainViewModel?.CurrentPage?.Title
+                ?? _mainViewModel?.SelectedNavigationItem?.Title
+                ?? string.Empty;
+            if (clientId > 0 && _mainViewModel is not null)
+            {
+                try
+                {
+                    var repo = new SqliteClientRepository();
+                    fy = repo.GetById(clientId)?.FinancialYear ?? string.Empty;
+                }
+                catch { }
+            }
+            var auditClientId = _auditViewModel?.SelectedAuditClient?.Id ?? 0;
+            var auditModuleTitle = _auditViewModel?.SelectedClientModule?.Title ?? string.Empty;
+            WriteUpdateResumeState(new UpdateResumeWorkspaceState(
+                DateTime.UtcNow,
+                workspace,
+                clientId,
+                fy,
+                pageTitle,
+                auditClientId,
+                auditModuleTitle));
+            WriteShutdownDiagnostic($"Saved post-update resume state: workspace={workspace}, clientId={clientId}, page='{pageTitle}', auditClientId={auditClientId}.");
+        }
+        catch (Exception ex)
+        {
+            WriteShutdownDiagnostic("Could not save post-update resume state: " + ex.Message);
+        }
+    }
+
+    private void ApplyUpdateResumeState(UpdateResumeWorkspaceState state)
+    {
+        try
+        {
+            WriteStartupDiagnostic($"Restoring post-update workspace: workspace={state.Workspace}, clientId={state.ClientId}, page='{state.PageTitle}'.");
+            if (state.Workspace.Equals("Audit", StringComparison.OrdinalIgnoreCase))
+            {
+                ShowAuditWindow();
+                return;
+            }
+            if (state.Workspace.Equals("FinancialTax", StringComparison.OrdinalIgnoreCase))
+            {
+                ShowFinancialStatementsIncomeTaxWindow();
+                if (state.ClientId > 0)
+                {
+                    _ = Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (_isExiting) return;
+                        _ = OpenLinkedAccountingClient(state.ClientId, string.IsNullOrWhiteSpace(state.PageTitle) ? "Financial Statements" : state.PageTitle, out _);
+                    }), DispatcherPriority.Loaded);
+                }
+                return;
+            }
+            if (state.ClientId > 0)
+            {
+                var targetPage = string.IsNullOrWhiteSpace(state.PageTitle) ? "Dashboard" : state.PageTitle;
+                if (OpenLinkedAccountingClient(state.ClientId, targetPage, out _))
+                    return;
+            }
+            ShowAccountingWindow(string.IsNullOrWhiteSpace(state.PageTitle) ? null : state.PageTitle);
+        }
+        catch (Exception ex)
+        {
+            WriteStartupDiagnostic("Post-update workspace restore fell back to workspace selector: " + ex.Message);
+            ShowWorkspaceSelectorInHost(initial: true);
         }
     }
 

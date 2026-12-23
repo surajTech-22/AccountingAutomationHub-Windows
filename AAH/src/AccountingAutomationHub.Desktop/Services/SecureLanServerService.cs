@@ -3136,6 +3136,12 @@ public sealed class SecureLanServerService : IDisposable
                 BankOcrLanGpuPeerRegistry.Unregister(device.DeviceId);
             }
         }
+        if(device.DeviceType.Equals(ServerDeviceTypes.Windows,StringComparison.OrdinalIgnoreCase)&&context.Connection.RemoteIpAddress is not null)
+        {
+            var peerName=device.DeviceName;
+            var peerIp=context.Connection.RemoteIpAddress.ToString();
+            _=Task.Run(()=>InvoiceOcrChildBridge.TryAutoHealRemoteGpuFromLanPeerAsync(peerName,peerIp));
+        }
         _enterpriseControl.TouchDevicePresence(new DevicePresenceRecord{DeviceId=device.DeviceId,UserName=liveUser.WindowsUserName,ClientId=heartbeat?.ClientId??0,FinancialYear=heartbeat?.FinancialYear??string.Empty,Module=heartbeat?.Module??string.Empty,AppVersion=device.AppVersion,LastSeenUtc=DateTime.UtcNow});
         // R42 Mobile Link status is event-driven from the existing authenticated heartbeat.
         // Presence is a separate lightweight notification: heartbeat must never reload the
@@ -4431,11 +4437,37 @@ public sealed class SecureLanServerService : IDisposable
             if (!string.IsNullOrWhiteSpace(row.PayloadJson))
             {
                 using var doc = JsonDocument.Parse(row.PayloadJson);
-                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                    doc.RootElement.TryGetProperty("separateInvoicesDetected", out var sepEl) &&
-                    sepEl.ValueKind == JsonValueKind.True)
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
-                    return true;
+                    if (doc.RootElement.TryGetProperty("separateInvoicesDetected", out var sepEl) &&
+                        sepEl.ValueKind == JsonValueKind.True)
+                    {
+                        return true;
+                    }
+                    // v4.0.0.761: Abnormal roundOff (> ±10) on a merged multi-page scan (e.g. E89660 doubled rows -> -22476.14)
+                    // indicates a duplicate same-page merge that must be unlinked.
+                    if (doc.RootElement.TryGetProperty("roundOff", out var roEl))
+                    {
+                        var roVal = ParseMoneySafe(roEl.ToString());
+                        if (Math.Abs(roVal) > 10.00m)
+                            return true;
+                    }
+                    // Also detect >=50% duplicated (description, taxable) rows in merged payload (2 photos of the same 1-page bill)
+                    if (doc.RootElement.TryGetProperty("rows", out var rowsEl) && rowsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        var rowCount = 0;
+                        var uniqueRowKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (var r in rowsEl.EnumerateArray())
+                        {
+                            var desc = r.TryGetProperty("description", out var d) ? NormalizeRowDescriptionKey(d.GetString()) : string.Empty;
+                            if (desc.Length < 6) continue;
+                            var tx = r.TryGetProperty("taxable", out var t) ? ParseMoneySafe(t.ToString()).ToString("0.00", CultureInfo.InvariantCulture) : "0.00";
+                            rowCount++;
+                            uniqueRowKeys.Add($"{desc}|{tx}");
+                        }
+                        if (rowCount >= 6 && uniqueRowKeys.Count <= rowCount / 2)
+                            return true;
+                    }
                 }
             }
         }
@@ -4461,6 +4493,43 @@ public sealed class SecureLanServerService : IDisposable
             for (var j = i + 1; j < irns.Length; j++)
                 if (irns[i].Length == 64 && irns[j].Length == 64 && !string.Equals(irns[i], irns[j], StringComparison.OrdinalIgnoreCase))
                     return true;
+
+        // v4.0.0.761: Duplicate same-page photo detection directly from RawOcr page tables
+        // (catches two photos of the SAME 1-page bill like E89660 even when Page 1 of 2 is printed on the sheet).
+        static HashSet<string> ExtractPageDescTokens(string pageText)
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (Match m in Regex.Matches(pageText, @"<td[^>]*>([^<]{6,120})</td>", RegexOptions.IgnoreCase))
+            {
+                var cell = m.Groups[1].Value;
+                if (!cell.Any(char.IsLetter)) continue;
+                var key = NormalizeRowDescriptionKey(cell);
+                if (key.Length >= 8) set.Add(key);
+            }
+            return set;
+        }
+        var pageMarkers = pages.Select(ExtractAllPageMarkersFromText).ToArray();
+        var pageDescSets = pages.Select(ExtractPageDescTokens).ToArray();
+        var pageFirstSls = pages.Select(ExtractFirstRowSerialNo).ToArray();
+        for (var i = 0; i < pages.Length; i++)
+        {
+            for (var j = i + 1; j < pages.Length; j++)
+            {
+                var distinctExp = pageMarkers[i].Pages.Count > 0 && pageMarkers[j].Pages.Count > 0 &&
+                                  !pageMarkers[i].Pages.Overlaps(pageMarkers[j].Pages);
+                if (distinctExp) continue;
+                var minCnt = Math.Min(pageDescSets[i].Count, pageDescSets[j].Count);
+                if (minCnt < 2) continue;
+                var inter = pageDescSets[i].Intersect(pageDescSets[j], StringComparer.OrdinalIgnoreCase).Count();
+                var overlap = (double)inter / minCnt;
+                if (minCnt >= 3 && overlap >= 0.65)
+                    return true;
+                var sameExp = pageMarkers[i].Pages.Count > 0 && pageMarkers[j].Pages.Count > 0 &&
+                              pageMarkers[i].Pages.Overlaps(pageMarkers[j].Pages);
+                if ((sameExp || (pageFirstSls[i] == 1 && pageFirstSls[j] == 1)) && overlap >= 0.45)
+                    return true;
+            }
+        }
 
         if (!anyMultiPageMarker)
         {
@@ -6314,6 +6383,22 @@ public sealed class SecureLanServerService : IDisposable
             // First sweep any unimported inbox photos/manifests for this selected client.
             SweepLocalAutoImportInbox(clientId, client.FinancialYear, triggerOcr);
 
+            // v4.0.0.761: Auto-unlink any already-merged multi-page scan that contains duplicate same-page photos
+            // (e.g. E89660 merged prior to v4.0.0.760) or distinct standalone invoices.
+            var badMergedRows = _mobileInvoiceQueue.Values
+                .Where(x => x.ClientId == clientId &&
+                            x.FinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+                            x.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase) &&
+                            x.ImagePaths.Count >= 2 &&
+                            DetectDistinctInvoicesInMultiPageScan(x))
+                .ToArray();
+            var unlinkedAny = false;
+            foreach (var badRow in badMergedRows)
+            {
+                if (TryAutoUnlinkDistinctInvoices(clientId, client.FinancialYear, badRow.ScanId, triggerOcr))
+                    unlinkedAny = true;
+            }
+
             var pendingRows = _mobileInvoiceQueue.Values
                 .Where(x => x.ClientId == clientId &&
                             x.FinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
@@ -6345,7 +6430,7 @@ public sealed class SecureLanServerService : IDisposable
             }
 
             TryAutoLinkReadyInvoiceGroups(clientId, client.FinancialYear, triggerOcr);
-            if (activated > 0)
+            if (activated > 0 || unlinkedAny)
                 MobileLinkChanged?.Invoke(this, EventArgs.Empty);
             return activated;
         }
