@@ -1468,6 +1468,7 @@ internal static class Program
             VerifyV400765ChildUpdatePausePostGateYieldTest();
             VerifyV400766MultiGpuPoolAndUnlimitedCpuPrestagePriorityTest();
             VerifyV400767AtomicQueueCountersAndNoProgressReloadStormTest();
+            VerifyV400768FullWidthGridViewManualCountAndAutoNextOverlayTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -6340,6 +6341,133 @@ internal static class Program
                 "OnMobileLinkRefreshDebounceTick must avoid redundant ActivateDeferredQueueOcrForClient storms.");
 
             Console.WriteLine("PASS: v4.0.0.767 atomic Ready/Errors recompute (0 flicker), in-place progress ticks, and accurate Scanning vs Pending state verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400768FullWidthGridViewManualCountAndAutoNextOverlayTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v400768-grid-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        ApplicationDataPaths.ConfigureRootOverride(tempDir);
+        try
+        {
+            const string fy = "2026-27";
+            const string clientGstin = "29ABZPB5530G1ZE";
+            const string supplierGstin = "29AAQFM2308H1Z3";
+            var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "CL768",
+                ClientName = "BALAJI TRADING CO",
+                Gstin = clientGstin,
+                FinancialYear = fy
+            });
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            using var server = new SecureLanServerService(prefs);
+            server.EnsureInitializedForUi();
+
+            // Register 10 distinct Ready invoices
+            for (var i = 1; i <= 10; i++)
+            {
+                var img = Path.Combine(tempDir, $"grid_{i:D2}.jpg");
+                File.WriteAllBytes(img, Encoding.UTF8.GetBytes($"GRID-INVOICE-BYTES-{i}"));
+                var sha = Sha256Hex(img);
+                var pj = BuildPayloadJson(supplierGstin, clientGstin, $"GRID-{i:D3}", "2026-12-23", 1000m + i * 10m, [sha]);
+                server.RegisterQueuedMobileScanForTest(client.Id, fy, $"SCAN-G-{i:D2}", [img], pj, $"GRID-{i:D3}", "Ready", DateTime.UtcNow.AddSeconds(i));
+            }
+
+            var ctx = new ActiveClientContext();
+            ctx.SetCurrent(client);
+            using var vm = new MobileLinkViewModel(ctx, server, prefs);
+            vm.Refresh();
+
+            // 1. Default Split View intact + Auto-Next defaults to ON
+            Check(vm.IsSplitViewMode && !vm.IsGridViewMode && vm.AutoNextInGridMode,
+                "Expected Split View default and AutoNextInGridMode default ON.");
+            Check(vm.GridDisplayItems.Count == 10, $"Expected 10 items in Auto-Fit grid, got {vm.GridDisplayItems.Count}.");
+
+            // 2. Switch to Grid Full-Width mode -> bottom merged, overlay initially closed
+            vm.SwitchToGridViewCommand.Execute(null);
+            Check(vm.IsGridViewMode && !vm.IsGridVerificationOpen &&
+                  vm.GridViewVisibility == System.Windows.Visibility.Visible &&
+                  vm.SplitViewVisibility == System.Windows.Visibility.Collapsed &&
+                  vm.VerificationPanelVisibility == System.Windows.Visibility.Collapsed,
+                "Grid Full-Width mode must hide Split View and keep Verification Panel closed until a card is clicked.");
+
+            // 3. All 5 Grid Styles update layout geometry cleanly
+            foreach (var style in new[] { "Compact", "Comfortable", "Large", "List", "Auto-Fit" })
+            {
+                vm.GridLayoutStyle = style;
+                Check(vm.GridLayoutStyle == style, $"Expected GridLayoutStyle={style}.");
+            }
+            vm.GridLayoutStyle = "List";
+            Check(vm.IsGridListStyle && double.IsNaN(vm.GridCardWidth), "List style must use full-width NaN card width.");
+            vm.GridLayoutStyle = "Auto-Fit";
+
+            // 4. Manual Count method: setting "6" displays ONLY 6 invoices fitted on screen (3x2) with page 2 having 4
+            vm.GridManualCountText = "6";
+            Check(vm.IsGridManualCountActive && vm.GridManualCount == 6 &&
+                  vm.GridDisplayItems.Count == 6 && vm.GridComputedColumns == 3 && vm.GridComputedRows == 2 &&
+                  vm.NextGridPageCommand.CanExecute(null),
+                $"Manual count 6 must show exactly 6 items in 3x2 grid (got count={vm.GridDisplayItems.Count}, cols={vm.GridComputedColumns}, rows={vm.GridComputedRows}).");
+            vm.NextGridPageCommand.Execute(null);
+            Check(vm.GridDisplayItems.Count == 4 && vm.PrevGridPageCommand.CanExecute(null) && !vm.NextGridPageCommand.CanExecute(null),
+                $"Page 2 of 10 with manual count 6 must show 4 remaining items (got {vm.GridDisplayItems.Count}).");
+            vm.ClearGridManualCountCommand.Execute(null);
+            Check(!vm.IsGridManualCountActive && vm.GridDisplayItems.Count == 10,
+                "Auto reset must restore all 10 items in Auto-Fit mode.");
+
+            // 5. Clicking a card opens Upfront Verification Overlay; Reject with Auto-Next ON removes item & stays open on next
+            vm.OpenGridVerification(vm.GridDisplayItems[0]);
+            Check(vm.IsGridVerificationOpen && vm.VerificationPanelVisibility == System.Windows.Visibility.Visible &&
+                  vm.ConfirmButtonLabel.Contains("Next", StringComparison.Ordinal),
+                "OpenGridVerification must open upfront verification overlay with Confirm & Next label.");
+            var firstId = vm.SelectedScan!.ScanId;
+            vm.RejectAndNextCommand.Execute(null);
+            Check(vm.Queue.Count == 9 && !vm.Queue.Any(x => x.ScanId == firstId) &&
+                  vm.IsGridVerificationOpen && vm.SelectedScan is not null,
+                "Reject with Auto-Next ON must remove rejected card and stay open on next invoice.");
+
+            // 6. Unticking Auto-Next -> Reject removes card and closes overlay back to Grid!
+            vm.AutoNextInGridMode = false;
+            Check(vm.RejectButtonLabel.Contains("Close", StringComparison.Ordinal) &&
+                  vm.ConfirmButtonLabel.Contains("Close", StringComparison.Ordinal),
+                "Unticking Auto-Next must update button labels to Reject & Close / Confirm & Close.");
+            var secondId = vm.SelectedScan!.ScanId;
+            vm.RejectAndNextCommand.Execute(null);
+            Check(vm.Queue.Count == 8 && !vm.Queue.Any(x => x.ScanId == secondId) && !vm.IsGridVerificationOpen,
+                "Reject with Auto-Next OFF must remove rejected card and close verification overlay back to grid.");
+
+            // 7. Real WPF STA render check of MobileLinkView in Grid View + Verification Overlay (zero XAML/binding crashes)
+            Exception? staEx = null;
+            var staThread = new Thread(() =>
+            {
+                try
+                {
+                    var view = new MobileLinkView { DataContext = vm, Width = 1280, Height = 800 };
+                    view.Measure(new System.Windows.Size(1280, 800));
+                    view.Arrange(new System.Windows.Rect(0, 0, 1280, 800));
+                    view.UpdateLayout();
+                    vm.OpenGridVerification(vm.GridDisplayItems[0]);
+                    view.UpdateLayout();
+                    vm.GridManualCountText = "4";
+                    view.UpdateLayout();
+                }
+                catch (Exception ex) { staEx = ex; }
+            });
+            staThread.SetApartmentState(ApartmentState.STA);
+            staThread.Start();
+            staThread.Join(TimeSpan.FromSeconds(15));
+            Check(staEx is null, "MobileLinkView STA XAML render failed in Grid View: " + staEx);
+
+            Console.WriteLine("PASS: v4.0.0.768 Full-Width Grid View, Grid Styles, Manual Count pagination, Auto-Next toggle, and STA XAML render verified.");
         }
         finally
         {

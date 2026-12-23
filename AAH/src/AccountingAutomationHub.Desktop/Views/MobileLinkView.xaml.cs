@@ -194,30 +194,44 @@ public partial class MobileLinkView : UserControl
 
     private void RenderQueueScannerCanvases(string style, double t)
     {
-        if (QueueListBox is null) return;
-        for (var i = 0; i < QueueListBox.Items.Count; i++)
+        static void RenderForItemsControl(ItemsControl? ic, string st, double timeSec)
         {
-            if (QueueListBox.ItemContainerGenerator.ContainerFromIndex(i) is not DependencyObject container)
-                continue;
-            var canvas = FindTaggedCanvas(container, "QueueScannerCanvas");
-            if (canvas is null) continue;
+            if (ic is null || !ic.IsVisible) return;
+            for (var i = 0; i < ic.Items.Count; i++)
+            {
+                if (ic.ItemContainerGenerator.ContainerFromIndex(i) is not DependencyObject container)
+                    continue;
+                var canvas = FindTaggedCanvas(container, "QueueScannerCanvas");
+                if (canvas is null) continue;
 
-            var item = QueueListBox.Items[i] as AccountingAutomationHub.Desktop.Services.MobileInvoiceQueueItem;
-            if (item is { IsScanning: true })
-                DrawScannerStyle(canvas, style, t, activeOcr: true, compactCard: true);
-            else
-                canvas.Children.Clear();
+                var item = ic.Items[i] as AccountingAutomationHub.Desktop.Services.MobileInvoiceQueueItem;
+                if (item is { IsScanning: true })
+                    DrawScannerStyle(canvas, st, timeSec, activeOcr: true, compactCard: true);
+                else
+                    canvas.Children.Clear();
+            }
         }
+
+        RenderForItemsControl(QueueListBox, style, t);
+        RenderForItemsControl(GridAutoFitItems, style, t);
+        RenderForItemsControl(GridManualUniformItems, style, t);
     }
 
     private void ClearQueueScannerCanvases()
     {
-        if (QueueListBox is null) return;
-        for (var i = 0; i < QueueListBox.Items.Count; i++)
+        static void ClearForItemsControl(ItemsControl? ic)
         {
-            if (QueueListBox.ItemContainerGenerator.ContainerFromIndex(i) is DependencyObject container)
-                FindTaggedCanvas(container, "QueueScannerCanvas")?.Children.Clear();
+            if (ic is null) return;
+            for (var i = 0; i < ic.Items.Count; i++)
+            {
+                if (ic.ItemContainerGenerator.ContainerFromIndex(i) is DependencyObject container)
+                    FindTaggedCanvas(container, "QueueScannerCanvas")?.Children.Clear();
+            }
         }
+
+        ClearForItemsControl(QueueListBox);
+        ClearForItemsControl(GridAutoFitItems);
+        ClearForItemsControl(GridManualUniformItems);
     }
 
     private static Canvas? FindTaggedCanvas(DependencyObject root, string tag)
@@ -577,6 +591,38 @@ public partial class MobileLinkView : UserControl
             Focus();
     }
 
+    private void GridCard_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        // Ignore clicks on the multi-select CheckBox so checking cards for Link Pages never opens the popup
+        if (e.OriginalSource is DependencyObject dep && FindVisualAncestor<CheckBox>(dep) is not null)
+            return;
+        if (DataContext is MobileLinkViewModel vm &&
+            sender is FrameworkElement fe &&
+            fe.DataContext is AccountingAutomationHub.Desktop.Services.MobileInvoiceQueueItem item)
+        {
+            vm.OpenGridVerification(item);
+            e.Handled = true;
+        }
+    }
+
+    private void GridBackdrop_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        if (DataContext is MobileLinkViewModel vm && vm.IsGridVerificationOpen)
+        {
+            vm.CloseGridVerification();
+            e.Handled = true;
+        }
+    }
+
+    private void GridManualCountCombo_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter && sender is ComboBox cb)
+        {
+            BindingOperations.GetBindingExpression(cb, ComboBox.TextProperty)?.UpdateSource();
+            e.Handled = true;
+        }
+    }
+
     private void MobileLinkView_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (DataContext is not MobileLinkViewModel vm)
@@ -584,6 +630,14 @@ public partial class MobileLinkView : UserControl
 
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         var mods = Keyboard.Modifiers;
+
+        if (mods == ModifierKeys.None && key == Key.Escape && vm.IsGridViewMode && vm.IsGridVerificationOpen)
+        {
+            CommitActiveEdits();
+            vm.CloseGridVerification();
+            e.Handled = true;
+            return;
+        }
 
         if (mods == ModifierKeys.Control && key == Key.Enter)
         {
@@ -669,11 +723,15 @@ public partial class MobileLinkView : UserControl
                 return;
             }
 
-            if (key == Key.Q && QueueSearchBox is not null)
+            if (key == Key.Q)
             {
-                QueueSearchBox.Focus();
-                QueueSearchBox.SelectAll();
-                e.Handled = true;
+                var targetSearch = vm.IsGridViewMode ? GridSearchBox : QueueSearchBox;
+                if (targetSearch is not null)
+                {
+                    targetSearch.Focus();
+                    targetSearch.SelectAll();
+                    e.Handled = true;
+                }
             }
         }
     }

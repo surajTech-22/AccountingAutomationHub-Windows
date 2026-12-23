@@ -98,6 +98,10 @@ public static class ApplicationSettingKeys
     public const string RememberWindowPlacement = "Appearance.RememberWindowPlacement";
     public const string ButtonActionEffect = "Appearance.ButtonActionEffect";
     public const string ScannerAnimationStyle = "Scanner.AnimationStyle";
+    public const string MobileLinkLayoutMode = "MobileLink.LayoutMode";
+    public const string MobileLinkGridStyle = "MobileLink.GridStyle";
+    public const string MobileLinkGridManualCount = "MobileLink.GridManualCount";
+    public const string MobileLinkAutoNext = "MobileLink.AutoNext";
     public const string WindowLeft = "Window.Left";
     public const string WindowTop = "Window.Top";
     public const string WindowWidth = "Window.Width";
@@ -201,6 +205,10 @@ public static class ApplicationSettingKeys
             [RememberWindowPlacement] = "True",
             [ButtonActionEffect] = "Text Scramble",
             [ScannerAnimationStyle] = "Optic Laser",
+            [MobileLinkLayoutMode] = "Split",
+            [MobileLinkGridStyle] = "Auto-Fit",
+            [MobileLinkGridManualCount] = "0",
+            [MobileLinkAutoNext] = "True",
             [WindowLeft] = string.Empty,
             [WindowTop] = string.Empty,
             [WindowWidth] = string.Empty,

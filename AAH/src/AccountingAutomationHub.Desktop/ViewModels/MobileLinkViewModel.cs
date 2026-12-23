@@ -47,6 +47,16 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private int _scanningCount;
     private int _readyCount;
     private int _errorCount;
+    private bool _isGridViewMode;
+    private bool _isGridVerificationOpen;
+    private bool _autoNextInGridMode = true;
+    private string _gridLayoutStyle = "Auto-Fit";
+    private string _gridStatusFilter = "All";
+    private int _gridManualCount;
+    private string _gridManualCountText = "Auto-Fit";
+    private int _gridPageIndex;
+    private int _gridTotalPages = 1;
+    private int _gridFilteredTotalCount;
     private string _nextInLineText = string.Empty;
     private bool _hasNextInLine;
     private MobileInvoiceQueueItem? _selectedScan;
@@ -151,9 +161,23 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         {
             _scannerAnimationStyle = NormalizeScannerAnimationStyle(
                 _preferences.Get(ApplicationSettingKeys.ScannerAnimationStyle));
+            _isGridViewMode = string.Equals(
+                _preferences.Get(ApplicationSettingKeys.MobileLinkLayoutMode),
+                "Grid",
+                StringComparison.OrdinalIgnoreCase);
+            _gridLayoutStyle = NormalizeGridLayoutStyle(
+                _preferences.Get(ApplicationSettingKeys.MobileLinkGridStyle));
+            if (int.TryParse(_preferences.Get(ApplicationSettingKeys.MobileLinkGridManualCount), out var savedManual) && savedManual > 0)
+            {
+                _gridManualCount = Math.Clamp(savedManual, 1, 200);
+                _gridManualCountText = _gridManualCount.ToString(CultureInfo.InvariantCulture);
+            }
+            var savedAutoNext = _preferences.Get(ApplicationSettingKeys.MobileLinkAutoNext);
+            _autoNextInGridMode = !string.Equals(savedAutoNext, "False", StringComparison.OrdinalIgnoreCase);
             _preferences.SettingChanged += OnPreferenceSettingChanged;
         }
         Queue = new ObservableCollection<MobileInvoiceQueueItem>();
+        GridDisplayItems = new ObservableCollection<MobileInvoiceQueueItem>();
         QueueView = System.Windows.Data.CollectionViewSource.GetDefaultView(Queue);
         QueueView.Filter = FilterQueueItem;
         HeaderFields = new ObservableCollection<MobileInvoiceFieldRow>();
@@ -201,6 +225,22 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         BackupRemainingQueueCommand = new RelayCommand(BackupRemainingQueue, () => Queue.Any(q => q.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase)));
         ImportBackupQueueCommand = new RelayCommand(ImportBackupQueue);
         ToggleCompletedScopeCommand = new RelayCommand(ToggleCompletedScope);
+        SwitchToSplitViewCommand = new RelayCommand(() => IsGridViewMode = false);
+        SwitchToGridViewCommand = new RelayCommand(() => IsGridViewMode = true);
+        CloseGridVerificationCommand = new RelayCommand(CloseGridVerification);
+        SetGridFilterAllCommand = new RelayCommand(() => GridStatusFilter = "All");
+        SetGridFilterReadyCommand = new RelayCommand(() => GridStatusFilter = "Ready");
+        SetGridFilterScanningCommand = new RelayCommand(() => GridStatusFilter = "Scanning");
+        SetGridFilterErrorsCommand = new RelayCommand(() => GridStatusFilter = "Errors");
+        PrevGridPageCommand = new RelayCommand(
+            () => { if (_gridPageIndex > 0) { _gridPageIndex--; RebuildGridDisplayItems(); } },
+            () => _gridManualCount > 0 && _gridPageIndex > 0);
+        NextGridPageCommand = new RelayCommand(
+            () => { if (_gridPageIndex + 1 < _gridTotalPages) { _gridPageIndex++; RebuildGridDisplayItems(); } },
+            () => _gridManualCount > 0 && _gridPageIndex + 1 < _gridTotalPages);
+        ClearGridManualCountCommand = new RelayCommand(
+            () => GridManualCountText = "Auto-Fit",
+            () => _gridManualCount > 0);
         if (_server is not null)
         {
             _server.MobileLinkChanged += OnMobileLinkChanged;
@@ -217,6 +257,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public string InvoiceVisionFinancialYear => _clientContext.CurrentClient?.FinancialYear ?? string.Empty;
 
     public ObservableCollection<MobileInvoiceQueueItem> Queue { get; }
+    public ObservableCollection<MobileInvoiceQueueItem> GridDisplayItems { get; }
     public System.ComponentModel.ICollectionView QueueView { get; }
     public string QueueSearchText
     {
@@ -226,6 +267,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             var normalized = value ?? string.Empty;
             if (!SetProperty(ref _queueSearchText, normalized)) return;
             QueueView.Refresh();
+            _gridPageIndex = 0;
+            RebuildGridDisplayItems();
             OnPropertyChanged(nameof(QueueSearchMatchSummaryText));
             ClearQueueSearchCommand.RaiseCanExecuteChanged();
             PrevInvoiceCommand.RaiseCanExecuteChanged();
@@ -353,6 +396,331 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public RelayCommand BackupRemainingQueueCommand { get; }
     public RelayCommand ImportBackupQueueCommand { get; }
     public RelayCommand ToggleCompletedScopeCommand { get; }
+    public RelayCommand SwitchToSplitViewCommand { get; }
+    public RelayCommand SwitchToGridViewCommand { get; }
+    public RelayCommand CloseGridVerificationCommand { get; }
+    public RelayCommand SetGridFilterAllCommand { get; }
+    public RelayCommand SetGridFilterReadyCommand { get; }
+    public RelayCommand SetGridFilterScanningCommand { get; }
+    public RelayCommand SetGridFilterErrorsCommand { get; }
+    public RelayCommand PrevGridPageCommand { get; }
+    public RelayCommand NextGridPageCommand { get; }
+    public RelayCommand ClearGridManualCountCommand { get; }
+
+    public IReadOnlyList<string> GridLayoutStyleOptions { get; } =
+        ["Auto-Fit", "Compact", "Comfortable", "Large", "List"];
+
+    public IReadOnlyList<string> GridManualCountPresets { get; } =
+        ["Auto-Fit", "4", "6", "8", "9", "10", "12", "15", "20", "25"];
+
+    private static string NormalizeGridLayoutStyle(string? style) =>
+        style?.Trim() switch
+        {
+            var s when string.Equals(s, "Compact", StringComparison.OrdinalIgnoreCase) => "Compact",
+            var s when string.Equals(s, "Comfortable", StringComparison.OrdinalIgnoreCase) => "Comfortable",
+            var s when string.Equals(s, "Large", StringComparison.OrdinalIgnoreCase) => "Large",
+            var s when string.Equals(s, "List", StringComparison.OrdinalIgnoreCase) => "List",
+            _ => "Auto-Fit"
+        };
+
+    public bool IsGridViewMode
+    {
+        get => _isGridViewMode;
+        set
+        {
+            if (!SetProperty(ref _isGridViewMode, value)) return;
+            if (!value) IsGridVerificationOpen = false;
+            _preferences?.Set(ApplicationSettingKeys.MobileLinkLayoutMode, value ? "Grid" : "Split");
+            OnPropertyChanged(nameof(IsSplitViewMode));
+            OnPropertyChanged(nameof(SplitViewVisibility));
+            OnPropertyChanged(nameof(GridViewVisibility));
+            OnPropertyChanged(nameof(IsVerificationPanelVisible));
+            OnPropertyChanged(nameof(VerificationPanelVisibility));
+            OnPropertyChanged(nameof(GridVerificationOverlayVisibility));
+            OnPropertyChanged(nameof(FooterActionsVisibility));
+            OnPropertyChanged(nameof(GridBottomHintVisibility));
+            OnPropertyChanged(nameof(ConfirmButtonLabel));
+            OnPropertyChanged(nameof(RejectButtonLabel));
+            RebuildGridDisplayItems();
+        }
+    }
+
+    public bool IsSplitViewMode => !_isGridViewMode;
+    public Visibility SplitViewVisibility => _isGridViewMode ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility GridViewVisibility => _isGridViewMode ? Visibility.Visible : Visibility.Collapsed;
+
+    public bool IsGridVerificationOpen
+    {
+        get => _isGridVerificationOpen;
+        set
+        {
+            if (!SetProperty(ref _isGridVerificationOpen, value)) return;
+            OnPropertyChanged(nameof(IsVerificationPanelVisible));
+            OnPropertyChanged(nameof(VerificationPanelVisibility));
+            OnPropertyChanged(nameof(GridVerificationOverlayVisibility));
+            OnPropertyChanged(nameof(FooterActionsVisibility));
+            OnPropertyChanged(nameof(GridBottomHintVisibility));
+            OnPropertyChanged(nameof(VerificationOverlayHeaderText));
+        }
+    }
+
+    public bool IsVerificationPanelVisible => !_isGridViewMode || _isGridVerificationOpen;
+    public Visibility VerificationPanelVisibility => IsVerificationPanelVisible ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility GridVerificationOverlayVisibility => (_isGridViewMode && _isGridVerificationOpen) ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility FooterActionsVisibility => IsVerificationPanelVisible ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility GridBottomHintVisibility => (_isGridViewMode && !_isGridVerificationOpen) ? Visibility.Visible : Visibility.Collapsed;
+
+    public bool AutoNextInGridMode
+    {
+        get => _autoNextInGridMode;
+        set
+        {
+            if (!SetProperty(ref _autoNextInGridMode, value)) return;
+            _preferences?.Set(ApplicationSettingKeys.MobileLinkAutoNext, value ? "True" : "False");
+            OnPropertyChanged(nameof(ConfirmButtonLabel));
+            OnPropertyChanged(nameof(RejectButtonLabel));
+        }
+    }
+
+    public string ConfirmButtonLabel =>
+        (_isGridViewMode && !_autoNextInGridMode) ? "Confirm & Close (Ctrl+Enter)" : "Confirm & Next (Ctrl+Enter)";
+
+    public string RejectButtonLabel =>
+        (_isGridViewMode && !_autoNextInGridMode) ? "Reject & Close (Alt+R)" : "Reject & Next (Alt+R)";
+
+    public string VerificationOverlayHeaderText
+    {
+        get
+        {
+            if (SelectedScan is not { } s) return "Select an invoice to verify";
+            var pos = s.QueuePosition > 0 ? $"#{s.QueuePosition} · " : string.Empty;
+            var inv = string.IsNullOrWhiteSpace(s.InvoiceNumber) ? s.ScanId : s.InvoiceNumber;
+            var party = string.IsNullOrWhiteSpace(s.Counterparty) ? string.Empty : $" — {s.Counterparty}";
+            var amt = string.IsNullOrWhiteSpace(s.InvoiceTotal) ? string.Empty : $" · ₹{s.InvoiceTotal}";
+            return $"{pos}{inv}{party}{amt}";
+        }
+    }
+
+    public string GridLayoutStyle
+    {
+        get => _gridLayoutStyle;
+        set
+        {
+            var norm = NormalizeGridLayoutStyle(value);
+            if (!SetProperty(ref _gridLayoutStyle, norm)) return;
+            _preferences?.Set(ApplicationSettingKeys.MobileLinkGridStyle, norm);
+            OnPropertyChanged(nameof(IsGridListStyle));
+            OnPropertyChanged(nameof(GridCardWidth));
+            OnPropertyChanged(nameof(GridComputedColumns));
+            OnPropertyChanged(nameof(GridComputedRows));
+        }
+    }
+
+    public bool IsGridListStyle => string.Equals(_gridLayoutStyle, "List", StringComparison.OrdinalIgnoreCase);
+
+    public double GridCardWidth => _gridLayoutStyle switch
+    {
+        "Compact" => 195.0,
+        "Comfortable" => 265.0,
+        "Large" => 330.0,
+        "List" => double.NaN,
+        _ => 232.0
+    };
+
+    public string GridStatusFilter
+    {
+        get => _gridStatusFilter;
+        set
+        {
+            var norm = string.IsNullOrWhiteSpace(value) ? "All" : value.Trim();
+            if (!SetProperty(ref _gridStatusFilter, norm)) return;
+            _gridPageIndex = 0;
+            QueueView.Refresh();
+            RebuildGridDisplayItems();
+            OnPropertyChanged(nameof(IsGridFilterAll));
+            OnPropertyChanged(nameof(IsGridFilterReady));
+            OnPropertyChanged(nameof(IsGridFilterScanning));
+            OnPropertyChanged(nameof(IsGridFilterErrors));
+            OnPropertyChanged(nameof(QueueSearchMatchSummaryText));
+            PrevInvoiceCommand.RaiseCanExecuteChanged();
+            NextInvoiceCommand.RaiseCanExecuteChanged();
+        }
+    }
+
+    public bool IsGridFilterAll => _gridStatusFilter.Equals("All", StringComparison.OrdinalIgnoreCase);
+    public bool IsGridFilterReady => _gridStatusFilter.Equals("Ready", StringComparison.OrdinalIgnoreCase);
+    public bool IsGridFilterScanning => _gridStatusFilter.Equals("Scanning", StringComparison.OrdinalIgnoreCase);
+    public bool IsGridFilterErrors => _gridStatusFilter.Equals("Errors", StringComparison.OrdinalIgnoreCase);
+
+    public int GridManualCount
+    {
+        get => _gridManualCount;
+        private set
+        {
+            var clamped = value <= 0 ? 0 : Math.Clamp(value, 1, 200);
+            if (!SetProperty(ref _gridManualCount, clamped)) return;
+            _preferences?.Set(ApplicationSettingKeys.MobileLinkGridManualCount, clamped.ToString(CultureInfo.InvariantCulture));
+            _gridPageIndex = 0;
+            OnPropertyChanged(nameof(IsGridManualCountActive));
+            OnPropertyChanged(nameof(GridManualPagerVisibility));
+            OnPropertyChanged(nameof(GridAutoFitVisibility));
+            OnPropertyChanged(nameof(GridManualUniformVisibility));
+            OnPropertyChanged(nameof(GridComputedColumns));
+            OnPropertyChanged(nameof(GridComputedRows));
+            ClearGridManualCountCommand.RaiseCanExecuteChanged();
+            RebuildGridDisplayItems();
+        }
+    }
+
+    public string GridManualCountText
+    {
+        get => _gridManualCountText;
+        set
+        {
+            var raw = (value ?? string.Empty).Trim();
+            if (raw.Length == 0 ||
+                raw.Equals("Auto", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("Auto-Fit", StringComparison.OrdinalIgnoreCase) ||
+                raw.Equals("All", StringComparison.OrdinalIgnoreCase) ||
+                raw == "0")
+            {
+                SetProperty(ref _gridManualCountText, "Auto-Fit");
+                GridManualCount = 0;
+                return;
+            }
+            if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed > 0)
+            {
+                var clamped = Math.Clamp(parsed, 1, 200);
+                SetProperty(ref _gridManualCountText, clamped.ToString(CultureInfo.InvariantCulture));
+                GridManualCount = clamped;
+            }
+            else
+            {
+                SetProperty(ref _gridManualCountText, raw);
+            }
+        }
+    }
+
+    public bool IsGridManualCountActive => _gridManualCount > 0;
+    public Visibility GridManualPagerVisibility => (_gridManualCount > 0 && _gridFilteredTotalCount > 0) ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility GridAutoFitVisibility => _gridManualCount <= 0 ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility GridManualUniformVisibility => _gridManualCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+
+    public int GridComputedColumns
+    {
+        get
+        {
+            if (_gridManualCount <= 0) return 5;
+            if (IsGridListStyle) return 1;
+            var n = _gridManualCount;
+            if (n <= 1) return 1;
+            if (n <= 3) return n;
+            if (n == 4) return 2;
+            if (n <= 6) return 3;
+            if (n <= 8) return 4;
+            if (n == 9) return 3;
+            if (n <= 12) return 4;
+            if (n <= 15) return 5;
+            if (n == 16) return 4;
+            if (n <= 25) return 5;
+            if (n <= 30) return 6;
+            return 7;
+        }
+    }
+
+    public int GridComputedRows
+    {
+        get
+        {
+            if (_gridManualCount <= 0) return 0;
+            var cols = Math.Max(1, GridComputedColumns);
+            return Math.Max(1, (_gridManualCount + cols - 1) / cols);
+        }
+    }
+
+    public string GridPageSummaryText
+    {
+        get
+        {
+            if (_gridManualCount <= 0 || _gridFilteredTotalCount <= 0)
+                return $"Showing all {_gridFilteredTotalCount:N0} invoice(s) (Auto-Fit)";
+            var start = (_gridPageIndex * _gridManualCount) + 1;
+            var end = Math.Min(_gridFilteredTotalCount, start + _gridManualCount - 1);
+            return $"Page {_gridPageIndex + 1} / {_gridTotalPages}  ({start}–{end} of {_gridFilteredTotalCount:N0})";
+        }
+    }
+
+    public void OpenGridVerification(MobileInvoiceQueueItem? item)
+    {
+        if (item is null) return;
+        SelectedScan = item;
+        if (IsGridViewMode)
+            IsGridVerificationOpen = true;
+    }
+
+    public void CloseGridVerification()
+    {
+        IsGridVerificationOpen = false;
+    }
+
+    private void RebuildGridDisplayItems()
+    {
+        var filtered = QueueView.Cast<MobileInvoiceQueueItem>().ToList();
+        _gridFilteredTotalCount = filtered.Count;
+        List<MobileInvoiceQueueItem> slice;
+        if (_gridManualCount > 0)
+        {
+            _gridTotalPages = Math.Max(1, (filtered.Count + _gridManualCount - 1) / _gridManualCount);
+            if (_gridPageIndex >= _gridTotalPages)
+                _gridPageIndex = Math.Max(0, _gridTotalPages - 1);
+            slice = filtered.Skip(_gridPageIndex * _gridManualCount).Take(_gridManualCount).ToList();
+        }
+        else
+        {
+            _gridTotalPages = 1;
+            _gridPageIndex = 0;
+            slice = filtered;
+        }
+
+        // Differential in-place sync so Grid ScrollViewer never jumps while refreshing
+        var identical = GridDisplayItems.Count == slice.Count;
+        if (identical)
+        {
+            for (var i = 0; i < slice.Count; i++)
+            {
+                if (!ReferenceEquals(GridDisplayItems[i], slice[i])) { identical = false; break; }
+            }
+        }
+        if (!identical)
+        {
+            var nextSet = slice.ToHashSet();
+            for (var i = GridDisplayItems.Count - 1; i >= 0; i--)
+            {
+                if (!nextSet.Contains(GridDisplayItems[i]))
+                    GridDisplayItems.RemoveAt(i);
+            }
+            for (var i = 0; i < slice.Count; i++)
+            {
+                var target = slice[i];
+                var curIdx = GridDisplayItems.IndexOf(target);
+                if (curIdx < 0)
+                {
+                    if (i <= GridDisplayItems.Count) GridDisplayItems.Insert(i, target);
+                    else GridDisplayItems.Add(target);
+                }
+                else if (curIdx != i)
+                {
+                    GridDisplayItems.Move(curIdx, i);
+                }
+            }
+        }
+
+        OnPropertyChanged(nameof(GridManualPagerVisibility));
+        OnPropertyChanged(nameof(GridPageSummaryText));
+        OnPropertyChanged(nameof(GridComputedRows));
+        PrevGridPageCommand.RaiseCanExecuteChanged();
+        NextGridPageCommand.RaiseCanExecuteChanged();
+    }
 
     public string AutomaticMobileIdentityText { get => _automaticMobileIdentityText; private set => SetProperty(ref _automaticMobileIdentityText, value); }
     public bool ShowMappingHere
@@ -690,6 +1058,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             OnPropertyChanged(nameof(AccountingRowsVisibility));
             OnPropertyChanged(nameof(InventoryRowsVisibility));
             OnPropertyChanged(nameof(PostingModePreviewText));
+            OnPropertyChanged(nameof(VerificationOverlayHeaderText));
             UpdateQueueStateMetadata();
         }
     }
@@ -927,12 +1296,13 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         UpdateQueueStateMetadata();
         OnPropertyChanged(nameof(QueueSummary));
         RaiseQueueActionCanExecuteChanged();
-        if (!string.IsNullOrWhiteSpace(QueueSearchText))
+        if (!string.IsNullOrWhiteSpace(QueueSearchText) || !_gridStatusFilter.Equals("All", StringComparison.OrdinalIgnoreCase))
         {
             QueueRefreshStarting?.Invoke(this, EventArgs.Empty);
             try { QueueView.Refresh(); }
             finally { QueueRefreshCompleted?.Invoke(this, EventArgs.Empty); }
         }
+        RebuildGridDisplayItems();
         OnPropertyChanged(nameof(QueueSearchMatchSummaryText));
         ClearQueueSearchCommand.RaiseCanExecuteChanged();
         BackupRemainingQueueCommand.RaiseCanExecuteChanged();
@@ -1116,6 +1486,13 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private bool FilterQueueItem(object obj)
     {
         if (obj is not MobileInvoiceQueueItem item) return false;
+        if (_gridStatusFilter.Equals("Ready", StringComparison.OrdinalIgnoreCase) && !item.IsReadyForReview)
+            return false;
+        if (_gridStatusFilter.Equals("Scanning", StringComparison.OrdinalIgnoreCase) && !item.IsScanning)
+            return false;
+        if (_gridStatusFilter.Equals("Errors", StringComparison.OrdinalIgnoreCase) &&
+            !(item.IsOcrError || item.IsDuplicate || item.NeedsReviewAttention))
+            return false;
         if (string.IsNullOrWhiteSpace(_queueSearchText)) return true;
         var terms = FlexibleFilterMatcher.SplitFilterTerms(_queueSearchText);
         if (terms.Count == 0) return true;
@@ -2218,8 +2595,15 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 _server.SaveMobileInvoiceLearning(client.Id, client.FinancialYear, BuildLearningJson());
                 BatchCompletedCount++;
             }
-            StatusText = confirmed ? "Invoice verified and handed directly to Sales/Purchase · opening next queued scan." : "Invoice rejected · opening next queued scan.";
+            StatusText = confirmed
+                ? ((IsGridViewMode && !AutoNextInGridMode) ? "Invoice verified and handed directly to Sales/Purchase · returned to grid." : "Invoice verified and handed directly to Sales/Purchase · opening next queued scan.")
+                : ((IsGridViewMode && !AutoNextInGridMode) ? "Invoice rejected and removed · returned to grid." : "Invoice rejected · opening next queued scan.");
             Refresh();
+            if (IsGridViewMode && IsGridVerificationOpen)
+            {
+                if (!AutoNextInGridMode || Queue.Count == 0 || SelectedScan is null)
+                    IsGridVerificationOpen = false;
+            }
             if (confirmed)
             {
                 var nextLabel = SelectedScan is { } next
