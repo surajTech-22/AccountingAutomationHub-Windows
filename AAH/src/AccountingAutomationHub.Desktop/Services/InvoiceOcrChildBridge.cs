@@ -563,87 +563,17 @@ internal static class InvoiceOcrChildBridge
                     }
                     else
                     {
-                        var fastTrackedCached = false;
-                        using var prestageCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                        Task? prestageTask = null;
-                        if (!wasPrestagedOnCpu && waiterHandle is not null)
-                        {
-                            prestageTask = Task.Run(async () =>
-                            {
-                                try
-                                {
-                                    // Brief settle so quick GPU turns skip redundant prestage; if GPU stays busy/slow, pre-stage immediately!
-                                    await Task.Delay(750, prestageCts.Token).ConfigureAwait(false);
-                                    if (waitTask.IsCompleted || prestageCts.IsCancellationRequested || IsChildUpdatePaused)
-                                        return;
-                                    // Wait until warm_daemon is up (started by the active GPU slot invoices)
-                                    for (var wTry = 0; wTry < 12 && TryReadWarmDaemonPort() <= 0; wTry++)
-                                    {
-                                        if (waitTask.IsCompleted || prestageCts.IsCancellationRequested || IsChildUpdatePaused)
-                                            return;
-                                        await Task.Delay(500, prestageCts.Token).ConfigureAwait(false);
-                                    }
-                                    if (TryReadWarmDaemonPort() <= 0 || waitTask.IsCompleted || IsChildUpdatePaused)
-                                        return;
-                                    await PrestageCpuGate.WaitAsync(prestageCts.Token).ConfigureAwait(false);
-                                    try
-                                    {
-                                        if (waitTask.IsCompleted || prestageCts.IsCancellationRequested || IsChildUpdatePaused)
-                                            return;
-                                        var slowTag = RemoteGpuExtractionGate.LongestActiveElapsedSec >= SlowInvoiceTriggerSeconds
-                                            ? "GPU busy on slow bill -> "
-                                            : string.Empty;
-                                        progress?.Invoke($"{slowTag}CPU AutoSwitch pre-staging (Render/QR/Dewarp/Index)...");
-                                        var (prepared, allCachedReady, readyCount) = await TryCpuPrestageOnWarmDaemonAsync(
-                                            scanId,
-                                            usablePaths,
-                                            workDir,
-                                            forceFreshOcr || forceDeepRerun,
-                                            forceDeepRerun,
-                                            prestageCts.Token).ConfigureAwait(false);
-                                        if (prepared && !waitTask.IsCompleted)
-                                        {
-                                            wasPrestagedOnCpu = true;
-                                            if (allCachedReady && !forceFreshOcr && !forceDeepRerun &&
-                                                RemoteGpuExtractionGate.TryWithdrawWaiter(waiterHandle))
-                                            {
-                                                fastTrackedCached = true;
-                                                progress?.Invoke("CPU Pre-Staged (OCR cache hit) · Fast-tracking completion...");
-                                            }
-                                            else
-                                            {
-                                                RemoteGpuExtractionGate.PromoteToReady(waiterHandle);
-                                                var readyLabel = Math.Max(1, Math.Max(readyCount, RemoteGpuExtractionGate.ReadyWaitingCount));
-                                                progress?.Invoke($"CPU Pre-Staged · Ready for GPU priority queue ({readyLabel} ready)...");
-                                            }
-                                        }
-                                    }
-                                    finally
-                                    {
-                                        PrestageCpuGate.Release();
-                                    }
-                                }
-                                catch (OperationCanceledException) { }
-                                catch { }
-                            }, prestageCts.Token);
-                        }
-
+                        // v4.0.0.773: CPU AutoSwitch pre-staging removed — wait cleanly for the next free GPU slot
+                        // without burning Main PC CPU on background RapidOCR/PaddleX pre-staging.
+                        var hostTag = computeStatus is { IsRemoteGpu: true } && !string.IsNullOrWhiteSpace(computeStatus.ActiveHostName)
+                            ? computeStatus.ActiveHostName
+                            : "Remote GPU";
+                        progress?.Invoke($"Waiting for free GPU slot on {hostTag}...");
                         var obtainedSlotId = await waitTask.ConfigureAwait(false);
-                        try { prestageCts.Cancel(); } catch { }
-                        if (prestageTask is not null)
-                        {
-                            try { await Task.WhenAny(prestageTask, Task.Delay(250)).ConfigureAwait(false); } catch { }
-                        }
-
                         if (obtainedSlotId > 0)
                         {
                             acquiredRemoteGate = true;
                             remoteSlotId = obtainedSlotId;
-                        }
-                        else if (fastTrackedCached)
-                        {
-                            await CachedFastTrackGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-                            acquiredFastTrackGate = true;
                         }
                         else
                         {
@@ -718,7 +648,7 @@ internal static class InvoiceOcrChildBridge
                 var poolTag = computeStatus.OnlineGpuCount > 1
                     ? $"{computeStatus.OnlineGpuCount} GPUs · {gpuSlots} GPU slot(s)"
                     : $"{computeStatus.ActiveHostName}, {gpuSlots} GPU slot(s)";
-                var preTag = wasPrestagedOnCpu ? " · GPU Priority (CPU Pre-Staged)" : string.Empty;
+                var preTag = string.Empty;
                 progress?.Invoke($"InvoiceVision v2 · Remote GPU ({poolTag} · {targetConcurrency} in-flight{preTag})...");
             }
             else

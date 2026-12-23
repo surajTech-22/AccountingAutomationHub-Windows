@@ -9,11 +9,8 @@
     <UserControl.Resources>
         <DataTemplate x:Key="MobileQueueCardTemplate">
             <Grid>
-                <!-- Animated Flowing Rainbow Frame + Soft Highlight Glow around the selected card -->
+                <!-- Animated Flowing Rainbow Frame around the selected card (zero DropShadowEffect shader blur = ~1% CPU!) -->
                 <Border x:Name="RainbowSelectionFrame" CornerRadius="8" Visibility="Collapsed" IsHitTestVisible="False">
-                    <Border.Effect>
-                        <DropShadowEffect Color="#6366F1" BlurRadius="12" ShadowDepth="0" Opacity="0.52"/>
-                    </Border.Effect>
                     <Border.Background>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
                             <LinearGradientBrush.RelativeTransform>
