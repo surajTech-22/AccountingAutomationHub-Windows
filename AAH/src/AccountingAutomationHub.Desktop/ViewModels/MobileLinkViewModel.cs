@@ -110,6 +110,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private readonly List<string> _ocrSourceFlags = new();
     private bool _reviewedOcrDiscrepancies;
     private bool _allowDuplicateOverride;
+    private string _liveEditedDuplicateKind = "None";
+    private string _liveEditedDuplicateDetail = string.Empty;
     private bool _isOnnxReview;
 
     private string _documentOcrStatusText = "Windows document OCR has not started.";
@@ -233,7 +235,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         AutoLinkMultiPageCommand = new RelayCommand(AutoLinkMultiPage, () => Queue.Any(x => x.HasMultiPageHint));
         LinkSuggestedGroupCommand = new RelayCommand(LinkSuggestedGroup, () => SelectedScan is { HasMultiPageHint: true });
         UnlinkSelectedScanCommand = new RelayCommand(UnlinkSelectedScan, () => SelectedScan is { IsMultiPage: true } && SelectedScan.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase));
-        RemoveDuplicateCommand = new RelayCommand(RemoveSelectedDuplicate, () => SelectedScan is not null && SelectedScan.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase) && SelectedScan.IsDuplicate);
+        RemoveDuplicateCommand = new RelayCommand(RemoveSelectedDuplicate, () => SelectedScan is not null && SelectedScan.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase) && (SelectedScan.IsDuplicate || HasLiveEditedDuplicate));
         PrevScanPageCommand = new RelayCommand(() => NavigateScanPage(-1), () => SelectedScanPageCount > 1 && _currentScanPageIndex > 0);
         NextScanPageCommand = new RelayCommand(() => NavigateScanPage(1), () => SelectedScanPageCount > 1 && _currentScanPageIndex < SelectedScanPageCount - 1);
         AnalyzeWithAiCommand = new RelayCommand(() => _ = AnalyzeSelectedWithAiAsync(), () => SelectedScan is not null && !IsAiAnalyzing);
@@ -1733,12 +1735,30 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         ? $"Page {CurrentScanPageNumber} of {SelectedScanPageCount}"
         : (SelectedScanPageCount == 1 ? "Page 1 of 1" : "No image");
     public Visibility MultiPageViewerToolbarVisibility => SelectedScanPageCount > 1 ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility DuplicateBannerVisibility => SelectedScan?.IsDuplicate == true ? Visibility.Visible : Visibility.Collapsed;
+    public bool HasLiveEditedDuplicate => !string.Equals(_liveEditedDuplicateKind, "None", StringComparison.OrdinalIgnoreCase);
+    public Visibility DuplicateBannerVisibility => (SelectedScan?.IsDuplicate == true || HasLiveEditedDuplicate) ? Visibility.Visible : Visibility.Collapsed;
     public bool IsSelectedScanNoteDocument => SelectedScan is not null && IsNoteDocumentType(ReadDocumentType(SelectedScan.PayloadJson));
     public Visibility NoteAdjustmentVisibility => IsSelectedScanNoteDocument ? Visibility.Visible : Visibility.Collapsed;
-    public string DuplicateBannerText => SelectedScan?.IsDuplicate == true
-        ? $"{SelectedScan.DuplicateBadgeText}: {SelectedScan.DuplicateDetail}"
-        : string.Empty;
+    public string DuplicateBannerText
+    {
+        get
+        {
+            if (SelectedScan?.IsDuplicate == true)
+                return $"{SelectedScan.DuplicateBadgeText}: {SelectedScan.DuplicateDetail}";
+            if (HasLiveEditedDuplicate)
+            {
+                var badge = _liveEditedDuplicateKind switch
+                {
+                    "AlreadyImported" => "ALREADY IMPORTED",
+                    "AlreadyInTally" => "ALREADY IN TALLY",
+                    "InvoiceInQueue" => "DUP IN QUEUE",
+                    _ => "DUPLICATE"
+                };
+                return $"{badge}: {_liveEditedDuplicateDetail}";
+            }
+            return string.Empty;
+        }
+    }
     public Visibility MultiPageHintVisibility => SelectedScan?.HasMultiPageHint == true ? Visibility.Visible : Visibility.Collapsed;
     public string MultiPageHintText => SelectedScan?.HasMultiPageHint == true ? SelectedScan.MultiPageHint : string.Empty;
     public bool AllowDuplicateOverride
@@ -1761,6 +1781,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             _userEditedTallyPartyLedger = false;
             SyncCounterpartyFromVerifiedIdentity();
             RefreshAiMemoryBadge();
+            RefreshLiveEditedDuplicateCheck();
             UpdateValidationState();
         }
     }
@@ -2883,7 +2904,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         TallyPartyMatchBadgeText = string.Empty;
         OnPropertyChanged(nameof(AdditionalInfoVisibility));
         Lines.Clear(); TaxSlabs.Clear(); _recognizedSlabRates.Clear(); _authoritativeTaxSlabs.Clear(); _summaryLayoutAuthority = false; RawOcr = string.Empty; PayloadPreview = string.Empty; ScanImagePath = string.Empty; ScanImageSource = null; _currentScanPageIndex = 0;
-        _ocrSourceFlags.Clear(); _reviewedOcrDiscrepancies = false; _allowDuplicateOverride = false; _isOnnxReview = false;
+        _ocrSourceFlags.Clear(); _reviewedOcrDiscrepancies = false; _allowDuplicateOverride = false; _liveEditedDuplicateKind = "None"; _liveEditedDuplicateDetail = string.Empty; _isOnnxReview = false;
         OnPropertyChanged(nameof(ReviewedOcrDiscrepancies));
         OnPropertyChanged(nameof(AllowDuplicateOverride));
         OnPropertyChanged(nameof(OcrDiscrepancyVisibility));
@@ -3071,6 +3092,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             ReconcileTaxEvidenceFromLines(isInitialLoad: true);
             RebuildTaxSlabs();
             RefreshAiMemoryBadge();
+            RefreshLiveEditedDuplicateCheck();
             var completeRows = Lines.Count(x => x.Description.Length > 0 && AmountOrZero(x.Taxable) > 0m);
             AccountingReviewFocus = $"Accounting fields: invoice number/date, supplier and buyer, {completeRows}/{Lines.Count} taxable item rows, HSN, quantities, rates, GST slabs and payable. QR, stamps and footer terms are non-posting evidence.";
             UpdateValidationState();
@@ -3439,6 +3461,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         var issues = new List<string>();
         if (SelectedScan is { IsDuplicate: true } dupScan && !AllowDuplicateOverride)
             issues.Add($"Duplicate detected ({dupScan.DuplicateDetail}) — remove duplicate or confirm override");
+        else if (HasLiveEditedDuplicate && !AllowDuplicateOverride)
+            issues.Add($"Duplicate detected ({_liveEditedDuplicateDetail}) — remove duplicate or confirm override");
         if (SelectedScan is { } scan && scan.ImagePaths.Count > 0 && !scan.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase))
         {
             issues.Add(scan.DocumentOcrState.Equals("Processing", StringComparison.OrdinalIgnoreCase)
@@ -3656,7 +3680,55 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         }
         ReconcileTaxEvidenceFromLines(changedHeaderKey, editedLine, editedLineProp);
         RebuildTaxSlabs();
+        if (changedHeaderKey is "invoiceNo" or "counterpartyGstin" or "invoiceTotal" || editedLine is not null)
+            RefreshLiveEditedDuplicateCheck();
         UpdateValidationState();
+    }
+
+    private void RefreshLiveEditedDuplicateCheck()
+    {
+        var nextKind = "None";
+        var nextDetail = string.Empty;
+        if (_server is not null &&
+            _clientContext.CurrentClient is { } client &&
+            SelectedScan is { } scan &&
+            scan.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase) &&
+            !scan.IsDuplicate)
+        {
+            var editedInv = HeaderFields.FirstOrDefault(x => x.Key.Equals("invoiceNo", StringComparison.OrdinalIgnoreCase))?.SelectedValue.Trim() ?? string.Empty;
+            var editedGstin = HeaderFields.FirstOrDefault(x => x.Key.Equals("counterpartyGstin", StringComparison.OrdinalIgnoreCase))?.SelectedValue.Trim() ?? string.Empty;
+            var editedTotal = AmountOrZero(HeaderFields.FirstOrDefault(x => x.Key.Equals("invoiceTotal", StringComparison.OrdinalIgnoreCase))?.SelectedValue ?? string.Empty);
+            try
+            {
+                var hit = _server.CheckCandidateDuplicate(
+                    client.Id,
+                    client.FinancialYear,
+                    scan.ScanId,
+                    VerifiedDirection,
+                    editedInv,
+                    editedGstin,
+                    editedTotal);
+                nextKind = hit.DuplicateKind;
+                nextDetail = hit.DuplicateDetail;
+            }
+            catch { /* Best-effort live edit duplicate check; ConfirmMobileInvoice also enforces authoritatively. */ }
+        }
+        var changed = !string.Equals(_liveEditedDuplicateKind, nextKind, StringComparison.Ordinal) ||
+                      !string.Equals(_liveEditedDuplicateDetail, nextDetail, StringComparison.Ordinal);
+        _liveEditedDuplicateKind = nextKind;
+        _liveEditedDuplicateDetail = nextDetail;
+        if (changed)
+        {
+            if (string.Equals(nextKind, "None", StringComparison.OrdinalIgnoreCase) && _allowDuplicateOverride)
+            {
+                _allowDuplicateOverride = false;
+                OnPropertyChanged(nameof(AllowDuplicateOverride));
+            }
+            OnPropertyChanged(nameof(HasLiveEditedDuplicate));
+            OnPropertyChanged(nameof(DuplicateBannerVisibility));
+            OnPropertyChanged(nameof(DuplicateBannerText));
+            RemoveDuplicateCommand.RaiseCanExecuteChanged();
+        }
     }
 
     private void UpdateValidationState()
@@ -3666,6 +3738,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             ? "✓ GST %, CGST/SGST/IGST, post-discount Taxable, Post-Tax Discount, Round Off and Invoice Total reconcile."
             : "Needs Review · " + string.Join(" · ", issues.Take(6));
         ConfirmAndNextCommand.RaiseCanExecuteChanged();
+        RemoveDuplicateCommand.RaiseCanExecuteChanged();
         PostNoteAdjustmentCommand.RaiseCanExecuteChanged();
         TeachAiMemoryCommand.RaiseCanExecuteChanged();
         OpenPartyLedgerMappingCommand.RaiseCanExecuteChanged();

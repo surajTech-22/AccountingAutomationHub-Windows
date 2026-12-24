@@ -1472,6 +1472,7 @@ internal static class Program
             VerifyV400769DynamicColumnsQuickCardActionsEyePeekAndConfirmedRejectedFeedbackTest();
             VerifyV400770WorkflowPowerSuiteAndRainbowSelectionTest();
             VerifyV400771DupInQueueConnectorAndRainbowScopeTest();
+            VerifyV400774FuzzyBlankAndLiveEditDuplicateDetectionTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -6929,6 +6930,156 @@ internal static class Program
                 "Second click on Show Line icon must dismiss connector line cleanly.");
 
             Console.WriteLine($"PASS: v4.0.0.771 DUP IN QUEUE connector line ({overlayChildrenCount} overlay shapes) & Rainbow disabled on DUP IN QUEUE / kept on ALREADY IMPORTED verified.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400774FuzzyBlankAndLiveEditDuplicateDetectionTest()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"aah-v400774-fuzzydup-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        ApplicationDataPaths.ConfigureRootOverride(tempDir);
+        try
+        {
+            const string fy = "2026-27";
+            const string clientGstin = "29ABZPB5530G1ZE";
+            const string metroGstin = "29AACCM4684P1ZN";
+            const string amazonGstin = "29AAFCA9197E1Z9";
+            const string nandiGstin = "29AAQFM2308H1Z3";
+
+            var clientRepo = new SqliteClientRepository();
+            clientRepo.Initialize();
+            var client = clientRepo.Save(new ClientProfile
+            {
+                ClientCode = "CL774",
+                ClientName = "BALAJI TRADING CO",
+                Gstin = clientGstin,
+                FinancialYear = fy
+            });
+            var prefs = new ApplicationPreferenceService(new SqliteApplicationPreferenceRepository());
+            using var server = new SecureLanServerService(prefs);
+            server.EnsureInitializedForUi();
+
+            void SeedConfirmed(string scanId, string supplierGstin, string supplierName, string invNo, DateTime dt, decimal total)
+            {
+                var p = Path.Combine(tempDir, $"{scanId}.jpg");
+                File.WriteAllBytes(p, Encoding.UTF8.GetBytes("SEED-" + scanId));
+                var sha = Sha256Hex(p);
+                var pj = BuildPayloadJson(supplierGstin, clientGstin, invNo, dt.ToString("yyyy-MM-dd"), total, [sha]);
+                server.RegisterQueuedMobileScanForTest(client.Id, fy, scanId, [p], pj, invNo, "Ready", DateTime.UtcNow);
+                server.CompleteMobileInvoiceReview(client.Id, fy, scanId, true, new MobileInvoiceMappedResult
+                {
+                    Direction = "Purchase",
+                    DocumentType = "Tax Invoice",
+                    InvoiceNumber = invNo,
+                    InvoiceDate = dt,
+                    CounterpartyName = supplierName,
+                    CounterpartyGstin = supplierGstin,
+                    InvoiceTotal = total,
+                    TaxableTotal = total,
+                    SourceImageSha256 = sha,
+                    SourceImageSha256List = [sha]
+                });
+            }
+
+            // Seed confirmed Purchase Register invoices matching live production cases
+            SeedConfirmed("SEED-METRO-1", metroGstin, "Metro", "29M3100003141841", new DateTime(2026, 10, 29), 5078.29m);
+            SeedConfirmed("SEED-AMZ-1", amazonGstin, "Amazon Distributors", "ABTMK-26-1020521", new DateTime(2026, 8, 7), 10450.00m);
+            SeedConfirmed("SEED-NANDI-1", nandiGstin, "Nandi Marketing", "E8650", new DateTime(2026, 11, 27), 26569.00m);
+            SeedConfirmed("SEED-AMZ-DROP", amazonGstin, "Amazon Distributors", "ABTMK-1029055", new DateTime(2026, 9, 21), 7501.00m);
+            SeedConfirmed("SEED-METRO-15K", metroGstin, "Metro", "29M3100002857745", new DateTime(2026, 9, 15), 15000.00m);
+
+            MobileInvoiceQueueItem QueuePhoto(string scanId, string supplierGstin, string invNo, string invDate, decimal total, int offsetSec)
+            {
+                var p = Path.Combine(tempDir, $"{scanId}.jpg");
+                File.WriteAllBytes(p, Encoding.UTF8.GetBytes("QUEUED-" + scanId));
+                var sha = Sha256Hex(p);
+                var pj = BuildPayloadJson(supplierGstin, clientGstin, invNo, invDate, total, [sha]);
+                return server.RegisterQueuedMobileScanForTest(client.Id, fy, scanId, [p], pj, invNo, "Ready", DateTime.UtcNow.AddSeconds(offsetSec));
+            }
+
+            // 1. Homoglyph / 1-char / dropped-segment OCR typos against Purchase Register -> ALREADY IMPORTED
+            var qMetroTypo = QueuePhoto("Q-METRO-G", metroGstin, "29M31G0003141841", "2026-10-29", 5078.29m, 1);
+            var qAmzTypo = QueuePhoto("Q-AMZ-I", amazonGstin, "ABTMK-26-I020521", "2026-08-07", 10450.00m, 2);
+            var qNandiExtra = QueuePhoto("Q-NANDI-2", nandiGstin, "E86502", "2026-11-27", 26569.00m, 3);
+            var qAmzDrop = QueuePhoto("Q-AMZ-26", amazonGstin, "ABTMK-26-I029055", "2026-09-25", 7501.00m, 4);
+
+            // 2. Non-false-positive guard: same GSTIN + same ₹15,000 + 2-digit differing suffix must NOT flag duplicate!
+            var qMetroDistinct = QueuePhoto("Q-METRO-DISTINCT", metroGstin, "29M3100002857949", "2026-09-15", 15000.00m, 5);
+
+            // 3. In-queue blank-invoice duplicate sharing GSTIN + ₹21,679.00 (d6544a8f vs fd98161c) -> InvoiceInQueue
+            var qAmz21kGood = QueuePhoto("Q-AMZ-21K-GOOD", amazonGstin, "ABTMK-26/1019506", "2026-07-31", 21679.00m, 6);
+            var qAmz21kBlank = QueuePhoto("Q-AMZ-21K-BLANK", amazonGstin, "", "2026-07-26", 21679.00m, 7);
+
+            // 4. Unrelated invoice whose OCR invoice no is non-duplicate, then edited in UI to already-imported number
+            var qEditTarget = QueuePhoto("Q-EDIT-DUP", amazonGstin, "ABTMK-26-9999999", "2026-08-07", 10450.00m, 8);
+
+            server.RecomputeQueueLinkAndDuplicateFlags(client.Id, fy);
+
+            Check(qMetroTypo.DuplicateKind == "AlreadyImported" && qMetroTypo.IsDuplicate,
+                $"Expected Metro G/0 typo to flag AlreadyImported, got {qMetroTypo.DuplicateKind}");
+            Check(qAmzTypo.DuplicateKind == "AlreadyImported" && qAmzTypo.IsDuplicate,
+                $"Expected Amazon I/1 typo to flag AlreadyImported, got {qAmzTypo.DuplicateKind}");
+            Check(qNandiExtra.DuplicateKind == "AlreadyImported" && qNandiExtra.IsDuplicate,
+                $"Expected Nandi E86502 vs E8650 to flag AlreadyImported, got {qNandiExtra.DuplicateKind}");
+            Check(qAmzDrop.DuplicateKind == "AlreadyImported" && qAmzDrop.IsDuplicate,
+                $"Expected Amazon ABTMK-26-I029055 vs ABTMK-1029055 to flag AlreadyImported, got {qAmzDrop.DuplicateKind}");
+            Check(!qMetroDistinct.IsDuplicate && qMetroDistinct.DuplicateKind == "None",
+                $"Distinct Metro bill 29M3100002857949 vs 29M3100002857745 must NOT false-flag duplicate, got {qMetroDistinct.DuplicateKind}: {qMetroDistinct.DuplicateDetail}");
+
+            Check(!qAmz21kGood.IsDuplicate && qAmz21kBlank.DuplicateKind == "InvoiceInQueue" &&
+                  qAmz21kBlank.DuplicateTargetId == qAmz21kGood.ScanId,
+                $"Expected blank-Inv ₹21,679 scan to flag InvoiceInQueue -> {qAmz21kGood.ScanId}, got kind={qAmz21kBlank.DuplicateKind}, target={qAmz21kBlank.DuplicateTargetId}");
+
+            // 5. Verify live UI edit duplicate detection & ConfirmMobileInvoice blocking on edited InvoiceNumber!
+            Check(!qEditTarget.IsDuplicate, "Unedited Q-EDIT-DUP should not initially be duplicate.");
+            var ctx = new ActiveClientContext();
+            ctx.SetCurrent(client);
+            using var vm = new MobileLinkViewModel(ctx, server, prefs);
+            vm.Refresh();
+            vm.SelectedScan = vm.Queue.First(q => q.ScanId == "Q-EDIT-DUP");
+            Check(!vm.HasLiveEditedDuplicate && vm.DuplicateBannerVisibility == System.Windows.Visibility.Collapsed,
+                "Before editing invoiceNo, DuplicateBanner should be collapsed.");
+
+            var invField = vm.HeaderFields.First(f => f.Key == "invoiceNo");
+            invField.SelectedValue = "ABTMK-26-1020521";
+            Check(vm.HasLiveEditedDuplicate && vm.DuplicateBannerVisibility == System.Windows.Visibility.Visible &&
+                  vm.DuplicateBannerText.Contains("ALREADY IMPORTED", StringComparison.OrdinalIgnoreCase),
+                $"Editing invoiceNo to an already-imported invoice must show live ALREADY IMPORTED banner, got vis={vm.DuplicateBannerVisibility}, text='{vm.DuplicateBannerText}'.");
+            Check(!vm.ConfirmAndNextCommand.CanExecute(null),
+                "ConfirmAndNextCommand must be blocked when edited invoiceNo matches an already-imported invoice without AllowDuplicateOverride.");
+
+            // Direct ConfirmMobileInvoice check must ALSO block edited duplicate even if row.InvoiceNumber was different!
+            var blockedOnConfirm = false;
+            try
+            {
+                server.CompleteMobileInvoiceReview(client.Id, fy, "Q-EDIT-DUP", true, new MobileInvoiceMappedResult
+                {
+                    Direction = "Purchase",
+                    DocumentType = "Tax Invoice",
+                    InvoiceNumber = "ABTMK-26-1020521",
+                    InvoiceDate = new DateTime(2026, 8, 7),
+                    CounterpartyName = "Amazon Distributors",
+                    CounterpartyGstin = amazonGstin,
+                    InvoiceTotal = 10450.00m,
+                    TaxableTotal = 10450.00m,
+                    DuplicateOverrideAcknowledged = false,
+                    SourceImageSha256 = qEditTarget.PageSha256List[0],
+                    SourceImageSha256List = qEditTarget.PageSha256List.ToList()
+                });
+            }
+            catch (InvalidOperationException ex) when (ex.Message.Contains("Duplicate invoice blocked", StringComparison.OrdinalIgnoreCase))
+            {
+                blockedOnConfirm = true;
+            }
+            Check(blockedOnConfirm, "ConfirmMobileInvoice must block duplicate edited InvoiceNumber unless DuplicateOverrideAcknowledged = true.");
+
+            Console.WriteLine("PASS: v4.0.0.774 fuzzy OCR-typo register match, blank-Inv in-queue GSTIN+Total duplicate match, non-false-positive guard, live-edit duplicate banner, and ConfirmMobileInvoice edited-duplicate gate verified.");
         }
         finally
         {

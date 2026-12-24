@@ -965,8 +965,20 @@ public sealed class SecureLanServerService : IDisposable
                 }
             }
             RecomputeQueueLinkAndDuplicateFlags(clientId, financialYear);
-            if (row.IsDuplicate && !mappedResult.DuplicateOverrideAcknowledged)
-                throw new InvalidOperationException($"Duplicate invoice blocked: {row.DuplicateDetail}. Remove duplicate or explicitly acknowledge duplicate override before confirming.");
+            var editedDuplicate = CheckCandidateDuplicate(
+                clientId,
+                financialYear,
+                row.ScanId,
+                mappedResult.Direction,
+                mappedResult.InvoiceNumber,
+                mappedResult.CounterpartyGstin,
+                mappedResult.InvoiceTotal);
+            var hasEditedDuplicate = !string.Equals(editedDuplicate.DuplicateKind, "None", StringComparison.OrdinalIgnoreCase);
+            if ((row.IsDuplicate || hasEditedDuplicate) && !mappedResult.DuplicateOverrideAcknowledged)
+            {
+                var dupMsg = hasEditedDuplicate ? editedDuplicate.DuplicateDetail : row.DuplicateDetail;
+                throw new InvalidOperationException($"Duplicate invoice blocked: {dupMsg}. Remove duplicate or explicitly acknowledge duplicate override before confirming.");
+            }
 
             HandOffMobileInvoiceDirect(clientId, financialYear, scanId, mappedResult);
             EnsurePageSha256List(row);
@@ -4754,6 +4766,50 @@ public sealed class SecureLanServerService : IDisposable
         }
     }
 
+    internal static string FoldOcrHomoglyphs(string normInv)
+    {
+        if (string.IsNullOrEmpty(normInv)) return string.Empty;
+        var chars = new char[normInv.Length];
+        for (var i = 0; i < normInv.Length; i++)
+        {
+            chars[i] = char.ToUpperInvariant(normInv[i]) switch
+            {
+                'O' or 'Q' or 'D' or 'G' => '0',
+                'I' or 'L' or 'J' => '1',
+                'S' => '5',
+                'B' => '8',
+                'Z' => '2',
+                var c => c
+            };
+        }
+        return new string(chars);
+    }
+
+    internal static bool AreInvoiceNumbersFuzzyRegisterMatch(string normA, string normB)
+    {
+        if (string.IsNullOrEmpty(normA) || string.IsNullOrEmpty(normB)) return false;
+        if (string.Equals(normA, normB, StringComparison.OrdinalIgnoreCase)) return true;
+        if (normA.Length < 5 || normB.Length < 5) return false;
+        var fa = FoldOcrHomoglyphs(normA);
+        var fb = FoldOcrHomoglyphs(normB);
+        // Rule A: Exact match after OCR lookalike homoglyph folding (e.g. 29M31G... vs 29M310..., ABTMK-26-I020521 vs 1020521, JIGST vs JJGST)
+        if (string.Equals(fa, fb, StringComparison.Ordinal)) return true;
+        // Rule B: 1-char OCR truncation/insertion (different lengths, e.g. E86502 vs E8650) — never matches same-length sequential bills (INV-1 vs INV-2)
+        if (fa.Length != fb.Length && LevenshteinDistanceBounded(fa, fb, 1) <= 1) return true;
+        // Rule C: 1-char non-trailing OCR substitution with identical 4-char serial tail (e.g. ABTMK-26-4021836 vs ABTMK-26-I021836)
+        if (fa.Length == fb.Length && fa.Length >= 8 &&
+            fa.AsSpan(fa.Length - 4).Equals(fb.AsSpan(fb.Length - 4), StringComparison.Ordinal) &&
+            LevenshteinDistanceBounded(fa, fb, 1) <= 1)
+            return true;
+        // Rule D: Dropped middle FY segment with identical 4-char prefix & 5-char tail (e.g. ABTMK-26-I029055 vs ABTMK-1029055)
+        if (Math.Min(fa.Length, fb.Length) >= 10 &&
+            fa.AsSpan(0, 4).Equals(fb.AsSpan(0, 4), StringComparison.Ordinal) &&
+            fa.AsSpan(fa.Length - 5).Equals(fb.AsSpan(fb.Length - 5), StringComparison.Ordinal) &&
+            LevenshteinDistanceBounded(fa, fb, 2) <= 2)
+            return true;
+        return false;
+    }
+
     private static bool IsTallyVoucherMatch(
         string normInv,
         decimal total,
@@ -4764,9 +4820,6 @@ public sealed class SecureLanServerService : IDisposable
         string tvVoucherType)
     {
         if (normInv.Length < 2) return false;
-        var invMatch = (tvNormRef.Length >= 2 && string.Equals(tvNormRef, normInv, StringComparison.OrdinalIgnoreCase)) ||
-                       (tvNormVch.Length >= 2 && string.Equals(tvNormVch, normInv, StringComparison.OrdinalIgnoreCase));
-        if (!invMatch) return false;
 
         var vType = (tvVoucherType ?? string.Empty).ToUpperInvariant();
         if (scanDirection.Equals("Purchase", StringComparison.OrdinalIgnoreCase) &&
@@ -4776,17 +4829,142 @@ public sealed class SecureLanServerService : IDisposable
             (vType.Contains("PURCHASE", StringComparison.Ordinal) || vType.Contains("PAYMENT", StringComparison.Ordinal)))
             return false;
 
-        if (total > 0m && tvAmount > 0m)
-            return Math.Abs(tvAmount - total) <= 1.00m;
-        return true;
+        var exactMatch = (tvNormRef.Length >= 2 && string.Equals(tvNormRef, normInv, StringComparison.OrdinalIgnoreCase)) ||
+                         (tvNormVch.Length >= 2 && string.Equals(tvNormVch, normInv, StringComparison.OrdinalIgnoreCase));
+        if (exactMatch)
+        {
+            if (total > 0m && tvAmount > 0m)
+                return Math.Abs(tvAmount - total) <= 1.00m;
+            return true;
+        }
+
+        if (total > 0m && tvAmount > 0m && Math.Abs(tvAmount - total) <= 1.00m)
+        {
+            return (tvNormRef.Length >= 5 && AreInvoiceNumbersFuzzyRegisterMatch(normInv, tvNormRef)) ||
+                   (tvNormVch.Length >= 5 && AreInvoiceNumbersFuzzyRegisterMatch(normInv, tvNormVch));
+        }
+        return false;
     }
 
     private static bool IsRegisterMatch(string normInv, string cpGstin, decimal total, string recGstin, string recNormInv, decimal recVal)
     {
-        if (!string.Equals(recNormInv, normInv, StringComparison.OrdinalIgnoreCase)) return false;
-        if (cpGstin.Length == 15 && recGstin.Length == 15)
-            return string.Equals(cpGstin, recGstin, StringComparison.OrdinalIgnoreCase);
-        return total > 0m && Math.Abs(recVal - total) <= 1.00m;
+        if (string.Equals(recNormInv, normInv, StringComparison.OrdinalIgnoreCase))
+        {
+            if (cpGstin.Length == 15 && recGstin.Length == 15)
+                return string.Equals(cpGstin, recGstin, StringComparison.OrdinalIgnoreCase);
+            return total > 0m && Math.Abs(recVal - total) <= 1.00m;
+        }
+
+        return cpGstin.Length == 15 &&
+               recGstin.Length == 15 &&
+               string.Equals(cpGstin, recGstin, StringComparison.OrdinalIgnoreCase) &&
+               total > 0m &&
+               recVal > 0m &&
+               Math.Abs(recVal - total) <= 1.00m &&
+               AreInvoiceNumbersFuzzyRegisterMatch(normInv, recNormInv);
+    }
+
+    public (string DuplicateKind, string DuplicateDetail, string DuplicateTargetId) CheckCandidateDuplicate(
+        long clientId,
+        string financialYear,
+        string? excludeScanId,
+        string? direction,
+        string? invoiceNumber,
+        string? counterpartyGstin,
+        decimal invoiceTotal)
+    {
+        var normInv = NormalizeInvNoForMatch(invoiceNumber);
+        var cpGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(counterpartyGstin);
+        var dir = (direction ?? string.Empty).Trim();
+        var total = Math.Abs(invoiceTotal);
+        if (normInv.Length < 2 && !(cpGstin.Length == 15 && total > 10m))
+            return ("None", string.Empty, string.Empty);
+
+        var (registersLoaded, existingPurchase, existingSales, existingTallyVouchers) = LoadLiveRegisterSummaries(clientId, financialYear);
+        if (normInv.Length >= 2)
+        {
+            if (!dir.Equals("Sales", StringComparison.OrdinalIgnoreCase))
+            {
+                var pHit = existingPurchase.FirstOrDefault(r => IsRegisterMatch(normInv, cpGstin, total, r.Gstin, r.NormInv, r.Value));
+                if (!string.IsNullOrEmpty(pHit.NormInv))
+                {
+                    var dateText = pHit.Date?.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture) ?? string.Empty;
+                    return ("AlreadyImported", $"Already imported in Purchase register (Inv {pHit.RawInv}, {dateText}, ₹{pHit.Value:N2})", pHit.RawInv);
+                }
+            }
+            if (!dir.Equals("Purchase", StringComparison.OrdinalIgnoreCase))
+            {
+                var sHit = existingSales.FirstOrDefault(r => IsRegisterMatch(normInv, cpGstin, total, r.Gstin, r.NormInv, r.Value));
+                if (!string.IsNullOrEmpty(sHit.NormInv))
+                {
+                    var dateText = sHit.Date?.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture) ?? string.Empty;
+                    return ("AlreadyImported", $"Already imported in Sales register (Inv {sHit.RawInv}, {dateText}, ₹{sHit.Value:N2})", sHit.RawInv);
+                }
+            }
+            var tvHit = existingTallyVouchers.FirstOrDefault(tv =>
+                IsTallyVoucherMatch(normInv, total, dir, tv.NormRef, tv.NormVch, tv.Value, tv.VoucherType));
+            if (!string.IsNullOrEmpty(tvHit.RawInv))
+            {
+                var dateText = tvHit.Date?.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture) ?? string.Empty;
+                return ("AlreadyInTally", $"Already synced in Tally ({tvHit.VoucherType} {tvHit.RawInv}, {dateText}, ₹{tvHit.Value:N2})", tvHit.RawInv);
+            }
+            if (!registersLoaded)
+            {
+                var histHit = LoadMobileConfirmedHistory(clientId, financialYear).FirstOrDefault(h =>
+                {
+                    var hInv = NormalizeInvNoForMatch(h.InvoiceNumber);
+                    var hGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(h.CounterpartyGstin);
+                    if (string.Equals(hInv, normInv, StringComparison.OrdinalIgnoreCase))
+                        return (cpGstin.Length == 15 && hGstin.Length == 15 && cpGstin == hGstin) ||
+                               (total > 0m && Math.Abs(h.InvoiceTotal - total) <= 1.00m);
+                    return cpGstin.Length == 15 && hGstin.Length == 15 && cpGstin == hGstin &&
+                           total > 0m && Math.Abs(h.InvoiceTotal - total) <= 1.00m &&
+                           AreInvoiceNumbersFuzzyRegisterMatch(normInv, hInv);
+                });
+                if (histHit is not null)
+                    return ("AlreadyImported", $"Already confirmed on {histHit.ConfirmedUtc:dd-MM-yyyy} (Inv {histHit.InvoiceNumber}, ₹{histHit.InvoiceTotal:N2})", histHit.ScanId);
+            }
+        }
+
+        // Also check other queued items in the same client/FY queue (excluding the edited scan itself)
+        var activeClientGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(_clients.GetById(clientId)?.Gstin);
+        var otherQueued = _mobileInvoiceQueue.Values
+            .Where(x => x.ClientId == clientId &&
+                        x.FinancialYear.Equals(financialYear, StringComparison.OrdinalIgnoreCase) &&
+                        x.Status.Equals("Queued", StringComparison.OrdinalIgnoreCase) &&
+                        !x.ScanId.Equals(excludeScanId ?? string.Empty, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(x => x.ReceivedUtc).ThenBy(x => x.ScanId, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        foreach (var other in otherQueued)
+        {
+            var markers = ExtractAllPageMarkers(other);
+            if (markers.Total > 1 || HasCarryForwardHint(other) || HasBroughtForwardHint(other)) continue;
+            var oMd = ExtractMatchMetadata(other);
+            var oGstin = oMd.CounterpartyGstin.Length == 15 && !oMd.CounterpartyGstin.Equals(activeClientGstin, StringComparison.OrdinalIgnoreCase)
+                ? oMd.CounterpartyGstin
+                : (oMd.SellerGstin.Length == 15 && !oMd.SellerGstin.Equals(activeClientGstin, StringComparison.OrdinalIgnoreCase) ? oMd.SellerGstin : string.Empty);
+            var oInv = NormalizeInvNoForMatch(string.IsNullOrWhiteSpace(other.InvoiceNumber) ? ExtractInvoiceNumberFallback(other) : other.InvoiceNumber);
+            var oTotal = ParseMoneySafe(other.InvoiceTotal);
+            var sameTotal = total > 0m && oTotal > 0m && Math.Abs(oTotal - total) <= 1.00m;
+            var sameGstin = cpGstin.Length == 15 && oGstin.Length == 15 && string.Equals(cpGstin, oGstin, StringComparison.OrdinalIgnoreCase);
+
+            if (normInv.Length >= 2 && oInv.Length >= 2)
+            {
+                var exactInv = string.Equals(normInv, oInv, StringComparison.OrdinalIgnoreCase);
+                var fuzzyInv = !exactInv && sameGstin && sameTotal && AreInvoiceNumbersFuzzyRegisterMatch(normInv, oInv);
+                if ((exactInv && (sameGstin || sameTotal)) || fuzzyInv)
+                {
+                    var lbl = string.IsNullOrWhiteSpace(other.InvoiceNumber) ? other.ScanId : other.InvoiceNumber;
+                    return ("InvoiceInQueue", $"Duplicate of queued invoice {lbl} ({other.Counterparty}, ₹{other.InvoiceTotal})", other.ScanId);
+                }
+            }
+            else if (sameGstin && sameTotal && total > 10m && (normInv.Length < 4 || oInv.Length < 4))
+            {
+                var lbl = string.IsNullOrWhiteSpace(other.InvoiceNumber) ? other.ScanId : other.InvoiceNumber;
+                return ("InvoiceInQueue", $"Duplicate scan in queue sharing supplier GSTIN & ₹{total:N2} with {lbl}", other.ScanId);
+            }
+        }
+        return ("None", string.Empty, string.Empty);
     }
 
     private static bool IsConfirmedEntryStillPresentInRegister(
@@ -4942,9 +5120,16 @@ public sealed class SecureLanServerService : IDisposable
                 if (!registersLoaded)
                 {
                     var histHit = activeConfirmedHistory.FirstOrDefault(h =>
-                        NormalizeInvNoForMatch(h.InvoiceNumber) == m.NormInv &&
-                        ((m.CpGstin.Length == 15 && h.CounterpartyGstin.Length == 15 && m.CpGstin == h.CounterpartyGstin) ||
-                         (m.Total > 0m && Math.Abs(h.InvoiceTotal - m.Total) <= 1.00m)));
+                    {
+                        var hInv = NormalizeInvNoForMatch(h.InvoiceNumber);
+                        var hGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(h.CounterpartyGstin);
+                        if (string.Equals(hInv, m.NormInv, StringComparison.OrdinalIgnoreCase))
+                            return (m.CpGstin.Length == 15 && hGstin.Length == 15 && m.CpGstin == hGstin) ||
+                                   (m.Total > 0m && Math.Abs(h.InvoiceTotal - m.Total) <= 1.00m);
+                        return m.CpGstin.Length == 15 && hGstin.Length == 15 && m.CpGstin == hGstin &&
+                               m.Total > 0m && Math.Abs(h.InvoiceTotal - m.Total) <= 1.00m &&
+                               AreInvoiceNumbersFuzzyRegisterMatch(m.NormInv, hInv);
+                    });
                     if (histHit is not null)
                     {
                         var curSt = staged[it.ScanId];
@@ -5268,6 +5453,62 @@ public sealed class SecureLanServerService : IDisposable
                             orig.ScanId,
                             curSt.MultiPageGroupKey, curSt.MultiPageHint, curSt.MultiPageCandidateScanIds);
                     }
+                }
+            }
+
+            // Pass 3b: Same-supplier GSTIN + same positive Total in-queue duplicate fallback when one photo's OCR
+            // dropped/garbled the invoice number (e.g. blank InvNo vs ABTMK-26/1019506 on same ₹21,679 bill)
+            // or had an OCR homoglyph typo. Never flags two distinct non-fuzzy >=4-char invoice numbers.
+            var gstTotalEligible = items
+                .Where(x => !IsStagedDuplicate(x.ScanId) &&
+                            string.IsNullOrEmpty(staged[x.ScanId].MultiPageGroupKey) &&
+                            EffectiveCounterpartyGstin(x).Length == 15 &&
+                            metaByScan[x.ScanId].Total > 10m)
+                .OrderByDescending(x => metaByScan[x.ScanId].NormInv.Length >= 4 ? 1 : 0)
+                .ThenByDescending(x => x.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                .ThenByDescending(x => metaByScan[x.ScanId].RowSigs.Count)
+                .ThenBy(x => x.ReceivedUtc)
+                .ThenBy(x => x.ScanId, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            for (var ki = 0; ki < gstTotalEligible.Count; ki++)
+            {
+                var kept = gstTotalEligible[ki];
+                if (IsStagedDuplicate(kept.ScanId)) continue;
+                var mK = metaByScan[kept.ScanId];
+                var gK = EffectiveCounterpartyGstin(kept);
+                for (var ci = ki + 1; ci < gstTotalEligible.Count; ci++)
+                {
+                    var cand = gstTotalEligible[ci];
+                    if (IsStagedDuplicate(cand.ScanId)) continue;
+                    var gC = EffectiveCounterpartyGstin(cand);
+                    if (!string.Equals(gK, gC, StringComparison.OrdinalIgnoreCase)) continue;
+                    var mC = metaByScan[cand.ScanId];
+                    if (Math.Abs(mK.Total - mC.Total) > 1.00m) continue;
+                    if (AreExplicitlyUnlinkedPair(kept, cand)) continue;
+                    if (mK.Irn.Length == 64 && mC.Irn.Length == 64 &&
+                        !string.Equals(mK.Irn, mC.Irn, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (mK.AllMarkers.Total > 1 || mC.AllMarkers.Total > 1 ||
+                        HasCarryForwardHint(kept) || HasBroughtForwardHint(kept) ||
+                        HasCarryForwardHint(cand) || HasBroughtForwardHint(cand))
+                        continue;
+                    var bothReady = kept.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) &&
+                                    cand.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase);
+                    if (bothReady &&
+                        ((mK.RowSigs.Count >= 2 && mC.RowSigs.Count == 0) ||
+                         (mC.RowSigs.Count >= 2 && mK.RowSigs.Count == 0)))
+                        continue;
+                    // If both scans have >=4-char invoice numbers, require fuzzy match so distinct bills of the same price never collide
+                    if (mK.NormInv.Length >= 4 && mC.NormInv.Length >= 4 &&
+                        !AreInvoiceNumbersFuzzyRegisterMatch(mK.NormInv, mC.NormInv))
+                        continue;
+                    var keptLbl = string.IsNullOrWhiteSpace(kept.InvoiceNumber) ? kept.ScanId : kept.InvoiceNumber;
+                    var curSt = staged[cand.ScanId];
+                    staged[cand.ScanId] = (
+                        "InvoiceInQueue",
+                        $"Duplicate scan in queue sharing supplier GSTIN & ₹{mC.Total:N2} with {keptLbl}",
+                        kept.ScanId,
+                        string.Empty, string.Empty, new List<string>());
                 }
             }
 
