@@ -166,6 +166,18 @@ internal static class MobileSupplierMemoryStore
                 updated_utc TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (supplier_gstin, table_role, header_signature)
             );
+            CREATE TABLE IF NOT EXISTS supplier_logos (
+                supplier_gstin TEXT PRIMARY KEY,
+                canonical_name TEXT NOT NULL DEFAULT '',
+                logo_dhash TEXT NOT NULL DEFAULT '',
+                hsv_hist_json TEXT NOT NULL DEFAULT '',
+                orb_desc_b64 TEXT NOT NULL DEFAULT '',
+                orb_cols INTEGER NOT NULL DEFAULT 32,
+                bbox_norm_json TEXT NOT NULL DEFAULT '[]',
+                logo_png_blob BLOB,
+                hit_count INTEGER NOT NULL DEFAULT 1,
+                updated_utc TEXT NOT NULL DEFAULT ''
+            );
             """;
         cmd.ExecuteNonQuery();
         foreach (var colSql in new[]
@@ -496,9 +508,10 @@ internal static class MobileSupplierMemoryStore
             var (savedFieldRules, savedTableBlueprints) = UpsertConfirmedFieldAndTableBlueprints(
                 conn, tx, gstin, mapped, scan?.RawOcr ?? string.Empty,
                 taxBasisConfirmed ? (inferredInclusive != 0 ? "Inclusive" : "Exclusive") : string.Empty, nowUtc);
+            var savedLogo = UpsertConfirmedSupplierLogo(conn, tx, gstin, canonicalName, scan?.ImagePaths?.FirstOrDefault(), nowUtc);
             tx.Commit();
-            var ftNote = (savedFieldRules > 0 || savedTableBlueprints > 0)
-                ? $", {savedFieldRules} field format(s), {savedTableBlueprints} table blueprint(s)"
+            var ftNote = (savedFieldRules > 0 || savedTableBlueprints > 0 || savedLogo)
+                ? $", {savedFieldRules} field format(s), {savedTableBlueprints} table blueprint(s){(savedLogo ? ", logo saved" : string.Empty)}"
                 : string.Empty;
             return savedLabels > 0
                 ? $"AI Memory learned {canonicalName} ({gstin}) · {prevCount + 1} confirmation(s), {learnedHsn} HSN, {lineRules.Count} line rule(s){ftNote}, {savedLabels} learned label(s), mode: {mode}."
@@ -1548,6 +1561,112 @@ internal static class MobileSupplierMemoryStore
         catch
         {
             return 0;
+        }
+    }
+
+    private static bool UpsertConfirmedSupplierLogo(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string gstin,
+        string canonicalName,
+        string? imagePath,
+        string nowUtc)
+    {
+        if (string.IsNullOrWhiteSpace(gstin) || string.IsNullOrWhiteSpace(imagePath) || !File.Exists(imagePath))
+            return false;
+        var ext = Path.GetExtension(imagePath).ToLowerInvariant();
+        if (ext is not (".jpg" or ".jpeg" or ".png" or ".bmp" or ".webp"))
+            return false;
+
+        try
+        {
+            using var srcImg = System.Drawing.Image.FromFile(imagePath);
+            // Apply EXIF orientation tag if present
+            const int exifOrientationId = 0x0112;
+            if (srcImg.PropertyIdList.Contains(exifOrientationId))
+            {
+                var prop = srcImg.GetPropertyItem(exifOrientationId);
+                if (prop?.Value is { Length: >= 2 })
+                {
+                    var orient = BitConverter.ToUInt16(prop.Value, 0);
+                    if (orient == 3) srcImg.RotateFlip(System.Drawing.RotateFlipType.Rotate180FlipNone);
+                    else if (orient == 6) srcImg.RotateFlip(System.Drawing.RotateFlipType.Rotate90FlipNone);
+                    else if (orient == 8) srcImg.RotateFlip(System.Drawing.RotateFlipType.Rotate270FlipNone);
+                }
+            }
+
+            var w = srcImg.Width;
+            var h = srcImg.Height;
+            if (w < 80 || h < 80) return false;
+
+            // Crop top-20% left-60% letterhead logo region and resize to max 320px wide PNG
+            var cropW = Math.Max(64, (int)Math.Round(w * 0.60));
+            var cropH = Math.Max(48, (int)Math.Round(h * 0.20));
+            var targetW = Math.Min(320, cropW);
+            var targetH = Math.Max(24, (int)Math.Round(cropH * (targetW / (double)cropW)));
+
+            using var thumb = new System.Drawing.Bitmap(targetW, targetH);
+            using (var g = System.Drawing.Graphics.FromImage(thumb))
+            {
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                g.DrawImage(srcImg, new System.Drawing.Rectangle(0, 0, targetW, targetH), new System.Drawing.Rectangle(0, 0, cropW, cropH), System.Drawing.GraphicsUnit.Pixel);
+            }
+
+            // Compute 64-bit dHash (9x8 grayscale horizontal gradient)
+            ulong dhashBits = 0;
+            using (var small = new System.Drawing.Bitmap(9, 8))
+            using (var sg = System.Drawing.Graphics.FromImage(small))
+            {
+                sg.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+                sg.DrawImage(thumb, 0, 0, 9, 8);
+                for (var ry = 0; ry < 8; ry++)
+                {
+                    for (var rx = 0; rx < 8; rx++)
+                    {
+                        var c1 = small.GetPixel(rx, ry);
+                        var c2 = small.GetPixel(rx + 1, ry);
+                        var l1 = (c1.R * 299 + c1.G * 587 + c1.B * 114);
+                        var l2 = (c2.R * 299 + c2.G * 587 + c2.B * 114);
+                        dhashBits = (dhashBits << 1) | (l1 > l2 ? 1UL : 0UL);
+                    }
+                }
+            }
+            var dhashHex = dhashBits.ToString("x16", CultureInfo.InvariantCulture);
+
+            byte[] pngBytes;
+            using (var ms = new MemoryStream())
+            {
+                thumb.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                pngBytes = ms.ToArray();
+            }
+
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                INSERT INTO supplier_logos(
+                    supplier_gstin, canonical_name, logo_dhash, hsv_hist_json,
+                    orb_desc_b64, orb_cols, bbox_norm_json, logo_png_blob, hit_count, updated_utc
+                ) VALUES ($g, $name, $dh, '', '', 32, '[0.0,0.0,0.6,0.2]', $blob, 1, $utc)
+                ON CONFLICT(supplier_gstin) DO UPDATE SET
+                    canonical_name = CASE WHEN excluded.canonical_name <> '' THEN excluded.canonical_name ELSE supplier_logos.canonical_name END,
+                    logo_dhash = excluded.logo_dhash,
+                    hsv_hist_json = '',
+                    orb_desc_b64 = '',
+                    logo_png_blob = excluded.logo_png_blob,
+                    hit_count = supplier_logos.hit_count + 1,
+                    updated_utc = excluded.updated_utc;
+                """;
+            cmd.Parameters.AddWithValue("$g", gstin);
+            cmd.Parameters.AddWithValue("$name", canonicalName ?? string.Empty);
+            cmd.Parameters.AddWithValue("$dh", dhashHex);
+            cmd.Parameters.AddWithValue("$blob", pngBytes);
+            cmd.Parameters.AddWithValue("$utc", nowUtc);
+            cmd.ExecuteNonQuery();
+            return true;
+        }
+        catch
+        {
+            return false;
         }
     }
 }

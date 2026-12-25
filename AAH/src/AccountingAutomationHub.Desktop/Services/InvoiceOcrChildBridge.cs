@@ -970,6 +970,10 @@ internal static class InvoiceOcrChildBridge
         {
             try { root["verificationRoute"] = JsonNode.Parse(vrSrcEl.GetRawText()); } catch { }
         }
+        if (src.TryGetProperty("logoMatch", out var lmSrcEl) && lmSrcEl.ValueKind == JsonValueKind.Object)
+        {
+            try { root["logoMatch"] = JsonNode.Parse(lmSrcEl.GetRawText()); } catch { }
+        }
         if (src.TryGetProperty("pendingLearnedLabels", out var pllEl) && pllEl.ValueKind == JsonValueKind.Array && pllEl.GetArrayLength() > 0)
         {
             try { root["pendingLearnedLabels"] = JsonNode.Parse(pllEl.GetRawText()); } catch { }
@@ -1235,6 +1239,8 @@ internal static class InvoiceOcrChildBridge
                 partsVr.Add(qrSrc == "NIC_EINVOICE_QR" ? "e-Inv QR ✓" : "UPI QR ✓");
             if (r3Done)
                 partsVr.Add($"R1→R2→R3 {ov}");
+            if (root["logoMatch"] is JsonObject lmObj && (lmObj["matched"]?.GetValue<bool>() ?? false))
+                partsVr.Add("Logo ✓");
             if (partsVr.Count > 0)
                 vrBadge = " · " + string.Join(" · ", partsVr);
         }
