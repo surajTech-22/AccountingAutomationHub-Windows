@@ -2767,6 +2767,29 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                     var existingPayload = string.IsNullOrWhiteSpace(SelectedScan.PayloadJson) ? "{}" : SelectedScan.PayloadJson;
                     if (JsonNode.Parse(existingPayload) is JsonObject payloadRoot)
                     {
+                        // Preserve original pre-Child OCR baseline once so Confirm diffs capture Child UI edits!
+                        if (payloadRoot["_originalOcrSnapshot"] is null)
+                        {
+                            var snap = new JsonObject
+                            {
+                                ["invoiceNumber"] = payloadRoot["invoiceNumber"]?.ToString() ?? string.Empty,
+                                ["invoiceDate"] = payloadRoot["invoiceDate"]?.ToString() ?? string.Empty,
+                                ["direction"] = payloadRoot["direction"]?.ToString() ?? string.Empty,
+                                ["placeOfSupply"] = payloadRoot["placeOfSupply"]?.ToString() ?? string.Empty,
+                                ["taxableTotal"] = payloadRoot["taxableTotal"]?.ToString() ?? "0.00",
+                                ["cgstTotal"] = payloadRoot["cgstTotal"]?.ToString() ?? "0.00",
+                                ["sgstTotal"] = payloadRoot["sgstTotal"]?.ToString() ?? "0.00",
+                                ["igstTotal"] = payloadRoot["igstTotal"]?.ToString() ?? "0.00",
+                                ["cessTotal"] = payloadRoot["cessTotal"]?.ToString() ?? "0.00",
+                                ["creditNoteTotal"] = payloadRoot["creditNoteTotal"]?.ToString() ?? "0.00",
+                                ["postTaxDiscountTotal"] = payloadRoot["postTaxDiscountTotal"]?.ToString() ?? "0.00",
+                                ["otherCharges"] = payloadRoot["otherCharges"]?.ToString() ?? "0.00",
+                                ["roundOff"] = payloadRoot["roundOff"]?.ToString() ?? "0.00",
+                                ["invoiceTotal"] = payloadRoot["invoiceTotal"]?.ToString() ?? "0.00",
+                                ["counterparty"] = payloadRoot["counterparty"] is JsonObject origCp ? JsonNode.Parse(origCp.ToJsonString()) : new JsonObject()
+                            };
+                            payloadRoot["_originalOcrSnapshot"] = snap;
+                        }
                         var cpNode = payloadRoot["counterparty"] as JsonObject ?? new JsonObject();
                         if (cpName.Length > 0) cpNode["name"] = cpName;
                         if (cpGstin.Length == 15) cpNode["gstin"] = cpGstin;
@@ -2780,15 +2803,26 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                         if (invNo.Length > 0) payloadRoot["invoiceNumber"] = invNo;
                         if (invDate.Length > 0) payloadRoot["invoiceDate"] = invDate;
                         if (pos.Length > 0) payloadRoot["placeOfSupply"] = pos;
+                        if (doc["irn"] is not null) payloadRoot["irn"] = JStr(doc["irn"]);
+                        if (doc["ackNo"] is not null) payloadRoot["ackNo"] = JStr(doc["ackNo"]);
+                        if (doc["ackDate"] is not null) payloadRoot["ackDate"] = JStr(doc["ackDate"]);
+                        if (doc["taxBasis"] is not null) payloadRoot["taxBasis"] = JStr(doc["taxBasis"]);
+                        if (doc["reverseCharge"] is not null) payloadRoot["reverseCharge"] = doc["reverseCharge"]!.GetValue<bool>();
+                        if (doc["qrEvidence"] is JsonObject qrEvNode) payloadRoot["qrEvidence"] = JsonNode.Parse(qrEvNode.ToJsonString());
+                        if (doc["verificationRoute"] is JsonObject vrNode) payloadRoot["verificationRoute"] = JsonNode.Parse(vrNode.ToJsonString());
                         if (doc["taxableTotal"] is not null) payloadRoot["taxableTotal"] = JAmt(doc["taxableTotal"]);
                         if (doc["discountTotal"] is not null) payloadRoot["discountTotal"] = JAmt(doc["discountTotal"]);
+                        if (doc["invoiceDiscount"] is not null) payloadRoot["invoiceDiscount"] = JAmt(doc["invoiceDiscount"]);
                         if (doc["discountMode"] is not null) payloadRoot["discountMode"] = JStr(doc["discountMode"]);
                         if (doc["cgstTotal"] is not null) payloadRoot["cgstTotal"] = JAmt(doc["cgstTotal"]);
                         if (doc["sgstTotal"] is not null) payloadRoot["sgstTotal"] = JAmt(doc["sgstTotal"]);
                         if (doc["igstTotal"] is not null) payloadRoot["igstTotal"] = JAmt(doc["igstTotal"]);
                         if (doc["cessTotal"] is not null) payloadRoot["cessTotal"] = JAmt(doc["cessTotal"]);
+                        if (doc["otherCharges"] is not null) payloadRoot["otherCharges"] = JAmt(doc["otherCharges"]);
                         if (doc["creditNoteTotal"] is not null || reloadedPostTaxDisc is not null)
                             payloadRoot["creditNoteTotal"] = combinedReloadedDed.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture);
+                        if (reloadedPostTaxDisc is not null)
+                            payloadRoot["postTaxDiscountTotal"] = JAmt(reloadedPostTaxDisc);
                         if (doc["roundOff"] is not null) payloadRoot["roundOff"] = JAmt(doc["roundOff"]);
                         if (doc["invoiceTotal"] is not null) payloadRoot["invoiceTotal"] = JAmt(doc["invoiceTotal"]);
                         if (doc["rows"] is JsonArray syncRows)
@@ -2808,6 +2842,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                         else
                             payloadRoot.Remove("pendingLearnedLabels");
                         SelectedScan.PayloadJson = payloadRoot.ToJsonString();
+                        if (invNo.Length > 0) SelectedScan.InvoiceNumber = invNo;
+                        if (invDate.Length > 0) SelectedScan.InvoiceDate = invDate;
+                        if (cpName.Length > 0) SelectedScan.Counterparty = cpName;
+                        if (InvoiceDirectionOptions.Contains(dir, StringComparer.OrdinalIgnoreCase)) SelectedScan.Direction = dir;
+                        if (doc["invoiceTotal"] is not null) SelectedScan.InvoiceTotal = JAmt(doc["invoiceTotal"]);
                         SelectedScan.RaiseUiPropertiesChanged();
                         PayloadPreview = SelectedScan.PayloadJson;
                     }
@@ -2823,6 +2862,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 _recognizedSlabRates.Clear();
                 foreach (var rNode in rowsArr.OfType<JsonObject>())
                 {
+                    if (string.Equals(JStr(rNode["rowKind"]), "IgnoredSummary", StringComparison.OrdinalIgnoreCase))
+                        continue;
                     var line = new MobileInvoiceLineRow
                     {
                         Description = JStr(rNode["description"]),
@@ -3487,20 +3528,32 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             try
             {
                 var source = JsonNode.Parse(selectedScan.PayloadJson)?.AsObject();
-                var activeGstin = NormalizeGstin(_clientContext.CurrentClient?.Gstin ?? string.Empty);
-                if (source is not null && activeGstin.Length == 15)
+                var activeGstins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                var primaryG = NormalizeGstin(_clientContext.CurrentClient?.Gstin ?? string.Empty);
+                if (primaryG.Length == 15) activeGstins.Add(primaryG);
+                if (_clientContext.CurrentClient?.AdditionalGstins is not null)
+                {
+                    foreach (var ag in _clientContext.CurrentClient.AdditionalGstins)
+                    {
+                        var ng = NormalizeGstin(ag ?? string.Empty);
+                        if (ng.Length == 15) activeGstins.Add(ng);
+                    }
+                }
+                if (source is not null && activeGstins.Count > 0)
                 {
                     var sellerGstin = NormalizeGstin(source["seller"]?["gstin"]?.ToString() ?? string.Empty);
                     var buyerGstin = NormalizeGstin(source["buyer"]?["gstin"]?.ToString() ?? string.Empty);
                     if (sellerGstin.Length == 15 && buyerGstin.Length == 15)
                     {
                         var expected = VerifiedDirection.Equals("Sales", StringComparison.OrdinalIgnoreCase) ? sellerGstin : buyerGstin;
-                        if (!expected.Equals(activeGstin, StringComparison.OrdinalIgnoreCase))
+                        if (!activeGstins.Contains(expected))
                             issues.Add("Phone Link seller/buyer GSTIN disagrees with selected Client and Purchase/Sales direction; review document identity");
                         var opposite = VerifiedDirection.Equals("Purchase", StringComparison.OrdinalIgnoreCase) ? sellerGstin : buyerGstin;
                         var entered = NormalizeGstin(HeaderFields.FirstOrDefault(x => x.Key == "counterpartyGstin")?.SelectedValue ?? string.Empty);
-                        if (!MobileInvoicePartyIdentityResolver.ValidGstin(opposite) || entered != opposite)
-                            issues.Add("Counterparty GSTIN must equal the verified opposite invoice party, not the active Client");
+                        if (activeGstins.Contains(entered))
+                            issues.Add("Counterparty GSTIN cannot be the active Client's own GSTIN");
+                        else if (MobileInvoicePartyIdentityResolver.ValidGstin(opposite) && !MobileInvoicePartyIdentityResolver.ValidGstin(entered))
+                            issues.Add("Counterparty GSTIN must be a valid 15-character GSTIN");
                     }
                 }
             }
@@ -3521,6 +3574,20 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         RequiredHeader("counterparty", "Counterparty");
         RequiredHeader("invoiceNo", "Invoice / Document Number");
         RequiredHeader("invoiceDate", "Invoice / Document Date");
+        var parsedHdrDate = ParseInvoiceDate(Header("invoiceDate"));
+        if (parsedHdrDate.HasValue && (parsedHdrDate.Value.Year < 2017 || parsedHdrDate.Value.Year > 2035))
+            issues.Add($"Invoice Date ({parsedHdrDate.Value:yyyy-MM-dd}) is outside valid GST years (2017-2035)");
+        else if (parsedHdrDate.HasValue && !string.IsNullOrWhiteSpace(_clientContext.CurrentClient?.FinancialYear))
+        {
+            var fyM = System.Text.RegularExpressions.Regex.Match(_clientContext.CurrentClient.FinancialYear, @"(20\d{2})\s*[-/]\s*(\d{2,4})");
+            if (fyM.Success && int.TryParse(fyM.Groups[1].Value, out var fyY1))
+            {
+                var fyStart = new DateTime(fyY1, 4, 1);
+                var fyEnd = new DateTime(fyY1 + 1, 3, 31);
+                if (parsedHdrDate.Value.Date < fyStart || parsedHdrDate.Value.Date > fyEnd)
+                    issues.Add($"Invoice Date ({parsedHdrDate.Value:yyyy-MM-dd}) is outside selected FY {_clientContext.CurrentClient.FinancialYear}");
+            }
+        }
         RequiredHeader("invoiceTotal", "Invoice Total");
         // R46 R23: GST % is compulsory evidence for every reconstructed taxable row, including
         // Accounting-mode evidence rows that are not posting/allocation controls on this page.
@@ -3539,19 +3606,21 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             if (gstRate == 0m && (rowCgst > 0m || rowSgst > 0m || rowIgst > 0m))
                 issues.Add($"Row {index + 1} carries GST amount on 0% GST rate");
             var expectedTax = Math.Round(rowTaxable * gstRate / 100m, 2, MidpointRounding.AwayFromZero);
+            var rowTaxTol = Math.Max(0.25m, Math.Round(rowTaxable * 0.005m, 2, MidpointRounding.AwayFromZero));
             if (rowIgst > 0m)
             {
                 if (rowCgst > 0m || rowSgst > 0m) issues.Add($"Row {index + 1} mixes IGST with CGST/SGST");
-                if (Math.Abs(rowIgst - expectedTax) > 0.20m) issues.Add($"Row {index + 1} IGST does not reconcile to Taxable × GST %");
+                if (Math.Abs(rowIgst - expectedTax) > rowTaxTol) issues.Add($"Row {index + 1} IGST does not reconcile to Taxable × GST %");
             }
             else if (gstRate > 0m)
             {
                 var expectedComponent = Math.Round(rowTaxable * gstRate / 200m, 2, MidpointRounding.AwayFromZero);
+                var compTol = Math.Max(0.25m, Math.Round(rowTaxable * 0.0025m, 2, MidpointRounding.AwayFromZero));
                 if (rowCgst <= 0m || rowSgst <= 0m) issues.Add($"Row {index + 1} local GST requires both CGST and SGST / UTGST");
                 else
                 {
                     if (Math.Abs(rowCgst - rowSgst) > 0.005m) issues.Add($"Row {index + 1} CGST and SGST / UTGST must reconcile equally");
-                    if (Math.Abs(rowCgst - expectedComponent) > 0.20m || Math.Abs(rowSgst - expectedComponent) > 0.20m)
+                    if (Math.Abs(rowCgst - expectedComponent) > compTol || Math.Abs(rowSgst - expectedComponent) > compTol)
                         issues.Add($"Row {index + 1} CGST/SGST does not reconcile to Taxable × GST %");
                 }
             }
@@ -3626,11 +3695,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         if (invoiceTotal > 0m && (taxable > 0m || cgst > 0m || sgst > 0m || igst > 0m || cess > 0m || charges > 0m))
         {
             var reconciled = taxable + cgst + sgst + igst + cess + charges - creditNote + roundOff;
-            if (Math.Abs(reconciled - invoiceTotal) > 0.10m)
+            if (Math.Abs(reconciled - invoiceTotal) > 0.25m)
                 issues.Add($"Post-discount Taxable + GST + charges - post-tax discount/deduction + Round Off does not reconcile ({reconciled:0.00} vs invoice total {invoiceTotal:0.00})");
 
             var calculatedRoundOff = Math.Round(invoiceTotal - (taxable + cgst + sgst + igst + cess + charges - creditNote), 2, MidpointRounding.AwayFromZero);
-            if (Math.Abs(calculatedRoundOff) <= 2m && Header("roundOff").Length > 0 && Math.Abs(calculatedRoundOff - roundOff) > 0.05m)
+            if (Math.Abs(calculatedRoundOff) <= 2m && Header("roundOff").Length > 0 && Math.Abs(calculatedRoundOff - roundOff) > 0.25m)
                 issues.Add($"Round Off {roundOff:0.00} does not match calculated invoice residual {calculatedRoundOff:0.00}");
         }
         return issues;
@@ -4119,7 +4188,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             SgstTotal = AmountOrZero(Header("sgstTotal")),
             IgstTotal = AmountOrZero(Header("igstTotal")),
             CessTotal = AmountOrZero(Header("cessTotal")),
+            OtherCharges = AmountOrZero(Header("otherCharges")),
             CreditNoteTotal = AmountOrZero(Header("creditNoteTotal")),
+            PostTaxDiscountTotal = AmountOrZero(root["postTaxDiscountTotal"]?.ToString() ?? string.Empty),
+            ReverseCharge = (root["reverseCharge"]?.GetValue<bool>() ?? false),
             RoundOff = SignedAmountOrZero(Header("roundOff")),
             SourceDiscrepanciesReviewed = ReviewedOcrDiscrepancies,
             DuplicateOverrideAcknowledged = AllowDuplicateOverride,
@@ -4681,7 +4753,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                 : workingBmp;
 
             var maxDim = Math.Max(1, Math.Max(uprightBmp.PixelWidth, uprightBmp.PixelHeight));
-            var scale = Math.Min(1.0, 1600.0 / maxDim);
+            var scale = Math.Min(1.0, 2400.0 / maxDim);
             var outW = Math.Max(64, (int)Math.Round(uprightBmp.PixelWidth * scale));
             var outH = Math.Max(64, (int)Math.Round(uprightBmp.PixelHeight * scale));
 

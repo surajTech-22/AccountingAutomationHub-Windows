@@ -132,6 +132,40 @@ internal static class MobileSupplierMemoryStore
                 updated_utc TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (client_id, financial_year, module, source_key, source_gstin)
             );
+            CREATE TABLE IF NOT EXISTS supplier_field_rules (
+                supplier_gstin TEXT NOT NULL,
+                field_key TEXT NOT NULL,
+                format_mask TEXT NOT NULL DEFAULT '',
+                format_regex TEXT NOT NULL DEFAULT '',
+                date_format TEXT NOT NULL DEFAULT '',
+                presentation_style TEXT NOT NULL DEFAULT '',
+                expected_presence TEXT NOT NULL DEFAULT 'optional',
+                preferred_value TEXT NOT NULL DEFAULT '',
+                sample_value TEXT NOT NULL DEFAULT '',
+                anchor_label TEXT NOT NULL DEFAULT '',
+                min_len INTEGER NOT NULL DEFAULT 0,
+                max_len INTEGER NOT NULL DEFAULT 0,
+                hit_count INTEGER NOT NULL DEFAULT 1,
+                updated_utc TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (supplier_gstin, field_key)
+            );
+            CREATE TABLE IF NOT EXISTS supplier_table_blueprints (
+                supplier_gstin TEXT NOT NULL,
+                table_role TEXT NOT NULL,
+                header_signature TEXT NOT NULL,
+                col_count INTEGER NOT NULL DEFAULT 0,
+                headers_json TEXT NOT NULL DEFAULT '[]',
+                col_map_json TEXT NOT NULL DEFAULT '{}',
+                tax_layout TEXT NOT NULL DEFAULT '',
+                discount_cols_json TEXT NOT NULL DEFAULT '[]',
+                tax_basis TEXT NOT NULL DEFAULT '',
+                required_on_invoice INTEGER NOT NULL DEFAULT 0,
+                has_total_footer INTEGER NOT NULL DEFAULT 0,
+                min_rows_seen INTEGER NOT NULL DEFAULT 1,
+                hit_count INTEGER NOT NULL DEFAULT 1,
+                updated_utc TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (supplier_gstin, table_role, header_signature)
+            );
             """;
         cmd.ExecuteNonQuery();
         foreach (var colSql in new[]
@@ -351,13 +385,13 @@ internal static class MobileSupplierMemoryStore
                 upsert.Parameters.AddWithValue("$aliases", JsonSerializer.Serialize(aliases));
                 upsert.Parameters.AddWithValue("$dir", (mapped.Direction ?? string.Empty).Trim());
                 upsert.Parameters.AddWithValue("$mode", mode);
-                upsert.Parameters.AddWithValue("$incl", inferredInclusive);
+                upsert.Parameters.AddWithValue("$incl", taxBasisConfirmed ? inferredInclusive : prevTaxInclusive);
                 upsert.Parameters.AddWithValue("$cnt", prevCount + 1);
                 upsert.Parameters.AddWithValue("$utc", nowUtc);
                 upsert.Parameters.AddWithValue("$ex", compactExample);
                 upsert.Parameters.AddWithValue("$addr", sellerAddress);
                 upsert.Parameters.AddWithValue("$pan", sellerPan);
-                upsert.Parameters.AddWithValue("$basis", inferredInclusive != 0 ? "Inclusive" : "Exclusive");
+                upsert.Parameters.AddWithValue("$basis", taxBasisConfirmed ? (inferredInclusive != 0 ? "Inclusive" : "Exclusive") : (prevCount > 0 ? string.Empty : "Exclusive"));
                 upsert.ExecuteNonQuery();
             }
 
@@ -407,10 +441,11 @@ internal static class MobileSupplierMemoryStore
 
             var clientHash = !string.IsNullOrEmpty(normClient) ? $"client:{normClient}" : string.Empty;
             var existingRuleNode = ReadClientRuleJson(conn, tx, gstin, clientHash);
-            var origInv = ExtractOriginalInvoiceNumber(scan.PayloadJson);
+            var payloadJsonSafe = scan?.PayloadJson ?? string.Empty;
+            var origInv = ExtractOriginalInvoiceNumber(payloadJsonSafe);
             var invRule = InferInvoiceNumberRule(origInv, mapped.InvoiceNumber ?? string.Empty, existingRuleNode?["invoiceNumberRule"] as JsonObject);
             var lineRules = MergeLineRules(mapped, existingRuleNode?["savedLineRules"] as JsonArray);
-            var origZeroRows = CountOriginalZeroValueRows(scan.PayloadJson);
+            var origZeroRows = CountOriginalZeroValueRows(payloadJsonSafe);
             var savedZeroRows = mapped.Lines.Count(IsZeroValueFreeMappedLine);
             var prevDropZero = existingRuleNode?["dropZeroValueRows"]?.GetValue<bool?>() ?? false;
             var dropZero = savedZeroRows == 0 && (origZeroRows > 0 || prevDropZero);
@@ -458,10 +493,16 @@ internal static class MobileSupplierMemoryStore
             }
 
             var savedLabels = UpsertLearnedRegionLabels(conn, tx, pendingLabels, gstin, nowUtc);
+            var (savedFieldRules, savedTableBlueprints) = UpsertConfirmedFieldAndTableBlueprints(
+                conn, tx, gstin, mapped, scan?.RawOcr ?? string.Empty,
+                taxBasisConfirmed ? (inferredInclusive != 0 ? "Inclusive" : "Exclusive") : string.Empty, nowUtc);
             tx.Commit();
+            var ftNote = (savedFieldRules > 0 || savedTableBlueprints > 0)
+                ? $", {savedFieldRules} field format(s), {savedTableBlueprints} table blueprint(s)"
+                : string.Empty;
             return savedLabels > 0
-                ? $"AI Memory learned {canonicalName} ({gstin}) · {prevCount + 1} confirmation(s), {learnedHsn} HSN, {lineRules.Count} line rule(s), {savedLabels} learned label(s) (supplier + global), mode: {mode}."
-                : $"AI Memory learned {canonicalName} ({gstin}) · {prevCount + 1} confirmation(s), {learnedHsn} HSN, {lineRules.Count} line rule(s), mode: {mode}.";
+                ? $"AI Memory learned {canonicalName} ({gstin}) · {prevCount + 1} confirmation(s), {learnedHsn} HSN, {lineRules.Count} line rule(s){ftNote}, {savedLabels} learned label(s), mode: {mode}."
+                : $"AI Memory learned {canonicalName} ({gstin}) · {prevCount + 1} confirmation(s), {learnedHsn} HSN, {lineRules.Count} line rule(s){ftNote}, mode: {mode}.";
         }
     }
 
@@ -693,21 +734,53 @@ internal static class MobileSupplierMemoryStore
         var changedFields = new Dictionary<string, object?>();
         try
         {
-            var root = JsonNode.Parse(payloadJson)?.AsObject();
+            var outer = JsonNode.Parse(payloadJson)?.AsObject();
+            // Prefer pre-Child OCR snapshot if Child UI already overwrote PayloadJson in place
+            var root = (outer?["_originalOcrSnapshot"] as JsonObject) ?? outer;
             if (root is not null)
             {
-                var origInv = root["invoiceNumber"]?.ToString().Trim() ?? "";
-                if (!string.Equals(origInv, mapped.InvoiceNumber?.Trim() ?? "", StringComparison.OrdinalIgnoreCase))
-                    changedFields["invoiceNumber"] = new { from = origInv, to = mapped.InvoiceNumber };
-                var origTot = root["invoiceTotal"]?.GetValue<decimal?>() ?? 0m;
-                if (Math.Abs(origTot - mapped.InvoiceTotal) > 0.05m)
-                    changedFields["invoiceTotal"] = new { from = origTot, to = mapped.InvoiceTotal };
-                var origTaxable = root["taxableTotal"]?.GetValue<decimal?>() ?? 0m;
-                if (Math.Abs(origTaxable - mapped.TaxableTotal) > 0.05m)
-                    changedFields["taxableTotal"] = new { from = origTaxable, to = mapped.TaxableTotal };
-                var origDir = root["direction"]?.ToString().Trim() ?? "";
-                if (!string.IsNullOrWhiteSpace(origDir) && !origDir.Equals(mapped.Direction, StringComparison.OrdinalIgnoreCase))
-                    changedFields["direction"] = new { from = origDir, to = mapped.Direction };
+                void DiffStr(string fieldKey, string origVal, string newVal)
+                {
+                    var o = (origVal ?? string.Empty).Trim();
+                    var n = (newVal ?? string.Empty).Trim();
+                    if (!string.Equals(o, n, StringComparison.OrdinalIgnoreCase) && (o.Length > 0 || n.Length > 0))
+                        changedFields[fieldKey] = new { from = o, to = n };
+                }
+                void DiffDec(string fieldKey, string? origRaw, decimal newVal, decimal tol = 0.05m)
+                {
+                    var o = ParseDec(origRaw);
+                    if (Math.Abs(o - newVal) > tol)
+                        changedFields[fieldKey] = new { from = o, to = newVal };
+                }
+
+                DiffStr("invoiceNumber", root["invoiceNumber"]?.ToString() ?? "", mapped.InvoiceNumber ?? "");
+                var origDateStr = root["invoiceDate"]?.ToString()?.Trim() ?? "";
+                var newDateStr = mapped.InvoiceDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "";
+                if (origDateStr.Length > 0 && newDateStr.Length > 0)
+                {
+                    var normOrigDt = DateTime.TryParse(origDateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedO)
+                        ? parsedO.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                        : origDateStr;
+                    DiffStr("invoiceDate", normOrigDt, newDateStr);
+                }
+                DiffStr("counterpartyName", originalOcrName, canonicalName);
+                var origCpGstin = root["counterparty"]?["gstin"]?.ToString() ?? "";
+                DiffStr("counterpartyGstin", origCpGstin, mapped.CounterpartyGstin ?? "");
+                DiffStr("direction", root["direction"]?.ToString() ?? "", mapped.Direction ?? "");
+                DiffStr("placeOfSupply", root["placeOfSupply"]?.ToString() ?? "", mapped.PlaceOfSupply ?? "");
+                DiffDec("taxableTotal", root["taxableTotal"]?.ToString(), mapped.TaxableTotal);
+                DiffDec("cgstTotal", root["cgstTotal"]?.ToString(), mapped.CgstTotal);
+                DiffDec("sgstTotal", root["sgstTotal"]?.ToString(), mapped.SgstTotal);
+                DiffDec("igstTotal", root["igstTotal"]?.ToString(), mapped.IgstTotal);
+                DiffDec("cessTotal", root["cessTotal"]?.ToString(), mapped.CessTotal);
+                DiffDec("creditNoteTotal", root["creditNoteTotal"]?.ToString(), mapped.CreditNoteTotal);
+                DiffDec("postTaxDiscountTotal", root["postTaxDiscountTotal"]?.ToString(), mapped.PostTaxDiscountTotal);
+                DiffDec("otherCharges", root["otherCharges"]?.ToString(), mapped.OtherCharges);
+                DiffDec("roundOff", root["roundOff"]?.ToString(), mapped.RoundOff, 0.02m);
+                DiffDec("invoiceTotal", root["invoiceTotal"]?.ToString(), mapped.InvoiceTotal);
+                var origRowCnt = (root["rows"] as JsonArray)?.Count ?? 0;
+                if (origRowCnt > 0 && origRowCnt != mapped.Lines.Count)
+                    changedFields["lineCount"] = new { from = origRowCnt, to = mapped.Lines.Count };
             }
         }
         catch { }
@@ -723,6 +796,163 @@ internal static class MobileSupplierMemoryStore
             taxableTotal = mapped.TaxableTotal,
             changedFields
         });
+    }
+
+    private static (int FieldsSaved, int TablesSaved) UpsertConfirmedFieldAndTableBlueprints(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        string gstin,
+        MobileInvoiceMappedResult mapped,
+        string rawOcr,
+        string taxBasis,
+        string nowUtc)
+    {
+        var fieldsSaved = 0;
+        var tablesSaved = 0;
+        try
+        {
+            void SaveFieldRule(string fieldKey, string mask, string regex, string dateFmt, string style, string presence, string preferred, string sample, int minLen = 0, int maxLen = 0)
+            {
+                using var cmd = conn.CreateCommand();
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    INSERT INTO supplier_field_rules (
+                        supplier_gstin, field_key, format_mask, format_regex, date_format,
+                        presentation_style, expected_presence, preferred_value, sample_value,
+                        anchor_label, min_len, max_len, hit_count, updated_utc
+                    ) VALUES ($g, $fk, $mask, $rgx, $df, $st, $ep, $pv, $sv, '', $minl, $maxl, 1, $utc)
+                    ON CONFLICT(supplier_gstin, field_key) DO UPDATE SET
+                        format_mask = CASE WHEN excluded.format_mask <> '' THEN excluded.format_mask ELSE supplier_field_rules.format_mask END,
+                        format_regex = CASE WHEN excluded.format_regex <> '' THEN excluded.format_regex ELSE supplier_field_rules.format_regex END,
+                        date_format = CASE WHEN excluded.date_format <> '' THEN excluded.date_format ELSE supplier_field_rules.date_format END,
+                        presentation_style = CASE WHEN excluded.presentation_style <> '' THEN excluded.presentation_style ELSE supplier_field_rules.presentation_style END,
+                        expected_presence = excluded.expected_presence,
+                        preferred_value = CASE WHEN excluded.preferred_value <> '' THEN excluded.preferred_value ELSE supplier_field_rules.preferred_value END,
+                        sample_value = excluded.sample_value,
+                        min_len = CASE WHEN supplier_field_rules.min_len > 0 AND excluded.min_len > 0 THEN MIN(supplier_field_rules.min_len, excluded.min_len) ELSE excluded.min_len END,
+                        max_len = CASE WHEN supplier_field_rules.max_len > 0 AND excluded.max_len > 0 THEN MAX(supplier_field_rules.max_len, excluded.max_len) ELSE excluded.max_len END,
+                        hit_count = supplier_field_rules.hit_count + 1,
+                        updated_utc = excluded.updated_utc;
+                    """;
+                cmd.Parameters.AddWithValue("$g", gstin);
+                cmd.Parameters.AddWithValue("$fk", fieldKey);
+                cmd.Parameters.AddWithValue("$mask", mask);
+                cmd.Parameters.AddWithValue("$rgx", regex);
+                cmd.Parameters.AddWithValue("$df", dateFmt);
+                cmd.Parameters.AddWithValue("$st", style);
+                cmd.Parameters.AddWithValue("$ep", presence);
+                cmd.Parameters.AddWithValue("$pv", preferred);
+                cmd.Parameters.AddWithValue("$sv", sample);
+                cmd.Parameters.AddWithValue("$minl", minLen);
+                cmd.Parameters.AddWithValue("$maxl", maxLen);
+                cmd.Parameters.AddWithValue("$utc", nowUtc);
+                cmd.ExecuteNonQuery();
+                fieldsSaved++;
+            }
+
+            var inv = (mapped.InvoiceNumber ?? string.Empty).Trim();
+            if (inv.Length > 0)
+            {
+                var maskChars = inv.Select(ch => char.IsLetter(ch) ? 'A' : (char.IsDigit(ch) ? '9' : ch)).ToArray();
+                var rgx = "^" + string.Concat(inv.Select(ch => char.IsLetter(ch) ? "[A-Za-z]" : (char.IsDigit(ch) ? "\\d" : System.Text.RegularExpressions.Regex.Escape(ch.ToString())))) + "$";
+                SaveFieldRule("invoiceNumber", new string(maskChars), rgx, "", "upper_preserve_sep", "required", "", inv, Math.Max(2, inv.Length - 2), inv.Length + 2);
+            }
+            if (mapped.InvoiceDate.HasValue)
+            {
+                var df = System.Text.RegularExpressions.Regex.IsMatch(rawOcr ?? "", @"\b\d{1,2}[-/\s](?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+                    ? "DD-MMM-YYYY"
+                    : "DD/MM/YYYY";
+                SaveFieldRule("invoiceDate", "9999-99-99", @"^\d{4}-\d{2}-\d{2}$", df, "iso_date", "required", "", mapped.InvoiceDate.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), 10, 10);
+            }
+            SaveFieldRule("seller.gstin", "99AAAAA9999AAZ*", @"^[0-3]\d[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$", "", "upper_15_gstin", "required", gstin, gstin, 15, 15);
+            if (!string.IsNullOrWhiteSpace(mapped.CounterpartyName))
+                SaveFieldRule("seller.name", "TEXT", "", "", "canonical_party_name", "required", mapped.CounterpartyName.Trim(), mapped.CounterpartyName.Trim());
+            if (!string.IsNullOrWhiteSpace(mapped.PlaceOfSupply))
+                SaveFieldRule("placeOfSupply", "STATE", "", "", "state_code_name", "optional", mapped.PlaceOfSupply.Trim(), mapped.PlaceOfSupply.Trim());
+            if (!string.IsNullOrWhiteSpace(taxBasis))
+                SaveFieldRule("taxBasis", "ENUM", "", "", taxBasis, "required", taxBasis, taxBasis);
+            SaveFieldRule("reverseCharge", "BOOL", "", "", mapped.ReverseCharge ? "Y" : "N", "optional", mapped.ReverseCharge ? "Y" : "N", mapped.ReverseCharge ? "Y" : "N");
+            SaveFieldRule("roundOff", "SIGNED_2DP", @"^-?\d+(?:\.\d{1,2})?$", "", "signed_2dp_max_2", "optional", "", mapped.RoundOff.ToString("0.00", CultureInfo.InvariantCulture));
+            if (mapped.CreditNoteTotal > 0m)
+                SaveFieldRule("creditNoteTotal", "AMOUNT_2DP", "", "", "standard_2dp", "expected_when_present", "", mapped.CreditNoteTotal.ToString("0.00", CultureInfo.InvariantCulture));
+            if (mapped.PostTaxDiscountTotal > 0m)
+                SaveFieldRule("postTaxDiscountTotal", "AMOUNT_2DP", "", "", "standard_2dp", "expected_when_present", "", mapped.PostTaxDiscountTotal.ToString("0.00", CultureInfo.InvariantCulture));
+            if (mapped.OtherCharges != 0m)
+                SaveFieldRule("otherCharges", "AMOUNT_2DP", "", "", "standard_2dp", "expected_when_present", "", mapped.OtherCharges.ToString("0.00", CultureInfo.InvariantCulture));
+
+            // Automatically analyze and save HTML Table Blueprints from confirmed RawOcr!
+            if (!string.IsNullOrWhiteSpace(rawOcr) && rawOcr.Contains("<table", StringComparison.OrdinalIgnoreCase))
+            {
+                var tblMatches = System.Text.RegularExpressions.Regex.Matches(rawOcr, @"<table\b[^>]*>(.*?)</table>", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline);
+                foreach (System.Text.RegularExpressions.Match tm in tblMatches)
+                {
+                    var trMatches = System.Text.RegularExpressions.Regex.Matches(tm.Groups[1].Value, @"<tr\b[^>]*>(.*?)</tr>", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline);
+                    if (trMatches.Count < 2) continue;
+                    var parsedRows = new List<List<string>>();
+                    foreach (System.Text.RegularExpressions.Match trm in trMatches)
+                    {
+                        var cells = System.Text.RegularExpressions.Regex.Matches(trm.Groups[1].Value, @"<t[hd]\b[^>]*>(.*?)</t[hd]>", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline)
+                            .Select(cm => System.Net.WebUtility.HtmlDecode(System.Text.RegularExpressions.Regex.Replace(cm.Groups[1].Value, "<[^>]+>", " ")).Trim())
+                            .ToList();
+                        if (cells.Any(c => c.Length > 0)) parsedRows.Add(cells);
+                    }
+                    if (parsedRows.Count < 2) continue;
+                    var hdrs = (parsedRows[0].Count <= 2 && parsedRows.Count >= 3 && parsedRows[1].Count >= 4) ? parsedRows[1] : parsedRows[0];
+                    var bodyCount = Math.Max(1, parsedRows.Count - 1);
+                    var hdrBlob = string.Join(" ", hdrs).ToLowerInvariant();
+                    var role = "other";
+                    if ((hdrBlob.Contains("credit note") || hdrBlob.Contains("cr note")) && !hdrBlob.Contains("hsn") && !hdrBlob.Contains("taxable"))
+                        role = "credit_note_deduction";
+                    else if ((hdrBlob.Contains("freight") || hdrBlob.Contains("tcs") || hdrBlob.Contains("other charges")) && !hdrBlob.Contains("hsn"))
+                        role = "charges_tcs";
+                    else if ((hdrBlob.Contains("particulars") && hdrBlob.Contains("credit note amt")) || (hdrBlob.Contains("hsn") && hdrBlob.Contains("taxable") && !hdrBlob.Contains("item name") && !hdrBlob.Contains("product") && !hdrBlob.Contains("qty")))
+                        role = "tax_slab_summary";
+                    else if (hdrs.Count >= 4 && (hdrBlob.Contains("description") || hdrBlob.Contains("product") || hdrBlob.Contains("item") || hdrBlob.Contains("hsn")) && (hdrBlob.Contains("taxable") || hdrBlob.Contains("net") || hdrBlob.Contains("gross") || hdrBlob.Contains("rate") || hdrBlob.Contains("amount")))
+                        role = "line_items";
+                    if (role == "other") continue;
+
+                    var taxLayout = hdrBlob.Contains("igst") ? "igst" : (hdrBlob.Contains("cgst") || hdrBlob.Contains("sgst") ? "split_cgst_sgst" : (hdrBlob.Contains("gst") ? "combined_gst" : "none"));
+                    var hasFooter = parsedRows.TakeLast(3).Any(r => r.Take(2).Any(c => c.StartsWith("Total", StringComparison.OrdinalIgnoreCase)));
+                    var sigRaw = string.Join("|", hdrs.Select(h => new string(h.ToLowerInvariant().Where(c => char.IsLetterOrDigit(c) || c == '%').ToArray())));
+                    var sigHash = Convert.ToHexString(System.Security.Cryptography.SHA1.HashData(System.Text.Encoding.UTF8.GetBytes(sigRaw))).ToLowerInvariant()[..12];
+
+                    using var tbCmd = conn.CreateCommand();
+                    tbCmd.Transaction = tx;
+                    tbCmd.CommandText = """
+                        INSERT INTO supplier_table_blueprints (
+                            supplier_gstin, table_role, header_signature, col_count,
+                            headers_json, col_map_json, tax_layout, discount_cols_json,
+                            tax_basis, required_on_invoice, has_total_footer, min_rows_seen,
+                            hit_count, updated_utc
+                        ) VALUES ($g, $role, $sig, $cc, $hj, '{}', $tl, '[]', $tb, 0, $hf, $mr, 1, $utc)
+                        ON CONFLICT(supplier_gstin, table_role, header_signature) DO UPDATE SET
+                            col_count = excluded.col_count,
+                            headers_json = excluded.headers_json,
+                            tax_layout = excluded.tax_layout,
+                            tax_basis = CASE WHEN excluded.tax_basis <> '' THEN excluded.tax_basis ELSE supplier_table_blueprints.tax_basis END,
+                            has_total_footer = CASE WHEN excluded.has_total_footer = 1 THEN 1 ELSE supplier_table_blueprints.has_total_footer END,
+                            min_rows_seen = MIN(supplier_table_blueprints.min_rows_seen, excluded.min_rows_seen),
+                            hit_count = supplier_table_blueprints.hit_count + 1,
+                            required_on_invoice = CASE WHEN supplier_table_blueprints.hit_count + 1 >= 2 THEN 1 ELSE supplier_table_blueprints.required_on_invoice END,
+                            updated_utc = excluded.updated_utc;
+                        """;
+                    tbCmd.Parameters.AddWithValue("$g", gstin);
+                    tbCmd.Parameters.AddWithValue("$role", role);
+                    tbCmd.Parameters.AddWithValue("$sig", sigHash);
+                    tbCmd.Parameters.AddWithValue("$cc", hdrs.Count);
+                    tbCmd.Parameters.AddWithValue("$hj", JsonSerializer.Serialize(hdrs));
+                    tbCmd.Parameters.AddWithValue("$tl", taxLayout);
+                    tbCmd.Parameters.AddWithValue("$tb", taxBasis);
+                    tbCmd.Parameters.AddWithValue("$hf", hasFooter ? 1 : 0);
+                    tbCmd.Parameters.AddWithValue("$mr", bodyCount);
+                    tbCmd.Parameters.AddWithValue("$utc", nowUtc);
+                    tbCmd.ExecuteNonQuery();
+                    tablesSaved++;
+                }
+            }
+        }
+        catch { }
+        return (fieldsSaved, tablesSaved);
     }
 
     private static string ExtractOriginalPartyName(string payloadJson, string direction)

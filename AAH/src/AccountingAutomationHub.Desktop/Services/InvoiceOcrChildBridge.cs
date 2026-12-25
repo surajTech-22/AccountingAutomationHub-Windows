@@ -901,6 +901,10 @@ internal static class InvoiceOcrChildBridge
             Math.Abs(creditNoteTotal - postTaxDiscountTotal) > 0.01m
             ? creditNoteTotal + postTaxDiscountTotal
             : Math.Max(creditNoteTotal, postTaxDiscountTotal);
+        var otherCharges = D(src, "otherCharges");
+        var reverseCharge = src.TryGetProperty("reverseCharge", out var rcEl) && rcEl.ValueKind == JsonValueKind.True;
+        var taxBasis = S(src, "taxBasis", "Exclusive");
+        var invoiceDiscount = D(src, "invoiceDiscount");
         var roundOff = D(src, "roundOff");
         var invoiceTotal = D(src, "invoiceTotal");
         if ((cgstTotal + sgstTotal + igstTotal) > 0m &&
@@ -956,16 +960,36 @@ internal static class InvoiceOcrChildBridge
         root["irn"] = irn;
         root["ackNo"] = ackNo;
         root["ackDate"] = ackDate;
+        root["reverseCharge"] = reverseCharge;
+        root["taxBasis"] = taxBasis;
+        if (qrEl.ValueKind == JsonValueKind.Object)
+        {
+            try { root["qrEvidence"] = JsonNode.Parse(qrEl.GetRawText()); } catch { }
+        }
+        if (src.TryGetProperty("verificationRoute", out var vrSrcEl) && vrSrcEl.ValueKind == JsonValueKind.Object)
+        {
+            try { root["verificationRoute"] = JsonNode.Parse(vrSrcEl.GetRawText()); } catch { }
+        }
+        if (src.TryGetProperty("pendingLearnedLabels", out var pllEl) && pllEl.ValueKind == JsonValueKind.Array && pllEl.GetArrayLength() > 0)
+        {
+            try { root["pendingLearnedLabels"] = JsonNode.Parse(pllEl.GetRawText()); } catch { }
+        }
+        if (src.TryGetProperty("reocrWarnings", out var rwEl) && rwEl.ValueKind == JsonValueKind.Array && rwEl.GetArrayLength() > 0)
+        {
+            try { root["reocrWarnings"] = JsonNode.Parse(rwEl.GetRawText()); } catch { }
+        }
         root["taxableTotal"] = Money(taxableTotal);
         root["discountTotal"] = discountTotal > 0m ? Money(discountTotal) : string.Empty;
+        if (invoiceDiscount > 0m) root["invoiceDiscount"] = Money(invoiceDiscount);
         if (discountMode.Length > 0) root["discountMode"] = discountMode;
         root["cgstTotal"] = Money(cgstTotal);
         root["sgstTotal"] = Money(sgstTotal);
         root["igstTotal"] = Money(igstTotal);
         root["cessTotal"] = cessTotal > 0m ? Money(cessTotal) : string.Empty;
-        root["otherCharges"] = string.Empty;
+        root["otherCharges"] = otherCharges != 0m ? Money(otherCharges) : string.Empty;
         root["roundOff"] = SignedMoney(roundOff);
         root["creditNoteTotal"] = combinedDeductionTotal > 0m ? Money(combinedDeductionTotal) : string.Empty;
+        root["postTaxDiscountTotal"] = postTaxDiscountTotal > 0m ? Money(postTaxDiscountTotal) : string.Empty;
         root["invoiceTotal"] = Money(invoiceTotal);
         root["summaryLayoutAuthority"] = true;
         root["documentOcrAuthority"] = $"InvoiceVision v2 ({engineUsed}) · {elapsed:0.0}s" + (sourceSha256List.Count > 1 ? $" · {sourceSha256List.Count} pages" : "");
@@ -1014,6 +1038,9 @@ internal static class InvoiceOcrChildBridge
 
             foreach (var r in rowsEl.EnumerateArray())
             {
+                var rowKind = S(r, "rowKind", "Item");
+                if (rowKind.Equals("IgnoredSummary", StringComparison.OrdinalIgnoreCase))
+                    continue;
                 var qty = D(r, "quantity");
                 var rate = D(r, "rate");
                 var disc = D(r, "discount");
@@ -1056,6 +1083,7 @@ internal static class InvoiceOcrChildBridge
                     ["igst"] = Money(ig),
                     ["cess"] = cs > 0m ? Money(cs) : string.Empty,
                     ["lineTotal"] = Money(lt),
+                    ["rowKind"] = rowKind,
                     ["stockItem"] = resolvedStockItem,
                     ["ledger"] = string.Empty,
                     ["sourceText"] = rawDesc,
@@ -1082,7 +1110,9 @@ internal static class InvoiceOcrChildBridge
                     ["taxable"] = Money(slabTx),
                     ["cgst"] = Money(D(s, "cgst")),
                     ["sgst"] = Money(D(s, "sgst")),
-                    ["igst"] = Money(D(s, "igst"))
+                    ["igst"] = Money(D(s, "igst")),
+                    ["cess"] = Money(D(s, "cess")),
+                    ["combinedTax"] = Money(D(s, "combinedTax"))
                 });
             }
         }
@@ -1094,11 +1124,16 @@ internal static class InvoiceOcrChildBridge
         var clientIsBuyer = MobileInvoicePartyIdentityResolver.ValidGstin(buyerGstin) && allClientGstins.Contains(buyerGstin);
         if (clientIsSeller == clientIsBuyer && !urpInferredFromMemory)
             blockingFlags.Add("CLIENT_GSTIN_DIRECTION_REQUIRES_MANUAL_VERIFICATION");
-        var netReconOk = Math.Abs(invoiceTotal - (taxableTotal + cgstTotal + sgstTotal + igstTotal + cessTotal + roundOff - combinedDeductionTotal)) <= 0.25m;
+        var netReconOk = Math.Abs(invoiceTotal - (taxableTotal + cgstTotal + sgstTotal + igstTotal + cessTotal + otherCharges + roundOff - combinedDeductionTotal)) <= 0.25m;
         if (combinedDeductionTotal > 0m && !netReconOk)
             blockingFlags.Add($"CREDIT_NOTE_DEDUCTION_{combinedDeductionTotal:0.00}_REVIEW_REQUIRED");
 
         MobileSupplierMemoryStore.ApplyClientSupplierRules(root, clientGstin, counterpartyGstin);
+        // Sync post-memory mutations back to return variables so queue card matches PayloadJson
+        var postMemInv = root["invoiceNumber"]?.ToString().Trim() ?? string.Empty;
+        if (postMemInv.Length > 0) invoiceNumber = postMemInv;
+        var postMemDir = root["direction"]?.ToString().Trim() ?? string.Empty;
+        if (postMemDir.Length > 0) direction = postMemDir;
 
         try
         {
@@ -1189,6 +1224,21 @@ internal static class InvoiceOcrChildBridge
         rawDisplay.AppendLine();
         rawDisplay.AppendLine(S(src, "rawOcrText"));
 
+        var vrBadge = string.Empty;
+        if (root["verificationRoute"] is JsonObject vrObj)
+        {
+            var qrSrc = vrObj["qrPrioritySource"]?.ToString() ?? string.Empty;
+            var ov = vrObj["overallVerdict"]?.ToString() ?? string.Empty;
+            var r3Done = vrObj["round3"]?["executed"]?.GetValue<bool>() ?? false;
+            var partsVr = new List<string>();
+            if (!string.IsNullOrWhiteSpace(qrSrc) && !qrSrc.Equals("NONE", StringComparison.OrdinalIgnoreCase))
+                partsVr.Add(qrSrc == "NIC_EINVOICE_QR" ? "e-Inv QR ✓" : "UPI QR ✓");
+            if (r3Done)
+                partsVr.Add($"R1→R2→R3 {ov}");
+            if (partsVr.Count > 0)
+                vrBadge = " · " + string.Join(" · ", partsVr);
+        }
+
         return new MobileInvoiceDocumentOcrResult
         {
             WasSuccessful = true,
@@ -1209,7 +1259,7 @@ internal static class InvoiceOcrChildBridge
             SeparateInvoicesDetected = separateInvoicesDetected,
             SeparateInvoiceSummary = separateInvoiceSummary,
             ElapsedSeconds = elapsed,
-            Authority = $"InvoiceVision v2 ({engineUsed} · {elapsed:0.0}s · {(sourceSha256List.Count > 1 ? sourceSha256List.Count + " pages · " : "")}{rows.Count} row(s), {(distinctBlockingFlags.Length == 0 ? "math balanced" : distinctBlockingFlags.Length + " review note(s)")}{(memoryApplied ? " · AI memory" : "")})"
+            Authority = $"InvoiceVision v2 ({engineUsed} · {elapsed:0.0}s · {(sourceSha256List.Count > 1 ? sourceSha256List.Count + " pages · " : "")}{rows.Count} row(s), {(distinctBlockingFlags.Length == 0 ? "math balanced" : distinctBlockingFlags.Length + " review note(s)")}{(memoryApplied ? " · AI memory" : "")}{vrBadge})"
         };
     }
 
@@ -1227,6 +1277,9 @@ internal static class InvoiceOcrChildBridge
             || w.Contains("0% rate", StringComparison.OrdinalIgnoreCase)
             || w.Contains("no line items", StringComparison.OrdinalIgnoreCase)
             || w.Contains("missing invoice date", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("invoice date is missing", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("outside selected fy", StringComparison.OrdinalIgnoreCase)
+            || w.Contains("exceeds rs 2.00", StringComparison.OrdinalIgnoreCase)
             || w.Contains("missing invoice number", StringComparison.OrdinalIgnoreCase)
             || w.Contains("unreadable", StringComparison.OrdinalIgnoreCase)
             || w.Contains("action required", StringComparison.OrdinalIgnoreCase)
@@ -2144,7 +2197,10 @@ internal static class InvoiceOcrChildBridge
             igstTotal = mapped.IgstTotal,
             cessTotal = mapped.CessTotal,
             creditNoteTotal = mapped.CreditNoteTotal,
-            postTaxDiscountTotal = mapped.EffectivePostTaxDeduction,
+            postTaxDiscountTotal = mapped.PostTaxDiscountTotal > 0m ? mapped.PostTaxDiscountTotal : 0m,
+            otherCharges = mapped.OtherCharges,
+            reverseCharge = mapped.ReverseCharge,
+            financialYear = client.FinancialYear ?? string.Empty,
             roundOff = mapped.RoundOff,
             invoiceTotal = mapped.InvoiceTotal,
             rows = mapped.Lines.Select(l => new

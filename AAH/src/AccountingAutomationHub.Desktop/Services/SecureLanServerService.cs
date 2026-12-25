@@ -786,7 +786,6 @@ public sealed class SecureLanServerService : IDisposable
                 msg =>
                 {
                     row.ChildStage1Status = msg;
-                    MobileLinkChanged?.Invoke(this, EventArgs.Empty);
                 },
                 _mobileInvoiceOcrCancellation.Token,
                 cachedPageOcrTexts: null,
@@ -900,7 +899,7 @@ public sealed class SecureLanServerService : IDisposable
                         Math.Abs(mappedResult.Lines.Sum(line => line.Taxable) - mappedResult.TaxableTotal) > 0.25m)
                         throw new InvalidOperationException("Extracted item rows and taxable summary do not reconcile; no posting is permitted.");
                     if (Math.Abs(mappedResult.InvoiceTotal - (mappedResult.TaxableTotal + mappedResult.CgstTotal +
-                        mappedResult.SgstTotal + mappedResult.IgstTotal + mappedResult.CessTotal + mappedResult.RoundOff - mappedResult.EffectivePostTaxDeduction)) > 0.25m)
+                        mappedResult.SgstTotal + mappedResult.IgstTotal + mappedResult.CessTotal + mappedResult.OtherCharges + mappedResult.RoundOff - mappedResult.EffectivePostTaxDeduction)) > 0.25m)
                         throw new InvalidOperationException("InvoiceVision invoice totals do not reconcile.");
                     if (mappedResult.IgstTotal <= 0m && (mappedResult.CgstTotal > 0m || mappedResult.SgstTotal > 0m) &&
                         Math.Abs(mappedResult.CgstTotal - mappedResult.SgstTotal) > 0.005m)
@@ -908,19 +907,31 @@ public sealed class SecureLanServerService : IDisposable
                     if (mappedResult.Lines.Any(l => l.Igst <= 0m && (l.Cgst > 0m || l.Sgst > 0m) && Math.Abs(l.Cgst - l.Sgst) > 0.005m))
                         throw new InvalidOperationException("Every intra-state invoice row must have equal CGST and SGST.");
                     var account = _clients.GetById(clientId);
-                    var activeGstin = new string((account?.Gstin ?? "").ToUpperInvariant().Where(char.IsLetterOrDigit).ToArray());
+                    var activeGstins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var primaryActiveGstin = new string((account?.Gstin ?? "").ToUpperInvariant().Where(char.IsLetterOrDigit).ToArray());
+                    if (primaryActiveGstin.Length == 15) activeGstins.Add(primaryActiveGstin);
+                    if (account?.AdditionalGstins is not null)
+                    {
+                        foreach (var ag in account.AdditionalGstins)
+                        {
+                            var ng = new string((ag ?? "").ToUpperInvariant().Where(char.IsLetterOrDigit).ToArray());
+                            if (ng.Length == 15) activeGstins.Add(ng);
+                        }
+                    }
                     var seller = ReadNestedGstin(sourceRoot, "seller");
                     var buyer = ReadNestedGstin(sourceRoot, "buyer");
-                    if (activeGstin.Length == 15 && seller.Length == 15 && buyer.Length == 15)
+                    if (activeGstins.Count > 0 && seller.Length == 15 && buyer.Length == 15)
                     {
-                        if (!(mappedResult.Direction.Equals("Purchase", StringComparison.OrdinalIgnoreCase) ? activeGstin == buyer :
-                              mappedResult.Direction.Equals("Sales", StringComparison.OrdinalIgnoreCase) && activeGstin == seller))
+                        var expectedClientSide = mappedResult.Direction.Equals("Purchase", StringComparison.OrdinalIgnoreCase) ? buyer : seller;
+                        if (!activeGstins.Contains(expectedClientSide))
                             throw new InvalidOperationException("Client GSTIN and Purchase/Sales direction disagree with the source document.");
                         var sourceOpposite = mappedResult.Direction.Equals("Purchase", StringComparison.OrdinalIgnoreCase) ? seller : buyer;
-                        if (!MobileInvoicePartyIdentityResolver.ValidGstin(sourceOpposite) ||
-                            !MobileInvoicePartyIdentityResolver.NormalizeGstin(mappedResult.CounterpartyGstin)
-                                .Equals(sourceOpposite, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidOperationException("Verified counterparty GSTIN must match the opposite invoice party before Sales/Purchase handoff.");
+                        var enteredCpGstin = MobileInvoicePartyIdentityResolver.NormalizeGstin(mappedResult.CounterpartyGstin);
+                        if (activeGstins.Contains(enteredCpGstin))
+                            throw new InvalidOperationException("Counterparty GSTIN cannot be the active Client's own GSTIN.");
+                        if (MobileInvoicePartyIdentityResolver.ValidGstin(sourceOpposite) &&
+                            !MobileInvoicePartyIdentityResolver.ValidGstin(enteredCpGstin))
+                            throw new InvalidOperationException("Verified counterparty GSTIN must be a valid GSTIN before Sales/Purchase handoff.");
                     }
                 }
                 else if (engineName == "AAH-RAPIDOCR-ONNX-R90")
@@ -1489,6 +1500,35 @@ public sealed class SecureLanServerService : IDisposable
 
         if (isPurchase)
         {
+            // Live GSTR-2B cross-check: determine real ShownInTwoB vs NotShownInTwoB when 2B data is loaded for this Client/FY
+            if (string.IsNullOrWhiteSpace(mapped.ResolvedGstApplicability))
+            {
+                try
+                {
+                    var twoBRows = _mobilePurchaseRepository.GetRecords(clientId, financialYear)
+                        .Where(r => string.Equals(r.ImportMode, "Auto Import", StringComparison.OrdinalIgnoreCase) ||
+                                    string.Equals(r.Destination, "2B Only", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                    if (twoBRows.Count > 0)
+                    {
+                        var normCp = MobileInvoicePartyIdentityResolver.NormalizeGstin(mapped.CounterpartyGstin);
+                        var normInv = NormalizeInvNoForMatch(mapped.InvoiceNumber);
+                        var matchedTwoB = twoBRows.Any(r =>
+                        {
+                            var rg = MobileInvoicePartyIdentityResolver.NormalizeGstin(r.SupplierGstin);
+                            var ri = NormalizeInvNoForMatch(r.DocumentNumber);
+                            if (normCp.Length == 15 && rg.Length == 15 && !normCp.Equals(rg, StringComparison.OrdinalIgnoreCase))
+                                return false;
+                            return ri.Length >= 2 && normInv.Length >= 2 &&
+                                   (ri.Equals(normInv, StringComparison.OrdinalIgnoreCase) || AreInvoiceNumbersFuzzyRegisterMatch(normInv, ri));
+                        });
+                        mapped.ResolvedGstApplicability = matchedTwoB
+                            ? PurchaseTreatmentPolicy.ShownInTwoB
+                            : PurchaseTreatmentPolicy.NotShownInTwoB;
+                    }
+                }
+                catch { /* Keep default ShownInTwoB if GSTR-2B lookup fails. */ }
+            }
             var records = BuildMobilePurchaseRecords(mapped, clientGstin, companyName);
             if (!string.IsNullOrWhiteSpace(resolvedCounterparty))
             {
@@ -1545,11 +1585,17 @@ public sealed class SecureLanServerService : IDisposable
         var cpState = FirstNonEmptyText(mapped.PlaceOfSupply, StateNameFromGstin(cpGstin));
         var (addr1, addr2, addr3, cpPin) = SplitAddressLines(mapped.CounterpartyAddress, mapped.CounterpartyPincode);
 
-        string purchaseDestination = mapped.AllowNoteAdjustmentPosting &&
-                                     ((mapped.DocumentType ?? string.Empty).Equals("Credit Note", StringComparison.OrdinalIgnoreCase) ||
-                                      (mapped.DocumentType ?? string.Empty).Equals("Debit Note", StringComparison.OrdinalIgnoreCase))
-            ? (PurchaseTreatmentPolicy.DebitNoteDestination ?? "Debit Note")
-            : "Purchase";
+        string purchaseDestination = mapped.ReverseCharge
+            ? "RCM"
+            : (mapped.AllowNoteAdjustmentPosting &&
+               ((mapped.DocumentType ?? string.Empty).Equals("Credit Note", StringComparison.OrdinalIgnoreCase) ||
+                (mapped.DocumentType ?? string.Empty).Equals("Debit Note", StringComparison.OrdinalIgnoreCase))
+                ? (PurchaseTreatmentPolicy.DebitNoteDestination ?? "Debit Note")
+                : "Purchase");
+        var rcmFlag = mapped.ReverseCharge ? "Y" : "N";
+        var effectiveTwoBStatus = !string.IsNullOrWhiteSpace(mapped.ResolvedGstApplicability)
+            ? mapped.ResolvedGstApplicability
+            : PurchaseTreatmentPolicy.ShownInTwoB;
 
         if (mapped.Lines.Count == 0)
             return new[]
@@ -1557,7 +1603,7 @@ public sealed class SecureLanServerService : IDisposable
                 new PurchaseImportRecord
                 {
                     ClientGstin = clientGstin, CompanyName = companyName,
-                    Destination = purchaseDestination, ReconciliationStatus = "Manual", GstApplicability = PurchaseTreatmentPolicy.ShownInTwoB,
+                    Destination = purchaseDestination, ReconciliationStatus = "Manual", GstApplicability = effectiveTwoBStatus, ReverseCharge = rcmFlag,
                     SupplierName = mapped.CounterpartyName, SupplierGstin = cpGstin,
                     SupplierPan = cpPan, SupplierState = cpState, SupplierPincode = cpPin,
                     SupplierAddressLine1 = addr1, SupplierAddressLine2 = addr2, SupplierAddressLine3 = addr3,
@@ -1592,7 +1638,8 @@ public sealed class SecureLanServerService : IDisposable
                 CompanyName = companyName,
                 Destination = purchaseDestination,
                 ReconciliationStatus = "Manual",
-                GstApplicability = PurchaseTreatmentPolicy.ShownInTwoB,
+                GstApplicability = effectiveTwoBStatus,
+                ReverseCharge = rcmFlag,
                 SupplierName = mapped.CounterpartyName,
                 SupplierGstin = cpGstin,
                 SupplierPan = cpPan,
@@ -1641,7 +1688,7 @@ public sealed class SecureLanServerService : IDisposable
             return new PurchaseImportRecord
             {
                 ClientGstin = clientGstin, CompanyName = companyName,
-                Destination = purchaseDestination, ReconciliationStatus = "Manual", GstApplicability = PurchaseTreatmentPolicy.ShownInTwoB,
+                Destination = purchaseDestination, ReconciliationStatus = "Manual", GstApplicability = effectiveTwoBStatus, ReverseCharge = rcmFlag,
                 SupplierName = mapped.CounterpartyName, SupplierGstin = cpGstin,
                 SupplierPan = cpPan, SupplierState = cpState, SupplierPincode = cpPin,
                 SupplierAddressLine1 = addr1, SupplierAddressLine2 = addr2, SupplierAddressLine3 = addr3,
@@ -4723,8 +4770,12 @@ public sealed class SecureLanServerService : IDisposable
         try
         {
             EnsureRepositoriesInitialized();
+            // Exclude GSTR-2B auto-imported / 2B-Only rows from AlreadyImported duplicate blocking so physical
+            // MobileLink scans can reconcile cleanly against GSTR-2B instead of being falsely blocked as duplicates!
             foreach (var grp in _mobilePurchaseRepository.GetRecords(clientId, financialYear)
-                .Where(r => !string.IsNullOrWhiteSpace(r.DocumentNumber))
+                .Where(r => !string.IsNullOrWhiteSpace(r.DocumentNumber) &&
+                            !string.Equals(r.ImportMode, "Auto Import", StringComparison.OrdinalIgnoreCase) &&
+                            !string.Equals(r.Destination, "2B Only", StringComparison.OrdinalIgnoreCase))
                 .GroupBy(r => (MobileInvoicePartyIdentityResolver.NormalizeGstin(r.SupplierGstin), NormalizeInvNoForMatch(r.DocumentNumber))))
             {
                 if (grp.Key.Item2.Length < 2) continue;
@@ -8542,6 +8593,9 @@ public sealed class MobileInvoiceMappedResult
     public decimal CessTotal { get; set; }
     public decimal PostTaxDiscountTotal { get; set; }
     public decimal CreditNoteTotal { get; set; }
+    public decimal OtherCharges { get; set; }
+    public bool ReverseCharge { get; set; }
+    public string ResolvedGstApplicability { get; set; } = string.Empty;
     public decimal EffectivePostTaxDeduction =>
         CreditNoteTotal > 0m && PostTaxDiscountTotal > 0m && Math.Abs(CreditNoteTotal - PostTaxDiscountTotal) > 0.01m
             ? CreditNoteTotal + PostTaxDiscountTotal
