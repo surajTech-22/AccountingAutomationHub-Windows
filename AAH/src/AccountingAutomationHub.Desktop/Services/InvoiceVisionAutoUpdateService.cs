@@ -282,6 +282,135 @@ internal static class InvoiceVisionAutoUpdateService
         finally { CheckGate.Release(); }
     }
 
+    internal sealed record InvoiceVisionStatusSnapshot(
+        bool Installed,
+        string InstalledVersion,
+        bool LocalWorkerRunning,
+        string LocalWorkerVersion,
+        string LocalGpuName,
+        int LocalVramFreeMb,
+        int LocalVramTotalMb,
+        int BusyRequests);
+
+    internal sealed record InvoiceVisionManualCheckResult(
+        bool Success,
+        bool Updated,
+        string InstalledVersion,
+        string LatestVersion,
+        string Message);
+
+    internal static async Task<InvoiceVisionStatusSnapshot> GetStatusSnapshotAsync(string? installRoot = null)
+    {
+        var root = string.IsNullOrWhiteSpace(installRoot) ? DefaultInstallRoot : installRoot.Trim();
+        var installed = File.Exists(Path.Combine(root, "InvoiceVisionChild.exe")) ||
+                        File.Exists(Path.Combine(root, "gpu_worker", "gpu_worker_server.py"));
+        var installedVer = installed ? ReadInstalledVersion(root) : "Not installed";
+        var worker = await ProbeLocalGpuWorkerDetailedAsync().ConfigureAwait(false);
+        return new InvoiceVisionStatusSnapshot(
+            installed,
+            installedVer,
+            worker.Running,
+            worker.WorkerVersion,
+            worker.GpuName,
+            worker.VramFreeMb,
+            worker.VramTotalMb,
+            worker.BusyRequests);
+    }
+
+    internal static async Task<InvoiceVisionManualCheckResult> CheckNowManualAsync(string? installRoot = null)
+    {
+        var root = string.IsNullOrWhiteSpace(installRoot) ? DefaultInstallRoot : installRoot.Trim();
+        var hasApp = File.Exists(Path.Combine(root, "InvoiceVisionChild.exe"));
+        var hasWorker = File.Exists(Path.Combine(root, "gpu_worker", "gpu_worker_server.py"));
+        if (!hasApp && !hasWorker)
+        {
+            return new InvoiceVisionManualCheckResult(
+                false, false, "Not installed", "",
+                $"InvoiceVision Child is not installed in {root}.");
+        }
+
+        // Force fresh GitHub query (bypass conditional ETag cache) so manual Check Now always sees latest releases
+        lock (EtagSync)
+        {
+            _lastUpToDateEtag = null;
+            _lastUpToDateTag = null;
+        }
+
+        var beforeVer = ReadInstalledVersion(root);
+        var beforeWorker = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
+
+        if (!await CheckGate.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false))
+        {
+            return new InvoiceVisionManualCheckResult(
+                true, false, beforeVer, beforeVer,
+                "An InvoiceVision update check/download is already in progress. Check again in a moment.");
+        }
+        try
+        {
+            await CheckOnceCoreAsync(root).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            return new InvoiceVisionManualCheckResult(
+                false, false, beforeVer, "",
+                "InvoiceVision update check failed: " + ex.Message);
+        }
+        finally
+        {
+            CheckGate.Release();
+        }
+
+        await Task.Delay(800).ConfigureAwait(false);
+        var afterVer = ReadInstalledVersion(root);
+        var afterWorker = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
+        string latestTag;
+        lock (EtagSync) { latestTag = _lastUpToDateTag ?? string.Empty; }
+        var latestClean = ParseNormalizedVersion(latestTag)?.ToString() ?? afterVer;
+
+        var appChanged = IsNewer(afterVer, beforeVer);
+        var workerChanged = afterWorker.Running && !string.IsNullOrWhiteSpace(afterWorker.WorkerVersion) &&
+            (string.IsNullOrWhiteSpace(beforeWorker.WorkerVersion) || IsNewer(afterWorker.WorkerVersion, beforeWorker.WorkerVersion));
+        if (appChanged || workerChanged)
+        {
+            var workerSuffix = afterWorker.Running ? $" · Local GPU Worker v{afterWorker.WorkerVersion} online" : string.Empty;
+            return new InvoiceVisionManualCheckResult(
+                true, true, afterVer, latestClean,
+                $"Updated InvoiceVision Child to v{afterVer}{workerSuffix}.");
+        }
+
+        if (IsNewer(latestClean, afterVer) ||
+            (afterWorker.Running && IsNewer(latestClean, afterWorker.WorkerVersion)))
+        {
+            return new InvoiceVisionManualCheckResult(
+                true, false, afterVer, latestClean,
+                $"Release v{latestClean} detected, but update was deferred because InvoiceVisionChild or GPU OCR is currently busy.");
+        }
+
+        var wNote = afterWorker.Running ? $" · Local GPU Worker v{afterWorker.WorkerVersion}" : string.Empty;
+        return new InvoiceVisionManualCheckResult(
+            true, false, afterVer, latestClean,
+            $"InvoiceVision Child is up to date (v{afterVer}{wNote}).");
+    }
+
+    private static async Task<(bool Running, string WorkerVersion, string GpuName, int VramFreeMb, int VramTotalMb, int BusyRequests)> ProbeLocalGpuWorkerDetailedAsync()
+    {
+        try
+        {
+            using var resp = await LocalHealthClient.GetAsync(LocalGpuHealthUrl).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode) return (false, string.Empty, string.Empty, 0, 0, 0);
+            var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(body);
+            var root = doc.RootElement;
+            string Str(string p) => root.TryGetProperty(p, out var el) && el.ValueKind == JsonValueKind.String ? (el.GetString() ?? "").Trim() : "";
+            int Int(string p) => root.TryGetProperty(p, out var el) && el.TryGetInt32(out var v) ? v : 0;
+            return (true, Str("workerVersion"), Str("gpuName"), Int("vramFreeMb"), Int("vramTotalMb"), Int("busyRequests"));
+        }
+        catch
+        {
+            return (false, string.Empty, string.Empty, 0, 0, 0);
+        }
+    }
+
     private static async Task<(bool Running, string WorkerVersion, int BusyRequests)> ProbeLocalGpuWorkerAsync()
     {
         try

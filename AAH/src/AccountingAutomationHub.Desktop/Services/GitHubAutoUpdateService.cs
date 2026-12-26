@@ -231,6 +231,39 @@ internal static class GitHubAutoUpdateService
         return client;
     }
 
+    internal static async Task<(bool UpdateStarted, string Message)> CheckNowManualAsync()
+    {
+        try
+        {
+            if (IsUpdateInProgress())
+                return (true, "An AAH update is already downloading or installing in the background.");
+
+            var installed = Assembly.GetEntryAssembly()?.GetName().Version;
+            var installedText = installed is not null ? "v" + installed.ToString(4) : "unknown";
+
+            using var resp = await Client.GetAsync(ReleaseApi).ConfigureAwait(false);
+            if (resp.StatusCode == HttpStatusCode.NotFound)
+                return (false, $"AAH {installedText} is current (no newer release published).");
+            if (resp.StatusCode == HttpStatusCode.Forbidden || (int)resp.StatusCode == 429)
+                return (false, $"GitHub API rate limit (HTTP {(int)resp.StatusCode}). Please try again in a few minutes.");
+            resp.EnsureSuccessStatusCode();
+
+            var raw = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(raw);
+            var rel = doc.RootElement;
+            var tag = rel.TryGetProperty("tag_name", out var tEl) ? (tEl.GetString() ?? string.Empty).Trim() : string.Empty;
+            if (string.IsNullOrWhiteSpace(tag) || installed is null || !IsNewer(tag, installed))
+                return (false, $"AAH is up to date ({installedText}).");
+
+            _ = Task.Run(CheckOnceAsync);
+            return (true, $"Update {tag} found (installed {installedText}) — downloading & verifying SHA-256 in the background...");
+        }
+        catch (Exception ex)
+        {
+            return (false, "Could not check AAH updates: " + ex.Message);
+        }
+    }
+
     private static async Task CheckOnceAsync()
     {
         if (!await CheckGate.WaitAsync(0).ConfigureAwait(false)) return;

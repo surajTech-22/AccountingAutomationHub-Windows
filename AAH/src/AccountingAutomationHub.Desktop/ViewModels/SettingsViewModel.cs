@@ -76,6 +76,13 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     private bool _bankOcrSkipPdfUnwarping = true;
     private bool _bankOcrSkipFlatImageUnwarping = true;
     private string _bankOcrRemoteGpuTestStatus = "Local Bank OCR mode is active.";
+    private string _aahUpdateStatusText = "Click 'Check for AAH Updates Now' to verify the latest release on GitHub.";
+    private string _invoiceVisionVersionText = "Checking...";
+    private string _invoiceVisionStatusText = "Checking InvoiceVision Child & GPU Worker status...";
+    private bool _invoiceVisionRemoteGpuEnabled = true;
+    private string _invoiceVisionRemoteGpuUrl = string.Empty;
+    private string _invoiceVisionRemoteGpuHost = string.Empty;
+    private string _invoiceVisionRemoteGpuApiKey = string.Empty;
     private bool _reviewExportOverwriteExisting;
     private bool _bankingAutoApplyExactMappings;
     private bool _bankingShowMappedDefault;
@@ -256,6 +263,12 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         ApplyBankOcrGpuHostCommand = new AsyncRelayCommand(ApplyBankOcrGpuHostAsync);
         DownloadBankOcrGpuModelsCommand = new AsyncRelayCommand(DownloadBankOcrGpuModelsAsync);
         RefreshBankOcrGpuHostStatusCommand = new AsyncRelayCommand(RefreshBankOcrGpuHostStatusAsync);
+        CheckAahUpdateNowCommand = new AsyncRelayCommand(CheckAahUpdateNowAsync, () => !NetworkClientRuntime.IsNetworkClient);
+        CheckInvoiceVisionUpdateNowCommand = new AsyncRelayCommand(CheckInvoiceVisionUpdateNowAsync);
+        RefreshInvoiceVisionStatusCommand = new AsyncRelayCommand(RefreshInvoiceVisionStatusAsync);
+        TestInvoiceVisionGpuCommand = new AsyncRelayCommand(TestInvoiceVisionGpuAsync);
+        SaveInvoiceVisionGpuCommand = new RelayCommand(SaveInvoiceVisionGpu);
+        OpenInvoiceVisionAppCommand = new RelayCommand(OpenInvoiceVisionApp);
 
         RefreshNotificationHistoryCommand = new RelayCommand(LoadNotificationHistory);
         ClearNotificationHistoryCommand = new RelayCommand(ClearNotificationHistory);
@@ -309,10 +322,14 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
             _ = RefreshNetworkMobileQrAsync();
             _ = CheckNetworkUpdateAsync();
             _ = RefreshBankOcrGpuHostStatusAsync();
+            LoadInvoiceVisionRemoteGpuFields();
+            _ = RefreshInvoiceVisionStatusAsync();
             return;
         }
 
         LoadSettings();
+        LoadInvoiceVisionRemoteGpuFields();
+        _ = RefreshInvoiceVisionStatusAsync();
         _ = RefreshBankOcrGpuHostStatusAsync();
         LoadFolders();
         LoadAutoTallyImportClients();
@@ -426,6 +443,19 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
     public AsyncRelayCommand ApplyBankOcrGpuHostCommand { get; }
     public AsyncRelayCommand DownloadBankOcrGpuModelsCommand { get; }
     public AsyncRelayCommand RefreshBankOcrGpuHostStatusCommand { get; }
+    public AsyncRelayCommand CheckAahUpdateNowCommand { get; }
+    public AsyncRelayCommand CheckInvoiceVisionUpdateNowCommand { get; }
+    public AsyncRelayCommand RefreshInvoiceVisionStatusCommand { get; }
+    public AsyncRelayCommand TestInvoiceVisionGpuCommand { get; }
+    public RelayCommand SaveInvoiceVisionGpuCommand { get; }
+    public RelayCommand OpenInvoiceVisionAppCommand { get; }
+    public string AahUpdateStatusText { get => _aahUpdateStatusText; private set => SetProperty(ref _aahUpdateStatusText, value); }
+    public string InvoiceVisionVersionText { get => _invoiceVisionVersionText; private set => SetProperty(ref _invoiceVisionVersionText, value); }
+    public string InvoiceVisionStatusText { get => _invoiceVisionStatusText; private set => SetProperty(ref _invoiceVisionStatusText, value); }
+    public bool InvoiceVisionRemoteGpuEnabled { get => _invoiceVisionRemoteGpuEnabled; set => SetProperty(ref _invoiceVisionRemoteGpuEnabled, value); }
+    public string InvoiceVisionRemoteGpuUrl { get => _invoiceVisionRemoteGpuUrl; set => SetProperty(ref _invoiceVisionRemoteGpuUrl, value); }
+    public string InvoiceVisionRemoteGpuHost { get => _invoiceVisionRemoteGpuHost; set => SetProperty(ref _invoiceVisionRemoteGpuHost, value); }
+    public string InvoiceVisionRemoteGpuApiKey { get => _invoiceVisionRemoteGpuApiKey; set => SetProperty(ref _invoiceVisionRemoteGpuApiKey, value); }
     public RelayCommand RefreshNotificationHistoryCommand { get; }
     public RelayCommand ClearNotificationHistoryCommand { get; }
     public RelayCommand AddManualHolidayCommand { get; }
@@ -2696,6 +2726,217 @@ public sealed class SettingsViewModel : PageViewModel, IDisposable
         foreach (var row in cleaned) if (string.IsNullOrWhiteSpace(row.ProfileId)) row.ProfileId = Guid.NewGuid().ToString("N");
         _settings.Set(CaProfilesPreferenceKey, JsonSerializer.Serialize(cleaned));
         StatusText = $"Saved {cleaned.Count} CA profile(s), grouped by their linked Firm Details. Financial Statements and CA client folders can reuse them.";
+    }
+
+    private static string InvoiceVisionRemoteGpuJsonPath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "InvoiceVisionChild", "remote_gpu.json");
+
+    private void LoadInvoiceVisionRemoteGpuFields()
+    {
+        try
+        {
+            var path = InvoiceVisionRemoteGpuJsonPath;
+            if (!File.Exists(path)) return;
+            using var doc = JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8));
+            var r = doc.RootElement;
+            if (r.ValueKind != JsonValueKind.Object) return;
+            if (r.TryGetProperty("enabled", out var en) && (en.ValueKind == JsonValueKind.True || en.ValueKind == JsonValueKind.False))
+                InvoiceVisionRemoteGpuEnabled = en.GetBoolean();
+            if (r.TryGetProperty("url", out var u) && u.ValueKind == JsonValueKind.String)
+                InvoiceVisionRemoteGpuUrl = (u.GetString() ?? string.Empty).Trim();
+            if (r.TryGetProperty("hostName", out var h) && h.ValueKind == JsonValueKind.String)
+                InvoiceVisionRemoteGpuHost = (h.GetString() ?? string.Empty).Trim();
+            if (r.TryGetProperty("apiKey", out var k) && k.ValueKind == JsonValueKind.String)
+                InvoiceVisionRemoteGpuApiKey = (k.GetString() ?? string.Empty).Trim();
+        }
+        catch { }
+    }
+
+    private void SaveInvoiceVisionGpu()
+    {
+        try
+        {
+            var path = InvoiceVisionRemoteGpuJsonPath;
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            System.Text.Json.Nodes.JsonObject root;
+            if (File.Exists(path))
+            {
+                try { root = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(path, Encoding.UTF8)) as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject(); }
+                catch { root = new System.Text.Json.Nodes.JsonObject(); }
+            }
+            else
+            {
+                root = new System.Text.Json.Nodes.JsonObject();
+            }
+
+            var normUrl = BankImageOcrRecognitionService.NormalizeRemoteGpuBaseUrl(InvoiceVisionRemoteGpuUrl);
+            var host = (InvoiceVisionRemoteGpuHost ?? string.Empty).Trim();
+            root["enabled"] = InvoiceVisionRemoteGpuEnabled;
+            root["url"] = normUrl;
+            root["hostName"] = host;
+            if (!string.IsNullOrWhiteSpace(InvoiceVisionRemoteGpuApiKey))
+                root["apiKey"] = InvoiceVisionRemoteGpuApiKey.Trim();
+            else
+                root.Remove("apiKey");
+            if (root["healthTimeoutSec"] is null) root["healthTimeoutSec"] = 4.5;
+            if (root["fallbackToLocalCpu"] is null) root["fallbackToLocalCpu"] = true;
+            if (root["autoDetectLocalGpu"] is null) root["autoDetectLocalGpu"] = true;
+
+            var nodes = root["nodes"] as System.Text.Json.Nodes.JsonArray ?? new System.Text.Json.Nodes.JsonArray();
+            if (!string.IsNullOrWhiteSpace(normUrl))
+            {
+                System.Text.Json.Nodes.JsonObject? match = null;
+                foreach (var n in nodes)
+                {
+                    if (n is not System.Text.Json.Nodes.JsonObject obj) continue;
+                    var nu = BankImageOcrRecognitionService.NormalizeRemoteGpuBaseUrl(obj["url"]?.GetValue<string>() ?? string.Empty);
+                    var nh = (obj["hostName"]?.GetValue<string>() ?? string.Empty).Trim();
+                    if (nu.Equals(normUrl, StringComparison.OrdinalIgnoreCase) || (!string.IsNullOrWhiteSpace(host) && nh.Equals(host, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        match = obj;
+                        break;
+                    }
+                }
+                if (match is null)
+                {
+                    match = new System.Text.Json.Nodes.JsonObject();
+                    nodes.Insert(0, match);
+                }
+                match["enabled"] = InvoiceVisionRemoteGpuEnabled;
+                match["url"] = normUrl;
+                match["hostName"] = host;
+                match["apiKey"] = (InvoiceVisionRemoteGpuApiKey ?? string.Empty).Trim();
+            }
+            root["nodes"] = nodes;
+
+            var tmp = path + ".tmp";
+            File.WriteAllText(tmp, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }), new UTF8Encoding(false));
+            File.Move(tmp, path, overwrite: true);
+            InvoiceVisionRemoteGpuUrl = normUrl;
+            InvoiceVisionStatusText = $"Saved InvoiceVision GPU config ({(InvoiceVisionRemoteGpuEnabled ? normUrl : "disabled")}).";
+            StatusText = InvoiceVisionStatusText;
+        }
+        catch (Exception ex)
+        {
+            InvoiceVisionStatusText = "Could not save InvoiceVision GPU config: " + ex.Message;
+            StatusText = InvoiceVisionStatusText;
+        }
+    }
+
+    private async Task RefreshInvoiceVisionStatusAsync()
+    {
+        try
+        {
+            var snap = await InvoiceVisionAutoUpdateService.GetStatusSnapshotAsync().ConfigureAwait(true);
+            InvoiceVisionVersionText = snap.Installed ? "v" + snap.InstalledVersion : "Not installed";
+            var parts = new List<string>();
+            if (snap.LocalWorkerRunning)
+            {
+                parts.Add($"Local GPU Worker ONLINE (v{snap.LocalWorkerVersion} · {snap.LocalGpuName} · {snap.LocalVramFreeMb}/{snap.LocalVramTotalMb} MB VRAM free)");
+            }
+            if (!string.IsNullOrWhiteSpace(InvoiceVisionRemoteGpuUrl) && InvoiceVisionRemoteGpuEnabled)
+            {
+                var remoteLine = await ProbeInvoiceVisionHealthSummaryAsync(InvoiceVisionRemoteGpuUrl, InvoiceVisionRemoteGpuApiKey).ConfigureAwait(true);
+                parts.Add(remoteLine);
+            }
+            InvoiceVisionStatusText = parts.Count > 0
+                ? string.Join(" | ", parts)
+                : (snap.Installed
+                    ? $"InvoiceVision Child v{snap.InstalledVersion} installed (no Remote GPU URL configured)."
+                    : "InvoiceVision Child not installed in default path.");
+        }
+        catch (Exception ex)
+        {
+            InvoiceVisionStatusText = "Could not inspect InvoiceVision status: " + ex.Message;
+        }
+    }
+
+    private async Task TestInvoiceVisionGpuAsync()
+    {
+        var url = (InvoiceVisionRemoteGpuUrl ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            InvoiceVisionStatusText = "Enter a Remote GPU Worker URL first (e.g. http://192.168.1.11:8081).";
+            return;
+        }
+        InvoiceVisionStatusText = $"Testing InvoiceVision GPU Worker at {url}...";
+        InvoiceVisionStatusText = await ProbeInvoiceVisionHealthSummaryAsync(url, InvoiceVisionRemoteGpuApiKey).ConfigureAwait(true);
+        StatusText = InvoiceVisionStatusText;
+    }
+
+    private async Task<string> ProbeInvoiceVisionHealthSummaryAsync(string rawUrl, string? apiKey)
+    {
+        var norm = BankImageOcrRecognitionService.NormalizeRemoteGpuBaseUrl(rawUrl);
+        if (string.IsNullOrWhiteSpace(norm)) return "Remote GPU URL is empty.";
+        try
+        {
+            using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(3.5) };
+            using var req = new System.Net.Http.HttpRequestMessage(System.Net.Http.HttpMethod.Get, norm + "/health");
+            if (!string.IsNullOrWhiteSpace(apiKey))
+                req.Headers.TryAddWithoutValidation("X-API-Key", apiKey.Trim());
+            using var resp = await http.SendAsync(req).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+                return $"Remote GPU {norm}: HTTP {(int)resp.StatusCode}";
+            var body = await resp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(body);
+            var r = doc.RootElement;
+            string Str(string p) => r.TryGetProperty(p, out var el) && el.ValueKind == JsonValueKind.String ? (el.GetString() ?? "").Trim() : "";
+            int Int(string p) => r.TryGetProperty(p, out var el) && el.TryGetInt32(out var v) ? v : 0;
+            var host = Str("hostName");
+            if (!string.IsNullOrWhiteSpace(host) && string.IsNullOrWhiteSpace(InvoiceVisionRemoteGpuHost))
+                System.Windows.Application.Current?.Dispatcher.BeginInvoke(() => InvoiceVisionRemoteGpuHost = host);
+            return $"Remote GPU ONLINE: {(string.IsNullOrWhiteSpace(host) ? norm : host)} · v{Str("workerVersion")} · {Str("gpuName")} ({Int("vramFreeMb")}/{Int("vramTotalMb")} MB free, {Int("ocrParallelSlots")} slot(s))";
+        }
+        catch (Exception ex)
+        {
+            return $"Remote GPU OFFLINE ({norm}): {ex.Message}";
+        }
+    }
+
+    private async Task CheckInvoiceVisionUpdateNowAsync()
+    {
+        InvoiceVisionStatusText = "Checking GitHub for verified InvoiceVision Child & GPU Worker updates...";
+        StatusText = InvoiceVisionStatusText;
+        var res = await InvoiceVisionAutoUpdateService.CheckNowManualAsync().ConfigureAwait(true);
+        InvoiceVisionStatusText = res.Message;
+        StatusText = res.Message;
+        if (res.Success && !string.IsNullOrWhiteSpace(res.InstalledVersion))
+            InvoiceVisionVersionText = "v" + res.InstalledVersion;
+        if (res.Updated)
+            await RefreshInvoiceVisionStatusAsync().ConfigureAwait(true);
+    }
+
+    private async Task CheckAahUpdateNowAsync()
+    {
+        AahUpdateStatusText = "Checking GitHub for latest verified AAH release...";
+        StatusText = AahUpdateStatusText;
+        var (_, msg) = await GitHubAutoUpdateService.CheckNowManualAsync().ConfigureAwait(true);
+        AahUpdateStatusText = msg;
+        StatusText = msg;
+    }
+
+    private void OpenInvoiceVisionApp()
+    {
+        try
+        {
+            var exe = Path.Combine(InvoiceVisionAutoUpdateService.DefaultInstallRoot, "InvoiceVisionChild.exe");
+            if (!File.Exists(exe))
+            {
+                StatusText = $"InvoiceVisionChild.exe not found at {exe}.";
+                return;
+            }
+            Process.Start(new ProcessStartInfo(exe)
+            {
+                WorkingDirectory = InvoiceVisionAutoUpdateService.DefaultInstallRoot,
+                UseShellExecute = true
+            });
+            StatusText = "Launched InvoiceVision Child.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Could not launch InvoiceVision Child: " + ex.Message;
+        }
     }
 
     public void Dispose()

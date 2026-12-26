@@ -1300,17 +1300,60 @@
                                                    Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,8,0,0" TextWrapping="Wrap" />
                                     </StackPanel>
                                 </Border>
-                                <Border Style="{StaticResource CardBorderStyle}">
+                                <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
                                     <StackPanel>
                                         <TextBlock Text="Version &amp; Auto-Updates" Style="{StaticResource SectionTitleStyle}" />
-                                        <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                        <WrapPanel Margin="0,2,0,0" VerticalAlignment="Center">
                                             <TextBlock Text="Installed release:" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
-                                            <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="8" Padding="9,3" Margin="8,0,0,0">
+                                            <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="8" Padding="9,3" Margin="8,0,12,0" VerticalAlignment="Center">
                                                 <TextBlock Text="{Binding CurrentAppVersion, Mode=OneWay}" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" />
                                             </Border>
-                                        </StackPanel>
+                                            <Button Content="Check for AAH Updates Now" Command="{Binding CheckAahUpdateNowCommand}" Style="{DynamicResource PrimaryButtonStyle}" Padding="11,5" />
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding AahUpdateStatusText, Mode=OneWay}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0" />
                                         <TextBlock Text="Updates are SHA-256 verified before installation and preserve accounting data, Client/FY links, and Automation Folder registrations."
-                                                   Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,10,0,0" />
+                                                   Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                                    </StackPanel>
+                                </Border>
+                                <Border Style="{StaticResource CardBorderStyle}">
+                                    <StackPanel>
+                                        <TextBlock Text="InvoiceVision Child &amp; GPU Worker Settings" Style="{StaticResource SectionTitleStyle}" />
+                                        <WrapPanel Margin="0,2,0,8" VerticalAlignment="Center">
+                                            <TextBlock Text="Installed InvoiceVision:" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                                            <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="8" Padding="9,3" Margin="8,0,12,0" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding InvoiceVisionVersionText, Mode=OneWay}" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" />
+                                            </Border>
+                                            <Button Content="Check for InvoiceVision Updates" Command="{Binding CheckInvoiceVisionUpdateNowCommand}" Style="{DynamicResource PrimaryButtonStyle}" Padding="11,5" Margin="0,0,8,0" />
+                                            <Button Content="Open InvoiceVision" Command="{Binding OpenInvoiceVisionAppCommand}" Padding="10,5" Margin="0,0,8,0" />
+                                            <Button Content="Refresh Status" Command="{Binding RefreshInvoiceVisionStatusCommand}" Padding="10,5" />
+                                        </WrapPanel>
+                                        <TextBlock Text="{Binding InvoiceVisionStatusText, Mode=OneWay}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                        <CheckBox Content="Enable Remote LAN GPU Worker for InvoiceVision OCR (remote_gpu.json)" IsChecked="{Binding InvoiceVisionRemoteGpuEnabled}" FontWeight="SemiBold" Margin="0,0,0,8" />
+                                        <Grid Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="150" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="10" />
+                                                <ColumnDefinition Width="85" />
+                                                <ColumnDefinition Width="140" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="Remote GPU URL" VerticalAlignment="Center" />
+                                            <TextBox Grid.Column="1" Text="{Binding InvoiceVisionRemoteGpuUrl, UpdateSourceTrigger=PropertyChanged}" Padding="8,5" ToolTip="Example: http://192.168.1.11:8081" />
+                                            <TextBlock Grid.Column="3" Text="Host Name" VerticalAlignment="Center" />
+                                            <TextBox Grid.Column="4" Text="{Binding InvoiceVisionRemoteGpuHost, UpdateSourceTrigger=PropertyChanged}" Padding="8,5" ToolTip="PC name for automatic DHCP IP recovery (e.g. Suraj)" />
+                                        </Grid>
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="150" />
+                                                <ColumnDefinition Width="*" />
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="API Key (optional)" VerticalAlignment="Center" />
+                                            <TextBox Grid.Column="1" Text="{Binding InvoiceVisionRemoteGpuApiKey, UpdateSourceTrigger=PropertyChanged}" Padding="8,5" />
+                                        </Grid>
+                                        <WrapPanel>
+                                            <Button Content="Test GPU Connection" Command="{Binding TestInvoiceVisionGpuCommand}" Padding="10,5" Margin="0,0,8,0" />
+                                            <Button Content="Save InvoiceVision GPU" Command="{Binding SaveInvoiceVisionGpuCommand}" Padding="10,5" />
+                                        </WrapPanel>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
@@ -1589,7 +1632,7 @@
                     <TabItem Header="Updates">
                         <ScrollViewer VerticalScrollBarVisibility="Auto">
                             <StackPanel Margin="10">
-                                <Border Style="{StaticResource CardBorderStyle}">
+                                <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,12">
                                     <StackPanel>
                                         <TextBlock Text="LAN Application Update" Style="{StaticResource SectionTitleStyle}" />
                                         <TextBlock Text="{Binding NetworkUpdateStatusText, Mode=OneWay}" Margin="0,6,0,0" TextWrapping="Wrap" />
@@ -1598,6 +1641,25 @@
                                         <WrapPanel Margin="0,10,0,0">
                                             <Button Content="Check for Update" Command="{Binding CheckNetworkUpdateCommand}" Padding="10,6" Margin="0,0,8,0" />
                                             <Button Content="Install Update" Command="{Binding InstallNetworkUpdateCommand}" Style="{DynamicResource PrimaryButtonStyle}" Padding="10,6" />
+                                        </WrapPanel>
+                                    </StackPanel>
+                                </Border>
+                                <Border Style="{StaticResource CardBorderStyle}">
+                                    <StackPanel>
+                                        <TextBlock Text="InvoiceVision Child &amp; Local GPU Worker Update" Style="{StaticResource SectionTitleStyle}" />
+                                        <StackPanel Orientation="Horizontal" Margin="0,4,0,6">
+                                            <TextBlock Text="Installed InvoiceVision:" Foreground="{DynamicResource TextSecondaryBrush}" VerticalAlignment="Center" />
+                                            <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="8" Padding="9,3" Margin="8,0,0,0">
+                                                <TextBlock Text="{Binding InvoiceVisionVersionText, Mode=OneWay}" FontWeight="Bold" Foreground="{DynamicResource AccentBrush}" />
+                                            </Border>
+                                        </StackPanel>
+                                        <TextBlock Text="{Binding InvoiceVisionStatusText, Mode=OneWay}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                        <TextBlock Text="Pulls the latest SHA-256 verified InvoiceVision release directly from GitHub and automatically restarts this PC's GPU Worker (:8081) while preserving all AI models."
+                                                   Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,6,0,0" />
+                                        <WrapPanel Margin="0,10,0,0">
+                                            <Button Content="Check &amp; Update InvoiceVision / GPU Worker Now" Command="{Binding CheckInvoiceVisionUpdateNowCommand}" Style="{DynamicResource PrimaryButtonStyle}" Padding="12,6" Margin="0,0,8,0" />
+                                            <Button Content="Refresh Status" Command="{Binding RefreshInvoiceVisionStatusCommand}" Padding="10,6" Margin="0,0,8,0" />
+                                            <Button Content="Open InvoiceVision" Command="{Binding OpenInvoiceVisionAppCommand}" Padding="10,6" />
                                         </WrapPanel>
                                     </StackPanel>
                                 </Border>

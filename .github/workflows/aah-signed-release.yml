@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.777)"
+        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.778)"
         required: true
-        default: "v4.0.0.777"
+        default: "v4.0.0.778"
         type: string
       publish_signed_draft:
         description: "Legacy signed DRAFT mode; requires PFX secrets"
@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   build-android-signed:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.777]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.778]') }}
     name: Build signed AAHMobile APK (optional if secrets configured)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -120,16 +120,16 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/aah-upload.jks"
 
-  # v4.0.0.777: Live-refresh open Mobile Link invoice popup/panel when OCR finishes (Processing -> Ready), 20-minute WarmDaemonHttpClient timeout for 15-20 page heavy bills, paired with InvoiceVision v2.10.49 accuracy & speed fixes.
+  # v4.0.0.778: Add InvoiceVision Child & GPU Worker Settings card + manual Check for Updates buttons (AAH & InvoiceVision/GPU Worker) on both Main PC and LAN Workstation (Suraj) Settings.
   build-channel:
     needs: [build-android-signed]
     # pull requests, branch drift, failed builds, or unrelated commits.
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.777]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.778]') }}
     name: Build AAH Setup and verified auto-update release
     runs-on: windows-latest
     timeout-minutes: 85
     env:
-      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.777' }}
+      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.778' }}
       PUBLISH_DRAFT: ${{ inputs.publish_signed_draft }}
       PUBLISH_CHECKSUM: ${{ inputs.publish_checksum_release || github.event_name == 'workflow_run' }}
       AAH_CODESIGN_PFX_B64: ${{ secrets.AAH_CODESIGN_PFX_B64 }}
@@ -439,7 +439,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.777: Live auto-refresh of open Mobile Link verification panels when scanning completes (Processing -> Ready), 20-minute WarmDaemonHttpClient timeout for 4-20 page mega bills, paired with InvoiceVision v2.10.49 (Auto Sales direction, Freight/Packing, TCS/otherCharges, Cash Discount, Pharma Disc% guard, Cess-only rows, QR ItemCnt blocker, Logo Matcher color gate); AAHMobile 4.0.0.719-mobile48."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.778: Add InvoiceVision Child & GPU Worker Settings card (Remote GPU URL, Host Name, Test Connection, Save, Open) and manual Check for Updates buttons (for both AAH and InvoiceVision/GPU Worker) across Main PC Settings (Data & Updates) and LAN Workstation Settings (Updates), paired with InvoiceVision Child v2.10.56 built-in Settings & Check Updates UI."
           if ($LASTEXITCODE -ne 0) { throw 'Draft release publishing failed.' }
           Write-Host "Signed DRAFT created. No end-user device was updated. Stable release remains disabled."
 
@@ -473,7 +473,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.777: Live auto-refresh of open Mobile Link verification panels when scanning completes (Processing -> Ready), 20-minute WarmDaemonHttpClient timeout for 4-20 page mega bills, paired with InvoiceVision v2.10.49 (Auto Sales direction, Freight/Packing, TCS/otherCharges, Cash Discount, Pharma Disc% guard, Cess-only rows, QR ItemCnt blocker, Logo Matcher color gate); AAHMobile 4.0.0.719-mobile48."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.778: Add InvoiceVision Child & GPU Worker Settings card (Remote GPU URL, Host Name, Test Connection, Save, Open) and manual Check for Updates buttons (for both AAH and InvoiceVision/GPU Worker) across Main PC Settings (Data & Updates) and LAN Workstation Settings (Updates), paired with InvoiceVision Child v2.10.56 built-in Settings & Check Updates UI."
           if ($LASTEXITCODE -ne 0) { throw 'Verified GitHub checksum release creation failed.' }
           $release=gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
           if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or
