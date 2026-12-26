@@ -92,7 +92,7 @@ internal static class InvoiceOcrChildBridge
     private static readonly SemaphoreSlim PrestageCpuGate = new(2, 2);
     // Fast-track CPU lane for pre-staged invoices that already hit ocr_cache (finish in ~2s without waiting for slow GPU bills)
     private static readonly SemaphoreSlim CachedFastTrackGate = new(2, 2);
-    private static readonly HttpClient WarmDaemonHttpClient = new() { Timeout = TimeSpan.FromMinutes(5) };
+    private static readonly HttpClient WarmDaemonHttpClient = new() { Timeout = TimeSpan.FromMinutes(20) };
     internal static readonly double SlowInvoiceTriggerSeconds = 20.0;
     private static readonly TimeSpan ExtractionInactivityTimeout = TimeSpan.FromMinutes(8);
 

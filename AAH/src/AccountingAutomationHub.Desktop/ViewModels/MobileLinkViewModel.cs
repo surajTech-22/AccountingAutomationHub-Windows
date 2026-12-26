@@ -132,6 +132,12 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     private string _watchedHandoffDir = string.Empty;
     private readonly object _handoffReloadLock = new();
     private DateTime _lastAppliedHandoffWriteUtc = DateTime.MinValue;
+    // Snapshot of the exact scan state last materialized into HeaderFields/Lines so in-place queue
+    // mutations (Processing -> Ready while the verification panel/popup is open) always trigger a live reload.
+    private string _loadedScanId = string.Empty;
+    private string _loadedScanOcrState = string.Empty;
+    private string _loadedScanPayloadJson = string.Empty;
+    private int _loadedScanRawOcrLength = -1;
     private string _computeSystemBadgeText = "Detecting compute engine...";
     private string _computeSystemSpecsText = "Checking local CPU / remote CUDA GPU specs...";
     private bool _isRemoteGpuActive;
@@ -904,7 +910,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public void OpenGridVerification(MobileInvoiceQueueItem? item)
     {
         if (item is null) return;
+        var sameItem = ReferenceEquals(SelectedScan, item);
         SelectedScan = item;
+        if (sameItem && HeaderFields.Count == 0 && item.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase))
+            LoadSelectedScan();
         if (IsGridViewMode)
         {
             IsGridQuickPeekOpen = false;
@@ -920,7 +929,10 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public void OpenGridQuickPeek(MobileInvoiceQueueItem? item)
     {
         if (item is null) return;
+        var sameItem = ReferenceEquals(SelectedScan, item);
         SelectedScan = item;
+        if (sameItem && HeaderFields.Count == 0 && item.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase))
+            LoadSelectedScan();
         QuickPeekActualPixels = false;
         QuickPeekShowAgentPhoto = false;
         IsGridVerificationOpen = false;
@@ -2155,12 +2167,17 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
         var unchangedReadyScan = previousScan is not null &&
                                  nextSelected is not null &&
+                                 HeaderFields.Count > 0 &&
                                  (ScanImageSource is not null || !string.IsNullOrWhiteSpace(ScanImagePath)) &&
+                                 string.Equals(_loadedScanId, nextSelected.ScanId, StringComparison.OrdinalIgnoreCase) &&
+                                 string.Equals(_loadedScanOcrState, "Ready", StringComparison.OrdinalIgnoreCase) &&
                                  previousScan.ScanId.Equals(nextSelected.ScanId, StringComparison.OrdinalIgnoreCase) &&
                                  previousScan.ClientId == nextSelected.ClientId &&
                                  previousScan.FinancialYear.Equals(nextSelected.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
                                  previousScan.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) &&
                                  nextSelected.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) &&
+                                 string.Equals(_loadedScanPayloadJson, nextSelected.PayloadJson, StringComparison.Ordinal) &&
+                                 _loadedScanRawOcrLength == (nextSelected.RawOcr?.Length ?? 0) &&
                                  string.Equals(previousScan.PayloadJson, nextSelected.PayloadJson, StringComparison.Ordinal) &&
                                  string.Equals(previousScan.RawOcr, nextSelected.RawOcr, StringComparison.Ordinal) &&
                                  previousScan.ImagePaths.SequenceEqual(nextSelected.ImagePaths, StringComparer.OrdinalIgnoreCase);
@@ -2561,6 +2578,27 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
         try
         {
+            if (HeaderFields.Count == 0)
+            {
+                // Scan was opened while still Processing/Pending; once Ready (or result.json landed),
+                // materialize the full Mapping fields live instead of letting ApplyVerifiedInvoiceVisionJson bail out!
+                if (scan.DocumentOcrState.Equals("Ready", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(scan.PayloadJson))
+                {
+                    LoadSelectedScan();
+                    if (HeaderFields.Count > 0)
+                    {
+                        _lastAppliedHandoffWriteUtc = latestWriteUtc;
+                        StatusText = "Live-loaded completed OCR result for this open invoice.";
+                        return true;
+                    }
+                }
+                else
+                {
+                    _ = RefreshFromUiAsync(activateDeferred: false);
+                }
+                return false;
+            }
             var rawJson = File.ReadAllText(resultPath, System.Text.Encoding.UTF8);
             if (string.IsNullOrWhiteSpace(rawJson)) return false;
             ApplyVerifiedInvoiceVisionJson(rawJson);
@@ -2960,7 +2998,12 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         OnPropertyChanged(nameof(MultiPageViewerToolbarVisibility));
         RaiseQueueActionCanExecuteChanged();
         VerifiedDirection = string.Empty; _verifiedRecognitionMode = NormalizeRecognitionMode(SelectedScan?.RecognitionMode); OnPropertyChanged(nameof(VerifiedRecognitionMode)); OnPropertyChanged(nameof(IsAccountingInvoice)); OnPropertyChanged(nameof(IsInventoryInvoice)); OnPropertyChanged(nameof(AccountingRowsVisibility)); OnPropertyChanged(nameof(InventoryRowsVisibility)); OnPropertyChanged(nameof(PostingModePreviewText)); InvoiceSourceParties = string.Empty; AccountingReviewFocus = "Waiting for a Phone Link invoice."; AiAnalysisVisibility = Visibility.Collapsed;
-        var scan = SelectedScan; if (scan is null) { DocumentOcrStatusText = "No invoice selected."; ChildStage1StatusText = "Invoice OCR Child: no scan selected."; AiMemoryBadgeText = "AI Memory: select an invoice to inspect."; OnPropertyChanged(nameof(IsScannerProcessing)); return; }
+        var scan = SelectedScan;
+        _loadedScanId = scan?.ScanId ?? string.Empty;
+        _loadedScanOcrState = scan?.DocumentOcrState ?? string.Empty;
+        _loadedScanPayloadJson = scan?.PayloadJson ?? string.Empty;
+        _loadedScanRawOcrLength = scan?.RawOcr?.Length ?? -1;
+        if (scan is null) { DocumentOcrStatusText = "No invoice selected."; ChildStage1StatusText = "Invoice OCR Child: no scan selected."; AiMemoryBadgeText = "AI Memory: select an invoice to inspect."; OnPropertyChanged(nameof(IsScannerProcessing)); return; }
         ChildStage1StatusText = "Invoice OCR Child · " + scan.ChildStage1Status +
             (File.Exists(scan.ChildStage1Archive) ? "  |  Open in Invoice OCR Child to inspect Stage 1" : "");
         DocumentOcrStatusText = $"Document OCR: {scan.DocumentOcrState} · {scan.DocumentOcrMessage}";
