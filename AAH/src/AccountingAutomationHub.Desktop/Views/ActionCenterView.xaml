@@ -118,6 +118,7 @@
                         <Button Content="Retry as Bank" Command="{Binding RetryAsBankCommand}" Padding="11,6" Margin="0,0,8,0" ToolTip="Remember this file/header format as Bank and retry" />
                         <Button Content="Retry as Sales" Command="{Binding RetryAsSalesCommand}" Padding="11,6" Margin="0,0,8,0" ToolTip="Remember this file/header format as Sales and retry" />
                         <Button Content="Retry as Purchase" Command="{Binding RetryAsPurchaseCommand}" Padding="11,6" Margin="0,0,8,0" ToolTip="Remember this file/header format as Purchase and retry" />
+                        <Button Content="Retry as Invoice (InvoiceVision)" Command="{Binding RetryAsInvoiceCommand}" Padding="11,6" Margin="0,0,8,0" ToolTip="Route this image/PDF directly to InvoiceVision OCR / Mobile Link verification queue" />
                         <Button Content="Mark Resolved" Command="{Binding ResolveCommand}" Padding="11,6" />
                     </WrapPanel>
                 </Grid>

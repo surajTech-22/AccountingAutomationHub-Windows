@@ -144,7 +144,7 @@ public sealed class SalesImportViewModel :
 
         _liveEditSaveTimer = new DispatcherTimer
         {
-            Interval = TimeSpan.FromMilliseconds(350)
+            Interval = TimeSpan.FromMilliseconds(850)
         };
         _liveEditSaveTimer.Tick += OnLiveEditSaveTimerTick;
 
@@ -499,6 +499,8 @@ public sealed class SalesImportViewModel :
     public bool CanClearSales => (!NetworkClientRuntime.IsNetworkClient || !NetworkClientRuntime.AccountingAccessSuspended) &&
         (DesktopPermissionService.HasPermission(_governanceRepository, GovernancePermissions.DeleteAccounting) ||
          DesktopPermissionService.HasPermission(_governanceRepository, GovernancePermissions.SalesEdit));
+
+    public bool CanDeleteSales => CanClearSales && !IsBusy;
 
     public string SalesPermissionSummary => $"Role: {DesktopPermissionService.EffectiveRoleName(_governanceRepository)} • {(NetworkClientRuntime.IsNetworkClient ? "Windows processing node • " : string.Empty)}Import {(CanImportSales ? "allowed" : "denied")} • Edit {(CanEditSales ? "allowed" : "denied")}";
 
@@ -1994,6 +1996,46 @@ public sealed class SalesImportViewModel :
             if (_pendingLiveEditIds.Count > 0)
                 RestartAutomaticSaveTimer();
         }
+    }
+
+    public void DeleteRows(IReadOnlyList<SalesImportRecord> rows)
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null || !CanDeleteSales || rows is null || rows.Count == 0) return;
+
+        var savedIds = rows.Select(r => r.PersistentId).Where(id => id > 0).Distinct().ToArray();
+        if (savedIds.Length == 0)
+        {
+            EditStatusText = "Select one or more saved Sales rows to delete.";
+            return;
+        }
+
+        var answer = System.Windows.MessageBox.Show(
+            $"Delete {savedIds.Length:N0} selected Sales row(s) from AAH for {client.ClientName} / FY {client.FinancialYear}?\n\n" +
+            "Tally vouchers, masters, mappings and original source files are not deleted.",
+            "Delete Selected Sales Rows",
+            System.Windows.MessageBoxButton.YesNo,
+            System.Windows.MessageBoxImage.Warning,
+            System.Windows.MessageBoxResult.No);
+        if (answer != System.Windows.MessageBoxResult.Yes) return;
+
+        _liveEditSaveTimer.Stop();
+        foreach (var id in savedIds) _pendingLiveEditIds.Remove(id);
+        var removed = _salesRecordRepository.DeleteRecords(client.Id, client.FinancialYear, savedIds);
+        LoadSavedRows(client.Id, client.FinancialYear, []);
+        EditStatusText = $"Deleted {removed:N0} selected Sales row(s) from AAH.";
+        StatusText = $"Deleted {removed:N0} Sales row(s).";
+        _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Sales, $"Deleted {removed} Sales row(s)");
+        _activityContext.NotifyChanged();
+        _ = _refreshCoordinator.RefreshAsync(client);
+        OnPropertyChanged(nameof(HasPersistedRows));
+        RefreshCommands();
+    }
+
+    public void ReleaseForNavigation()
+    {
+        if (IsBusy || _liveEditSaveRunning || _pendingLiveEditIds.Count > 0) return;
+        ReplaceResultRows([], []);
     }
 
     private void ClearSalesModule()
@@ -3818,6 +3860,7 @@ public sealed class SalesImportViewModel :
         OnPropertyChanged(nameof(CanEditSales));
         OnPropertyChanged(nameof(IsSalesReadOnly));
         OnPropertyChanged(nameof(CanClearSales));
+        OnPropertyChanged(nameof(CanDeleteSales));
         OnPropertyChanged(nameof(SalesPermissionSummary));
         BrowseEReturnsRootCommand
             .RaiseCanExecuteChanged();

@@ -161,6 +161,10 @@ public sealed class DevicePresenceRecord
     public string DeviceId { get; set; } = string.Empty;
     public string UserName { get; set; } = string.Empty;
     public long ClientId { get; set; }
+    public string ClientDisplayName { get; set; } = string.Empty;
+    public string ClientLabel => !string.IsNullOrWhiteSpace(ClientDisplayName)
+        ? ClientDisplayName
+        : (ClientId > 0 ? $"Client #{ClientId}" : "Firm-wide");
     public string FinancialYear { get; set; } = string.Empty;
     public string Module { get; set; } = string.Empty;
     public string AppVersion { get; set; } = string.Empty;
@@ -206,6 +210,10 @@ public sealed class CollaborationMessageRecord
     public string SenderUserName { get; set; } = string.Empty;
     public string RecipientUserName { get; set; } = string.Empty;
     public long ClientId { get; set; }
+    public string ClientDisplayName { get; set; } = string.Empty;
+    public string ClientLabel => !string.IsNullOrWhiteSpace(ClientDisplayName)
+        ? ClientDisplayName
+        : (ClientId > 0 ? $"Client #{ClientId}" : "Firm-wide");
     public string FinancialYear { get; set; } = string.Empty;
     public string Module { get; set; } = string.Empty;
     public string EntityKey { get; set; } = string.Empty;
@@ -247,6 +255,10 @@ public sealed class CollaborationFileRecord
     public string MimeType { get; set; } = string.Empty;
     public string UploadedBy { get; set; } = string.Empty;
     public long ClientId { get; set; }
+    public string ClientDisplayName { get; set; } = string.Empty;
+    public string ClientLabel => !string.IsNullOrWhiteSpace(ClientDisplayName)
+        ? ClientDisplayName
+        : (ClientId > 0 ? $"Client #{ClientId}" : "Firm-wide");
     public string FinancialYear { get; set; } = string.Empty;
     public DateTime CreatedUtc { get; set; }
 }
@@ -260,6 +272,10 @@ public sealed class WorkTaskRecord
     public string AssignedTo { get; set; } = string.Empty;
     public string CreatedBy { get; set; } = string.Empty;
     public long ClientId { get; set; }
+    public string ClientDisplayName { get; set; } = string.Empty;
+    public string ClientLabel => !string.IsNullOrWhiteSpace(ClientDisplayName)
+        ? ClientDisplayName
+        : (ClientId > 0 ? $"Client #{ClientId}" : "Firm-wide");
     public string FinancialYear { get; set; } = string.Empty;
     public string Module { get; set; } = string.Empty;
     public string EntityKey { get; set; } = string.Empty;
@@ -291,6 +307,10 @@ public sealed class AccessDecisionRecord
     public string UserName { get; set; } = string.Empty;
     public string DeviceId { get; set; } = string.Empty;
     public long ClientId { get; set; }
+    public string ClientDisplayName { get; set; } = string.Empty;
+    public string ClientLabel => !string.IsNullOrWhiteSpace(ClientDisplayName)
+        ? ClientDisplayName
+        : (ClientId > 0 ? $"Client #{ClientId}" : "Firm-wide");
     public string FinancialYear { get; set; } = string.Empty;
     public string Action { get; set; } = string.Empty;
     public int RiskScore { get; set; }

@@ -737,13 +737,13 @@
                                             Height="32"
                                             Margin="8,0,3,0"
                                             Padding="0"
-                                            Background="#FFFFFF" BorderBrush="#CBD5E1" BorderThickness="1"
+                                            Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
                                             VerticalAlignment="Top"
                                             Command="{Binding DataContext.OpenLinkedTallyCommand, RelativeSource={RelativeSource AncestorType={x:Type Window}}}"
                                             ToolTip="Open the Tally company linked to the active Client/FY">
                                         <Grid>
                                             <Image x:Name="TallyInstalledLogoImage" Width="27" Height="27" Stretch="Uniform" Visibility="Collapsed"/>
-                                            <TextBlock x:Name="TallyLogoFallback" Text="Tally" FontFamily="Segoe Script" FontSize="12" FontWeight="SemiBold" Foreground="#174E8C" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                                            <TextBlock x:Name="TallyLogoFallback" Text="Tally" FontFamily="Segoe Script" FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center" HorizontalAlignment="Center"/>
                                         </Grid>
                                     </Button>
                                     <ToggleButton x:Name="TallyLauncherInfoButton"

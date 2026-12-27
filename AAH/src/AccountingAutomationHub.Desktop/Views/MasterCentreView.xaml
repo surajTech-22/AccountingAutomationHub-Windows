@@ -185,7 +185,7 @@
                 <DataGrid x:Name="MasterGrid"
                           ItemsSource="{Binding Records}"
                           SelectedItem="{Binding SelectedRecord}"
-                          behaviors:DataGridColumnFilterBehavior.RequiredColumns="Name,Ledger Name,Group,Under / Parent,Parent Group"
+                          behaviors:DataGridColumnFilterBehavior.RequiredColumns="Name,Type,Under / Parent"
                           AutoGenerateColumns="False"
                           CanUserAddRows="False"
                           CanUserDeleteRows="False"

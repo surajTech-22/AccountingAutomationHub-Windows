@@ -76,6 +76,12 @@ public partial class PortalLoginsView : UserControl
 
     private void PasswordReveal_Changed(object sender, RoutedEventArgs e)
     {
+        if (_viewModel is { CanManagePortalCredentials: false })
+        {
+            GstPasswordRevealToggle.IsChecked = false;
+            ItPasswordRevealToggle.IsChecked = false;
+            return;
+        }
         var showGst = GstPasswordRevealToggle.IsChecked == true;
         GstPasswordBox.Visibility = showGst ? Visibility.Collapsed : Visibility.Visible;
         GstPasswordRevealBox.Visibility = showGst ? Visibility.Visible : Visibility.Collapsed;

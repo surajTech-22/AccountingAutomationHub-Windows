@@ -11,13 +11,13 @@
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
-                        <Border x:Name="SegmentBorder" BorderBrush="#AFC2D8" BorderThickness="1" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}">
+                        <Border x:Name="SegmentBorder" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Background="Transparent" CornerRadius="4" Padding="{TemplateBinding Padding}">
                             <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="SegmentBorder" Property="Background" Value="#DDEBFF"/>
-                                <Setter TargetName="SegmentBorder" Property="BorderBrush" Value="#4F86E8"/>
+                                <Setter TargetName="SegmentBorder" Property="Background" Value="{DynamicResource AccentSoftBrush}"/>
+                                <Setter TargetName="SegmentBorder" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
                                 <Setter Property="FontWeight" Value="SemiBold"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
@@ -81,8 +81,9 @@
             </Border>
         </Grid>
 
-        <!-- Unified depreciation setup: segmented/toggle selectors, one calculation rule, explicit voucher round-off. -->
-        <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Padding="10" Margin="0,0,0,8">
+        <!-- Unified depreciation setup: collapsible expander so users can maximize Asset Register vertical space. -->
+        <Expander Grid.Row="2" Header="Depreciation Policy &amp; Posting Setup" IsExpanded="True" Margin="0,0,0,8">
+        <Border Style="{StaticResource CardBorderStyle}" Padding="10" Margin="0,4,0,0">
             <StackPanel>
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -190,6 +191,7 @@
                 </Expander>
             </StackPanel>
         </Border>
+        </Expander>
 
         <DockPanel Grid.Row="3" Margin="0,0,0,8">
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">

@@ -1192,11 +1192,18 @@ public partial class MobileLinkView : UserControl
             }
         }
 
-        // Grid Keyboard Speed-Verify (only when NOT typing in a TextBox / editable ComboBox)
-        var isTypingInInput = Keyboard.FocusedElement is System.Windows.Controls.Primitives.TextBoxBase or PasswordBox;
+        // Grid Keyboard Speed-Verify (only when NOT typing in a TextBox, ComboBox, CheckBox, or Button)
+        var focusedObj = Keyboard.FocusedElement as DependencyObject;
+        var inCombo = false;
+        for (var walk = focusedObj; walk is not null; walk = System.Windows.Media.VisualTreeHelper.GetParent(walk))
+        {
+            if (walk is ComboBox) { inCombo = true; break; }
+        }
+        var isTypingInInput = focusedObj is System.Windows.Controls.Primitives.TextBoxBase or PasswordBox or ComboBox or ComboBoxItem || inCombo;
+        var isFocusedInteractiveControl = focusedObj is System.Windows.Controls.Primitives.ButtonBase;
         if (!isTypingInInput && vm.IsGridViewMode && !vm.IsGridVerificationOpen && !vm.IsBatchHistoryOpen)
         {
-            if (mods == ModifierKeys.None && key == Key.Space)
+            if (mods == ModifierKeys.None && key == Key.Space && !isFocusedInteractiveControl)
             {
                 if (vm.IsGridQuickPeekOpen)
                     vm.CloseGridQuickPeek();
@@ -1204,6 +1211,33 @@ public partial class MobileLinkView : UserControl
                     vm.OpenGridQuickPeek(scan);
                 e.Handled = true;
                 return;
+            }
+            if (vm.IsGridQuickPeekOpen)
+            {
+                if (mods == ModifierKeys.None && key == Key.Right && vm.NextInvoiceCommand.CanExecute(null))
+                {
+                    vm.NextInvoiceCommand.Execute(null);
+                    e.Handled = true;
+                    return;
+                }
+                if (mods == ModifierKeys.None && key == Key.Left && vm.PrevInvoiceCommand.CanExecute(null))
+                {
+                    vm.PrevInvoiceCommand.Execute(null);
+                    e.Handled = true;
+                    return;
+                }
+                if (mods == ModifierKeys.None && (key is Key.E or Key.Enter) && !isFocusedInteractiveControl && vm.EditFromQuickPeekCommand.CanExecute(null))
+                {
+                    vm.EditFromQuickPeekCommand.Execute(null);
+                    e.Handled = true;
+                    return;
+                }
+                if (mods == ModifierKeys.None && key == Key.Delete && vm.RejectAndNextCommand.CanExecute(null))
+                {
+                    vm.RejectAndNextCommand.Execute(null);
+                    e.Handled = true;
+                    return;
+                }
             }
             if (!vm.IsGridQuickPeekOpen)
             {
@@ -1228,7 +1262,13 @@ public partial class MobileLinkView : UserControl
                     if (vm.MoveGridSelection(-cols)) { BringSelectedGridCardIntoView(vm.SelectedScan); e.Handled = true; }
                     return;
                 }
-                if (mods == ModifierKeys.None && key == Key.Enter && vm.SelectedScan is { } openScan)
+                if (mods == ModifierKeys.None && (key is Key.X or Key.Insert) && vm.SelectedScan is { } toggleScan)
+                {
+                    toggleScan.IsCheckedForLink = !toggleScan.IsCheckedForLink;
+                    e.Handled = true;
+                    return;
+                }
+                if (mods == ModifierKeys.None && key == Key.Enter && !isFocusedInteractiveControl && vm.SelectedScan is { } openScan)
                 {
                     vm.OpenGridVerification(openScan);
                     e.Handled = true;

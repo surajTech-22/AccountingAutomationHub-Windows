@@ -61,7 +61,12 @@
                         <Button Content="Recalculate Books + 3B"
                                 Command="{Binding RefreshCommand}"
                                 Padding="13,8"
-                                Margin="0,0,0,6" />
+                                Margin="0,0,8,6" />
+                        <Button Content="Export CSV"
+                                Command="{Binding ExportReconciliationCsvCommand}"
+                                Padding="13,8"
+                                Margin="0,0,0,6"
+                                ToolTip="Export monthly GSTR-3B Books vs Portal reconciliation summary to CSV" />
                     </WrapPanel>
                 </Grid>
                 <Expander Grid.Row="1"
@@ -120,7 +125,8 @@
                               ItemsSource="{Binding Rows}"
                               SelectedItem="{Binding SelectedReconciliationRow, Mode=TwoWay}"
                               behaviors:DataGridColumnFilterBehavior.GridLayoutId="Gst::Reconciliation"
-                              behaviors:DataGridColumnFilterBehavior.RequiredColumns="Period,Month"
+                              behaviors:DataGridColumnFilterBehavior.RequiredColumns="Period"
+                              FrozenColumnCount="1"
                               AutoGenerateColumns="False"
                               IsReadOnly="True"
                               CanUserAddRows="False"

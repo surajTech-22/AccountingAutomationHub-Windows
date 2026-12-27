@@ -39,10 +39,23 @@ public sealed class WorkViewModel : PageViewModel, IDisposable
         EscalateTaskCommand=new AsyncRelayCommand(()=>SetTaskStatusAsync("Escalated"),()=>SelectedTask is not null&&CanUpdateSelectedTask);
         ApproveCommand=new AsyncRelayCommand(()=>DecideAsync(true),()=>SelectedApproval is not null&&CanApprove);
         RejectCommand=new AsyncRelayCommand(()=>DecideAsync(false),()=>SelectedApproval is not null&&CanApprove);
-        _refreshTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromSeconds(2)};
+        // Adaptive polling: poll every 5s when active (never burn 2s HTTP/SQLite loops when tab is hidden).
+        _refreshTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromSeconds(5)};
         _refreshTimer.Tick+=async (_,_)=>await RefreshAsync(silent:true);
-        _refreshTimer.Start();
-        _=RefreshAsync();
+    }
+
+    public void SetPollingActive(bool active)
+    {
+        if (_disposed) return;
+        if (active)
+        {
+            if (!_refreshTimer.IsEnabled) _refreshTimer.Start();
+            _ = RefreshAsync(silent: true);
+        }
+        else if (_refreshTimer.IsEnabled)
+        {
+            _refreshTimer.Stop();
+        }
     }
 
     public ObservableCollection<WorkTaskRecord> Tasks{get;}
@@ -123,6 +136,7 @@ public sealed class WorkViewModel : PageViewModel, IDisposable
                 var tasks=await api.GetTasksAsync();
                 var approvals=await api.GetApprovalsAsync();
                 var users=await api.GetDirectoryUsersAsync();
+                EnrichClientNames(tasks);
                 Tasks.ReplaceWith(tasks);Approvals.ReplaceWith(approvals);
                 AssignableUsers.ReplaceWith(users.Select(x=>x.UserId).Where(x=>!string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x=>x,StringComparer.OrdinalIgnoreCase));
             }
@@ -130,7 +144,9 @@ public sealed class WorkViewModel : PageViewModel, IDisposable
             {
                 var user=Environment.UserName;
                 var canAll=LocalHasPermission(GovernancePermissions.TasksManage);
-                Tasks.ReplaceWith(_local!.GetTasks(user,canAll));
+                var tasks=_local!.GetTasks(user,canAll);
+                EnrichClientNames(tasks);
+                Tasks.ReplaceWith(tasks);
                 var canApprove=CanApprove;
                 Approvals.ReplaceWith(_local.GetApprovals(user,canApprove));
                 AssignableUsers.ReplaceWith(_governance!.GetUsers().Where(x=>x.IsActive).Select(x=>x.WindowsUserName).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x=>x,StringComparer.OrdinalIgnoreCase));
@@ -150,6 +166,22 @@ public sealed class WorkViewModel : PageViewModel, IDisposable
         }
         catch(Exception ex){if(!silent)Status="Work refresh failed: "+ex.Message;}
         finally{_refreshing=false;}
+    }
+
+    private static void EnrichClientNames(IReadOnlyList<WorkTaskRecord> tasks)
+    {
+        if (tasks.Count == 0) return;
+        try
+        {
+            var clients = new AccountingAutomationHub.Infrastructure.Clients.SqliteClientRepository().GetAll(includeArchived: true);
+            var map = clients.ToDictionary(c => c.Id, c => string.IsNullOrWhiteSpace(c.ClientCode) ? c.ClientName : $"{c.ClientCode} · {c.ClientName}");
+            foreach (var t in tasks)
+            {
+                if (t.ClientId > 0 && map.TryGetValue(t.ClientId, out var label))
+                    t.ClientDisplayName = label;
+            }
+        }
+        catch { }
     }
 
     private async Task CreateTaskAsync()

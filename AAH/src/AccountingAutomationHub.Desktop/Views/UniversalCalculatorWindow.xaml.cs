@@ -836,10 +836,13 @@ public partial class UniversalCalculatorWindow : Window
         TapeColumn.Width = show ? new GridLength(tapeColumnWidth) : new GridLength(0);
 
         if (!IsLoaded) return;
+        var workArea = SystemParameters.WorkArea;
         if (show)
         {
-            MinWidth = 575d;
-            Width = Math.Max(Width + tapeExtraWidth, 610d);
+            MinWidth = Math.Min(575d, Math.Max(350d, workArea.Width - 24d));
+            Width = Math.Min(workArea.Width - 16d, Math.Max(Width + tapeExtraWidth, 610d));
+            if (Left + Width > workArea.Right)
+                Left = Math.Max(workArea.Left, workArea.Right - Width - 8d);
         }
         else
         {

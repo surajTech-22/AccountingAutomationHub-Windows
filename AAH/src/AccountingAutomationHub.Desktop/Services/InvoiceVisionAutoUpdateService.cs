@@ -218,15 +218,23 @@ internal static class InvoiceVisionAutoUpdateService
         try { await CheckOnceAsync(installRoot).ConfigureAwait(false); }
         catch (Exception ex) { Log("startup check failed: " + ex.Message); }
 
+        var consecutiveFailures = 0;
         while (true)
         {
             var connected = false;
+            TimeSpan? retryAfter = null;
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, ReleaseSignalReplayUrl);
                 using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                if ((int)response.StatusCode == 429)
+                {
+                    retryAfter = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromMinutes(2);
+                    throw new HttpRequestException("ntfy.sh returned HTTP 429 Too Many Requests.");
+                }
                 response.EnsureSuccessStatusCode();
                 connected = true;
+                consecutiveFailures = 0;
                 Log("release SSE stream connected");
                 try { await CheckOnceAsync(installRoot).ConfigureAwait(false); }
                 catch (Exception ex) { Log("SSE catch-up check failed: " + ex.Message); }
@@ -246,14 +254,19 @@ internal static class InvoiceVisionAutoUpdateService
                     if (line is null) break;
                     if (!TryParseReleaseTagFromSse(line, out var hintTag)) continue;
                     Log("release event hint received: " + hintTag);
-                    await CheckOnceAsync(installRoot).ConfigureAwait(false);
+                    await CheckOnceAsync(installRoot, hintTag).ConfigureAwait(false);
                 }
             }
             catch (Exception ex)
             {
                 if (!connected) Log("release SSE unavailable: " + ex.Message);
             }
-            await Task.Delay(TimeSpan.FromSeconds(30)).ConfigureAwait(false);
+            if (!connected) consecutiveFailures = Math.Min(consecutiveFailures + 1, 5);
+            var baseSec = connected ? 30 : Math.Min(300, 30 * (1 << Math.Min(consecutiveFailures - 1, 3)));
+            var wait = retryAfter.HasValue && retryAfter.Value > TimeSpan.FromSeconds(baseSec)
+                ? retryAfter.Value
+                : TimeSpan.FromSeconds(baseSec) + TimeSpan.FromMilliseconds(Random.Shared.Next(500, 4000));
+            await Task.Delay(wait).ConfigureAwait(false);
         }
     }
 
@@ -275,10 +288,10 @@ internal static class InvoiceVisionAutoUpdateService
         catch { return false; }
     }
 
-    private static async Task CheckOnceAsync(string installRoot)
+    private static async Task CheckOnceAsync(string installRoot, string? expectedTag = null)
     {
         if (!await CheckGate.WaitAsync(0).ConfigureAwait(false)) return;
-        try { await CheckOnceCoreAsync(installRoot).ConfigureAwait(false); }
+        try { await CheckOnceCoreAsync(installRoot, expectedTag).ConfigureAwait(false); }
         finally { CheckGate.Release(); }
     }
 
@@ -453,33 +466,76 @@ internal static class InvoiceVisionAutoUpdateService
         return "0.0.0.0";
     }
 
-    private static async Task CheckOnceCoreAsync(string installRoot)
+    private static async Task CheckOnceCoreAsync(string installRoot, string? expectedTag = null)
     {
         var installedVersion = ReadInstalledVersion(installRoot);
         var workerStatus = await ProbeLocalGpuWorkerAsync().ConfigureAwait(false);
 
+        var hintRequiresUpdate = !string.IsNullOrWhiteSpace(expectedTag) &&
+            (IsNewer(expectedTag, installedVersion) ||
+             (workerStatus.Running && (string.IsNullOrWhiteSpace(workerStatus.WorkerVersion) || IsNewer(expectedTag, workerStatus.WorkerVersion))));
+
         string? conditionalEtag = null;
-        lock (EtagSync)
+        if (!hintRequiresUpdate)
         {
-            if (ShouldSendConditionalEtag(_lastUpToDateEtag, _lastUpToDateTag, installedVersion, workerStatus.Running, workerStatus.WorkerVersion))
-                conditionalEtag = _lastUpToDateEtag;
+            lock (EtagSync)
+            {
+                if (ShouldSendConditionalEtag(_lastUpToDateEtag, _lastUpToDateTag, installedVersion, workerStatus.Running, workerStatus.WorkerVersion))
+                    conditionalEtag = _lastUpToDateEtag;
+            }
         }
 
-        using var relReq = new HttpRequestMessage(HttpMethod.Get, ReleaseApi);
-        if (!string.IsNullOrWhiteSpace(conditionalEtag))
-            relReq.Headers.TryAddWithoutValidation("If-None-Match", conditionalEtag);
-
-        using var relResp = await Client.SendAsync(relReq).ConfigureAwait(false);
-        if (relResp.StatusCode == HttpStatusCode.NotModified || relResp.StatusCode == HttpStatusCode.NotFound)
-            return;
-        if (relResp.StatusCode == HttpStatusCode.Forbidden || (int)relResp.StatusCode == 429)
+        string? raw = null;
+        string? responseEtag = null;
+        using (var relReq = new HttpRequestMessage(HttpMethod.Get, ReleaseApi))
         {
-            Log($"GitHub release check deferred (HTTP {(int)relResp.StatusCode})");
-            return;
+            if (!string.IsNullOrWhiteSpace(conditionalEtag))
+                relReq.Headers.TryAddWithoutValidation("If-None-Match", conditionalEtag);
+
+            using var relResp = await Client.SendAsync(relReq).ConfigureAwait(false);
+            if (relResp.StatusCode == HttpStatusCode.NotModified || relResp.StatusCode == HttpStatusCode.NotFound)
+            {
+                if (!hintRequiresUpdate) return;
+            }
+            else if (relResp.StatusCode == HttpStatusCode.Forbidden || (int)relResp.StatusCode == 429)
+            {
+                Log($"GitHub release check deferred (HTTP {(int)relResp.StatusCode})");
+                return;
+            }
+            else
+            {
+                relResp.EnsureSuccessStatusCode();
+                responseEtag = relResp.Headers.ETag?.Tag;
+                raw = await relResp.Content.ReadAsStringAsync().ConfigureAwait(false);
+            }
         }
-        relResp.EnsureSuccessStatusCode();
-        var responseEtag = relResp.Headers.ETag?.Tag;
-        var raw = await relResp.Content.ReadAsStringAsync().ConfigureAwait(false);
+
+        if (hintRequiresUpdate && !string.IsNullOrWhiteSpace(expectedTag))
+        {
+            var latestTag = string.Empty;
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                try
+                {
+                    using var probe = JsonDocument.Parse(raw);
+                    latestTag = probe.RootElement.TryGetProperty("tag_name", out var lt) ? (lt.GetString() ?? string.Empty) : string.Empty;
+                }
+                catch { }
+            }
+            if (string.IsNullOrWhiteSpace(latestTag) || IsNewer(expectedTag, latestTag))
+            {
+                var tagUrl = $"https://api.github.com/repos/surajTech-22/InvoiceVision-Child/releases/tags/{Uri.EscapeDataString(expectedTag)}";
+                Log($"GitHub /releases/latest returned '{latestTag}' while SSE announced {expectedTag}; checking pinned tag endpoint.");
+                using var tagResp = await Client.GetAsync(tagUrl).ConfigureAwait(false);
+                if (tagResp.IsSuccessStatusCode)
+                {
+                    raw = await tagResp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    responseEtag = null;
+                }
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(raw)) return;
         using var relDoc = JsonDocument.Parse(raw);
         var rel = relDoc.RootElement;
         if (rel.GetProperty("draft").GetBoolean() || rel.GetProperty("prerelease").GetBoolean()) return;

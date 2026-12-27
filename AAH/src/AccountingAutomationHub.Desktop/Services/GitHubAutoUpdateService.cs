@@ -77,6 +77,11 @@ internal static class GitHubAutoUpdateService
         catch (UnauthorizedAccessException) { return true; }
     }
 
+    private static readonly object EtagSync = new();
+    private static string? _lastUpToDateEtag;
+    private static string? _lastUpToDateTag;
+    private static DateTime _lastFallbackCheckUtc = DateTime.UtcNow;
+
     internal static void Start(bool isLanClient)
     {
         if (isLanClient || Interlocked.Exchange(ref _started, 1) != 0) return;
@@ -86,19 +91,27 @@ internal static class GitHubAutoUpdateService
     private static async Task CheckLoopAsync()
     {
         // One startup check catches releases published while this PC was offline.
-        // Afterwards subscribe to release-published events: NO timed GitHub polling.
+        // Afterwards subscribe to release-published events with bounded backoff + ETag fallback if ntfy is unavailable.
         try { await CheckOnceAsync().ConfigureAwait(false); }
         catch (Exception ex) { Log("startup check failed: " + ex.Message); }
+        var consecutiveFailures = 0;
         while (true)
         {
             bool connected = false;
+            TimeSpan? retryAfterDelay = null;
             try
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, ReleaseSignalReplayUrl);
                 using var response = await Client.SendAsync(
                     request, HttpCompletionOption.ResponseHeadersRead).ConfigureAwait(false);
+                if ((int)response.StatusCode == 429)
+                {
+                    retryAfterDelay = response.Headers.RetryAfter?.Delta ?? TimeSpan.FromMinutes(2);
+                    throw new HttpRequestException("ntfy.sh returned HTTP 429 Too Many Requests.");
+                }
                 response.EnsureSuccessStatusCode();
                 connected = true;
+                consecutiveFailures = 0;
                 Log("release event stream connected (cached latest event replay enabled)");
                 // A reconnect can be the first indication of an update missed
                 // during a DNS failure, router stall, sleep or stale SSE stream.
@@ -125,17 +138,36 @@ internal static class GitHubAutoUpdateService
                     }
                     if (!TryGetReleaseSignalVersion(line, out var releaseTag)) continue;
                     Log("release event received: " + releaseTag);
-                    await CheckOnceAsync().ConfigureAwait(false);
+                    await CheckOnceAsync(releaseTag).ConfigureAwait(false);
                 }
             }
             catch (Exception ex)
             {
                 Log("release event connection interrupted: " + ex.Message);
             }
-            // Only reconnect to the notification stream after a failure.
-            // Never repeatedly query GitHub releases when ntfy rejects the connection.
-            await Task.Delay(TimeSpan.FromSeconds(15)).ConfigureAwait(false);
-            if (!connected) Log("release stream unavailable; no GitHub update check was attempted");
+
+            if (!connected)
+            {
+                consecutiveFailures = Math.Min(consecutiveFailures + 1, 6);
+                // If ntfy is unavailable or rate-limited for >=30 minutes, perform one conditional ETag check
+                // (HTTP 304 does not count against GitHub's unauthenticated rate limit).
+                if ((DateTime.UtcNow - _lastFallbackCheckUtc) >= TimeSpan.FromMinutes(30))
+                {
+                    _lastFallbackCheckUtc = DateTime.UtcNow;
+                    try { await CheckOnceAsync().ConfigureAwait(false); }
+                    catch (Exception ex) { Log("conditional ETag fallback check failed: " + ex.Message); }
+                }
+                else
+                {
+                    Log("release stream unavailable; backing off before reconnecting");
+                }
+            }
+            var baseSeconds = connected ? 15 : Math.Min(300, 15 * (1 << Math.Min(consecutiveFailures - 1, 4)));
+            var jitterMs = Random.Shared.Next(500, 3500);
+            var waitDelay = retryAfterDelay.HasValue && retryAfterDelay.Value > TimeSpan.FromSeconds(baseSeconds)
+                ? retryAfterDelay.Value
+                : TimeSpan.FromSeconds(baseSeconds) + TimeSpan.FromMilliseconds(jitterMs);
+            await Task.Delay(waitDelay).ConfigureAwait(false);
         }
     }
 
@@ -241,6 +273,7 @@ internal static class GitHubAutoUpdateService
             var installed = Assembly.GetEntryAssembly()?.GetName().Version;
             var installedText = installed is not null ? "v" + installed.ToString(4) : "unknown";
 
+            lock (EtagSync) { _lastUpToDateEtag = null; _lastUpToDateTag = null; }
             using var resp = await Client.GetAsync(ReleaseApi).ConfigureAwait(false);
             if (resp.StatusCode == HttpStatusCode.NotFound)
                 return (false, $"AAH {installedText} is current (no newer release published).");
@@ -255,7 +288,7 @@ internal static class GitHubAutoUpdateService
             if (string.IsNullOrWhiteSpace(tag) || installed is null || !IsNewer(tag, installed))
                 return (false, $"AAH is up to date ({installedText}).");
 
-            _ = Task.Run(CheckOnceAsync);
+            _ = Task.Run(() => CheckOnceAsync(tag));
             return (true, $"Update {tag} found (installed {installedText}) — downloading & verifying SHA-256 in the background...");
         }
         catch (Exception ex)
@@ -264,14 +297,18 @@ internal static class GitHubAutoUpdateService
         }
     }
 
-    private static async Task CheckOnceAsync()
+    private static async Task CheckOnceAsync(string? expectedTag = null)
     {
         if (!await CheckGate.WaitAsync(0).ConfigureAwait(false)) return;
-        try { await CheckOnceCoreAsync().ConfigureAwait(false); }
+        try { await CheckOnceCoreAsync(expectedTag).ConfigureAwait(false); }
         finally { CheckGate.Release(); }
     }
 
-    private static async Task CheckOnceCoreAsync()
+    internal static string BuildTagReleaseApiUrl(string tag) =>
+        "https://api.github.com/repos/surajTech-22/AccountingAutomationHub-Windows/releases/tags/" +
+        Uri.EscapeDataString(tag);
+
+    private static async Task CheckOnceCoreAsync(string? expectedTag = null)
     {
         // The initial GitHub bootstrap must be installed once; existing legacy
         // installs cannot acquire this checker without replacing the old app.
@@ -285,18 +322,97 @@ internal static class GitHubAutoUpdateService
         }
         Interlocked.Exchange(ref _duplicateInstallationNotified, 0);
         var signer = await GetVerifiedPublisherAsync(installedExe).ConfigureAwait(false);
+        var installedVersion = Assembly.GetEntryAssembly()?.GetName().Version;
+        if (installedVersion is null) return;
 
-        using var response = await Client.GetAsync(ReleaseApi).ConfigureAwait(false);
-        if (response.StatusCode == HttpStatusCode.NotFound) return; // no stable release yet
-        response.EnsureSuccessStatusCode();
-        var raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        string? conditionalEtag = null;
+        if (string.IsNullOrWhiteSpace(expectedTag))
+        {
+            lock (EtagSync)
+            {
+                if (!string.IsNullOrWhiteSpace(_lastUpToDateEtag) &&
+                    !string.IsNullOrWhiteSpace(_lastUpToDateTag) &&
+                    !IsNewer(_lastUpToDateTag, installedVersion))
+                    conditionalEtag = _lastUpToDateEtag;
+            }
+        }
+
+        string? raw = null;
+        string? responseEtag = null;
+        using (var req = new HttpRequestMessage(HttpMethod.Get, ReleaseApi))
+        {
+            if (!string.IsNullOrWhiteSpace(conditionalEtag))
+                req.Headers.TryAddWithoutValidation("If-None-Match", conditionalEtag);
+            using var response = await Client.SendAsync(req).ConfigureAwait(false);
+            if (response.StatusCode == HttpStatusCode.NotModified)
+            {
+                if (string.IsNullOrWhiteSpace(expectedTag) || !IsNewer(expectedTag, installedVersion))
+                    return;
+            }
+            else if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                if (string.IsNullOrWhiteSpace(expectedTag) || !IsNewer(expectedTag, installedVersion))
+                    return;
+            }
+            else if (response.StatusCode == HttpStatusCode.Forbidden || (int)response.StatusCode == 429)
+            {
+                Log($"GitHub release check deferred (HTTP {(int)response.StatusCode})");
+                return;
+            }
+            else
+            {
+                response.EnsureSuccessStatusCode();
+                responseEtag = response.Headers.ETag?.Tag;
+                raw = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            }
+        }
+
+        // If ntfy signaled a newer stable release tag than CDN-cached /releases/latest returned,
+        // verify directly against pinned /releases/tags/{expectedTag} (still requiring !draft, !prerelease,
+        // trusted asset URLs, protocol manifest, and SHA-256).
+        if (!string.IsNullOrWhiteSpace(expectedTag) && IsNewer(expectedTag, installedVersion))
+        {
+            var latestTag = string.Empty;
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                try
+                {
+                    using var checkDoc = JsonDocument.Parse(raw);
+                    latestTag = checkDoc.RootElement.TryGetProperty("tag_name", out var lt) ? (lt.GetString() ?? string.Empty) : string.Empty;
+                }
+                catch { }
+            }
+            if (string.IsNullOrWhiteSpace(latestTag) || IsNewer(expectedTag, ParseStableVersion(latestTag) ?? installedVersion))
+            {
+                Log($"GitHub /releases/latest returned '{latestTag}' while signal announced {expectedTag}; verifying pinned tag endpoint.");
+                using var tagResp = await Client.GetAsync(BuildTagReleaseApiUrl(expectedTag)).ConfigureAwait(false);
+                if (tagResp.IsSuccessStatusCode)
+                {
+                    raw = await tagResp.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    responseEtag = null;
+                }
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(raw)) return;
         using var doc = JsonDocument.Parse(raw);
         var release = doc.RootElement;
         if (release.GetProperty("draft").GetBoolean() ||
             release.GetProperty("prerelease").GetBoolean()) return;
         var tag = release.GetProperty("tag_name").GetString();
-        var installedVersion = Assembly.GetEntryAssembly()?.GetName().Version;
-        if (tag is null || installedVersion is null || !IsNewer(tag, installedVersion)) return;
+        if (tag is null || !IsNewer(tag, installedVersion))
+        {
+            if (!string.IsNullOrWhiteSpace(responseEtag) && !string.IsNullOrWhiteSpace(tag))
+            {
+                lock (EtagSync)
+                {
+                    _lastUpToDateEtag = responseEtag;
+                    _lastUpToDateTag = tag;
+                }
+            }
+            return;
+        }
+        lock (EtagSync) { _lastUpToDateEtag = null; _lastUpToDateTag = null; }
         if (IsUpdateInProgress()) { Log("Another verified updater is already active; suppressing repeat launch."); return; }
 
         var assets = release.GetProperty("assets");

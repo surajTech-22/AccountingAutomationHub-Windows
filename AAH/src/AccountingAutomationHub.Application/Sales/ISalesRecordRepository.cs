@@ -24,6 +24,8 @@ public interface ISalesRecordRepository
 
     int ClearModule(long clientId, string financialYear, string? registrationGstin = null);
 
+    int DeleteRecords(long clientId, string financialYear, IEnumerable<long> recordIds);
+
     IReadOnlyList<SalesImportRecord> GetAutomaticRecords(
         long clientId,
         string financialYear);

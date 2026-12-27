@@ -62,7 +62,7 @@
                                          MinWidth="180"
                                          Padding="5,2"
                                          BorderBrush="{DynamicResource BorderBrush}"
-                                         Background="White" />
+                                         Background="{DynamicResource SurfaceBrush}" />
         </DataTemplate>
         <DataTemplate x:Key="SalesIgstLedgerCellTemplate">
             <controls:SearchableComboBox Tag="IGST"
@@ -81,7 +81,7 @@
                                          MinWidth="175"
                                          Padding="5,2"
                                          BorderBrush="{DynamicResource BorderBrush}"
-                                         Background="White" />
+                                         Background="{DynamicResource SurfaceBrush}" />
         </DataTemplate>
         <DataTemplate x:Key="SalesCgstLedgerCellTemplate">
             <controls:SearchableComboBox Tag="CGST"
@@ -100,7 +100,7 @@
                                          MinWidth="175"
                                          Padding="5,2"
                                          BorderBrush="{DynamicResource BorderBrush}"
-                                         Background="White" />
+                                         Background="{DynamicResource SurfaceBrush}" />
         </DataTemplate>
         <DataTemplate x:Key="SalesSgstLedgerCellTemplate">
             <controls:SearchableComboBox Tag="SGST"
@@ -119,11 +119,12 @@
                                          MinWidth="175"
                                          Padding="5,2"
                                          BorderBrush="{DynamicResource BorderBrush}"
-                                         Background="White" />
+                                         Background="{DynamicResource SurfaceBrush}" />
         </DataTemplate>
     </UserControl.Resources>
     <Grid>
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
@@ -131,12 +132,21 @@
                                        Grid.Row="0"
                                        Margin="0,0,0,6"
                                        SearchText="{Binding SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
-        <DataGrid x:Name="RecordsGrid" Grid.Row="1"
+        <WrapPanel Grid.Row="1" Margin="0,0,0,6">
+            <Button Content="Delete Selected Rows"
+                    Click="DeleteSelectedRows_Click"
+                    IsEnabled="{Binding CanDeleteSales}"
+                    Padding="11,6"
+                    ToolTip="Delete the selected saved Sales rows from AAH. Tally vouchers and original source files are not deleted."/>
+        </WrapPanel>
+        <DataGrid x:Name="RecordsGrid" Grid.Row="2"
               ItemsSource="{Binding ItemsSource, RelativeSource={RelativeSource AncestorType=UserControl}}"
               behaviors:DataGridColumnFilterBehavior.GridLayoutId="SalesRecordsGrid"
-              behaviors:DataGridColumnFilterBehavior.RequiredColumns="Client GSTIN,Status,GST Treatment,Customer,Document No."
+              behaviors:DataGridColumnFilterBehavior.RequiredColumns="Client GSTIN,Customer,Document No."
               CellEditEnding="RecordsGrid_CellEditEnding"
               PreviewMouseLeftButtonDown="RecordsGrid_PreviewMouseLeftButtonDown"
+              PreviewKeyDown="RecordsGrid_PreviewKeyDown"
+              PreviewTextInput="RecordsGrid_PreviewTextInput"
               AutoGenerateColumns="False"
               IsReadOnly="{Binding IsSalesReadOnly}"
               CanUserAddRows="False"

@@ -107,6 +107,7 @@ public sealed class GstReconciliationViewModel : PageViewModel
             EditSelectedPeriodAsync,
             () => SelectedSourceReturn is not null && CurrentClientId > 0 && !IsBusy && CanControlGst);
         CloseBreakupCommand = new RelayCommand(ClearSelectedBreakup);
+        ExportReconciliationCsvCommand = new RelayCommand(ExportReconciliationCsv, () => Rows.Count > 0 && !IsBusy);
         // Hidden module construction must be passive. BackgroundAutomationService
         // owns automatic folder/Downloads processing; this ViewModel imports only
         // from explicit GST commands while the page is active.
@@ -307,6 +308,62 @@ public sealed class GstReconciliationViewModel : PageViewModel
     public AsyncRelayCommand ReconcileCommand { get; }
     public AsyncRelayCommand ApplyNilSalesCommand { get; }
     public AsyncRelayCommand EditPeriodCommand { get; }
+    public RelayCommand ExportReconciliationCsvCommand { get; }
+
+    private void ExportReconciliationCsv()
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null || Rows.Count == 0) return;
+        var dlg = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = "Export GSTR-3B Reconciliation",
+            Filter = "CSV File (*.csv)|*.csv",
+            FileName = $"GSTR3B_Reconciliation_{client.ClientCode}_{client.FinancialYear}.csv"
+        };
+        if (dlg.ShowDialog() != true) return;
+        try
+        {
+            static string Csv(object? v)
+            {
+                var s = Convert.ToString(v, System.Globalization.CultureInfo.InvariantCulture) ?? string.Empty;
+                return s.Contains(',') || s.Contains('"') || s.Contains('\n')
+                    ? "\"" + s.Replace("\"", "\"\"") + "\""
+                    : s;
+            }
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("Period,Books Output,Portal Output,Output Diff,Books RCM Taxable,Portal RCM Taxable,RCM Taxable Diff,Books RCM GST,Portal RCM GST,RCM GST Diff,Books ITC,Portal ITC,ITC Diff,Books Net With Opening,Portal Ledger Balance,Ledger Diff,Tax Payable,ITC Used,Cash Paid,Books Position");
+            foreach (var r in Rows)
+            {
+                sb.AppendLine(string.Join(",",
+                    Csv(r.PeriodLabel),
+                    Csv(r.BooksOutput.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.PortalOutput.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.OutputDifference.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.BooksRcmTaxable.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.PortalRcmTaxable.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.RcmTaxableDifference.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.BooksRcmLiabilityGst.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.PortalRcmGst.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.RcmGstDifference.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.BooksItc.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.PortalItc.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.ItcDifference.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.BooksNetWithOpening.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.PortalLedgerBalance.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.LedgerDifference.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.TaxPayable.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.ItcUsed.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.CashPaid.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)),
+                    Csv(r.BooksPosition)));
+            }
+            File.WriteAllText(dlg.FileName, sb.ToString(), new System.Text.UTF8Encoding(false));
+            StatusText = $"Exported {Rows.Count:N0} GSTR-3B reconciliation period(s) to {Path.GetFileName(dlg.FileName)}.";
+        }
+        catch (Exception ex)
+        {
+            StatusText = "Could not export GSTR-3B reconciliation: " + ex.Message;
+        }
+    }
 
     public bool CanViewGst => DesktopPermissionService.HasPermission(_governanceRepository, GovernancePermissions.GstView);
     public bool CanImportGst => (!NetworkClientRuntime.IsNetworkClient || !NetworkClientRuntime.AccountingAccessSuspended)
@@ -1438,6 +1495,7 @@ public sealed class GstReconciliationViewModel : PageViewModel
             OnPropertyChanged(nameof(IsGstReadOnly));
             OnPropertyChanged(nameof(GstPermissionSummary));
             RefreshCommand.RaiseCanExecuteChanged();
+            ExportReconciliationCsvCommand.RaiseCanExecuteChanged();
             AutoImportCommand.RaiseCanExecuteChanged();
             ImportGstr3bCommand.RaiseCanExecuteChanged();
             ImportCreditLedgerCommand.RaiseCanExecuteChanged();

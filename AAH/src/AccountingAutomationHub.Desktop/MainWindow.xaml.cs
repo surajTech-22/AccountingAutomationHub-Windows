@@ -129,7 +129,7 @@ public partial class MainWindow : Window
         Loaded += (_, _) =>
         {
             RestoreWindowPlacement();
-            if (NetworkClientRuntime.IsNetworkClient) FitWindowToWorkingArea();
+            FitWindowToWorkingArea();
             UpdateWindowChromeForState();
         };
     }
@@ -157,6 +157,52 @@ public partial class MainWindow : Window
 
     private MainWindowViewModel? ViewModel =>
         DataContext as MainWindowViewModel;
+
+    private System.Windows.Threading.DispatcherTimer? _globalToastTimer;
+
+    internal void ShowToast(string title, string message, string severity = "Info")
+    {
+        void ShowCore()
+        {
+            if (GlobalToastBorder is null || GlobalToastTitle is null || GlobalToastMessage is null) return;
+            GlobalToastTitle.Text = title;
+            GlobalToastMessage.Text = message;
+            var borderKey = severity switch
+            {
+                "Success" => "SuccessBrush",
+                "Warning" => "WarningBrush",
+                "Error" => "ActionRequiredBrush",
+                _ => "AccentBrush"
+            };
+            if (TryFindResource(borderKey) is Brush b)
+                GlobalToastBorder.BorderBrush = b;
+            GlobalToastBorder.Visibility = Visibility.Visible;
+            _globalToastTimer ??= new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(4) };
+            _globalToastTimer.Stop();
+            _globalToastTimer.Tick -= OnGlobalToastTimerTick;
+            _globalToastTimer.Tick += OnGlobalToastTimerTick;
+            _globalToastTimer.Start();
+        }
+
+        if (Dispatcher.CheckAccess()) ShowCore();
+        else Dispatcher.BeginInvoke(new Action(ShowCore));
+    }
+
+    private void OnGlobalToastTimerTick(object? sender, EventArgs e)
+    {
+        _globalToastTimer?.Stop();
+        if (GlobalToastBorder is not null)
+            GlobalToastBorder.Visibility = Visibility.Collapsed;
+    }
+
+    private void DismissGlobalToast_Click(object sender, RoutedEventArgs e)
+    {
+        _globalToastTimer?.Stop();
+        if (GlobalToastBorder is not null)
+            GlobalToastBorder.Visibility = Visibility.Collapsed;
+    }
+
+    private void CommandPalette_Click(object sender, RoutedEventArgs e) => ShowGoToNavigator(this);
 
     private void AuditWorkspace_Click(object sender, RoutedEventArgs e)
     {
@@ -799,9 +845,11 @@ public partial class MainWindow : Window
         window.Closed += (_, _) =>
         {
             teamViewModel.IsCompactMiniMode = false;
+            ViewModel?.SetTeamChatPopupOpen(false);
             _chatWindow = null;
         };
         _chatWindow = window;
+        ViewModel?.SetTeamChatPopupOpen(true);
         window.Show();
         _ = teamViewModel.RefreshAsync();
     }
@@ -1298,6 +1346,20 @@ public partial class MainWindow : Window
         var control = Keyboard.Modifiers.HasFlag(ModifierKeys.Control);
         var shift = Keyboard.Modifiers.HasFlag(ModifierKeys.Shift);
         var alt = Keyboard.Modifiers.HasFlag(ModifierKeys.Alt);
+        var effectiveKey = e.Key == Key.System ? e.SystemKey : e.Key;
+
+        if (alt && !control && !shift && effectiveKey == Key.Left && ViewModel?.NavigateBackCommand.CanExecute(null) == true)
+        {
+            ViewModel.NavigateBackCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+        if (alt && !control && !shift && effectiveKey == Key.Right && ViewModel?.NavigateForwardCommand.CanExecute(null) == true)
+        {
+            ViewModel.NavigateForwardCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
 
         if (control && !shift && !alt && e.Key == Key.F)
         {
@@ -1854,11 +1916,27 @@ public partial class MainWindow : Window
     {
         if (ViewModel is null) return;
         Window? window = null;
-        var items = new List<AccountingCommandPaletteItem>();
+        var surfaceBrush = TryFindResource("SurfaceBrush") as Brush ?? Brushes.White;
+        var textPrimaryBrush = TryFindResource("TextPrimaryBrush") as Brush ?? Brushes.Black;
+        var textSecondaryBrush = TryFindResource("TextSecondaryBrush") as Brush ?? Brushes.Gray;
+        var borderBrush = TryFindResource("BorderBrush") as Brush ?? Brushes.LightGray;
+        var inputBgBrush = TryFindResource("InputBackgroundBrush") as Brush ?? surfaceBrush;
+
+        var staticItems = new List<AccountingCommandPaletteItem>();
         foreach (var destination in ViewModel.GetGoToDestinations())
         {
             var dest = destination;
-            items.Add(new AccountingCommandPaletteItem("Module", dest, () => ViewModel.NavigateAnywhere(dest)));
+            staticItems.Add(new AccountingCommandPaletteItem("Module", dest, () => ViewModel.NavigateAnywhere(dest)));
+        }
+
+        foreach (var clientChoice in ViewModel.TopClientChoices)
+        {
+            var choice = clientChoice;
+            staticItems.Add(new AccountingCommandPaletteItem("Client", choice.DisplayName, () =>
+            {
+                ViewModel.SelectedTopClientChoice = choice;
+                ShowToast("Client Switched", choice.DisplayName, "Success");
+            }));
         }
 
         if (ViewModel.HasActiveWorkspace)
@@ -1883,14 +1961,15 @@ public partial class MainWindow : Window
             foreach (var report in accountingReports)
             {
                 var reportName = report;
-                items.Add(new AccountingCommandPaletteItem("Report", reportName, () => ViewModel.OpenAccountingReports(reportName)));
+                staticItems.Add(new AccountingCommandPaletteItem("Report", reportName, () => ViewModel.OpenAccountingReports(reportName)));
             }
         }
 
-        items.Add(new AccountingCommandPaletteItem("Action", "Universal Calculator (Ctrl+Alt+C)", OpenCalculator));
-        items.Add(new AccountingCommandPaletteItem("Action", "Team Chat", OpenTeamChatPopup));
-        items.Add(new AccountingCommandPaletteItem("Action", "Settings", () => ViewModel.OpenSettingsCommand.Execute(null)));
-        items.Add(new AccountingCommandPaletteItem("Action", "Refresh Tally Connection", () =>
+        staticItems.Add(new AccountingCommandPaletteItem("Action", "Universal Calculator (Ctrl+Alt+C)", OpenCalculator));
+        staticItems.Add(new AccountingCommandPaletteItem("Action", "Team Chat", OpenTeamChatPopup));
+        staticItems.Add(new AccountingCommandPaletteItem("Action", "Settings", () => ViewModel.OpenSettingsCommand.Execute(null)));
+        staticItems.Add(new AccountingCommandPaletteItem("Action", "Keyboard Shortcuts (Ctrl+H)", ShowKeyboardShortcuts));
+        staticItems.Add(new AccountingCommandPaletteItem("Action", "Refresh Tally Connection", () =>
         {
             if (ViewModel.RefreshTallyCommand.CanExecute(null))
                 ViewModel.RefreshTallyCommand.Execute(null);
@@ -1898,17 +1977,24 @@ public partial class MainWindow : Window
 
         var searchBox = new TextBox
         {
-            MinWidth = 440,
+            MinWidth = 480,
             Padding = new Thickness(10, 7, 10, 7),
             Margin = new Thickness(0, 8, 0, 8),
             FontSize = 13.5,
-            ToolTip = "Type keywords to filter modules, Accounting reports, or quick workspace actions"
+            Background = inputBgBrush,
+            Foreground = textPrimaryBrush,
+            CaretBrush = textPrimaryBrush,
+            BorderBrush = borderBrush,
+            ToolTip = "Type keywords to search Clients, Modules, Accounting reports, Actions, or live Ledgers/Vouchers/Invoices"
         };
         var resultsList = new ListBox
         {
-            MinHeight = 160,
-            MaxHeight = 290,
-            Margin = new Thickness(0, 0, 0, 12)
+            MinHeight = 180,
+            MaxHeight = 320,
+            Margin = new Thickness(0, 0, 0, 12),
+            Background = surfaceBrush,
+            Foreground = textPrimaryBrush,
+            BorderBrush = borderBrush
         };
         var go = new Button
         {
@@ -1920,11 +2006,27 @@ public partial class MainWindow : Window
 
         void ApplyFilter()
         {
-            var terms = (searchBox.Text ?? string.Empty)
-                .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var rawQuery = (searchBox.Text ?? string.Empty).Trim();
+            var terms = rawQuery.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             var filtered = terms.Length == 0
-                ? items
-                : items.Where(item => terms.All(term => item.Display.Contains(term, StringComparison.OrdinalIgnoreCase))).ToList();
+                ? staticItems.Take(40).ToList()
+                : staticItems.Where(item => terms.All(term => item.Display.Contains(term, StringComparison.OrdinalIgnoreCase))).Take(30).ToList();
+
+            // Live cross-workspace search across cached Ledgers, Purchases, Sales, Bank, Journal, GST, 26AS & Actions
+            if (rawQuery.Length >= 2 && ViewModel.HasActiveWorkspace)
+            {
+                try
+                {
+                    foreach (var rec in ViewModel.SearchWorkspace(rawQuery).Take(15))
+                    {
+                        var captured = rec;
+                        var label = string.IsNullOrWhiteSpace(rec.SecondaryText) ? rec.PrimaryText : $"{rec.PrimaryText} · {rec.SecondaryText}";
+                        filtered.Add(new AccountingCommandPaletteItem(rec.Category, label, () => NavigateGlobalSearchResult(captured, rawQuery)));
+                    }
+                }
+                catch { }
+            }
+
             resultsList.ItemsSource = filtered;
             if (filtered.Count > 0)
             {
@@ -1948,8 +2050,8 @@ public partial class MainWindow : Window
         searchBox.TextChanged += (_, _) => ApplyFilter();
 
         var panel = new StackPanel { Margin = new Thickness(18) };
-        panel.Children.Add(new TextBlock { Text = "Accounting Command Palette", FontSize = 16, FontWeight = FontWeights.SemiBold });
-        panel.Children.Add(new TextBlock { Text = "Jump to any Accounting module, report, or quick action (Up/Down + Enter).", FontSize = 11.5, Opacity = 0.75, Margin = new Thickness(0, 2, 0, 0) });
+        panel.Children.Add(new TextBlock { Text = "Command Palette", FontSize = 16, FontWeight = FontWeights.SemiBold, Foreground = textPrimaryBrush });
+        panel.Children.Add(new TextBlock { Text = "Jump to any Client, Module, Report, Action, or live Ledger/Voucher (Up/Down + Enter).", FontSize = 11.5, Foreground = textSecondaryBrush, Margin = new Thickness(0, 2, 0, 0) });
         panel.Children.Add(searchBox);
         panel.Children.Add(resultsList);
         panel.Children.Add(go);
@@ -1959,16 +2061,18 @@ public partial class MainWindow : Window
             : this;
         window = new Window
         {
-            Title = "Accounting Command Palette (Ctrl+G)",
+            Title = "Command Palette (Ctrl+G)",
             Tag = "AAH-GoTo",
             Owner = owner,
-            Width = 560,
-            MinWidth = 480,
-            MaxWidth = 720,
+            Width = 600,
+            MinWidth = 500,
+            MaxWidth = 760,
             SizeToContent = SizeToContent.Height,
-            MaxHeight = 520,
+            MaxHeight = 560,
             ResizeMode = ResizeMode.NoResize,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = surfaceBrush,
+            Foreground = textPrimaryBrush,
             Content = panel
         };
 

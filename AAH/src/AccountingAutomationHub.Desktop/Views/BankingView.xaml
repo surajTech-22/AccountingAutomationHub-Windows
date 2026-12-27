@@ -313,9 +313,9 @@
                                 ToolTip="Import only the yellow Ledger values from an AAH Suspense workbook. Transaction values are never overwritten."/>
                         <CheckBox Content="Include archived transfer counterparts" IsChecked="{Binding IncludeArchivedTransfers}" VerticalAlignment="Center" Margin="0,0,18,0"/>
                         <Button Click="EmptyLedgerExport_Click" Margin="0,0,18,0" Padding="12,7"
-                                ToolTip="Open the Empty Ledger Export panel. Existing mapped Ledgers are never overwritten.">
+                                ToolTip="Configure the default fallback Tally export ledger for unmapped rows (e.g., Suspense A/c). Existing mapped Ledgers are never overwritten.">
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="Empty Ledger Export"/>
+                                <TextBlock Text="Default Unmapped Ledger"/>
                                 <TextBlock Text="  •  "/>
                                 <TextBlock Text="{Binding EmptyLedgerFullStatementCount, Mode=OneWay, StringFormat={}{0:N0} empty}" FontWeight="SemiBold"/>
                             </StackPanel>
@@ -813,7 +813,7 @@
                     <Grid Grid.Row="2">
                         <DataGrid x:Name="LedgerMappingGrid" ItemsSource="{Binding FilteredLedgerMappingRows}"
                                   behaviors:DataGridColumnFilterBehavior.GridLayoutId="Banking::LedgerMapping"
-                                  behaviors:DataGridColumnFilterBehavior.RequiredColumns="Narration,Final Ledger"
+                                  behaviors:DataGridColumnFilterBehavior.RequiredColumns="Summary Name,Final Ledger"
                                   AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False" IsReadOnly="False"
                                   SelectionUnit="Cell" SelectionMode="Single"
                                   ColumnHeaderStyle="{StaticResource FilterableDataGridColumnHeaderStyle}"
@@ -1028,7 +1028,6 @@
                                     <DataGridTextColumn Header="Source_Link" Binding="{Binding SourceLink, Mode=OneWay}" Width="220"/>
                                     <DataGridTextColumn Header="Target_Link" Binding="{Binding TargetLink, Mode=OneWay}" Width="220"/>
                                     <DataGridTextColumn Header="Last_Updated" Binding="{Binding LastUpdated, Mode=OneWay, StringFormat=M/d/yy H:mm}" Width="135"/>
-                                    <DataGridTextColumn Header="Last_Updated" Binding="{Binding LastUpdated2, Mode=OneWay, StringFormat=M/d/yy H:mm}" Width="135"/>
                                     <DataGridTextColumn Header="Reserved" Binding="{Binding Reserved, Mode=OneWay}" Width="100"/>
                                 </DataGrid.Columns>
                             </DataGrid>

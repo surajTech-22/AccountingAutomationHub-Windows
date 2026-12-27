@@ -57,6 +57,7 @@ public sealed class ActionCenterViewModel : PageViewModel
         RetryAsBankCommand = new AsyncRelayCommand(() => RetrySelectedAsAsync("Bank"), () => CanRetrySelected);
         RetryAsSalesCommand = new AsyncRelayCommand(() => RetrySelectedAsAsync("Sales"), () => CanRetrySelected);
         RetryAsPurchaseCommand = new AsyncRelayCommand(() => RetrySelectedAsAsync("Purchase"), () => CanRetrySelected);
+        RetryAsInvoiceCommand = new AsyncRelayCommand(() => RetrySelectedAsAsync("InvoiceVision"), () => CanRetrySelected);
         ReimportAllCommand = new AsyncRelayCommand(ReimportAllAsync, () => _allOpen.Count > 0);
         ClearAllCommand = new RelayCommand(ClearAll, () => _clientContext.CurrentClient is not null && _allOpen.Count > 0);
         ResolveCommand = new RelayCommand(ResolveSelected, () => SelectedAction is not null);
@@ -103,6 +104,7 @@ public sealed class ActionCenterViewModel : PageViewModel
     public AsyncRelayCommand RetryAsBankCommand { get; }
     public AsyncRelayCommand RetryAsSalesCommand { get; }
     public AsyncRelayCommand RetryAsPurchaseCommand { get; }
+    public AsyncRelayCommand RetryAsInvoiceCommand { get; }
     public AsyncRelayCommand ReimportAllCommand { get; }
     public RelayCommand ClearAllCommand { get; }
     public RelayCommand ResolveCommand { get; }
@@ -142,6 +144,7 @@ public sealed class ActionCenterViewModel : PageViewModel
             RetryAsBankCommand.RaiseCanExecuteChanged();
             RetryAsSalesCommand.RaiseCanExecuteChanged();
             RetryAsPurchaseCommand.RaiseCanExecuteChanged();
+            RetryAsInvoiceCommand.RaiseCanExecuteChanged();
             ResolveCommand.RaiseCanExecuteChanged();
             PrepareHeaderMappingForSelectedAction();
         }

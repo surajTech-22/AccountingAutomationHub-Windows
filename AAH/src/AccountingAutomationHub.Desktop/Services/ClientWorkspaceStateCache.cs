@@ -873,6 +873,20 @@ public sealed class ClientWorkspaceStateCache : IDisposable
                 TryLoadPersistedModule(clientId, financialYear, module, out var persisted, out var trusted) &&
                 IsGenerationCurrent(moduleKey, generation, moduleGeneration))
             {
+                var scopeKeyFast = Key(clientId, financialYear);
+                var isColdOverflow = _coldClientScopes.ContainsKey(scopeKeyFast);
+                if (isColdOverflow && trusted)
+                {
+                    // Cold overflow scopes are immediately evicted from RAM in finally;
+                    // when their disk cache is already verified current, skip wasted JSON deep-cloning
+                    // and UI notification broadcasts on startup.
+                    _readyModules[moduleKey] = 0;
+                    _authoritativeReadyModules[moduleKey] = 0;
+                    _moduleFailureCounts.TryRemove(moduleKey, out _);
+                    _startupAuthoritativePending.TryRemove(moduleKey, out _);
+                    return;
+                }
+
                 TryPublishModule(clientId, financialYear, module, moduleKey, generation,
                     moduleGeneration, persisted, trusted, out _);
 

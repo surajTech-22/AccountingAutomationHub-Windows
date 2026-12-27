@@ -18,7 +18,7 @@ public sealed class WorkNotificationAgentService : IDisposable
     public WorkNotificationAgentService(App app)
     {
         _app = app;
-        _timer = new System.Threading.Timer(_ => _ = PollAsync(), null, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(3));
+        _timer = new System.Threading.Timer(_ => _ = PollAsync(), null, TimeSpan.FromSeconds(6), TimeSpan.FromSeconds(12));
     }
 
     private async Task PollAsync()
@@ -26,6 +26,7 @@ public sealed class WorkNotificationAgentService : IDisposable
         if (_disposed || Interlocked.Exchange(ref _running, 1) == 1) return;
         try
         {
+            if (!NetworkClientRuntime.IsNetworkClient && _app.SecureLanServer?.IsRunning != true) return;
             IReadOnlyList<WorkTaskRecord> tasks;
             IReadOnlyList<ApprovalRequestRecord> approvals;
             var current = NetworkClientRuntime.IsNetworkClient ? NetworkClientRuntime.UserName : Environment.UserName;

@@ -34,12 +34,12 @@ public static class NetworkClientSelfUpdateService
         var zipPath = Path.Combine(updateRoot, "AAHNetworkClient.zip");
         await api.DownloadWindowsPackageAsync(zipPath).ConfigureAwait(true);
 
-        var actualHash = ComputeSha256(zipPath);
+        var actualHash = await Task.Run(() => ComputeSha256(zipPath)).ConfigureAwait(true);
         if (!actualHash.Equals(metadata.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Main Server update verification failed. Expected SHA-256 {metadata.Sha256}, received {actualHash}.");
 
         var stage = Path.Combine(updateRoot, "stage");
-        ExtractSafe(zipPath, stage);
+        await Task.Run(() => ExtractSafe(zipPath, stage)).ConfigureAwait(true);
         var stagedExe = Path.Combine(stage, "AccountingAutomationHub.exe");
         var networkMarker = Path.Combine(stage, "AAH_NETWORK_CLIENT_MODE");
         var roleMarker = Path.Combine(stage, InstallationRoleService.MarkerFileName);

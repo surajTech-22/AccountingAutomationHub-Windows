@@ -2157,6 +2157,11 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         MobileInvoiceQueueItem? nextSelected = null;
         if (!string.IsNullOrWhiteSpace(selectedId))
             nextSelected = rows.FirstOrDefault(x => x.ScanId.Equals(selectedId, StringComparison.OrdinalIgnoreCase));
+        if (nextSelected is null && !string.IsNullOrWhiteSpace(_preferredNextVisibleScanId))
+        {
+            nextSelected = rows.FirstOrDefault(x => x.ScanId.Equals(_preferredNextVisibleScanId, StringComparison.OrdinalIgnoreCase));
+        }
+        _preferredNextVisibleScanId = string.Empty;
         if (nextSelected is null && _preferredQueueIndex >= 0 && rows.Length > 0)
         {
             var clamped = Math.Clamp(_preferredQueueIndex, 0, rows.Length - 1);
@@ -2753,6 +2758,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
             SetHeader("sgstTotal", JAmt(doc["sgstTotal"]));
             SetHeader("igstTotal", JAmt(doc["igstTotal"]));
             SetHeader("cessTotal", JAmt(doc["cessTotal"]));
+            if (doc["otherCharges"] is not null) SetHeader("otherCharges", JAmt(doc["otherCharges"]));
             SetHeader("creditNoteTotal", combinedReloadedDed.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture));
             SetHeader("roundOff", JAmt(doc["roundOff"]));
             SetHeader("invoiceTotal", JAmt(doc["invoiceTotal"]));
@@ -3284,9 +3290,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         {
             if (client is not null && client.Id > 0 && !string.IsNullOrWhiteSpace(client.FinancialYear))
             {
-                var rules = new SqlitePartyLedgerMappingRepository().GetRules(client.Id, client.FinancialYear, module);
-                var masters = new SqliteMasterRepository().Get(client.Id, client.FinancialYear, includeArchived: false);
-                partyCandidates = PartyLedgerMatcher.FilterPartyCandidates(module, masters);
+                var (rules, cachedCandidates) = GetCachedPartyLedgerContext(client.Id, client.FinancialYear, module);
+                partyCandidates = cachedCandidates;
                 partyMatch = PartyLedgerMatcher.Match(partyName, gstin, rules, partyCandidates);
             }
         }
@@ -3470,7 +3475,35 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         return result;
     }
 
+    private string _partyCacheKey = string.Empty;
+    private DateTime _partyCacheUtc = DateTime.MinValue;
+    private IReadOnlyList<PartyLedgerMappingRule> _cachedPartyRules = [];
+    private IReadOnlyList<PartyLedgerCandidate> _cachedPartyCandidates = [];
+
+    private (IReadOnlyList<PartyLedgerMappingRule> Rules, IReadOnlyList<PartyLedgerCandidate> Candidates) GetCachedPartyLedgerContext(
+        long clientId,
+        string financialYear,
+        string module)
+    {
+        var key = $"{clientId}|{financialYear.Trim()}|{module}";
+        var now = DateTime.UtcNow;
+        if (string.Equals(_partyCacheKey, key, StringComparison.OrdinalIgnoreCase) &&
+            (now - _partyCacheUtc).TotalSeconds < 15)
+        {
+            return (_cachedPartyRules, _cachedPartyCandidates);
+        }
+        var rules = new SqlitePartyLedgerMappingRepository().GetRules(clientId, financialYear, module);
+        var masters = new SqliteMasterRepository().Get(clientId, financialYear, includeArchived: false);
+        var candidates = PartyLedgerMatcher.FilterPartyCandidates(module, masters);
+        _partyCacheKey = key;
+        _partyCacheUtc = now;
+        _cachedPartyRules = rules;
+        _cachedPartyCandidates = candidates;
+        return (rules, candidates);
+    }
+
     private int _preferredQueueIndex = -1;
+    private string _preferredNextVisibleScanId = string.Empty;
 
     private void CompleteCurrent(bool confirmed, bool allowNoteAdjustmentPosting = false, bool fromQuickCard = false)
     {
@@ -3489,6 +3522,19 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
                     ActionNotice?.Invoke("Cannot Confirm Yet", reason);
                     return;
                 }
+            }
+            var visibleBeforeComplete = GetSortedVisibleQueue();
+            var visibleIdx = visibleBeforeComplete.IndexOf(scan);
+            if (visibleIdx >= 0 && visibleBeforeComplete.Count > 1)
+            {
+                var nextVisible = visibleIdx + 1 < visibleBeforeComplete.Count
+                    ? visibleBeforeComplete[visibleIdx + 1]
+                    : visibleBeforeComplete[visibleIdx - 1];
+                _preferredNextVisibleScanId = nextVisible.ScanId;
+            }
+            else
+            {
+                _preferredNextVisibleScanId = string.Empty;
             }
             _preferredQueueIndex = Queue.IndexOf(scan);
             var confirmedLabel = !string.IsNullOrWhiteSpace(scan.Counterparty) || !string.IsNullOrWhiteSpace(scan.InvoiceNumber)
@@ -4437,7 +4483,7 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
 
     private bool CanNavigateInvoice(int delta)
     {
-        var visible = QueueView.Cast<MobileInvoiceQueueItem>().ToList();
+        var visible = GetSortedVisibleQueue();
         if (visible.Count == 0) return false;
         if (SelectedScan is null) return delta > 0;
         var idx = visible.IndexOf(SelectedScan);
@@ -5235,7 +5281,6 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         else if (_timingTimer.IsEnabled)
         {
             _timingTimer.Stop();
-        _mobileLinkRefreshDebounceTimer?.Stop();
         }
     }
 

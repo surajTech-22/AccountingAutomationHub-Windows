@@ -97,6 +97,7 @@ public partial class AuditWorkspaceView : UserControl
 
         _teamClientContext ??= new ActiveClientContext();
         _teamViewModel ??= new TeamViewModel(_teamClientContext);
+        _teamViewModel.SetPollingActive(true);
         _chatWindow = new Window
         {
             Title = "Accounting Automation Hub · Team & Chat",
@@ -109,7 +110,13 @@ public partial class AuditWorkspaceView : UserControl
             Background = (System.Windows.Media.Brush)FindResource("AppBackgroundBrush"),
             Content = new TeamView { DataContext = _teamViewModel }
         };
-        _chatWindow.Closed += (_, _) => _chatWindow = null;
+        _chatWindow.Closed += (_, _) =>
+        {
+            _chatWindow = null;
+            _teamViewModel?.SetPollingActive(false);
+            _teamViewModel?.Dispose();
+            _teamViewModel = null;
+        };
         _chatWindow.Show();
     }
 

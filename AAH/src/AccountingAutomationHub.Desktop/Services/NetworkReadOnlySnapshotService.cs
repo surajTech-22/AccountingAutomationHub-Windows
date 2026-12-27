@@ -215,11 +215,14 @@ public sealed class NetworkReadOnlySnapshotService
                                 Execute(connection, transaction, $"DELETE FROM [{Escape(table)}] WHERE ClientId NOT IN ({list});");
                         }
 
-                        Stage(diagnostic, "Scrub Main Server security tables", "Removing users, credentials, sessions, devices, package registry and server audit data from LAN copy.");
+                        Stage(diagnostic, "Scrub Main Server security tables", "Removing users, credentials, sessions, devices, package registry, enterprise control plane and server audit data from LAN copy.");
                         foreach (var table in new[]
                         {
                             "AppUsers","RolePermissions","UserClientAccess","LanDevices","DeviceClientAccess","NetworkCredentials",
-                            "NetworkSessions","NetworkLoginChallenges","FolderLinks","DistributionTickets","ServerPackageRegistry","ServerSecurityEvents","ServerArchivedFiles"
+                            "NetworkSessions","NetworkLoginChallenges","FolderLinks","DistributionTickets","ServerPackageRegistry","ServerSecurityEvents","ServerArchivedFiles",
+                            "AdminAuditChain","RemoteAssistSessions","RemoteAahCommands","DevicePosture","DevicePresence","DeviceTags",
+                            "DeploymentRings","DeviceUpdateRings","EnterpriseSecurityState","RemoteAssistDevicePolicies","DeviceGroups","DeviceGroupMembers","EnterprisePolicyRevisions",
+                            "VerifiedBackups"
                         })
                             if (TableExists(connection, table)) Execute(connection, transaction, $"DELETE FROM [{Escape(table)}];");
 

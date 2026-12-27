@@ -20,10 +20,16 @@
                                Style="{DynamicResource FieldHintStyle}" Margin="0,4,0,0"/>
                     <TextBlock Text="{Binding CurrentClientScopeText}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="11" Margin="0,4,0,0"/>
                 </StackPanel>
-                <Button Grid.Column="1" Content="Refresh Tally" Style="{DynamicResource SecondaryButtonStyle}" Command="{Binding RefreshCommand}" Padding="14,8" VerticalAlignment="Center"
-                        ToolTip="Foreground refresh: update the visible module/transaction view now."/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Content="Sync Pending Parties" Style="{DynamicResource SecondaryButtonStyle}" Command="{Binding FlushPendingPartyUpdatesCommand}" Padding="12,8" Margin="0,0,8,0"
+                            ToolTip="Flush queued party ledger address/GSTIN/PAN updates to the linked Tally company now."/>
+                    <Button Content="Refresh Tally" Style="{DynamicResource SecondaryButtonStyle}" Command="{Binding RefreshCommand}" Padding="14,8"
+                            ToolTip="Foreground refresh: update the visible module/transaction view now."/>
+                </StackPanel>
             </Grid>
         </Border>
+        <ProgressBar Grid.Row="0" VerticalAlignment="Bottom" Height="3" Margin="0,0,0,9" IsIndeterminate="True"
+                     Visibility="{Binding IsBusy, Converter={StaticResource BooleanToVisibilityConverter}}"/>
 
         <Border Grid.Row="1" Style="{DynamicResource DialogSectionCardStyle}" Margin="0,0,0,12">
             <Grid>

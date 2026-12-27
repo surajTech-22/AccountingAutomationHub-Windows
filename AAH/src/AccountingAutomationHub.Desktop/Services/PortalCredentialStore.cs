@@ -25,8 +25,16 @@ public static class PortalCredentialStore
     public static void Save(long clientId, string financialYear, PortalLoginKind portal, string userId, string password)
     {
         if (clientId <= 0) throw new ArgumentOutOfRangeException(nameof(clientId));
-        var target = Target(clientId, financialYear, portal);
-        var payload = (userId ?? string.Empty).Trim() + "\n" + (password ?? string.Empty);
+        var cleanUser = (userId ?? string.Empty).Trim();
+        var cleanPass = password ?? string.Empty;
+        WriteTarget(Target(clientId, financialYear, portal), cleanUser, cleanPass);
+        // Also persist at client level so rolling over to a new Financial Year preserves saved GST/IT portal logins.
+        WriteTarget(ClientTarget(clientId, portal), cleanUser, cleanPass);
+    }
+
+    private static void WriteTarget(string target, string userId, string password)
+    {
+        var payload = userId + "\n" + password;
         var bytes = Encoding.Unicode.GetBytes(payload);
         var blob = Marshal.AllocCoTaskMem(bytes.Length);
         try
@@ -39,7 +47,7 @@ public static class PortalCredentialStore
                 CredentialBlobSize = (uint)bytes.Length,
                 CredentialBlob = blob,
                 Persist = PersistLocalMachine,
-                UserName = (userId ?? string.Empty).Trim(),
+                UserName = userId,
                 AttributeCount = 0,
                 Attributes = IntPtr.Zero,
                 Comment = "Accounting Automation Hub portal login",
@@ -50,6 +58,9 @@ public static class PortalCredentialStore
         }
         finally
         {
+            // Zero unmanaged secret memory before releasing.
+            Array.Clear(bytes, 0, bytes.Length);
+            Marshal.Copy(bytes, 0, blob, bytes.Length);
             Marshal.FreeCoTaskMem(blob);
         }
     }
@@ -57,7 +68,16 @@ public static class PortalCredentialStore
     public static PortalCredential Load(long clientId, string financialYear, PortalLoginKind portal)
     {
         if (clientId <= 0) return new PortalCredential(string.Empty, string.Empty);
-        if (!CredRead(Target(clientId, financialYear, portal), CredTypeGeneric, 0, out var pointer))
+        var fyCred = ReadTarget(Target(clientId, financialYear, portal));
+        if (!string.IsNullOrWhiteSpace(fyCred.UserId) || !string.IsNullOrWhiteSpace(fyCred.Password))
+            return fyCred;
+        // Fallback to client-level credential so new FYs automatically inherit saved portal logins.
+        return ReadTarget(ClientTarget(clientId, portal));
+    }
+
+    private static PortalCredential ReadTarget(string target)
+    {
+        if (!CredRead(target, CredTypeGeneric, 0, out var pointer))
             return new PortalCredential(string.Empty, string.Empty);
         try
         {
@@ -80,6 +100,8 @@ public static class PortalCredentialStore
     {
         try { CredDelete(Target(clientId, financialYear, portal), CredTypeGeneric, 0); }
         catch { }
+        try { CredDelete(ClientTarget(clientId, portal), CredTypeGeneric, 0); }
+        catch { }
     }
 
     private static string Target(long clientId, string financialYear, PortalLoginKind portal)
@@ -87,6 +109,9 @@ public static class PortalCredentialStore
         var fy = new string((financialYear ?? string.Empty).Trim().Where(c => char.IsLetterOrDigit(c) || c is '-' or '_').ToArray());
         return $"AccountingAutomationHub.Portal.{portal}.Client{clientId}.FY{fy}";
     }
+
+    private static string ClientTarget(long clientId, PortalLoginKind portal) =>
+        $"AccountingAutomationHub.Portal.{portal}.Client{clientId}.Entity";
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct NativeCredential

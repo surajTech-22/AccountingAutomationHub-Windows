@@ -257,15 +257,41 @@ internal static class Program
 
             Log("UpdateHost querying latest stable GitHub release for " + tag +
                 "; installed files unchanged.");
-            using var response = await Http.GetAsync(ReleaseApi);
-            response.EnsureSuccessStatusCode();
-            using var releaseDoc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            var release = releaseDoc.RootElement;
-            if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean() ||
-                release.GetProperty("tag_name").GetString() != tag)
-                throw new InvalidDataException("The requested stable GitHub release is not current.");
-            var manifestUrl = GetAsset(release, ProtocolName, tag);
-            var archiveUrl = GetAsset(release, AssetName, tag);
+            string releaseJson;
+            using (var response = await Http.GetAsync(ReleaseApi))
+            {
+                response.EnsureSuccessStatusCode();
+                releaseJson = await response.Content.ReadAsStringAsync();
+            }
+            using var latestDoc = JsonDocument.Parse(releaseJson);
+            var release = latestDoc.RootElement;
+            JsonDocument? tagFallbackDoc = null;
+            Uri manifestUrl;
+            Uri archiveUrl;
+            try
+            {
+                if (release.GetProperty("tag_name").GetString() != tag)
+                {
+                    // /releases/latest can lag behind a newly published release on GitHub's CDN edge for 30-120s.
+                    // Verify directly against the pinned tag API endpoint while keeping all draft/prerelease/manifest/SHA256 gates.
+                    var tagUrl = $"https://api.github.com/repos/{Owner}/{Repository}/releases/tags/{Uri.EscapeDataString(tag)}";
+                    Log("UpdateHost /releases/latest returned '" + release.GetProperty("tag_name").GetString() +
+                        "'; verifying pinned tag endpoint for " + tag + ".");
+                    using var tagResp = await Http.GetAsync(tagUrl);
+                    tagResp.EnsureSuccessStatusCode();
+                    tagFallbackDoc = JsonDocument.Parse(await tagResp.Content.ReadAsStringAsync());
+                    release = tagFallbackDoc.RootElement;
+                }
+                if (release.GetProperty("draft").GetBoolean() || release.GetProperty("prerelease").GetBoolean() ||
+                    release.GetProperty("tag_name").GetString() != tag)
+                    throw new InvalidDataException("The requested stable GitHub release is not current.");
+                manifestUrl = GetAsset(release, ProtocolName, tag);
+                archiveUrl = GetAsset(release, AssetName, tag);
+            }
+            finally
+            {
+                tagFallbackDoc?.Dispose();
+            }
             using var manifestDoc = JsonDocument.Parse(await Http.GetStringAsync(manifestUrl));
             var manifest = manifestDoc.RootElement;
             if (manifest.GetProperty("protocol").GetString() != "AAH-GITHUB-AUTOUPDATE-v1" ||

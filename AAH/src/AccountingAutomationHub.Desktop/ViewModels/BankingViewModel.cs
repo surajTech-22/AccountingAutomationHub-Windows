@@ -5233,6 +5233,14 @@ public sealed class BankingViewModel : PageViewModel
                 ocrBatch = null;
             }
 
+            try
+            {
+                var financeRules = new AccountingAutomationHub.Infrastructure.Finance.SqliteFinanceControlRepository();
+                financeRules.Initialize();
+                financeRules.ApplyBankRules(client.Id, client.FinancialYear, onlyUnmapped: true);
+            }
+            catch { /* Best-effort Bank Rules auto-apply on manual import */ }
+
             CompleteBankImportBatch(
                 client,
                 aggregate,
@@ -5250,6 +5258,14 @@ public sealed class BankingViewModel : PageViewModel
                 BankImportErrorCode.E015_UnknownFailure,
                 exception.Message,
                 retryable: false));
+            try
+            {
+                var financeRules = new AccountingAutomationHub.Infrastructure.Finance.SqliteFinanceControlRepository();
+                financeRules.Initialize();
+                financeRules.ApplyBankRules(client.Id, client.FinancialYear, onlyUnmapped: true);
+            }
+            catch { /* Best-effort Bank Rules auto-apply on manual import */ }
+
             CompleteBankImportBatch(
                 client,
                 aggregate,
@@ -5379,6 +5395,14 @@ public sealed class BankingViewModel : PageViewModel
                     }
                 }
             }
+
+            try
+            {
+                var financeRules = new AccountingAutomationHub.Infrastructure.Finance.SqliteFinanceControlRepository();
+                financeRules.Initialize();
+                financeRules.ApplyBankRules(client.Id, client.FinancialYear, onlyUnmapped: true);
+            }
+            catch { /* Best-effort Bank Rules auto-apply on manual import */ }
 
             CompleteBankImportBatch(
                 client,

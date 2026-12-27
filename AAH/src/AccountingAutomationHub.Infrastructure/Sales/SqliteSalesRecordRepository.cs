@@ -2027,6 +2027,47 @@ public sealed class SqliteSalesRecordRepository :
             .Select(char.ToUpperInvariant)
             .ToArray());
 
+    public int DeleteRecords(long clientId, string financialYear, IEnumerable<long> recordIds)
+    {
+        ArgumentNullException.ThrowIfNull(recordIds);
+        var ids = recordIds.Where(id => id > 0).Distinct().ToArray();
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || ids.Length == 0) return 0;
+
+        using var connection = OpenConnection();
+        using var transaction = connection.BeginTransaction();
+        var deleted = 0;
+        foreach (var id in ids)
+        {
+            using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText =
+                "DELETE FROM SalesRecords WHERE Id=$Id AND ClientId=$ClientId AND FinancialYear=$FinancialYear;";
+            command.Parameters.AddWithValue("$Id", id);
+            command.Parameters.AddWithValue("$ClientId", clientId);
+            command.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
+            deleted += command.ExecuteNonQuery();
+        }
+
+        using (var cleanup = connection.CreateCommand())
+        {
+            cleanup.Transaction = transaction;
+            cleanup.CommandText =
+                """
+                DELETE FROM SalesImportBatches
+                WHERE ClientId=$ClientId
+                  AND FinancialYear=$FinancialYear
+                  AND NOT EXISTS
+                      (SELECT 1 FROM SalesRecords WHERE SalesRecords.BatchId=SalesImportBatches.Id);
+                """;
+            cleanup.Parameters.AddWithValue("$ClientId", clientId);
+            cleanup.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
+            cleanup.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
+        return deleted;
+    }
+
     public IReadOnlyList<StockProjectionSnapshot<SalesImportRecord>> GetStockProjectionSnapshots(long clientId, string financialYear)
     {
         using var connection = OpenConnection();

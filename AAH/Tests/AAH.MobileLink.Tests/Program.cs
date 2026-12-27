@@ -1474,6 +1474,7 @@ internal static class Program
             VerifyV400771DupInQueueConnectorAndRainbowScopeTest();
             VerifyV400774FuzzyBlankAndLiveEditDuplicateDetectionTest();
             VerifyV400779AutoQueueBackupPruningTest();
+            VerifyV400780FullAppWaves1To5Test();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -7141,5 +7142,30 @@ internal static class Program
         {
             try { if (Directory.Exists(tempInbox)) Directory.Delete(tempInbox, true); } catch { }
         }
+    }
+
+    private static void VerifyV400780FullAppWaves1To5Test()
+    {
+        // 1. Rate-limit bucket mapping fixes (/bootstrap -> auth, /api/v1/messages & /tasks & /approvals -> polling)
+        var (bootBucket, bootLimit) = SecureLanServerService.ClassifyRateLimitBucket(new Microsoft.AspNetCore.Http.PathString("/bootstrap/windows/abc"));
+        Check(bootBucket == "auth" && bootLimit == 40, $"Expected /bootstrap in auth(40), got {bootBucket}({bootLimit}).");
+        var (msgBucket, _) = SecureLanServerService.ClassifyRateLimitBucket(new Microsoft.AspNetCore.Http.PathString("/api/v1/messages"));
+        var (taskBucket, _) = SecureLanServerService.ClassifyRateLimitBucket(new Microsoft.AspNetCore.Http.PathString("/api/v1/tasks"));
+        var (ctrlBucket, _) = SecureLanServerService.ClassifyRateLimitBucket(new Microsoft.AspNetCore.Http.PathString("/api/v1/control/status"));
+        Check(msgBucket == "polling" && taskBucket == "polling" && ctrlBucket == "polling",
+            $"Expected collaboration/control endpoints in polling bucket, got {msgBucket}/{taskBucket}/{ctrlBucket}.");
+
+        // 2. Pinned GitHub tag API URL helper for CDN-lag fallback
+        var tagUrl = GitHubAutoUpdateService.BuildTagReleaseApiUrl("v4.0.0.780");
+        Check(tagUrl.Equals("https://api.github.com/repos/surajTech-22/AccountingAutomationHub-Windows/releases/tags/v4.0.0.780", StringComparison.Ordinal),
+            $"Unexpected pinned tag URL: {tagUrl}");
+
+        // 3. WorkTaskRecord ClientLabel prefers friendly name over raw ClientId
+        var task = new AccountingAutomationHub.Domain.Governance.WorkTaskRecord { ClientId = 18, ClientDisplayName = "BTC · Balaji Trading Co" };
+        Check(task.ClientLabel == "BTC · Balaji Trading Co", $"Expected friendly ClientLabel, got '{task.ClientLabel}'.");
+        var taskNoName = new AccountingAutomationHub.Domain.Governance.WorkTaskRecord { ClientId = 18 };
+        Check(taskNoName.ClientLabel == "Client #18", $"Expected fallback 'Client #18', got '{taskNoName.ClientLabel}'.");
+
+        Console.WriteLine("PASS: v4.0.0.780 Wave 1-5 rate-limit buckets, pinned tag fallback URL, and Work client label verified.");
     }
 }

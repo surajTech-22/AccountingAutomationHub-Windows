@@ -570,7 +570,7 @@ public sealed class FinanceControlCenterViewModel : PageViewModel, IDisposable
     private void SaveRecurring(){var c=_clientContext.CurrentClient;if(c is null)return;try{EditingRecurring.ClientId=c.Id;EditingRecurring.FinancialYear=c.FinancialYear;EditingRecurring.Name=AccountingText.DisplayName(EditingRecurring.Name);EditingRecurring.LedgerName=AccountingText.DisplayName(EditingRecurring.LedgerName);_repository.SaveRecurringTemplate(EditingRecurring);_repository.RecordAudit(c.Id,c.FinancialYear,"Finance Center","Recurring Cash Flow",EditingRecurring.Name,"Save","",$"{EditingRecurring.Direction} {EditingRecurring.Amount:0.00}");StatusText="Recurring cash-flow item saved.";RefreshAll();}catch(Exception ex){StatusText=$"Recurring item save failed: {ex.Message}";}}
     private void DeleteRecurring(){var c=_clientContext.CurrentClient;var row=SelectedRecurring;if(c is null||row is null)return;try{_repository.DeleteRecurringTemplate(row.Id,c.Id,c.FinancialYear);_repository.RecordAudit(c.Id,c.FinancialYear,"Finance Center","Recurring Cash Flow",row.Name,"Delete",row.Amount.ToString(CultureInfo.InvariantCulture),"");RefreshAll();}catch(Exception ex){StatusText=$"Delete failed: {ex.Message}";}}
 
-    private void NewApproval(){var c=_clientContext.CurrentClient;if(c is null)return;EditingApproval=new FinanceApprovalItem{ClientId=c.Id,FinancialYear=c.FinancialYear,Status="Pending",CreatedUtc=DateTime.UtcNow,UpdatedUtc=DateTime.UtcNow};}
+    private void NewApproval(){var c=_clientContext.CurrentClient;if(c is null)return;EditingApproval=new FinanceApprovalItem{ClientId=c.Id,FinancialYear=c.FinancialYear,RequestedBy=Environment.UserName,Status="Pending",CreatedUtc=DateTime.UtcNow,UpdatedUtc=DateTime.UtcNow};}
     private void EditSelectedApproval(){if(SelectedApproval is null)return;var r=SelectedApproval;EditingApproval=new FinanceApprovalItem{Id=r.Id,ClientId=r.ClientId,FinancialYear=r.FinancialYear,Module=r.Module,ActionType=r.ActionType,Reference=r.Reference,Amount=r.Amount,RequestedBy=r.RequestedBy,Status=r.Status,DecisionNote=r.DecisionNote,CreatedUtc=r.CreatedUtc,UpdatedUtc=r.UpdatedUtc};}
     private void SaveApproval()
     {
@@ -582,9 +582,19 @@ public sealed class FinanceControlCenterViewModel : PageViewModel, IDisposable
             EditingApproval.FinancialYear=c.FinancialYear;
             EditingApproval.Module=AccountingText.DisplayName(EditingApproval.Module);
             EditingApproval.ActionType=AccountingText.DisplayName(EditingApproval.ActionType);
-            EditingApproval.RequestedBy=string.IsNullOrWhiteSpace(EditingApproval.RequestedBy)
-                ? Environment.UserName
-                : AccountingText.DisplayName(EditingApproval.RequestedBy);
+            // Enforce Maker-Checker integrity: new requests always record the authenticated user;
+            // editing an existing request never allows spoofing RequestedBy to bypass self-approval checks.
+            if (EditingApproval.Id <= 0)
+            {
+                EditingApproval.RequestedBy = Environment.UserName;
+            }
+            else
+            {
+                var existing = Approvals.FirstOrDefault(a => a.Id == EditingApproval.Id);
+                EditingApproval.RequestedBy = existing is not null && !string.IsNullOrWhiteSpace(existing.RequestedBy)
+                    ? existing.RequestedBy
+                    : Environment.UserName;
+            }
             if (!EditingApproval.Status.Equals("Pending", StringComparison.OrdinalIgnoreCase))
             {
                 if (!_governanceRepository.HasPermission(Environment.UserName, GovernancePermissions.Approve))

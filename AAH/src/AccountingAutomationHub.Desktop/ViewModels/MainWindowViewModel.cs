@@ -1396,6 +1396,55 @@ public sealed class MainWindowViewModel :
         ApplicationState = result.Message;
     }
 
+    private readonly Stack<string> _navBackStack = new();
+    private readonly Stack<string> _navForwardStack = new();
+    private bool _suppressNavHistory;
+    private RelayCommand? _navigateBackCommand;
+    private RelayCommand? _navigateForwardCommand;
+
+    public string AppVersionDisplay =>
+        System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(4) ?? "4.0.0";
+
+    public RelayCommand NavigateBackCommand =>
+        _navigateBackCommand ??= new RelayCommand(NavigateBack, () => _navBackStack.Count > 0);
+
+    public RelayCommand NavigateForwardCommand =>
+        _navigateForwardCommand ??= new RelayCommand(NavigateForward, () => _navForwardStack.Count > 0);
+
+    private void NavigateBack()
+    {
+        if (_navBackStack.Count == 0) return;
+        var currentTitle = _selectedNavigationItem?.Title;
+        var target = _navBackStack.Pop();
+        if (!string.IsNullOrWhiteSpace(currentTitle))
+            _navForwardStack.Push(currentTitle);
+        _suppressNavHistory = true;
+        try { NavigateAnywhere(target); }
+        finally
+        {
+            _suppressNavHistory = false;
+            NavigateBackCommand.RaiseCanExecuteChanged();
+            NavigateForwardCommand.RaiseCanExecuteChanged();
+        }
+    }
+
+    private void NavigateForward()
+    {
+        if (_navForwardStack.Count == 0) return;
+        var currentTitle = _selectedNavigationItem?.Title;
+        var target = _navForwardStack.Pop();
+        if (!string.IsNullOrWhiteSpace(currentTitle))
+            _navBackStack.Push(currentTitle);
+        _suppressNavHistory = true;
+        try { NavigateAnywhere(target); }
+        finally
+        {
+            _suppressNavHistory = false;
+            NavigateBackCommand.RaiseCanExecuteChanged();
+            NavigateForwardCommand.RaiseCanExecuteChanged();
+        }
+    }
+
     public NavigationItem? SelectedNavigationItem
     {
         get => _selectedNavigationItem;
@@ -1403,8 +1452,25 @@ public sealed class MainWindowViewModel :
         {
             if (HasBranchWorkspaces && value is not null && !NavigationItems.Contains(value))
                 return;
+            var previousTitle = _selectedNavigationItem?.Title;
             if (!SetProperty(ref _selectedNavigationItem, value))
                 return;
+            if (!_suppressNavHistory &&
+                !string.IsNullOrWhiteSpace(previousTitle) &&
+                value is not null &&
+                !previousTitle.Equals(value.Title, StringComparison.OrdinalIgnoreCase))
+            {
+                _navBackStack.Push(previousTitle);
+                if (_navBackStack.Count > 40)
+                {
+                    var keep = _navBackStack.Take(40).Reverse().ToArray();
+                    _navBackStack.Clear();
+                    foreach (var item in keep) _navBackStack.Push(item);
+                }
+                _navForwardStack.Clear();
+                NavigateBackCommand.RaiseCanExecuteChanged();
+                NavigateForwardCommand.RaiseCanExecuteChanged();
+            }
             if (value is null)
             {
                 _selectedNavigationPage = null;
@@ -1427,6 +1493,14 @@ public sealed class MainWindowViewModel :
         }
     }
 
+    private bool _teamChatPopupOpen;
+
+    internal void SetTeamChatPopupOpen(bool open)
+    {
+        _teamChatPopupOpen = open;
+        _teamViewModel?.SetPollingActive(open || ReferenceEquals(_currentPage, _teamViewModel));
+    }
+
     public PageViewModel? CurrentPage
     {
         get => _currentPage;
@@ -1436,6 +1510,8 @@ public sealed class MainWindowViewModel :
             {
                 OnPropertyChanged(nameof(WorkspacePageTitle));
                 OnPropertyChanged(nameof(WorkspacePageSubtitle));
+                _workViewModel?.SetPollingActive(ReferenceEquals(value, _workViewModel));
+                _teamViewModel?.SetPollingActive(_teamChatPopupOpen || ReferenceEquals(value, _teamViewModel));
             }
         }
     }

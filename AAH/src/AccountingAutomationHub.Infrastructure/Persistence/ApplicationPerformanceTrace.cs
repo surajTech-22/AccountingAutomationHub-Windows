@@ -22,16 +22,17 @@ public static class ApplicationPerformanceTrace
     {
         try
         {
-            using var process = Process.GetCurrentProcess();
+            // Avoid Process.Threads.Count on the 1s UI heartbeat (triggers expensive kernel NtQuerySystemInformation);
+            // use cheap Environment.WorkingSet + GC managed bytes + ThreadPool.ThreadCount instead.
             var line = string.Join(",", new[]
             {
                 Csv(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture)),
                 Csv(operation),
                 durationMs.ToString("0.0", CultureInfo.InvariantCulture),
                 Environment.CurrentManagedThreadId.ToString(CultureInfo.InvariantCulture),
-                process.WorkingSet64.ToString(CultureInfo.InvariantCulture),
-                process.PrivateMemorySize64.ToString(CultureInfo.InvariantCulture),
-                process.Threads.Count.ToString(CultureInfo.InvariantCulture),
+                Environment.WorkingSet.ToString(CultureInfo.InvariantCulture),
+                GC.GetTotalMemory(false).ToString(CultureInfo.InvariantCulture),
+                ThreadPool.ThreadCount.ToString(CultureInfo.InvariantCulture),
                 Csv(detail)
             });
             Pending.Enqueue(line);

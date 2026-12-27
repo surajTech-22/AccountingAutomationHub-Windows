@@ -57,10 +57,23 @@ public sealed class TeamViewModel : PageViewModel, IDisposable
         DownloadSharedFileCommand=new AsyncRelayCommand(DownloadSharedFileAsync,()=>SelectedSharedFile is not null);
         OpenSharedFolderCommand=new RelayCommand(OpenSharedFolder,()=>!NetworkClientRuntime.IsNetworkClient);
         _clientContext.PropertyChanged+=(_,_)=>{OnPropertyChanged(nameof(ContextText));OpenClientChatCommand.RaiseCanExecuteChanged();InsertClientContextCommand.RaiseCanExecuteChanged();BuildConversations();};
-        _refreshTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromSeconds(2)};
+        // Adaptive polling: poll every 4s only while Team/Chat is visible or popped out.
+        _refreshTimer=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromSeconds(4)};
         _refreshTimer.Tick+=async (_,_)=>await RefreshAsync(silent:true);
-        _refreshTimer.Start();
-        _=RefreshAsync();
+    }
+
+    public void SetPollingActive(bool active)
+    {
+        if (_disposed) return;
+        if (active)
+        {
+            if (!_refreshTimer.IsEnabled) _refreshTimer.Start();
+            _ = RefreshAsync(silent: true);
+        }
+        else if (_refreshTimer.IsEnabled)
+        {
+            _refreshTimer.Stop();
+        }
     }
 
     public ObservableCollection<CollaborationMessageRecord> Messages{get;}

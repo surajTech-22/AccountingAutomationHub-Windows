@@ -42,6 +42,9 @@ internal static class MobileSupplierMemoryStore
         string PreferredRecognitionMode,
         string LastConfirmedUtc);
 
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> InitializedDbPaths =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private static SqliteConnection OpenConnection()
     {
         var dbPath = DatabasePath;
@@ -49,9 +52,10 @@ internal static class MobileSupplierMemoryStore
         var conn = new SqliteConnection($"Data Source={dbPath};Pooling=False;");
         conn.Open();
         using var pragma = conn.CreateCommand();
-        pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;";
+        pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;";
         pragma.ExecuteNonQuery();
-        EnsureSchema(conn);
+        if (InitializedDbPaths.TryAdd(dbPath, 0))
+            EnsureSchema(conn);
         return conn;
     }
 

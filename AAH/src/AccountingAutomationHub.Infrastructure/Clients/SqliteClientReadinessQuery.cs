@@ -33,8 +33,7 @@ public static class SqliteClientReadinessQuery
         var result = new Dictionary<(long ClientId, string FinancialYear), (int Bank, int TwoB)>();
         try
         {
-            using var connection = new SqliteConnection(builder.ToString());
-            connection.Open();
+            using var connection = SqliteConnectionPolicy.OpenReadOnly(builder.ToString());
 
             var hasBank = false;
             var hasPurchase = false;

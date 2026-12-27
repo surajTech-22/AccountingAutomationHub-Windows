@@ -21,6 +21,7 @@ using System.Windows.Media;
 using AccountingAutomationHub.Desktop.Views;
 using AccountingAutomationHub.Domain.Common;
 using AccountingAutomationHub.Domain.Purchases;
+using AccountingAutomationHub.Domain.Sales;
 using AccountingAutomationHub.Infrastructure.Settings;
 
 namespace AccountingAutomationHub.Desktop.Behaviors;
@@ -1413,7 +1414,9 @@ public static class DataGridColumnFilterBehavior
         if (explicitPath.Length > 0)
         {
             return IsAllowedPurchaseTotal(rows, explicitPath) &&
+                   IsAllowedSalesTotal(rows, explicitPath) &&
                    (TrySumPurchaseInvoiceLevel(rows, explicitPath, out total) ||
+                    TrySumSalesInvoiceLevel(rows, explicitPath, out total) ||
                     TrySumVisibleRows(rows, explicitPath, out total));
         }
 
@@ -1426,7 +1429,9 @@ public static class DataGridColumnFilterBehavior
         {
             var path = boundPath.Trim();
             if (IsAllowedPurchaseTotal(rows, path) &&
+                IsAllowedSalesTotal(rows, path) &&
                 (TrySumPurchaseInvoiceLevel(rows, path, out total) ||
+                 TrySumSalesInvoiceLevel(rows, path, out total) ||
                  TrySumVisibleRows(rows, path, out total)))
                 return true;
         }
@@ -1434,7 +1439,9 @@ public static class DataGridColumnFilterBehavior
         var sortPath = column.SortMemberPath?.Trim() ?? string.Empty;
         if (sortPath.Length > 0 &&
             IsAllowedPurchaseTotal(rows, sortPath) &&
+            IsAllowedSalesTotal(rows, sortPath) &&
             (TrySumPurchaseInvoiceLevel(rows, sortPath, out total) ||
+             TrySumSalesInvoiceLevel(rows, sortPath, out total) ||
              TrySumVisibleRows(rows, sortPath, out total)))
             return true;
 
@@ -1468,6 +1475,10 @@ public static class DataGridColumnFilterBehavior
         nameof(PurchaseImportRecord.Sgst),
         nameof(PurchaseImportRecord.Cess),
         nameof(PurchaseImportRecord.RoundOff),
+        nameof(PurchaseImportRecord.ActualQuantity),
+        nameof(PurchaseImportRecord.BilledQuantity),
+        nameof(PurchaseImportRecord.ItemAmount),
+        nameof(PurchaseImportRecord.PostTaxDiscount),
         nameof(PurchaseImportRecord.TwoBInvoiceValue),
         nameof(PurchaseImportRecord.TwoBTaxableValue),
         nameof(PurchaseImportRecord.TwoBIgst),
@@ -1480,11 +1491,85 @@ public static class DataGridColumnFilterBehavior
         nameof(PurchaseImportRecord.DifferenceSgst)
     };
 
+    private static readonly HashSet<string> SalesInvoiceLevelTotalPaths = new(StringComparer.OrdinalIgnoreCase)
+    {
+        nameof(SalesImportRecord.DocumentValue)
+    };
+
+    private static readonly HashSet<string> SalesMonetaryTotalPaths = new(StringComparer.OrdinalIgnoreCase)
+    {
+        nameof(SalesImportRecord.DocumentValue),
+        nameof(SalesImportRecord.TaxableValue),
+        nameof(SalesImportRecord.Igst),
+        nameof(SalesImportRecord.Cgst),
+        nameof(SalesImportRecord.Sgst),
+        nameof(SalesImportRecord.Cess),
+        nameof(SalesImportRecord.RoundOff),
+        nameof(SalesImportRecord.ActualQuantity),
+        nameof(SalesImportRecord.BilledQuantity),
+        nameof(SalesImportRecord.ItemAmount),
+        nameof(SalesImportRecord.AccountingAmount),
+        nameof(SalesImportRecord.DiscountAmount)
+    };
+
     private static bool IsPurchaseGridRows(IReadOnlyCollection<object> rows) =>
         rows.Count > 0 && rows.All(row => row is PurchaseImportRecord);
 
+    private static bool IsSalesGridRows(IReadOnlyCollection<object> rows) =>
+        rows.Count > 0 && rows.All(row => row is SalesImportRecord);
+
     private static bool IsAllowedPurchaseTotal(IReadOnlyCollection<object> rows, string path) =>
         !IsPurchaseGridRows(rows) || PurchaseMonetaryTotalPaths.Contains(path);
+
+    private static bool IsAllowedSalesTotal(IReadOnlyCollection<object> rows, string path) =>
+        !IsSalesGridRows(rows) || SalesMonetaryTotalPaths.Contains(path);
+
+    private static bool TrySumSalesInvoiceLevel(
+        IReadOnlyCollection<object> rows,
+        string path,
+        out decimal total)
+    {
+        total = 0m;
+        if (!SalesInvoiceLevelTotalPaths.Contains(path) ||
+            rows.Count == 0 ||
+            rows.Any(row => row is not SalesImportRecord))
+            return false;
+
+        var any = false;
+        foreach (var group in rows
+                     .Cast<SalesImportRecord>()
+                     .GroupBy(BuildSalesDocumentTotalKey, StringComparer.OrdinalIgnoreCase))
+        {
+            var value = ReadPath(group.First(), path);
+            if (value is null) continue;
+            try
+            {
+                if (value is byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal)
+                {
+                    total += Convert.ToDecimal(value, CultureInfo.InvariantCulture);
+                    any = true;
+                }
+            }
+            catch
+            {
+                total = 0m;
+                return false;
+            }
+        }
+
+        total = Math.Round(total, 2, MidpointRounding.AwayFromZero);
+        return any;
+    }
+
+    private static string BuildSalesDocumentTotalKey(SalesImportRecord row) =>
+        string.Join(
+            "\u001f",
+            (row.ClientGstin ?? string.Empty).Trim(),
+            (row.CustomerGstin ?? string.Empty).Trim(),
+            (row.CustomerName ?? string.Empty).Trim(),
+            (row.DocumentType ?? string.Empty).Trim(),
+            (row.DocumentNumber ?? string.Empty).Trim(),
+            row.DocumentDate?.ToString("yyyyMMdd", CultureInfo.InvariantCulture) ?? string.Empty);
 
     private static bool TrySumPurchaseInvoiceLevel(
         IReadOnlyCollection<object> rows,

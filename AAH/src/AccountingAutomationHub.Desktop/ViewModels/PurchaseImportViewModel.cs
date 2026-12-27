@@ -135,7 +135,7 @@ public sealed class PurchaseImportViewModel :
 
         _liveEditSaveTimer = new DispatcherTimer
         {
-            Interval = TimeSpan.FromMilliseconds(250)
+            Interval = TimeSpan.FromMilliseconds(850)
         };
         _liveEditSaveTimer.Tick += OnLiveEditSaveTimerTick;
 

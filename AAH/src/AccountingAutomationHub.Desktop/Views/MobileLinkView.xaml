@@ -1474,12 +1474,12 @@
                 <!-- Optional Side-by-Side Photo Split Pane (when ◫ Side-by-Side Photo is toggled ON in Full-Width Verification Overlay) -->
                 <Grid>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="540" MinWidth="300" MaxWidth="900"/>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
 
-                    <Border Grid.Column="0" Width="540" MinWidth="300" MaxWidth="900" Background="#0F172A" CornerRadius="6" Margin="0,0,2,0"
+                    <Border Grid.Column="0" Background="#0F172A" CornerRadius="6" Margin="0,0,2,0"
                             Visibility="{Binding SideBySidePhotoVisibility}" ClipToBounds="True">
                         <DockPanel>
                             <Border DockPanel.Dock="Top" Background="#1E293B" Padding="7,3.5" BorderBrush="#334155" BorderThickness="0,0,0,1">

@@ -15,7 +15,14 @@ public sealed class PortalLoginsViewModel : PageViewModel
     private readonly ActiveClientContext _clientContext;
     private readonly IClientPreferenceRepository _preferences;
     private readonly BackgroundAutomationService _automation;
+    private readonly AccountingAutomationHub.Infrastructure.Governance.SqliteGovernanceRepository _governanceRepository = new();
     private readonly ChromePortalLoginService _chrome = new();
+
+    public bool CanManagePortalCredentials =>
+        DesktopPermissionService.CanMutateAccounting(_governanceRepository, AccountingAutomationHub.Domain.Governance.GovernancePermissions.EditAccounting) ||
+        DesktopPermissionService.HasPermission(_governanceRepository, AccountingAutomationHub.Domain.Governance.GovernancePermissions.ManageUsers);
+
+    public bool IsPortalCredentialsReadOnly => !CanManagePortalCredentials;
 
     private string _gstUserId = string.Empty;
     private string _gstPassword = string.Empty;
@@ -40,10 +47,10 @@ public sealed class PortalLoginsViewModel : PageViewModel
         _clientContext = clientContext;
         _preferences = preferences;
         _automation = automation;
-        SaveGstCommand = new RelayCommand(() => Save(PortalLoginKind.Gst));
-        SaveIncomeTaxCommand = new RelayCommand(() => Save(PortalLoginKind.IncomeTax));
-        LoginGstCommand = new AsyncRelayCommand(() => LoginAsync(PortalLoginKind.Gst));
-        LoginIncomeTaxCommand = new AsyncRelayCommand(() => LoginAsync(PortalLoginKind.IncomeTax));
+        SaveGstCommand = new RelayCommand(() => Save(PortalLoginKind.Gst), () => CanManagePortalCredentials);
+        SaveIncomeTaxCommand = new RelayCommand(() => Save(PortalLoginKind.IncomeTax), () => CanManagePortalCredentials);
+        LoginGstCommand = new AsyncRelayCommand(() => LoginAsync(PortalLoginKind.Gst), () => CanManagePortalCredentials);
+        LoginIncomeTaxCommand = new AsyncRelayCommand(() => LoginAsync(PortalLoginKind.IncomeTax), () => CanManagePortalCredentials);
         OpenCredentialFileCommand = new RelayCommand(OpenCredentialFile);
         RefreshCommand = new RelayCommand(PrepareForDisplay);
         _chrome.SessionStatusChanged += OnSessionStatusChanged;
@@ -161,11 +168,24 @@ public sealed class PortalLoginsViewModel : PageViewModel
         ItMessage = _preferences.Get(client.Id, ItPrefix + "LastMessage");
         if (string.IsNullOrWhiteSpace(GstMessage)) GstMessage = "Save credentials, then choose Login.";
         if (string.IsNullOrWhiteSpace(ItMessage)) ItMessage = "Save credentials, then choose Login.";
-        StatusText = $"{client.ClientName} • FY {client.FinancialYear}. Chrome fills credentials and stops before final authentication.";
+        OnPropertyChanged(nameof(CanManagePortalCredentials));
+        OnPropertyChanged(nameof(IsPortalCredentialsReadOnly));
+        SaveGstCommand.RaiseCanExecuteChanged();
+        SaveIncomeTaxCommand.RaiseCanExecuteChanged();
+        LoginGstCommand.RaiseCanExecuteChanged();
+        LoginIncomeTaxCommand.RaiseCanExecuteChanged();
+        StatusText = CanManagePortalCredentials
+            ? $"{client.ClientName} • FY {client.FinancialYear}. Credentials carry across FYs; Chrome fills credentials and stops before final authentication."
+            : $"{client.ClientName} • FY {client.FinancialYear}. Read-only role: portal passwords are masked and cannot be revealed or modified.";
     }
 
     private void Save(PortalLoginKind portal)
     {
+        if (!CanManagePortalCredentials)
+        {
+            StatusText = DesktopPermissionService.DeniedMessage(_governanceRepository, "save portal credentials", accountingMutation: true);
+            return;
+        }
         var client = _clientContext.CurrentClient;
         if (client is null) { StatusText = "Open a Client/FY first."; return; }
         var credential = portal == PortalLoginKind.Gst
@@ -180,6 +200,11 @@ public sealed class PortalLoginsViewModel : PageViewModel
 
     private async Task LoginAsync(PortalLoginKind portal)
     {
+        if (!CanManagePortalCredentials)
+        {
+            StatusText = DesktopPermissionService.DeniedMessage(_governanceRepository, "launch portal login", accountingMutation: true);
+            return;
+        }
         Save(portal);
         var result = portal == PortalLoginKind.Gst
             ? await _chrome.PrepareAsync(portal, GstUserId, GstPassword).ConfigureAwait(true)

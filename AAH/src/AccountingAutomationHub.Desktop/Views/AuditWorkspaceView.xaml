@@ -12,7 +12,7 @@
         PreviewKeyDown="AuditWorkspaceView_PreviewKeyDown">
 <Grid>
     <Grid.RowDefinitions>
-        <RowDefinition Height="46"/>
+        <RowDefinition Height="50"/>
         <RowDefinition Height="*"/>
     </Grid.RowDefinitions>
 
@@ -26,9 +26,7 @@
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="14,0,0,0">
-                <Border Width="25" Height="25" Background="{DynamicResource AccentBrush}" CornerRadius="7">
-                    <TextBlock Text="A" Foreground="White" FontWeight="Bold" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                </Border>
+                <ContentControl Content="AAH" ContentTemplate="{StaticResource AahBrandMarkTemplate}" Width="26" Height="26"/>
                 <TextBlock Text="Accounting Automation Hub" Margin="9,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="13"/>
                 <Border Background="{DynamicResource AccentSoftBrush}" CornerRadius="8" Padding="6,2" Margin="8,0,0,0" VerticalAlignment="Center">
                     <TextBlock Text="AUDIT" Foreground="{DynamicResource AccentBrush}" FontWeight="Bold" FontSize="10"/>
@@ -126,8 +124,7 @@
                         <TextBlock Text="{Binding CurrentPageSubtitle, Mode=OneWay}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="12" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
                     </StackPanel>
                     <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                        <Button Content="WORKSPACE" Command="{Binding SwitchToAccountingCommand}" Focusable="False" Padding="11,6" Margin="0,0,8,0" ToolTip="Return to the Accounting / Audit workspace selector"/>
-                        <Button Content="LOGOUT" Command="{Binding LogoutCommand}" Focusable="False" Padding="11,6" Margin="0,0,8,0"/>
+                        <Button Content="WORKSPACE" Command="{Binding SwitchToAccountingCommand}" Focusable="False" Padding="11,6" Margin="0,0,8,0" ToolTip="Return to the Accounting / Audit / Income Tax workspace selector"/>
                         <Button Content="Undo" Click="Undo_Click" Focusable="False" Padding="11,6" Margin="0,0,8,0" ToolTip="Undo the current editor/grid change (Ctrl+Z)"/>
                         <Button Content="Calculator" Click="Calculator_Click" Focusable="False" Padding="11,6" Margin="0,0,8,0" ToolTip="Open the universal calculator (Ctrl+Alt+C)"/>
                         <Button Content="Chat" Click="Chat_Click" Focusable="False" Padding="11,6" ToolTip="Open Team &amp; Chat"/>
@@ -232,7 +229,7 @@
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding IsGroupSummary}" Value="True">
                                                 <Setter Property="FontWeight" Value="SemiBold"/>
-                                                <Setter Property="Background" Value="#F3F4F6"/>
+                                                <Setter Property="Background" Value="{DynamicResource SurfaceAltBrush}"/>
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>

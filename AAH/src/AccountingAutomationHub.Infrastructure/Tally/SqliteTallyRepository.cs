@@ -752,8 +752,7 @@ public sealed class SqliteTallyRepository
         if (key.Length == 0) return;
         try
         {
-            using var connection = new SqliteConnection(_auditConnectionString);
-            connection.Open();
+            using var connection = SqliteConnectionPolicy.OpenReadOnly(_auditConnectionString);
 
             using var tableProbe = connection.CreateCommand();
             tableProbe.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='AuditClients' LIMIT 1;";
@@ -826,8 +825,7 @@ public sealed class SqliteTallyRepository
         if (clientId <= 0 || string.IsNullOrWhiteSpace(company.CompanyKey)) return;
         try
         {
-            using var connection = new SqliteConnection(_auditConnectionString);
-            connection.Open();
+            using var connection = SqliteConnectionPolicy.OpenReadOnly(_auditConnectionString);
             using var probe = connection.CreateCommand();
             probe.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='AuditClients' LIMIT 1;";
             if (probe.ExecuteScalar() is null) return;
@@ -860,8 +858,7 @@ public sealed class SqliteTallyRepository
         if (clientId <= 0) return;
         try
         {
-            using var connection = new SqliteConnection(_auditConnectionString);
-            connection.Open();
+            using var connection = SqliteConnectionPolicy.OpenReadOnly(_auditConnectionString);
             using var probe = connection.CreateCommand();
             probe.CommandText = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='AuditClients' LIMIT 1;";
             if (probe.ExecuteScalar() is null) return;

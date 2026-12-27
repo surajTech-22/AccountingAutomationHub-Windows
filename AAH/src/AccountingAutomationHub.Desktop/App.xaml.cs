@@ -334,7 +334,11 @@ public partial class App : System.Windows.Application
             var localGpuShareEnabled = networkClientMode
                 ? NetworkLocalPreferenceService.Load().BankOcrGpuHostEnabled
                 : (Preferences?.GetBool(ApplicationSettingKeys.BankOcrGpuHostEnabled) ?? false);
-            InvoiceVisionAutoUpdateService.Start(gpuHostPreferenceEnabled: localGpuShareEnabled);
+            var hasLocalInvoiceVision =
+                File.Exists(Path.Combine(InvoiceVisionAutoUpdateService.DefaultInstallRoot, "InvoiceVisionChild.exe")) ||
+                File.Exists(Path.Combine(InvoiceVisionAutoUpdateService.DefaultInstallRoot, "gpu_worker", "gpu_worker_server.py"));
+            if (!networkClientMode || localGpuShareEnabled || hasLocalInvoiceVision)
+                InvoiceVisionAutoUpdateService.Start(gpuHostPreferenceEnabled: localGpuShareEnabled);
             _ = Task.Run(() => BankOcrGpuShareHostService.ApplyFromPreferencesAsync(Preferences));
 
             if (!string.IsNullOrWhiteSpace(restoreRollback))
@@ -2143,7 +2147,8 @@ public partial class App : System.Windows.Application
             builder.AppendLine(new string('=', 78));
             builder.AppendLine(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
             builder.AppendLine($"Category: {category}");
-            builder.AppendLine("Application Version: 4.0.0 Core Governance + Universal Dump + Cash Journal Automation v4.0 Bank Live Reference Verification + Duplicate Guard Fix 1");
+            var appVer = System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(4) ?? "unknown";
+            builder.AppendLine($"Application Version: {appVer}");
             builder.AppendLine();
             builder.AppendLine(exception.ToString());
             builder.AppendLine();

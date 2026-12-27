@@ -45,6 +45,11 @@ public static class MotionBehaviors
             typeof(MotionBehaviors),
             new PropertyMetadata(-1, OnEntranceStaggerIndexChanged));
 
+    public static bool RespectReducedMotion { get; set; } = true;
+
+    public static bool IsReducedMotionActive =>
+        RespectReducedMotion && !SystemParameters.ClientAreaAnimation;
+
     public static string ButtonActionEffect { get; set; } = "Text Scramble";
 
     public static readonly DependencyProperty SpinOnClickProperty =
@@ -429,6 +434,8 @@ public static class MotionBehaviors
 
     public static void RunButtonActionEffect(ButtonBase button)
     {
+        if (IsReducedMotionActive)
+            return;
         var effect = (ButtonActionEffect ?? "Text Scramble").Trim();
         if (effect.Equals("None", StringComparison.OrdinalIgnoreCase))
             return;

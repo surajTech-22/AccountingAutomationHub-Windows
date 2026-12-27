@@ -259,10 +259,35 @@ public sealed class PartyReconciliationWorkbookExporter : IPartyReconciliationWo
         for (var c = 0; c < values.Length; c++)
         {
             var cellRef = ColName(c + 1) + rowIndex;
-            sb.Append("<c r=\"").Append(cellRef).Append("\" t=\"inlineStr\" s=\"").Append(styleIndex)
-                .Append("\"><is><t xml:space=\"preserve\">").Append(EscapeXml(values[c])).Append("</t></is></c>");
+            var raw = values[c] ?? string.Empty;
+            // Emit numeric Excel cells (<c t="n">) for formatted monetary/numeric amounts on data/total rows
+            // so SUM(), numeric filters, and pivot tables work natively in Excel.
+            if (rowIndex > 1 && TryParseExportNumber(raw, out var numericVal))
+            {
+                var numStyle = styleIndex == 0 ? 2 : styleIndex;
+                sb.Append("<c r=\"").Append(cellRef).Append("\" s=\"").Append(numStyle)
+                    .Append("\"><v>").Append(numericVal.ToString(CultureInfo.InvariantCulture)).Append("</v></c>");
+            }
+            else
+            {
+                sb.Append("<c r=\"").Append(cellRef).Append("\" t=\"inlineStr\" s=\"").Append(styleIndex)
+                    .Append("\"><is><t xml:space=\"preserve\">").Append(EscapeXml(raw)).Append("</t></is></c>");
+            }
         }
         sb.Append("</row>");
+    }
+
+    private static bool TryParseExportNumber(string raw, out decimal value)
+    {
+        value = 0m;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        var trimmed = raw.Trim();
+        // Only treat formatted decimal currency values (e.g., 1,23,456.78 or -450.00) as numeric cells;
+        // never convert voucher/invoice/phone/GSTIN numbers (no decimal point or leading zeros) into numbers.
+        if (!trimmed.Contains('.')) return false;
+        if (!Regex.IsMatch(trimmed, @"^-?(?:\d{1,3}(?:,\d{2,3})*|\d+)\.\d{2}$")) return false;
+        var clean = trimmed.Replace(",", string.Empty, StringComparison.Ordinal);
+        return decimal.TryParse(clean, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out value);
     }
 
     private static string ColName(int col)

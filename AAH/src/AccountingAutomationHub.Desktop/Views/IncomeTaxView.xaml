@@ -11,6 +11,7 @@
                 </StackPanel>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button Content="Reload" Command="{Binding ReloadCommand}" Padding="14,8" Margin="0,0,8,0"/>
+                    <Button Content="Export Form 3CB" Command="{Binding ExportHtmlCommand}" Padding="14,8" Margin="0,0,8,0" ToolTip="Export print-ready HTML or JSON backup of Form 3CB"/>
                     <Button Content="Save Form 3CB" Command="{Binding SaveCommand}" Style="{StaticResource PrimaryButtonStyle}" Padding="14,8"/>
                 </StackPanel>
             </Grid>

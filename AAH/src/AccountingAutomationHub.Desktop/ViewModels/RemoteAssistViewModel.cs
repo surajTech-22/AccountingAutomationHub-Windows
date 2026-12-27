@@ -139,9 +139,15 @@ public sealed class RemoteAssistViewModel : PageViewModel, IDisposable
 
     private void OnCenterChanged(object? sender, EventArgs e)
     {
-        if (HasNoRequest)
-            Status = "No Remote Assist request or active access remains on this PC.";
-        Refresh();
+        void Apply()
+        {
+            if (HasNoRequest)
+                Status = "No Remote Assist request or active access remains on this PC.";
+            Refresh();
+        }
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is null || dispatcher.CheckAccess()) Apply();
+        else dispatcher.BeginInvoke(new Action(Apply));
     }
     private void OnStreamChanged(object? sender, EventArgs e) => System.Windows.Application.Current?.Dispatcher.Invoke(Refresh);
     private void OnFrameChanged(object? sender, EventArgs e) => System.Windows.Application.Current?.Dispatcher.Invoke(() => OnPropertyChanged(nameof(AdministratorFrame)));

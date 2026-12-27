@@ -179,6 +179,31 @@ public partial class SalesRecordsGrid : UserControl
             };
         }
 
+        if (descriptor.Kind == ColumnKind.Date && !descriptor.ReadOnly)
+        {
+            var displayFactory = new FrameworkElementFactory(typeof(TextBlock));
+            displayFactory.SetBinding(TextBlock.TextProperty, new Binding(descriptor.PropertyName) { StringFormat = "dd-MM-yyyy" });
+            displayFactory.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+            displayFactory.SetValue(FrameworkElement.MarginProperty, new Thickness(4, 0, 4, 0));
+
+            var editFactory = new FrameworkElementFactory(typeof(DatePicker));
+            editFactory.SetBinding(DatePicker.SelectedDateProperty, new Binding(descriptor.PropertyName)
+            {
+                Mode = BindingMode.TwoWay,
+                UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
+            });
+            editFactory.SetValue(DatePicker.SelectedDateFormatProperty, DatePickerFormat.Short);
+
+            return new DataGridTemplateColumn
+            {
+                Header = descriptor.Header,
+                SortMemberPath = descriptor.PropertyName,
+                Width = descriptor.Width,
+                CellTemplate = new DataTemplate { VisualTree = displayFactory },
+                CellEditingTemplate = new DataTemplate { VisualTree = editFactory }
+            };
+        }
+
         var binding = new Binding(descriptor.PropertyName)
         {
             Mode = descriptor.ReadOnly ? BindingMode.OneWay : BindingMode.TwoWay,
@@ -244,6 +269,82 @@ public partial class SalesRecordsGrid : UserControl
             .GroupBy(row => row.PersistentId > 0 ? $"ID:{row.PersistentId}" : $"REF:{RuntimeHelpers.GetHashCode(row)}")
             .Select(group => group.First())
             .ToArray();
+
+    private void DeleteSelectedRows_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not SalesImportViewModel viewModel) return;
+        RecordsGrid.CommitEdit(DataGridEditingUnit.Cell, true);
+        RecordsGrid.CommitEdit(DataGridEditingUnit.Row, true);
+        var selected = GetSelectedRows();
+        if (selected.Length == 0 && RecordsGrid.CurrentItem is SalesImportRecord current)
+            selected = [current];
+        viewModel.DeleteRows(selected);
+    }
+
+    private void RecordsGrid_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (DataContext is not SalesImportViewModel { CanEditSales: true }) return;
+        if (sender is not DataGrid grid || !IsSelectorColumn(grid.CurrentColumn)) return;
+        if (Keyboard.FocusedElement is DependencyObject focused &&
+            FindVisualParent<SearchableComboBox>(focused) is not null) return;
+
+        var open = e.Key is Key.F2 or Key.F4 ||
+                   ((e.Key is Key.Down or Key.Up) && Keyboard.Modifiers.HasFlag(ModifierKeys.Alt));
+        if (!open) return;
+        var selector = GetCurrentSelector(grid);
+        if (selector is null)
+            grid.Dispatcher.BeginInvoke(() => GetCurrentSelector(grid)?.ActivateSelector(true), DispatcherPriority.Input);
+        else
+            selector.ActivateSelector(true);
+        e.Handled = true;
+    }
+
+    private void RecordsGrid_PreviewTextInput(object sender, TextCompositionEventArgs e)
+    {
+        if (DataContext is not SalesImportViewModel { CanEditSales: true }) return;
+        if (sender is not DataGrid grid || string.IsNullOrEmpty(e.Text) ||
+            !IsSelectorColumn(grid.CurrentColumn)) return;
+        if (Keyboard.FocusedElement is DependencyObject focused &&
+            FindVisualParent<SearchableComboBox>(focused) is not null) return;
+        var selector = GetCurrentSelector(grid);
+        if (selector is null)
+            grid.Dispatcher.BeginInvoke(() => GetCurrentSelector(grid)?.BeginTyping(e.Text), DispatcherPriority.Input);
+        else
+            selector.BeginTyping(e.Text);
+        e.Handled = true;
+    }
+
+    private static bool IsSelectorColumn(DataGridColumn? column)
+    {
+        var header = column?.Header?.ToString() ?? string.Empty;
+        return header.Equals("Sales Ledger", StringComparison.OrdinalIgnoreCase) ||
+               header.Equals("IGST Ledger", StringComparison.OrdinalIgnoreCase) ||
+               header.Equals("CGST Ledger", StringComparison.OrdinalIgnoreCase) ||
+               header.Equals("SGST Ledger", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static SearchableComboBox? GetCurrentSelector(DataGrid grid)
+    {
+        if (grid.CurrentItem is null || grid.CurrentColumn is null) return null;
+        grid.ScrollIntoView(grid.CurrentItem, grid.CurrentColumn);
+        grid.UpdateLayout();
+        var content = grid.CurrentColumn.GetCellContent(grid.CurrentItem);
+        if (content is SearchableComboBox direct && direct.IsVisible) return direct;
+        return FindVisibleVisualChild<SearchableComboBox>(content);
+    }
+
+    private static T? FindVisibleVisualChild<T>(DependencyObject? source) where T : FrameworkElement
+    {
+        if (source is null) return null;
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(source); i++)
+        {
+            var child = VisualTreeHelper.GetChild(source, i);
+            if (child is T match && match.IsVisible) return match;
+            var nested = FindVisibleVisualChild<T>(child);
+            if (nested is not null) return nested;
+        }
+        return null;
+    }
 
     private void RecordsGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {

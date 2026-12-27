@@ -50,6 +50,8 @@ public sealed class SecureLanServerService : IDisposable
     private bool _repositoriesInitialized;
     private readonly ConcurrentDictionary<string, RequestWindow> _requestWindows = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, LoginChallenge> _loginChallenges = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, int> _loginChallengeFailedAttempts = new(StringComparer.OrdinalIgnoreCase);
+    private bool _pairingEnrollmentInFlight;
     private readonly ConcurrentDictionary<string, AndroidLoginQrWindow> _androidLoginQrs = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, AndroidUserQrWindow> _androidUserQrs = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _remoteCommandSignals = new(StringComparer.OrdinalIgnoreCase);
@@ -2773,11 +2775,20 @@ public sealed class SecureLanServerService : IDisposable
         catch { return Results.BadRequest(new { error = "Invalid enrollment request.", code = "INVALID_ENROLLMENT_REQUEST" }); }
         if (request is null) return Results.BadRequest(new { error = "Enrollment request is required.", code = "ENROLLMENT_REQUEST_REQUIRED" });
 
-        PairingWindow? pairing; lock (_gate) pairing = _pairing;
-        if (pairing is null || pairing.ExpiresUtc <= DateTime.UtcNow)
-            return Results.Json(new { error = "The enrollment code has expired or there is no active enrollment code. Create a new code on the Main Server.", code = "ENROLLMENT_CODE_EXPIRED" }, statusCode: StatusCodes.Status401Unauthorized);
-        if (!FixedEquals(pairing.Code, request.EnrollmentCode))
-            return Results.Json(new { error = "The enrollment code is incorrect. Use the current code shown by the Main Server.", code = "ENROLLMENT_CODE_INCORRECT" }, statusCode: StatusCodes.Status401Unauthorized);
+        PairingWindow? pairing;
+        lock (_gate)
+        {
+            pairing = _pairing;
+            if (pairing is null || pairing.ExpiresUtc <= DateTime.UtcNow)
+                return Results.Json(new { error = "The enrollment code has expired or there is no active enrollment code. Create a new code on the Main Server.", code = "ENROLLMENT_CODE_EXPIRED" }, statusCode: StatusCodes.Status401Unauthorized);
+            if (!FixedEquals(pairing.Code, request.EnrollmentCode))
+                return Results.Json(new { error = "The enrollment code is incorrect. Use the current code shown by the Main Server.", code = "ENROLLMENT_CODE_INCORRECT" }, statusCode: StatusCodes.Status401Unauthorized);
+            if (_pairingEnrollmentInFlight)
+                return Results.Json(new { error = "Another enrollment request is already redeeming this code. Wait or generate a new enrollment code on the Main Server.", code = "ENROLLMENT_IN_FLIGHT" }, statusCode: StatusCodes.Status409Conflict);
+            _pairingEnrollmentInFlight = true;
+        }
+        try
+        {
         var requestedDeviceType = request.DeviceType.Equals(ServerDeviceTypes.Android, StringComparison.OrdinalIgnoreCase) ? ServerDeviceTypes.Android : ServerDeviceTypes.Windows;
         if (!pairing.DeviceType.Equals(requestedDeviceType, StringComparison.OrdinalIgnoreCase))
             return Results.Json(new { error = $"This enrollment grant is for {pairing.DeviceType}, not {requestedDeviceType}.", code = "ENROLLMENT_DEVICE_TYPE_MISMATCH" }, statusCode: StatusCodes.Status403Forbidden);
@@ -2857,6 +2868,11 @@ public sealed class SecureLanServerService : IDisposable
             mfaRequired=true, mfaMode=device.DeviceType.Equals(ServerDeviceTypes.Windows,StringComparison.OrdinalIgnoreCase)?"RegistrationOtpOnce":"MainServerChallengeOtp", serverFingerprint=GetServerCaFingerprint(),
             note="System enrolled. Complete the one-time registration OTP now. After registration verification, normal LAN sign-in uses the enrolled device plus User ID/password and does not request OTP again unless this PC is inactive for 30 days or an Administrator forces registration verification again."
         });
+        }
+        finally
+        {
+            lock (_gate) _pairingEnrollmentInFlight = false;
+        }
     }
 
     private async Task<IResult> CreateLoginChallengeAsync(HttpContext context)
@@ -2956,7 +2972,19 @@ public sealed class SecureLanServerService : IDisposable
             SafeLogEvent("NetworkLogin", challenge.UserName, device.DeviceId, $"OTP route mismatch/rejected. Challenge={challenge.NetworkScope}; Current={loginRoute.Scope}; Remote={loginRoute.RemoteAddress}", false);
             return Results.Unauthorized();
         }
-        if (!FixedEquals(challenge.Code, request.OtpCode)) return Results.Unauthorized();
+        if (!FixedEquals(challenge.Code, request.OtpCode))
+        {
+            var attempts = _loginChallengeFailedAttempts.AddOrUpdate(challenge.ChallengeId, 1, (_, prev) => prev + 1);
+            SafeLogEvent("NetworkLogin", challenge.UserName, device.DeviceId, $"Incorrect OTP code (attempt {attempts}/5).", false);
+            if (attempts >= 5)
+            {
+                _loginChallenges[challenge.ChallengeId] = challenge with { Used = true };
+                _loginChallengeFailedAttempts.TryRemove(challenge.ChallengeId, out _);
+                SafeLogEvent("NetworkLogin", challenge.UserName, device.DeviceId, "OTP challenge locked after 5 failed attempts.", false);
+            }
+            return Results.Unauthorized();
+        }
+        _loginChallengeFailedAttempts.TryRemove(challenge.ChallengeId, out _);
         var user = GetApplicationUser(challenge.UserName);
         if (user is null || !user.IsActive || !user.WindowsUserName.Equals(device.UserName, StringComparison.OrdinalIgnoreCase)) return Results.Unauthorized();
         string session;
@@ -8224,14 +8252,19 @@ public sealed class SecureLanServerService : IDisposable
             return ("auth-session", 120);
         if (path.StartsWithSegments("/api/v1/auth") ||
             path.StartsWithSegments("/api/v1/enroll") ||
-            path.StartsWithSegments("/api/v1/android/qr"))
+            path.StartsWithSegments("/api/v1/android/qr") ||
+            path.StartsWithSegments("/bootstrap"))
             return ("auth", 40);
         if (path.StartsWithSegments("/api/v1/remote/assist"))
             return ("assist", 900);
         if (path.StartsWithSegments("/api/v1/full-ui/status") ||
+            path.StartsWithSegments("/api/v1/control/status") ||
             path.StartsWithSegments("/api/v1/remote") ||
             path.StartsWithSegments("/api/v1/team") ||
-            path.StartsWithSegments("/api/v1/work"))
+            path.StartsWithSegments("/api/v1/messages") ||
+            path.StartsWithSegments("/api/v1/work") ||
+            path.StartsWithSegments("/api/v1/tasks") ||
+            path.StartsWithSegments("/api/v1/approvals"))
             return ("polling", 1200);
         return ("general", 300);
     }

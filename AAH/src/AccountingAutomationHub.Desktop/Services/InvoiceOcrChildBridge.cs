@@ -130,7 +130,14 @@ internal static class InvoiceOcrChildBridge
         internal bool IsPriorityReady { get; set; }
         internal bool IsRemoved { get; set; }
         internal LinkedListNode<SlotWaiterHandle>? ListNode { get; set; }
+        internal CancellationTokenRegistration CancellationRegistration { get; set; }
         internal TaskCompletionSource<long> Tcs { get; }
+
+        internal void DisposeRegistration()
+        {
+            try { CancellationRegistration.Dispose(); } catch { }
+            CancellationRegistration = default;
+        }
     }
 
     internal sealed class DynamicExtractionSlotGate
@@ -176,6 +183,7 @@ internal static class InvoiceOcrChildBridge
                 var cand = firstNode.Value;
                 cand.IsRemoved = true;
                 cand.ListNode = null;
+                cand.DisposeRegistration();
                 var newSlotId = ++_slotIdSeq;
                 if (cand.Tcs.TrySetResult(newSlotId))
                 {
@@ -218,11 +226,16 @@ internal static class InvoiceOcrChildBridge
 
             if (ct.CanBeCanceled)
             {
-                ct.Register(state =>
+                waiter.CancellationRegistration = ct.Register(state =>
                 {
                     var (self, h) = ((DynamicExtractionSlotGate, SlotWaiterHandle))state!;
                     self.CancelWaiter(h);
                 }, (this, waiter));
+                lock (_sync)
+                {
+                    if (waiter.IsRemoved)
+                        waiter.DisposeRegistration();
+                }
             }
             return (waiter.Tcs.Task, waiter, false, 0);
         }
@@ -256,6 +269,7 @@ internal static class InvoiceOcrChildBridge
                     list.Remove(handle.ListNode);
                 handle.ListNode = null;
                 handle.IsRemoved = true;
+                handle.DisposeRegistration();
                 return handle.Tcs.TrySetResult(-1L);
             }
         }
@@ -271,6 +285,7 @@ internal static class InvoiceOcrChildBridge
                     handle.ListNode = null;
                     handle.IsRemoved = true;
                 }
+                handle.DisposeRegistration();
             }
             handle.Tcs.TrySetCanceled();
         }

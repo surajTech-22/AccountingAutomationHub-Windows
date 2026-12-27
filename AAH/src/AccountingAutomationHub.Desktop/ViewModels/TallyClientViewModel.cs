@@ -54,7 +54,8 @@ public sealed class TallyClientViewModel : PageViewModel, IDisposable
 
         RefreshCommand = new AsyncRelayCommand(RefreshAsync, CanViewTally);
         LinkSelectedCompanyCommand = new AsyncRelayCommand(LinkSelectedCompanyAsync, CanLink);
-        UnlinkCommand = new RelayCommand(Unlink, CanUnlink);
+        UnlinkCommand = new AsyncRelayCommand(UnlinkAsync, CanUnlink);
+        FlushPendingPartyUpdatesCommand = new AsyncRelayCommand(FlushPendingPartyUpdatesAsync, CanFlushPendingPartyUpdates);
         ReimportSelectedCommand = new AsyncRelayCommand(ReimportSelectedAsync, CanReimportSelected);
         ReimportSelectedModuleCommand = new AsyncRelayCommand(ReimportSelectedModuleAsync, CanReimportSelectedModule);
         ReimportAllDeletedCommand = new AsyncRelayCommand(ReimportAllDeletedAsync, CanReimportAny);
@@ -75,7 +76,8 @@ public sealed class TallyClientViewModel : PageViewModel, IDisposable
 
     public AsyncRelayCommand RefreshCommand { get; }
     public AsyncRelayCommand LinkSelectedCompanyCommand { get; }
-    public RelayCommand UnlinkCommand { get; }
+    public AsyncRelayCommand UnlinkCommand { get; }
+    public AsyncRelayCommand FlushPendingPartyUpdatesCommand { get; }
     public AsyncRelayCommand ReimportSelectedCommand { get; }
     public AsyncRelayCommand ReimportSelectedModuleCommand { get; }
     public AsyncRelayCommand ReimportAllDeletedCommand { get; }
@@ -317,7 +319,26 @@ public sealed class TallyClientViewModel : PageViewModel, IDisposable
         }
     }
 
-    private async void Unlink()
+    private bool CanFlushPendingPartyUpdates() =>
+        _clientContext.CurrentClient is not null && HasLinkedCompany && !_uiIsBusy && CanExportTally();
+
+    private async Task FlushPendingPartyUpdatesAsync()
+    {
+        try
+        {
+            StatusText = "Flushing pending party address/GSTIN/PAN metadata updates to Tally…";
+            var (_, message) = await _coordinator.FlushPendingPartyMetadataNowAsync();
+            SyncCoordinatorPresentation(includeOperation: true);
+            RefreshLocal();
+            StatusText = message;
+        }
+        catch (Exception exception)
+        {
+            StatusText = "Pending party update flush failed: " + exception.Message;
+        }
+    }
+
+    private async Task UnlinkAsync()
     {
         if (System.Windows.MessageBox.Show(
                 "Unlink this client from its Tally company?\n\n" +
@@ -643,6 +664,7 @@ public sealed class TallyClientViewModel : PageViewModel, IDisposable
         RefreshCommand.RaiseCanExecuteChanged();
         LinkSelectedCompanyCommand.RaiseCanExecuteChanged();
         UnlinkCommand.RaiseCanExecuteChanged();
+        FlushPendingPartyUpdatesCommand.RaiseCanExecuteChanged();
         ReimportSelectedCommand.RaiseCanExecuteChanged();
         ReimportSelectedModuleCommand.RaiseCanExecuteChanged();
         ReimportAllDeletedCommand.RaiseCanExecuteChanged();

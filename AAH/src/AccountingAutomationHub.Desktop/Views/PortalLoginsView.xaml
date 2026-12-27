@@ -20,13 +20,13 @@
                     <StackPanel>
                         <TextBlock Text="GST Portal" FontSize="18" FontWeight="SemiBold"/>
                         <TextBlock Text="User ID" FontWeight="SemiBold" Margin="0,14,0,0"/>
-                        <TextBox Text="{Binding GstUserId, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" Margin="0,5,0,0"/>
+                        <TextBox Text="{Binding GstUserId, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsPortalCredentialsReadOnly}" Padding="10,7" Margin="0,5,0,0"/>
                         <TextBlock Text="Password" FontWeight="SemiBold" Margin="0,12,0,0"/>
                         <Grid Margin="0,5,0,0">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                            <PasswordBox x:Name="GstPasswordBox" Padding="10,7" PasswordChanged="GstPasswordBox_PasswordChanged"/>
-                            <TextBox x:Name="GstPasswordRevealBox" Text="{Binding GstPassword, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" Visibility="Collapsed"/>
-                            <ToggleButton x:Name="GstPasswordRevealToggle" Grid.Column="1" Content="Show" Padding="10,7" Margin="6,0,0,0" Checked="PasswordReveal_Changed" Unchecked="PasswordReveal_Changed" ToolTip="Temporarily show or hide GST Portal password"/>
+                            <PasswordBox x:Name="GstPasswordBox" IsEnabled="{Binding CanManagePortalCredentials}" Padding="10,7" PasswordChanged="GstPasswordBox_PasswordChanged"/>
+                            <TextBox x:Name="GstPasswordRevealBox" Text="{Binding GstPassword, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsPortalCredentialsReadOnly}" Padding="10,7" Visibility="Collapsed"/>
+                            <ToggleButton x:Name="GstPasswordRevealToggle" Grid.Column="1" Content="Show" IsEnabled="{Binding CanManagePortalCredentials}" Padding="10,7" Margin="6,0,0,0" Checked="PasswordReveal_Changed" Unchecked="PasswordReveal_Changed" ToolTip="Temporarily show or hide GST Portal password (requires edit permission)"/>
                         </Grid>
                         <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
                             <Button Content="Save" Command="{Binding SaveGstCommand}" Padding="14,8" Margin="0,0,8,0"/>
@@ -62,13 +62,13 @@
                     <StackPanel>
                         <TextBlock Text="Income Tax e-Filing Portal" FontSize="18" FontWeight="SemiBold"/>
                         <TextBlock Text="User ID / PAN" FontWeight="SemiBold" Margin="0,14,0,0"/>
-                        <TextBox Text="{Binding IncomeTaxUserId, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" Margin="0,5,0,0"/>
+                        <TextBox Text="{Binding IncomeTaxUserId, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsPortalCredentialsReadOnly}" Padding="10,7" Margin="0,5,0,0"/>
                         <TextBlock Text="Password" FontWeight="SemiBold" Margin="0,12,0,0"/>
                         <Grid Margin="0,5,0,0">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                            <PasswordBox x:Name="ItPasswordBox" Padding="10,7" PasswordChanged="ItPasswordBox_PasswordChanged"/>
-                            <TextBox x:Name="ItPasswordRevealBox" Text="{Binding IncomeTaxPassword, UpdateSourceTrigger=PropertyChanged}" Padding="10,7" Visibility="Collapsed"/>
-                            <ToggleButton x:Name="ItPasswordRevealToggle" Grid.Column="1" Content="Show" Padding="10,7" Margin="6,0,0,0" Checked="PasswordReveal_Changed" Unchecked="PasswordReveal_Changed" ToolTip="Temporarily show or hide Income Tax Portal password"/>
+                            <PasswordBox x:Name="ItPasswordBox" IsEnabled="{Binding CanManagePortalCredentials}" Padding="10,7" PasswordChanged="ItPasswordBox_PasswordChanged"/>
+                            <TextBox x:Name="ItPasswordRevealBox" Text="{Binding IncomeTaxPassword, UpdateSourceTrigger=PropertyChanged}" IsReadOnly="{Binding IsPortalCredentialsReadOnly}" Padding="10,7" Visibility="Collapsed"/>
+                            <ToggleButton x:Name="ItPasswordRevealToggle" Grid.Column="1" Content="Show" IsEnabled="{Binding CanManagePortalCredentials}" Padding="10,7" Margin="6,0,0,0" Checked="PasswordReveal_Changed" Unchecked="PasswordReveal_Changed" ToolTip="Temporarily show or hide Income Tax Portal password (requires edit permission)"/>
                         </Grid>
                         <StackPanel Orientation="Horizontal" Margin="0,14,0,0">
                             <Button Content="Save" Command="{Binding SaveIncomeTaxCommand}" Padding="14,8" Margin="0,0,8,0"/>

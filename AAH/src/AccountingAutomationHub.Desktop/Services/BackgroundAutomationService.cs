@@ -5643,6 +5643,7 @@ public sealed class BackgroundAutomationService : IDisposable
             "BANK" => AutomationFileKind.BankSpreadsheet,
             "SALES" => AutomationFileKind.Sales,
             "PURCHASE" => AutomationFileKind.Purchase,
+            "INVOICE" or "INVOICEVISION" => AutomationFileKind.InvoiceDocument,
             _ => AutomationFileKind.Unknown
         };
         if (kind == AutomationFileKind.Unknown) return false;
@@ -8395,8 +8396,9 @@ public sealed class BackgroundAutomationService : IDisposable
         IReadOnlyDictionary<string, string> batchSources)
     {
         var rerouted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!folder.FolderId.StartsWith("SYSTEM-DUMP-", StringComparison.OrdinalIgnoreCase) ||
-            _invoiceVisionIngestHandler is null ||
+        // Apply OCR invoice detection rerouting to ALL linked client folders (not only SYSTEM-DUMP-*)
+        // so unnamed WhatsApp/camera GST bill photos dropped in any client folder route to InvoiceVision cleanly.
+        if (_invoiceVisionIngestHandler is null ||
             batch.RawTextBySourcePath.Count == 0)
         {
             return rerouted;

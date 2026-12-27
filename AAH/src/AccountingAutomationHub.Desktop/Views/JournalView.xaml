@@ -225,7 +225,7 @@
                                       ItemsSource="{Binding Vouchers}"
                                       SelectedItem="{Binding SelectedVoucher}"
                                       behaviors:DataGridColumnFilterBehavior.GridLayoutId="Journal::Vouchers"
-                                      behaviors:DataGridColumnFilterBehavior.RequiredColumns="Period,Voucher,Date,Voucher No.,Type"
+                                      behaviors:DataGridColumnFilterBehavior.RequiredColumns="Period,Voucher,Mode,Workflow"
                                       AutoGenerateColumns="False"
                                       CanUserAddRows="False"
                                       CanUserDeleteRows="False"

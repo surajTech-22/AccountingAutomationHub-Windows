@@ -30,9 +30,30 @@ public sealed class RemoteAssistRelayService
         "MouseMove", "LeftDown", "LeftUp", "DoubleClick", "RightDown", "RightUp", "Wheel", "KeyDown", "KeyUp", "Text"
     };
 
+    private static readonly TimeSpan StaleSessionTtl = TimeSpan.FromMinutes(15);
+    private DateTime _lastSweepUtc = DateTime.UtcNow;
     private readonly ConcurrentDictionary<string, SessionState> _sessions = new(StringComparer.OrdinalIgnoreCase);
 
-    private SessionState Get(string sessionId) => _sessions.GetOrAdd(sessionId.Trim(), _ => new SessionState());
+    private SessionState Get(string sessionId)
+    {
+        SweepExpiredSessionsIfDue();
+        return _sessions.GetOrAdd(sessionId.Trim(), _ => new SessionState());
+    }
+
+    private void SweepExpiredSessionsIfDue()
+    {
+        var now = DateTime.UtcNow;
+        if (now - _lastSweepUtc < TimeSpan.FromMinutes(2)) return;
+        _lastSweepUtc = now;
+        foreach (var kv in _sessions)
+        {
+            var expired = false;
+            lock (kv.Value.Gate)
+                expired = now - kv.Value.UpdatedUtc > StaleSessionTtl;
+            if (expired)
+                _sessions.TryRemove(kv.Key, out _);
+        }
+    }
 
     public RemoteAssistStreamStateRecord GetState(string sessionId)
     {

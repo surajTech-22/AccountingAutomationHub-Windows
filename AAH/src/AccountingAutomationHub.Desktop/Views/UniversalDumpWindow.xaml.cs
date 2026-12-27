@@ -104,11 +104,8 @@ public partial class UniversalDumpWindow : Window
             StatusText.Text = result.Message;
             if (result.WasSuccessful)
             {
-                MessageBox.Show(
-                    $"{result.Message}\n\nOpen Finance Center → Import Jobs & Undo to follow classification, Review Required and completion.",
-                    "Universal Import",
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Information);
+                if (Owner is MainWindow main)
+                    main.ShowToast("Universal Import Queued", result.Message + " Open Finance Center → Import Jobs & Undo to monitor progress.", "Success");
             }
         }
         catch (Exception exception)

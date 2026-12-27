@@ -8,8 +8,8 @@
         Title="Accounting Automation Hub"
         Width="1440"
         Height="900"
-        MinWidth="1100"
-        MinHeight="700"
+        MinWidth="960"
+        MinHeight="600"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
         ResizeMode="CanResize"
@@ -99,7 +99,7 @@
                                   StaysOpenOnEdit="True"
                                   LostKeyboardFocus="TopClientCombo_LostKeyboardFocus"
                                   ItemsSource="{Binding TopClientChoices}"
-                                  SelectedItem="{Binding SelectedTopClientChoice, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                  SelectedItem="{Binding SelectedTopClientChoice, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"
                                   VerticalContentAlignment="Center"
                                   ToolTip="{Binding SelectedTopClientChoice.DisplayName, TargetNullValue='Change the active Accounting client. AAH paints the prepared Client/FY cache first and refreshes authority in the background.'}">
                             <ComboBox.ItemTemplate>
@@ -647,7 +647,7 @@
                                        Foreground="#94A3B8"
                                        FontWeight="SemiBold"
                                        FontSize="10" />
-                            <TextBlock Text="4.0.0"
+                            <TextBlock Text="{Binding AppVersionDisplay, FallbackValue='4.0.0'}"
                                        behaviors:MotionBehaviors.ScrambleOnHover="True"
                                        Foreground="#E2E8F0"
                                        FontSize="12"
@@ -688,31 +688,51 @@
                         </Grid.ColumnDefinitions>
 
                         <StackPanel Grid.Column="0"
+                                    Orientation="Horizontal"
                                     VerticalAlignment="Center"
                                     Margin="0,0,14,0">
-                            <TextBlock Text="{Binding WorkspacePageTitle}"
-                                       behaviors:MotionBehaviors.ScrambleOnChange="True"
-                                       FontSize="19"
-                                       FontWeight="SemiBold"
-                                       TextTrimming="CharacterEllipsis" />
-                            <TextBlock Text="{Binding WorkspacePageSubtitle}"
-                                       Foreground="{DynamicResource TextSecondaryBrush}"
-                                       FontSize="12"
-                                       TextTrimming="CharacterEllipsis"
-                                       Margin="0,4,0,0" />
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                                <Button Style="{StaticResource HeaderUtilityButtonStyle}"
+                                        Command="{Binding NavigateBackCommand}"
+                                        Padding="7,5"
+                                        Margin="0,0,4,0"
+                                        Focusable="False"
+                                        ToolTip="Back (Alt+Left)">
+                                    <iconPacks:PackIconMaterial Kind="ArrowLeft" Width="13" Height="13" VerticalAlignment="Center" />
+                                </Button>
+                                <Button Style="{StaticResource HeaderUtilityButtonStyle}"
+                                        Command="{Binding NavigateForwardCommand}"
+                                        Padding="7,5"
+                                        Focusable="False"
+                                        ToolTip="Forward (Alt+Right)">
+                                    <iconPacks:PackIconMaterial Kind="ArrowRight" Width="13" Height="13" VerticalAlignment="Center" />
+                                </Button>
+                            </StackPanel>
+                            <StackPanel VerticalAlignment="Center">
+                                <TextBlock Text="{Binding WorkspacePageTitle}"
+                                           behaviors:MotionBehaviors.ScrambleOnChange="True"
+                                           FontSize="19"
+                                           FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis" />
+                                <TextBlock Text="{Binding WorkspacePageSubtitle}"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                           FontSize="12"
+                                           TextTrimming="CharacterEllipsis"
+                                           Margin="0,4,0,0" />
+                            </StackPanel>
                         </StackPanel>
 
                         <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                            <Button Style="{StaticResource HeaderUtilityButtonStyle}" Click="AuditWorkspace_Click" Focusable="False" Margin="0,0,6,0" ToolTip="Return to the Accounting / Audit / Income Tax workspace selector">
+                            <Button Style="{StaticResource HeaderUtilityButtonStyle}" Click="CommandPalette_Click" Focusable="False" Margin="0,0,6,0" ToolTip="Command Palette — jump to any client, module, report, or record (Ctrl+G)">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <iconPacks:PackIconMaterial Kind="Magnify" Width="13" Height="13" Margin="0,0,5,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Go To" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource HeaderUtilityButtonStyle}" Click="AuditWorkspace_Click" Focusable="False" Margin="0,0,6,0" ToolTip="Switch between Accounting, Audit &amp; Income Tax workspaces">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <iconPacks:PackIconMaterial Kind="BriefcaseOutline" Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center" />
                                     <TextBlock Text="WORKSPACE" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" FontWeight="SemiBold" VerticalAlignment="Center" />
-                                </StackPanel>
-                            </Button>
-                            <Button Style="{StaticResource HeaderUtilityButtonStyle}" Click="WorkspaceLogout_Click" Focusable="False" Margin="0,0,6,0" ToolTip="Return to the Accounting / Audit / Income Tax workspace chooser">
-                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                    <iconPacks:PackIconMaterial Kind="Logout" Width="13" Height="13" Margin="0,0,6,0" VerticalAlignment="Center" />
-                                    <TextBlock Text="LOGOUT" Foreground="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" FontWeight="SemiBold" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
                             <Button x:Name="UndoButton" Style="{StaticResource HeaderUtilityButtonStyle}" Click="Undo_Click" Focusable="False" Margin="0,0,6,0" ToolTip="Undo the current editor/grid change (Ctrl+Z)">
@@ -817,5 +837,30 @@
                             HorizontalContentAlignment="Stretch"
                             VerticalContentAlignment="Stretch"/>
         </AdornerDecorator>
+        <!-- Global Non-Blocking In-App Toast Host -->
+        <Border x:Name="GlobalToastBorder"
+                Panel.ZIndex="1100"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Bottom"
+                Margin="0,0,22,20"
+                MaxWidth="420"
+                Padding="14,10"
+                CornerRadius="10"
+                Background="{DynamicResource SurfaceBrush}"
+                BorderBrush="{DynamicResource AccentBrush}"
+                BorderThickness="1.5"
+                Visibility="Collapsed">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock x:Name="GlobalToastTitle" FontWeight="SemiBold" FontSize="12.5" Foreground="{DynamicResource TextPrimaryBrush}" />
+                    <TextBlock x:Name="GlobalToastMessage" FontSize="11.5" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,2,0,0" />
+                </StackPanel>
+                <Button Grid.Column="1" Content="✕" Click="DismissGlobalToast_Click" Padding="6,2" Margin="10,0,0,0" VerticalAlignment="Top" FontSize="11" />
+            </Grid>
+        </Border>
     </Grid>
 </Window>
