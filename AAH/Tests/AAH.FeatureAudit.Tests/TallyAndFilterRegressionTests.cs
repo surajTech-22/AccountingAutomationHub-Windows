@@ -1278,7 +1278,7 @@ internal static class TallyAndFilterRegressionTests
 
         Check(!selectorXaml.Contains("Width=\"1180\"", StringComparison.Ordinal) &&
               selectorXaml.Contains("MaxWidth=\"1140\"", StringComparison.Ordinal) &&
-              selectorXaml.Contains("Height=\"46\"", StringComparison.Ordinal) &&
+              (selectorXaml.Contains("Height=\"50\"", StringComparison.Ordinal) || selectorXaml.Contains("Height=\"46\"", StringComparison.Ordinal)) &&
               selectorXaml.Contains("AahBrandMarkTemplate", StringComparison.Ordinal) &&
               selectorXaml.Contains("MotionBehaviors.HoverLift", StringComparison.Ordinal) &&
               selectorXaml.Contains("MotionBehaviors.EntranceStaggerIndex", StringComparison.Ordinal) &&

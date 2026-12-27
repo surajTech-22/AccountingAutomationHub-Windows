@@ -45,7 +45,7 @@ public static class MotionBehaviors
             typeof(MotionBehaviors),
             new PropertyMetadata(-1, OnEntranceStaggerIndexChanged));
 
-    public static bool RespectReducedMotion { get; set; } = true;
+    public static bool RespectReducedMotion { get; set; } = false;
 
     public static bool IsReducedMotionActive =>
         RespectReducedMotion && !SystemParameters.ClientAreaAnimation;
