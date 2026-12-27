@@ -1473,6 +1473,7 @@ internal static class Program
             VerifyV400770WorkflowPowerSuiteAndRainbowSelectionTest();
             VerifyV400771DupInQueueConnectorAndRainbowScopeTest();
             VerifyV400774FuzzyBlankAndLiveEditDuplicateDetectionTest();
+            VerifyV400779AutoQueueBackupPruningTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -7086,6 +7087,59 @@ internal static class Program
             ApplicationDataPaths.ConfigureRootOverride(null);
             SqliteConnection.ClearAllPools();
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch { }
+        }
+    }
+
+    private static void VerifyV400779AutoQueueBackupPruningTest()
+    {
+        var tempInbox = Path.Combine(Path.GetTempPath(), $"aah-v400779-prune-{Guid.NewGuid():N}");
+        var imported = Path.Combine(tempInbox, "_Imported");
+        Directory.CreateDirectory(imported);
+        try
+        {
+            var now = DateTime.UtcNow;
+            var autoNames = new[]
+            {
+                ("_AutoQueueBackup_20261221010000000", now.AddHours(-12)),
+                ("_AutoQueueBackup_20261222010000000", now.AddHours(-8)),
+                ("_CrashSalvage_20261222020000000", now.AddHours(-4)),
+                ("_AutoQueueBackup_20261223010000000", now.AddHours(-1)),
+                ("_AutoQueueBackup_20261201010000000", now.AddDays(-20)),
+            };
+            foreach (var (name, ts) in autoNames)
+            {
+                var d = Path.Combine(imported, name);
+                Directory.CreateDirectory(d);
+                File.WriteAllText(Path.Combine(d, "page-001.jpg"), "dummy");
+                Directory.SetLastWriteTimeUtc(d, ts);
+            }
+
+            // User-dropped files and non-auto folders inside _Imported must NEVER be touched
+            var userFile = Path.Combine(imported, "20261227_manual_bill.jpg");
+            File.WriteAllText(userFile, "keep-me");
+            var manualDir = Path.Combine(imported, "ManualBackup_Keep");
+            Directory.CreateDirectory(manualDir);
+            File.WriteAllText(Path.Combine(manualDir, "note.txt"), "keep-me");
+
+            var removed = SecureLanServerService.PruneImportedAutoQueueBackups(tempInbox, maxKeep: 1, maxAge: TimeSpan.FromDays(7));
+            Check(removed == 4, $"Expected 4 older auto-backup folders pruned, got {removed}.");
+            Check(Directory.Exists(Path.Combine(imported, "_AutoQueueBackup_20261223010000000")), "Newest auto-backup snapshot (<7d) must be kept.");
+            Check(!Directory.Exists(Path.Combine(imported, "_AutoQueueBackup_20261221010000000")), "Older auto-backup must be removed.");
+            Check(!Directory.Exists(Path.Combine(imported, "_CrashSalvage_20261222020000000")), "Older crash-salvage must be removed.");
+            Check(File.Exists(userFile), "User-dropped file in _Imported must never be deleted.");
+            Check(Directory.Exists(manualDir), "Non-auto folder in _Imported must never be deleted.");
+
+            // If the remaining 1 snapshot ages past maxAge (7d), it is pruned cleanly too
+            Directory.SetLastWriteTimeUtc(Path.Combine(imported, "_AutoQueueBackup_20261223010000000"), now.AddDays(-10));
+            var removedAged = SecureLanServerService.PruneImportedAutoQueueBackups(tempInbox, maxKeep: 1, maxAge: TimeSpan.FromDays(7));
+            Check(removedAged == 1, $"Expected aged-out snapshot (>7d) to be pruned, got {removedAged}.");
+            Check(File.Exists(userFile) && Directory.Exists(manualDir), "User files must remain intact after age-out prune.");
+
+            Console.WriteLine("PASS: v4.0.0.779 automatic MobileLink _Imported _AutoQueueBackup_/_CrashSalvage_ pruning verified.");
+        }
+        finally
+        {
+            try { if (Directory.Exists(tempInbox)) Directory.Delete(tempInbox, true); } catch { }
         }
     }
 }

@@ -1555,13 +1555,25 @@ internal static class InvoiceOcrChildBridge
 
     private static readonly HttpClient HealthHttpClient = new() { Timeout = TimeSpan.FromSeconds(5.0) };
     private static readonly SemaphoreSlim ComputeStatusProbeGate = new(1, 1);
+    private static readonly object ComputeStatusCacheSync = new();
     private static ComputeSystemStatus? _cachedComputeStatus;
     private static DateTime _cachedComputeStatusUtc = DateTime.MinValue;
+    private static long _computeStatusCacheEpoch;
+    private static long _cachedComputeStatusEpoch = -1;
+    private static CancellationTokenSource? _activeComputeProbeCts;
 
     internal static void InvalidateComputeSystemStatusCache()
     {
-        _cachedComputeStatus = null;
-        _cachedComputeStatusUtc = DateTime.MinValue;
+        CancellationTokenSource? toCancel;
+        lock (ComputeStatusCacheSync)
+        {
+            _computeStatusCacheEpoch++;
+            _cachedComputeStatus = null;
+            _cachedComputeStatusUtc = DateTime.MinValue;
+            _cachedComputeStatusEpoch = -1;
+            toCancel = _activeComputeProbeCts;
+        }
+        try { toCancel?.Cancel(); } catch { }
     }
 
     private static readonly ConcurrentDictionary<string, DateTime> LanGpuAutoHealCooldownUtc = new(StringComparer.OrdinalIgnoreCase);
@@ -1782,16 +1794,36 @@ internal static class InvoiceOcrChildBridge
 
     internal static async Task<ComputeSystemStatus> GetComputeSystemStatusAsync(CancellationToken ct = default)
     {
-        if (_cachedComputeStatus is { } cached && (DateTime.UtcNow - _cachedComputeStatusUtc).TotalSeconds < 10)
-            return cached;
+        lock (ComputeStatusCacheSync)
+        {
+            if (_cachedComputeStatus is { } cached &&
+                _cachedComputeStatusEpoch == _computeStatusCacheEpoch &&
+                (DateTime.UtcNow - _cachedComputeStatusUtc).TotalSeconds < 10)
+                return cached;
+        }
 
         // v4.0.0.758: Single-flight coalescing so restoring/activating 100+ pending scans fires
         // only 1 remote GPU health probe instead of 100+ concurrent timeout loops.
+        // v4.0.0.779: Epoch-guarded cache + in-flight stale-probe cancellation so saving/changing
+        // Remote GPU settings or calling InvalidateComputeSystemStatusCache() while an offline probe
+        // is timing out immediately aborts the stale probe and never poisons the cache with stale CPU fallback.
         await ComputeStatusProbeGate.WaitAsync(ct).ConfigureAwait(false);
+        CancellationTokenSource? probeEpochCts = null;
         try
         {
-            if (_cachedComputeStatus is { } cachedAfterWait && (DateTime.UtcNow - _cachedComputeStatusUtc).TotalSeconds < 10)
-                return cachedAfterWait;
+            long probeEpoch;
+            lock (ComputeStatusCacheSync)
+            {
+                if (_cachedComputeStatus is { } cachedAfterWait &&
+                    _cachedComputeStatusEpoch == _computeStatusCacheEpoch &&
+                    (DateTime.UtcNow - _cachedComputeStatusUtc).TotalSeconds < 10)
+                    return cachedAfterWait;
+
+                probeEpoch = _computeStatusCacheEpoch;
+                probeEpochCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                _activeComputeProbeCts = probeEpochCts;
+            }
+            var probeCt = probeEpochCts.Token;
 
         var exeDir = Path.GetDirectoryName(ResolveExecutable() ?? InstalledExe) ?? @"C:\AccountingAutomationHub\InvoiceVisionChild";
         var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -1841,7 +1873,7 @@ internal static class InvoiceOcrChildBridge
                 if (string.IsNullOrWhiteSpace(cfgPath) || !File.Exists(cfgPath)) continue;
                 try
                 {
-                    using var cfgDoc = JsonDocument.Parse(await File.ReadAllTextAsync(cfgPath, ct).ConfigureAwait(false));
+                    using var cfgDoc = JsonDocument.Parse(await File.ReadAllTextAsync(cfgPath, probeCt).ConfigureAwait(false));
                     var root = cfgDoc.RootElement;
                     remoteEnabled = root.TryGetProperty("enabled", out var en) && en.ValueKind == JsonValueKind.True;
                     if (!remoteEnabled) continue;
@@ -1907,7 +1939,7 @@ internal static class InvoiceOcrChildBridge
                 var origUriHost = Uri.TryCreate(entry.Url, UriKind.Absolute, out var origUri) ? origUri.Host : string.Empty;
                 if (!entry.IsAutoLocal && !string.IsNullOrWhiteSpace(origUriHost) && !IPAddress.TryParse(origUriHost, out _))
                 {
-                    var v4Orig = await ResolveIpv4ForHostAsync(origUriHost, ct).ConfigureAwait(false);
+                    var v4Orig = await ResolveIpv4ForHostAsync(origUriHost, probeCt).ConfigureAwait(false);
                     if (!string.IsNullOrWhiteSpace(v4Orig))
                         primaryUrl = BuildIpv4UrlForHost(entry.Url, v4Orig);
                 }
@@ -1915,7 +1947,7 @@ internal static class InvoiceOcrChildBridge
 
                 if (!entry.IsAutoLocal && !string.IsNullOrWhiteSpace(entry.HostName))
                 {
-                    var v4Saved = await ResolveIpv4ForHostAsync(entry.HostName, ct).ConfigureAwait(false);
+                    var v4Saved = await ResolveIpv4ForHostAsync(entry.HostName, probeCt).ConfigureAwait(false);
                     if (!string.IsNullOrWhiteSpace(v4Saved))
                     {
                         var healedUrl = BuildIpv4UrlForHost(entry.Url, v4Saved);
@@ -1927,16 +1959,18 @@ internal static class InvoiceOcrChildBridge
                 var maxAttempts = entry.IsAutoLocal ? 1 : 2;
                 foreach (var targetBaseUrl in probeUrls)
                 {
+                    if (probeCt.IsCancellationRequested) break;
                     var healthUrl = targetBaseUrl + "/health";
                     for (var attempt = 0; attempt < maxAttempts; attempt++)
                     {
+                        if (probeCt.IsCancellationRequested) break;
                         try
                         {
                             using var localTimeout = entry.IsAutoLocal
-                                ? CancellationTokenSource.CreateLinkedTokenSource(ct)
+                                ? CancellationTokenSource.CreateLinkedTokenSource(probeCt)
                                 : null;
                             localTimeout?.CancelAfter(TimeSpan.FromMilliseconds(450));
-                            var effCt = localTimeout?.Token ?? ct;
+                            var effCt = localTimeout?.Token ?? probeCt;
                             using var req = new HttpRequestMessage(HttpMethod.Get, healthUrl);
                             if (entry.ApiKey.Length > 0)
                                 req.Headers.TryAddWithoutValidation("X-API-Key", entry.ApiKey);
@@ -1999,9 +2033,10 @@ internal static class InvoiceOcrChildBridge
                             }
                         }
                         catch { /* Retry once on transient timeout/swap jitter */ }
+                        if (probeCt.IsCancellationRequested) break;
                         if (attempt + 1 < maxAttempts)
                         {
-                            try { await Task.Delay(350, ct).ConfigureAwait(false); } catch { break; }
+                            try { await Task.Delay(350, probeCt).ConfigureAwait(false); } catch { break; }
                         }
                     }
                 }
@@ -2075,8 +2110,15 @@ internal static class InvoiceOcrChildBridge
                     onlineNodes.Count,
                     allBusyHeavy,
                     poolSummaryText);
-                _cachedComputeStatus = remoteStatus;
-                _cachedComputeStatusUtc = DateTime.UtcNow;
+                lock (ComputeStatusCacheSync)
+                {
+                    if (_computeStatusCacheEpoch == probeEpoch)
+                    {
+                        _cachedComputeStatus = remoteStatus;
+                        _cachedComputeStatusUtc = DateTime.UtcNow;
+                        _cachedComputeStatusEpoch = probeEpoch;
+                    }
+                }
                 return remoteStatus;
             }
         }
@@ -2130,12 +2172,25 @@ internal static class InvoiceOcrChildBridge
                 ? $"Local CPU Fallback · {localHost} (Remote GPU offline)"
                 : $"Local CPU · {localHost}",
             localSpecsText);
-        _cachedComputeStatus = localStatus;
-        _cachedComputeStatusUtc = DateTime.UtcNow;
+        lock (ComputeStatusCacheSync)
+        {
+            if (_computeStatusCacheEpoch == probeEpoch)
+            {
+                _cachedComputeStatus = localStatus;
+                _cachedComputeStatusUtc = DateTime.UtcNow;
+                _cachedComputeStatusEpoch = probeEpoch;
+            }
+        }
         return localStatus;
         }
         finally
         {
+            lock (ComputeStatusCacheSync)
+            {
+                if (ReferenceEquals(_activeComputeProbeCts, probeEpochCts))
+                    _activeComputeProbeCts = null;
+            }
+            try { probeEpochCts?.Dispose(); } catch { }
             ComputeStatusProbeGate.Release();
         }
     }

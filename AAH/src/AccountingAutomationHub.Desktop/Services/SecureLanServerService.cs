@@ -1249,6 +1249,7 @@ public sealed class SecureLanServerService : IDisposable
                         };
                         WriteMobileJson(Path.Combine(stageDir, "autoqueue_manifest.json"), manifest);
                     }
+                    PruneImportedAutoQueueBackups(Path.Combine(fyDir.FullName, "AutoImportInbox"), maxKeep: 1);
                 }
                 catch { }
             }
@@ -6743,6 +6744,7 @@ public sealed class SecureLanServerService : IDisposable
                     {
                         try { if (Directory.Exists(backupSub)) Directory.Delete(backupSub, true); } catch { }
                     }
+                    PruneImportedAutoQueueBackups(inbox, maxKeep: 1);
                 }
                 catch { }
             }
@@ -6811,8 +6813,53 @@ public sealed class SecureLanServerService : IDisposable
                     catch { }
                 }
             }
+            // v4.0.0.779: Automatically prune old restored _AutoQueueBackup_* and _CrashSalvage_* snapshots
+            // inside AutoImportInbox\_Imported (keep only the single newest snapshot <=7 days old) so repeated
+            // restarts/updates never accumulate gigabytes of duplicate queue photos on C: drive.
+            PruneImportedAutoQueueBackups(inbox, maxKeep: 1);
             return totalQueued;
         }
+    }
+
+    internal static int PruneImportedAutoQueueBackups(string inboxDir, int maxKeep = 1, TimeSpan? maxAge = null)
+    {
+        if (string.IsNullOrWhiteSpace(inboxDir)) return 0;
+        var importedDir = Path.Combine(inboxDir, "_Imported");
+        if (!Directory.Exists(importedDir)) return 0;
+
+        var keep = Math.Max(0, maxKeep);
+        var ageLimit = maxAge ?? TimeSpan.FromDays(7);
+        var cutoffUtc = DateTime.UtcNow - ageLimit;
+        var removed = 0;
+
+        try
+        {
+            var autoBackups = Directory.EnumerateDirectories(importedDir, "*", SearchOption.TopDirectoryOnly)
+                .Select(d => new DirectoryInfo(d))
+                .Where(di =>
+                    di.Name.StartsWith("_AutoQueueBackup_", StringComparison.OrdinalIgnoreCase) ||
+                    di.Name.StartsWith("_CrashSalvage_", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(di => di.LastWriteTimeUtc)
+                .ThenByDescending(di => di.Name, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            for (var i = 0; i < autoBackups.Length; i++)
+            {
+                var di = autoBackups[i];
+                if (i >= keep || di.LastWriteTimeUtc < cutoffUtc)
+                {
+                    try
+                    {
+                        di.Delete(recursive: true);
+                        removed++;
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch { }
+
+        return removed;
     }
 
     private void SweepAllAutoImportInboxes()
