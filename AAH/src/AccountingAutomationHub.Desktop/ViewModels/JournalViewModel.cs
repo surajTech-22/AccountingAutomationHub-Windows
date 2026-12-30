@@ -2088,13 +2088,12 @@ public sealed class JournalViewModel : PageViewModel
         var clean = AccountingText.CleanWhitespace(value);
         if (clean.Length == 0) return string.Empty;
         var key = AccountingText.DuplicateKey(clean);
-        var matches = _masterRepository.Get(clientId, financialYear, false, string.Empty)
+        var matches = DisambiguateAuthoritativeLedgers(_masterRepository.Get(clientId, financialYear, false, string.Empty)
             .Where(item => item.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !item.IsArchived)
             .Where(item => AccountingText.DuplicateKey(item.Name) == key)
             .GroupBy(item => item.PersistentId)
             .Select(group => group.First())
-            .Take(2)
-            .ToArray();
+            .ToArray());
         if (matches.Length > 1)
             throw new InvalidOperationException($"Ledger '{clean}' matches duplicate Masters. Resolve the duplicate Master records first.");
         if (matches.Length == 1) return matches[0].Name.Trim();
@@ -2104,18 +2103,32 @@ public sealed class JournalViewModel : PageViewModel
                 out var mappedTarget, out _))
         {
             var mappedKey = AccountingText.DuplicateKey(mappedTarget);
-            var mappedMatches = _masterRepository.Get(clientId, financialYear, false, string.Empty)
+            var mappedMatches = DisambiguateAuthoritativeLedgers(_masterRepository.Get(clientId, financialYear, false, string.Empty)
                 .Where(item => item.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase) && !item.IsArchived)
                 .Where(item => AccountingText.DuplicateKey(item.Name) == mappedKey)
                 .GroupBy(item => item.PersistentId)
                 .Select(group => group.First())
-                .Take(2)
-                .ToArray();
+                .ToArray());
             if (mappedMatches.Length == 1)
                 return mappedMatches[0].Name.Trim();
         }
 
         return AccountingText.DisplayName(clean);
+    }
+
+    private static MasterRecord[] DisambiguateAuthoritativeLedgers(MasterRecord[] matches)
+    {
+        if (matches.Length <= 1) return matches;
+        var boundTally = matches
+            .Where(item => MasterAuthority.IsTallySource(item.Source) && item.TallyMasterId.Trim().Length > 0)
+            .ToArray();
+        if (boundTally.Length == 1 &&
+            matches.All(item => ReferenceEquals(item, boundTally[0]) ||
+                                (!MasterAuthority.IsTallySource(item.Source) && item.TallyMasterId.Trim().Length == 0)))
+        {
+            return boundTally;
+        }
+        return matches;
     }
 
     private void NormalizeVoucherLedgerNames(long clientId, string financialYear, JournalVoucher voucher)

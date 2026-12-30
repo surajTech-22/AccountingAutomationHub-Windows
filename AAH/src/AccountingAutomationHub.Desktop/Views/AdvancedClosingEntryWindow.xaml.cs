@@ -851,19 +851,53 @@ public partial class AdvancedClosingEntryWindow : Window
             else
             {
                 var groupJobId = $"{AdvancedClosingCombinedBuilder.CombinedCashJobPrefix}{plan.DeterministicToken}";
-                var existingGroups = (_banking.GetCashEntries(_client.Id, _client.FinancialYear) ?? [])
-                    .Select(c => c.SourceJobId)
-                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
-                if (existingGroups.Contains(groupJobId))
+                var allExistingCash = _banking.GetCashEntries(_client.Id, _client.FinancialYear) ?? [];
+                var existingSameGroup = allExistingCash
+                    .Where(c => c.SourceJobId.Equals(groupJobId, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                if (existingSameGroup.Length >= plan.Legs.Count &&
+                    existingSameGroup.All(c => c.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase)))
                 {
                     MessageBox.Show(this, "This exact combined Year-End Cash closure voucher already exists.", "Combined Year-End Closure", MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
                 }
+
+                // Validate ALL rows BEFORE saving any row (atomic all-or-nothing so a single
+                // failing ledger can never leave a half-saved combined cash batch in CashEntries).
                 var cashRows = AdvancedClosingCombinedBuilder.BuildCashRecords(
                     _client.Id, _client.FinancialYear, fyTo, plan, balancingLedger, Environment.UserName);
+                var validationErrors = new List<string>();
                 foreach (var cashRow in cashRows)
                 {
-                    var saved = cashService.ValidateAndSave(cashRow, cashSettings!);
+                    var preview = cashService.ValidateAndSave(cashRow, cashSettings!, save: false);
+                    if (!preview.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase))
+                        validationErrors.Add($"{cashRow.EntryLedger}: {preview.Status}");
+                }
+                if (validationErrors.Count > 0)
+                {
+                    var summary = string.Join("\n", validationErrors.Take(10));
+                    if (validationErrors.Count > 10)
+                        summary += $"\n… and {validationErrors.Count - 10:N0} more.";
+                    throw new InvalidOperationException(summary);
+                }
+
+                // Self-heal any incomplete/failed partial combined cash batches (e.g. from an earlier
+                // interrupted run) before saving the validated full batch.
+                var brokenPartialIds = allExistingCash
+                    .Where(c => c.SourceJobId.StartsWith(AdvancedClosingCombinedBuilder.CombinedCashJobPrefix, StringComparison.OrdinalIgnoreCase))
+                    .GroupBy(c => c.SourceJobId, StringComparer.OrdinalIgnoreCase)
+                    .Where(g => g.Key.Equals(groupJobId, StringComparison.OrdinalIgnoreCase) ||
+                                g.Any(r => !r.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase)))
+                    .SelectMany(g => g.Select(r => r.Id))
+                    .Where(id => id > 0)
+                    .Distinct()
+                    .ToArray();
+                if (brokenPartialIds.Length > 0)
+                    _banking.DeleteCashEntries(_client.Id, _client.FinancialYear, brokenPartialIds);
+
+                foreach (var cashRow in cashRows)
+                {
+                    var saved = cashService.ValidateAndSave(cashRow, cashSettings!, save: true);
                     if (!saved.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException($"{cashRow.EntryLedger}: {saved.Status}");
                 }

@@ -56,7 +56,8 @@ internal static class AccountingModuleRegressionTests
         TestV400784Gstr3bTable311Section95AndNilFilingSelection();
         TestV400785CombinedYearEndMultiLedgerJournalAndCashClosure();
         TestV400787TallyToBalanceSheetLiveLinkageAndRenameSync();
-        Console.WriteLine("PASS all v4.0.0.787 Accounting module infrastructure regression tests.");
+        TestV400788DuplicateShadowDisambiguationAndAtomicCombinedCash();
+        Console.WriteLine("PASS all v4.0.0.788 Accounting module infrastructure regression tests.");
     }
 
     private static void TestGstJournalManualSalesCessAndRule88ASetOff()
@@ -1790,6 +1791,103 @@ internal static class AccountingModuleRegressionTests
                 "AccountingStatementViewModel Refresh must trigger live Tally delta sync.");
 
             Console.WriteLine("PASS v4.0.0.787 Tally-to-Balance-Sheet live linkage, rename propagation, and zero opening balance sync.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void TestV400788DuplicateShadowDisambiguationAndAtomicCombinedCash()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-fa-dup788-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+
+            var clients = new SqliteClientRepository(dbPath);
+            clients.Initialize();
+            var client = clients.Save(new ClientProfile
+            {
+                ClientCode = "DUP788",
+                ClientName = "Duplicate Shadow Disambiguation Test",
+                Gstin = "29AAQCM7513B1ZC",
+                FinancialYear = "2025-26"
+            });
+
+            var masterRepo = new SqliteMasterRepository();
+            masterRepo.Initialize();
+            var bankRepo = new SqliteBankingRepository();
+            bankRepo.Initialize();
+
+            // 1. Seed unbound local Banking shadow first (under AAH client company), then Live Tally master
+            //    with different Company & Parent — exact scenario of Amaresh Yalburga in live DB!
+            masterRepo.Upsert(client.Id, client.FinancialYear,
+            [
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Amaresh Yalburga", Parent = "Suspense A/c", Type = "Ledger", Source = "Banking", Company = "Mitansh Technology India Private Limited", IsUserEdited = true }
+            ], markUserEdited: true);
+            masterRepo.Upsert(client.Id, client.FinancialYear,
+            [
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Cash", Parent = "Cash-in-Hand", Type = "Ledger", Source = "Live Tally", Company = "Mitansh KA", TallyMasterId = "10", TallyGuid = "g-10" },
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Amaresh Yalburga", Parent = "Sundry Debtors", Type = "Ledger", Source = "Live Tally", Company = "Mitansh KA", TallyMasterId = "235", TallyGuid = "g-235" },
+                // Genuine duplicate: TWO distinct bound Live Tally ledgers of the same name must STILL be rejected!
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Real Tally Dup", Parent = "Sundry Debtors", Type = "Ledger", Source = "Live Tally", TallyMasterId = "301", TallyGuid = "g-301", Company = "Book A" },
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Real Tally Dup", Parent = "Sundry Debtors", Type = "Ledger", Source = "Live Tally", TallyMasterId = "302", TallyGuid = "g-302", Company = "Book B" }
+            ], markUserEdited: false);
+
+            var activeAmaresh = masterRepo.Get(client.Id, client.FinancialYear, false, string.Empty)
+                .Where(m => m.Name.Equals("Amaresh Yalburga", StringComparison.OrdinalIgnoreCase)).ToArray();
+            Check(activeAmaresh.Length == 2, $"Expected 2 active rows (1 bound Tally + 1 unbound shadow), got {activeAmaresh.Length}.");
+
+            var cashService = new CashEntryService(bankRepo, masterRepo);
+            var settings = cashService.EnsureSettings(client.Id, client.FinancialYear);
+
+            // Bound Live Tally + unbound shadow must disambiguate cleanly to Ready!
+            var okEntry = cashService.ValidateAndSave(new CashEntryRecord
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                EntryDate = new DateTime(2026, 3, 31),
+                EntryLedger = "Amaresh Yalburga",
+                Credit = 30669m,
+                CommonLedger = "Cash",
+                Narration = "Cash Receipt"
+            }, settings, save: false);
+            Check(okEntry.Status == "Ready" && okEntry.VoucherType == "Receipt",
+                $"Expected bound Live Tally shadow disambiguation to succeed as Ready Receipt, got Status='{okEntry.Status}' Type='{okEntry.VoucherType}'.");
+            Check(bankRepo.GetCashEntries(client.Id, client.FinancialYear).Count == 0,
+                "save: false dry-run validation must not write to CashEntries.");
+
+            // Genuine duplicate (2 distinct bound Tally MASTERIDs) must STILL be rejected!
+            var dupEntry = cashService.ValidateAndSave(new CashEntryRecord
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                EntryDate = new DateTime(2026, 3, 31),
+                EntryLedger = "Real Tally Dup",
+                Credit = 5000m,
+                CommonLedger = "Cash",
+                Narration = "Cash Receipt"
+            }, settings, save: false);
+            Check(dupEntry.Status.Contains("duplicate Masters", StringComparison.OrdinalIgnoreCase),
+                $"Expected genuine duplicate bound Tally Masters to be rejected, got Status='{dupEntry.Status}'.");
+
+            // Verify atomic pre-validation contract in AdvancedClosingEntryWindow.xaml.cs
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "AAH", "src")))
+                dir = dir.Parent;
+            Check(dir is not null, "Could not locate repository root for v4.0.0.788 contracts.");
+            var closingCs = File.ReadAllText(Path.Combine(dir!.FullName, "AAH", "src", "AccountingAutomationHub.Desktop", "Views", "AdvancedClosingEntryWindow.xaml.cs"));
+            Check(closingCs.Contains("save: false", StringComparison.Ordinal) &&
+                  closingCs.Contains("brokenPartialIds", StringComparison.Ordinal),
+                "AdvancedClosingEntryWindow must pre-validate all combined cash rows atomically (save: false) and clean up broken partial batches.");
+
+            Console.WriteLine("PASS v4.0.0.788 Duplicate shadow disambiguation and atomic combined Year-End Cash save.");
         }
         finally
         {

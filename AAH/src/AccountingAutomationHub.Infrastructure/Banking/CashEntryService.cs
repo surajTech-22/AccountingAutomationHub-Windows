@@ -41,6 +41,7 @@ public sealed class CashEntryService(IBankingRepository repository,SqliteMasterR
         if(entry.CommonLedger.Length==0) errors.Add("Common Ledger required");
         if(entry.EntryLedger.Equals(entry.CommonLedger,StringComparison.OrdinalIgnoreCase)) errors.Add("Entry Ledger and Common Ledger cannot be the same");
         ledgerGroups.TryGetValue(entryKey,out var entryMatches);
+        entryMatches = DisambiguateAuthoritativeMasters(entryMatches);
         if (entryMatches is null && entry.EntryLedger.Trim().Length > 0 &&
             SqlitePartyLedgerMappingRepository.TryResolveSavedTargetName(
                 masterRepository.ConnectionString, entry.ClientId, entry.FinancialYear, entry.EntryLedger,
@@ -48,10 +49,12 @@ public sealed class CashEntryService(IBankingRepository repository,SqliteMasterR
         {
             var mappedEntryKey = AccountingText.DuplicateKey(mappedEntryTarget);
             ledgerGroups.TryGetValue(mappedEntryKey, out var mappedMatches);
+            mappedMatches = DisambiguateAuthoritativeMasters(mappedMatches);
             if (mappedMatches?.Length == 1)
                 entryMatches = mappedMatches;
         }
         ledgerGroups.TryGetValue(commonKey,out var commonMatches);
+        commonMatches = DisambiguateAuthoritativeMasters(commonMatches);
         if(entryMatches is null) errors.Add("Entry Ledger is missing from Master");
         else if(entryMatches.Length>1) errors.Add("Entry Ledger matches duplicate Masters");
         if(commonMatches is null) errors.Add("Common Ledger is missing from Master");
@@ -131,6 +134,7 @@ public sealed class CashEntryService(IBankingRepository repository,SqliteMasterR
 
         var targetKey = AccountingText.DuplicateKey(targetInput);
         ledgers.TryGetValue(targetKey, out var targetMatches);
+        targetMatches = DisambiguateAuthoritativeMasters(targetMatches);
         if(targetMatches?.Length>1)
             throw new InvalidOperationException($"Mapped ledger '{targetInput}' matches duplicate Masters. Resolve the duplicate Masters first.");
 
@@ -161,6 +165,7 @@ public sealed class CashEntryService(IBankingRepository repository,SqliteMasterR
         {
             var commonKey = AccountingText.DuplicateKey(commonLedger);
             ledgers.TryGetValue(commonKey, out var commonMatches);
+            commonMatches = DisambiguateAuthoritativeMasters(commonMatches);
             if(commonMatches?.Length>1)
                 throw new InvalidOperationException($"Common Ledger '{AccountingText.DisplayName(commonLedger)}' matches duplicate Masters. Resolve the duplicate Masters first.");
             if(commonMatches is null || commonMatches.Length!=1)
@@ -178,6 +183,21 @@ public sealed class CashEntryService(IBankingRepository repository,SqliteMasterR
             ValidateAndSave(row,settings);count++;
         }
         return count;
+    }
+
+    private static MasterRecord[]? DisambiguateAuthoritativeMasters(MasterRecord[]? matches)
+    {
+        if (matches is null || matches.Length <= 1) return matches;
+        var boundTally = matches
+            .Where(item => MasterAuthority.IsTallySource(item.Source) && item.TallyMasterId.Trim().Length > 0)
+            .ToArray();
+        if (boundTally.Length == 1 &&
+            matches.All(item => ReferenceEquals(item, boundTally[0]) ||
+                                (!MasterAuthority.IsTallySource(item.Source) && item.TallyMasterId.Trim().Length == 0)))
+        {
+            return boundTally;
+        }
+        return matches;
     }
 
     private static bool IsInsideFinancialYear(DateTime date, string financialYear)
