@@ -40,7 +40,7 @@ public partial class AdvancedClosingEntryWindow : Window
     private readonly HashSet<string> _loadedSplitPreferenceKeys = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _loadedOppositeLedgerPreferences = new(StringComparer.OrdinalIgnoreCase);
     private AdvancedClosingExistingSnapshot? _existingGeneratedSnapshot;
-    private bool _loading;
+    private bool _loading = true;
 
     public AdvancedClosingEntryWindow(
         ClientProfile client,
@@ -328,6 +328,7 @@ public partial class AdvancedClosingEntryWindow : Window
 
     private void RefreshLedgerViewSafely()
     {
+        if (_view is null) return;
         CommitPendingGridEdit();
         try { _view.Refresh(); }
         catch (InvalidOperationException)
@@ -480,7 +481,7 @@ public partial class AdvancedClosingEntryWindow : Window
 
     private void UpdateSelectionCaption()
     {
-        if (SelectionCaption is null) return;
+        if (SelectionCaption is null || _view is null || _rows is null) return;
         SelectionCaption.Text = $"{_rows.Count(row => row.IsSelected):N0} selected • {_view.Cast<object>().Count():N0} visible";
         UpdateCombinedBalancePreview();
     }
@@ -515,7 +516,7 @@ public partial class AdvancedClosingEntryWindow : Window
 
     private void UpdateCombinedBalancePreview()
     {
-        if (CombinedBalanceBar is null || CombinedBalanceSummaryText is null || CombinedVoucherBadge is null)
+        if (_rows is null || CombinedBalanceBar is null || CombinedBalanceSummaryText is null || CombinedVoucherBadge is null)
             return;
         if (!IsCombinedYearEndMode)
         {

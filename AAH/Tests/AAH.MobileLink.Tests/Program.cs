@@ -1475,6 +1475,7 @@ internal static class Program
             VerifyV400774FuzzyBlankAndLiveEditDuplicateDetectionTest();
             VerifyV400779AutoQueueBackupPruningTest();
             VerifyV400780FullAppWaves1To5Test();
+            VerifyV400786AdvancedClosingEntryWindowStaTest();
             AccountingDesktopRegressionTests.Run();
 
             Console.WriteLine("PASS AAH.MobileLink.Tests: exact photo duplicate, auto multi-page link/unlink, page-2 SHA-256 tamper gate, AlreadyImported DB gate, Cont. Page 2 isolated auto-link, multi-photo ingest split, reverse-upload ordering, Accounting-vs-Item invoice posting, supplier self-learning memory, AutoImportInbox, strict CGST==SGST equality gate, Mobile Link Shown in 2B + ClientGstin, unlimited N-page + incremental >2-page out-of-order + fuzzy auto-merge, InvoiceVisionAutoUpdateService guards, RoundOff->InvoiceTotal linkage, isolated LAN rate-limit buckets, LAN package version/self-update guards, MobileLinkViewModel interactive editing/reload, Phase 2 queue search/backup/crash-salvage/auto-reload/party-address-PAN-to-Tally-XML, v4.0.0.688 URP-direction/Invoice+GST/PAN/fresh-RetryOcr guards, v4.0.0.689 reload+confirm KeyNotFoundException guard, v4.0.0.690 single-invoice ExtractionQueue concurrency, v4.0.0.692 mixed 0%+taxable GST slab preservation, v4.0.0.696 PulseBeaconAdorner STA startup stability, v4.0.0.705 instant Frame-0 Button Text Scramble STA verification, v4.0.0.706 Batch/Total Completed KPI toggle + Window Close/caption button full hit-box & maximized WindowChrome corner verification, v4.0.0.712 concurrent APK staging + scoped LAN revision streaming/caching + MobileLink decoded bitmap cap, and v4.0.0.713 Sales & Purchase Header Mapping windows STA verification.");
@@ -7167,5 +7168,79 @@ internal static class Program
         Check(taskNoName.ClientLabel == "Client #18", $"Expected fallback 'Client #18', got '{taskNoName.ClientLabel}'.");
 
         Console.WriteLine("PASS: v4.0.0.780 Wave 1-5 rate-limit buckets, pinned tag fallback URL, and Work client label verified.");
+    }
+
+    private static void VerifyV400786AdvancedClosingEntryWindowStaTest()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-sta-closure786-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        Exception? staError = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+                ApplicationDataPaths.EnsureFolders();
+                var dbPath = ApplicationDataPaths.DatabasePath;
+
+                var clients = new SqliteClientRepository(dbPath); clients.Initialize();
+                var client = clients.Save(new ClientProfile
+                {
+                    ClientCode = "CL786",
+                    ClientName = "Closure STA Test",
+                    Gstin = "29AAQCM7513B1ZC",
+                    FinancialYear = "2025-26"
+                });
+                var bankRepo = new SqliteBankingRepository(); bankRepo.Initialize();
+                var purRepo = new SqlitePurchaseRecordRepository(dbPath); purRepo.Initialize();
+                var salRepo = new SqliteSalesRecordRepository(dbPath); salRepo.Initialize();
+                var jrnRepo = new SqliteJournalRepository(); jrnRepo.Initialize();
+                var masterRepo = new SqliteMasterRepository(); masterRepo.Initialize();
+                var prefRepo = new SqliteClientPreferenceRepository(); prefRepo.Initialize();
+                var ledgerTotals = new LedgerTotalService(bankRepo, purRepo, salRepo, jrnRepo, masterRepo, prefRepo);
+                var hub = new AccountingLiveChangeHub();
+
+                var tallyMasters = new[]
+                {
+                    new MasterRecord { Type = "Ledger", Name = "Debtor A", Parent = "Sundry Debtors", OpeningBalance = 12000m, Source = "Live Tally" },
+                    new MasterRecord { Type = "Ledger", Name = "Creditor B", Parent = "Sundry Creditors", OpeningBalance = -20000m, Source = "Live Tally" }
+                };
+                var tallyBook = TallyAuthorityLedgerBookBuilder.Build(client.Id, client.FinancialYear, "Test Tally Co", tallyMasters, []);
+
+                // Construct AdvancedClosingEntryWindow on STA thread (both unscoped & scoped with Tally authority)
+                var win1 = new AdvancedClosingEntryWindow(
+                    client, ledgerTotals, bankRepo, jrnRepo, masterRepo, prefRepo, hub, () => { },
+                    eligibleLedgerNames: ["Debtor A"],
+                    preselectedLedgerNames: ["Debtor A"],
+                    tallyLedgerBook: tallyBook,
+                    allBalanceSheetLedgerNames: ["Debtor A", "Creditor B"]);
+                win1.Close();
+
+                var win2 = new AdvancedClosingEntryWindow(
+                    client, ledgerTotals, bankRepo, jrnRepo, masterRepo, prefRepo, hub, () => { },
+                    eligibleLedgerNames: null,
+                    preselectedLedgerNames: null,
+                    tallyLedgerBook: null,
+                    allBalanceSheetLedgerNames: null);
+                win2.Close();
+
+                Console.WriteLine("PASS: v4.0.0.786 AdvancedClosingEntryWindow STA instantiation verified (scoped + unscoped, zero InitializeComponent NRE).");
+            }
+            catch (Exception ex)
+            {
+                staError = ex;
+            }
+            finally
+            {
+                ApplicationDataPaths.ConfigureRootOverride(null);
+                SqliteConnection.ClearAllPools();
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        if (staError is not null)
+            throw new InvalidOperationException("AdvancedClosingEntryWindow STA open failed.", staError);
     }
 }
