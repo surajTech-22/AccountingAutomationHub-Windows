@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.783)"
+        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.784)"
         required: true
-        default: "v4.0.0.783"
+        default: "v4.0.0.784"
         type: string
       publish_signed_draft:
         description: "Legacy signed DRAFT mode; requires PFX secrets"
@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   build-android-signed:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.783]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.784]') }}
     name: Build signed AAHMobile APK (optional if secrets configured)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -120,16 +120,16 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/aah-upload.jks"
 
-  # v4.0.0.783: Fix 2B-only RCM RoundOff=-Tax bug across PurchaseAutoImportService, PurchaseReconciler, PurchaseImportViewModel, and SqlitePurchaseRecordRepository startup repair, and normalize legacy REF=0000... Bank LastVerifiedVersion strings in TallyBankVoucherImportService so bound ALTERs are never falsely conflict-blocked.
+  # v4.0.0.784: Fix GSTR-3B Table 3.1.1(ii) u/s 9(5) parser bug (reading '9' as 9.00 outward sales and blocking Nil Sales detection), add automatic SQLite startup repair for existing GSTR-3B rows, and prevent manual Nil Filing selections from being silently wiped on zero-outward periods.
   build-channel:
     needs: [build-android-signed]
     # pull requests, branch drift, failed builds, or unrelated commits.
-    if: ${{ (github.event_name == 'workflow_dispatch') || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.783]') ) }}
+    if: ${{ (github.event_name == 'workflow_dispatch') || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.784]') ) }}
     name: Build AAH Setup and verified auto-update release
     runs-on: windows-latest
     timeout-minutes: 85
     env:
-      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.783' }}
+      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.784' }}
       PUBLISH_DRAFT: ${{ inputs.publish_signed_draft }}
       PUBLISH_CHECKSUM: ${{ inputs.publish_checksum_release || github.event_name == 'workflow_run' }}
       AAH_CODESIGN_PFX_B64: ${{ secrets.AAH_CODESIGN_PFX_B64 }}
@@ -439,7 +439,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.783: Fix 2B-only RCM RoundOff=-Tax bug across Purchase auto-import, reconciler, 2B inclusion, and startup DB repair so RCM vouchers post exact supplier credit with zero bogus Round Off, and normalize legacy all-zero REF=0000... Bank LastVerifiedVersion strings in Tally export so previously bound rows ALTER cleanly without false conflicts."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.784: (1) Link Balance Sheet & P&L directly to Tally synced voucher authority (TallyVoucherXmlAuthority + Masters Opening Balances) with Tally Linked / AAH Books selector and automatic live refresh on Tally ALTERID heartbeat so Tally-only vouchers and direct Tally edits always match Tally; (2) Add universal Select All / Clear Selection across all multi-select DataGrids (Ctrl+A + right-click menu) and explicit Select All / Clear controls in GST Nil Filing, Purchase, Sales, Banking, Cash Entry, Master Centre, Balance Sheet Ledger, Dashboard Tally Export, MobileLink Queue, Universal Dump & Advanced Closure Entry; (3) Fix GSTR-3B Table 3.1.1(ii) u/s 9(5) PDF parser bug (+ startup SQLite repair) and manual Nil Filing checkbox selection guard."
           if ($LASTEXITCODE -ne 0) { throw 'Draft release publishing failed.' }
           Write-Host "Signed DRAFT created. No end-user device was updated. Stable release remains disabled."
 
@@ -473,7 +473,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.783: Fix 2B-only RCM RoundOff=-Tax bug across Purchase auto-import, reconciler, 2B inclusion, and startup DB repair so RCM vouchers post exact supplier credit with zero bogus Round Off, and normalize legacy all-zero REF=0000... Bank LastVerifiedVersion strings in Tally export so previously bound rows ALTER cleanly without false conflicts."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.784: (1) Link Balance Sheet & P&L directly to Tally synced voucher authority (TallyVoucherXmlAuthority + Masters Opening Balances) with Tally Linked / AAH Books selector and automatic live refresh on Tally ALTERID heartbeat so Tally-only vouchers and direct Tally edits always match Tally; (2) Add universal Select All / Clear Selection across all multi-select DataGrids (Ctrl+A + right-click menu) and explicit Select All / Clear controls in GST Nil Filing, Purchase, Sales, Banking, Cash Entry, Master Centre, Balance Sheet Ledger, Dashboard Tally Export, MobileLink Queue, Universal Dump & Advanced Closure Entry; (3) Fix GSTR-3B Table 3.1.1(ii) u/s 9(5) PDF parser bug (+ startup SQLite repair) and manual Nil Filing checkbox selection guard."
           if ($LASTEXITCODE -ne 0) { throw 'Verified GitHub checksum release creation failed.' }
           $release=gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
           if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or

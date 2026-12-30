@@ -52,6 +52,61 @@ public static class DataGridCellSelectionBehavior
     public static bool IsRowSelectionActive(DataGrid? grid) =>
         grid is not null && grid.SelectedItems.Count > 0;
 
+    public static int SelectAllRows(DataGrid? grid)
+    {
+        if (grid is null || grid.SelectionMode == DataGridSelectionMode.Single) return 0;
+        if (grid.Items.Count == 0) return 0;
+
+        var prevUnit = grid.SelectionUnit;
+        try
+        {
+            grid.SelectedCells.Clear();
+            grid.SelectedItems.Clear();
+            var count = 0;
+            foreach (var item in grid.Items)
+            {
+                if (!IsValidItem(item)) continue;
+                grid.SelectedItems.Add(item);
+                count++;
+            }
+            if (count > 0 && grid.SelectedItems.Count > 0)
+            {
+                var first = grid.SelectedItems[0];
+                if (IsValidItem(first) && !Equals(grid.CurrentItem, first))
+                    grid.SetCurrentValue(DataGrid.CurrentItemProperty, first);
+            }
+            return count;
+        }
+        catch
+        {
+            try
+            {
+                grid.SelectAll();
+                return grid.SelectedItems.Count;
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+        finally
+        {
+            if (grid.SelectionUnit != prevUnit)
+                grid.SelectionUnit = prevUnit;
+        }
+    }
+
+    public static void ClearRowSelection(DataGrid? grid)
+    {
+        if (grid is null) return;
+        try
+        {
+            grid.SelectedItems.Clear();
+            grid.SelectedCells.Clear();
+        }
+        catch { }
+    }
+
     public static object? GetActiveRawItem(DataGrid? grid)
     {
         if (grid is null) return null;
@@ -405,6 +460,16 @@ public static class DataGridCellSelectionBehavior
             }
             if (focused is PasswordBox || FindVisualParent<PasswordBox>(focused) is not null)
                 return;
+        }
+
+        // Ctrl+A selects all visible full rows cleanly on any multi-select DataGrid.
+        if (e.Key == Key.A &&
+            Keyboard.Modifiers == ModifierKeys.Control &&
+            grid.SelectionMode != DataGridSelectionMode.Single)
+        {
+            SelectAllRows(grid);
+            e.Handled = true;
+            return;
         }
 
         // Shift+Space explicitly selects the full current row (matching Excel).

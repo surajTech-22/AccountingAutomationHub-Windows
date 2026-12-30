@@ -206,6 +206,74 @@ public sealed class SqliteGstRepository : IGstRepository
         EnsureReturnColumns(connection);
         EnsureReconciliationColumns(connection);
         EnsureRegistrationScopedKeys(connection);
+        RepairTable311Section95NilSales(connection);
+    }
+
+    private static void RepairTable311Section95NilSales(SqliteConnection connection)
+    {
+        var updates = new List<(long Id, string RawFieldsJson)>();
+        using (var read = connection.CreateCommand())
+        {
+            read.CommandText =
+                """
+                SELECT Id, OutwardTaxable, OutwardIgst, OutwardCgst, OutwardSgst, OutwardCess,
+                       IsNilReturn, ParseValid, COALESCE(RawFieldsJson, '{}'), COALESCE(RawText, '')
+                FROM Gstr3bReturns
+                WHERE RawFieldsJson NOT LIKE '%"nil_parser_version":"FIX44-311-95"%'
+                  AND (
+                      RawFieldsJson LIKE '%"table_3_1_1.registered_supplier_9_5.taxable_value":"9.00"%'
+                      OR (RawFieldsJson LIKE '%"table_3_1_1.registered_supplier_9_5.igst":"9.00"%'
+                          AND RawFieldsJson LIKE '%"table_3_1_1.registered_supplier_9_5.cgst":"5.00"%')
+                  );
+                """;
+            using var reader = read.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = reader.GetInt64(0);
+                var outwardTaxable = Convert.ToDecimal(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture);
+                var outwardIgst = Convert.ToDecimal(reader.GetValue(2), System.Globalization.CultureInfo.InvariantCulture);
+                var outwardCgst = Convert.ToDecimal(reader.GetValue(3), System.Globalization.CultureInfo.InvariantCulture);
+                var outwardSgst = Convert.ToDecimal(reader.GetValue(4), System.Globalization.CultureInfo.InvariantCulture);
+                var outwardCess = Convert.ToDecimal(reader.GetValue(5), System.Globalization.CultureInfo.InvariantCulture);
+                var isNil = reader.GetInt32(6) != 0;
+                var parseValid = reader.GetInt32(7) != 0;
+                var rawFieldsJson = reader.GetString(8);
+                var rawText = reader.GetString(9);
+
+                Dictionary<string, string>? map;
+                try
+                {
+                    map = JsonSerializer.Deserialize<Dictionary<string, string>>(rawFieldsJson);
+                }
+                catch
+                {
+                    map = null;
+                }
+                if (map is null) continue;
+
+                var fields = new Dictionary<string, string>(map, StringComparer.OrdinalIgnoreCase);
+                if (Gstr3bPdfImportService.RepairTable311Section95RawFields(
+                        rawText, fields, isNil, parseValid,
+                        outwardTaxable, outwardIgst, outwardCgst, outwardSgst, outwardCess))
+                {
+                    updates.Add((id, JsonSerializer.Serialize(fields)));
+                }
+            }
+        }
+
+        if (updates.Count == 0) return;
+
+        using var tx = connection.BeginTransaction();
+        foreach (var (id, updatedJson) in updates)
+        {
+            using var update = connection.CreateCommand();
+            update.Transaction = tx;
+            update.CommandText = "UPDATE Gstr3bReturns SET RawFieldsJson = $Json WHERE Id = $Id;";
+            update.Parameters.AddWithValue("$Json", updatedJson);
+            update.Parameters.AddWithValue("$Id", id);
+            update.ExecuteNonQuery();
+        }
+        tx.Commit();
     }
 
     private static void EnsureRegistrationScopedKeys(SqliteConnection connection)

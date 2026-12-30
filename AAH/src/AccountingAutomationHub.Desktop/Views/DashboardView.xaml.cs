@@ -964,6 +964,19 @@ public partial class DashboardView : UserControl
         e.Handled = true;
     }
 
+    private void TallyAllModulesSelection_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button button || ViewModel is not { } vm) return;
+        var selectAll = (button.Tag?.ToString() ?? string.Empty).Equals("All", StringComparison.OrdinalIgnoreCase);
+        vm.BeginTallyExportInteraction();
+        if (vm.HasBankExportData) vm.IncludeBankStatement = selectAll;
+        if (vm.HasPurchaseExportData) vm.IncludePurchases = selectAll;
+        if (vm.HasSalesExportData) vm.IncludeSales = selectAll;
+        if (vm.HasCashExportData) vm.IncludeCashEntries = selectAll;
+        if (vm.HasJournalExportData) vm.IncludeJournals = selectAll;
+        e.Handled = true;
+    }
+
     private void TallyReportGrid_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
         if (sender is not DataGrid grid) return;

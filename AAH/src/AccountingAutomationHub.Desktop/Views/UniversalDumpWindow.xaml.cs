@@ -45,6 +45,12 @@ public partial class UniversalDumpWindow : Window
         AddSources([dialog.SelectedPath]);
     }
 
+    private void SelectAll_Click(object sender, RoutedEventArgs e)
+    {
+        SourceList.SelectAll();
+        SourceList.Focus();
+    }
+
     private void RemoveSelected_Click(object sender, RoutedEventArgs e)
     {
         foreach (var selected in SourceList.SelectedItems.Cast<string>().ToArray())

@@ -949,14 +949,14 @@ public sealed class MainWindowViewModel :
             new NavigationItem(
                 "Balance Sheet",
                 "BS",
-                "Tally opening balances plus AAH imported debit/credit movement",
+                "Linked to Tally synced vouchers & opening balances (with AAH Books view)",
                 () => _balanceSheetViewModel);
 
         _profitAndLossNavigationItem =
             new NavigationItem(
                 "P&L",
                 "PL",
-                "Tally opening balances plus AAH imported debit/credit movement",
+                "Linked to Tally synced vouchers & opening balances (with AAH Books view)",
                 () => _profitAndLossViewModel);
 
         _financialStatementsNavigationItem =

@@ -236,6 +236,12 @@ public partial class BankingView : UserControl
             .Select(group => group.First())
             .ToArray();
 
+    private void BankStatementSelectAll_Click(object sender, RoutedEventArgs e) =>
+        AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.SelectAllRows(BankStatementGrid);
+
+    private void BankStatementClearSelection_Click(object sender, RoutedEventArgs e) =>
+        AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.ClearRowSelection(BankStatementGrid);
+
     private void BankStatementGrid_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         if (e.OriginalSource is not DependencyObject source)

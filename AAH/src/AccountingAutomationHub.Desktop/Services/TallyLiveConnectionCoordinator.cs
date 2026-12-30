@@ -1869,6 +1869,19 @@ public sealed class TallyLiveConnectionCoordinator :
         }
     }
 
+    public (TallyClientLink? Link, IReadOnlyList<TallyVoucherXmlSnapshot> Vouchers) GetSyncedVoucherXmlAuthority(
+        long clientId,
+        string financialYear)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear))
+            return (null, Array.Empty<TallyVoucherXmlSnapshot>());
+        var link = _repository.GetLinkForClient(clientId);
+        if (link is null || string.IsNullOrWhiteSpace(link.CompanyKey))
+            return (link, Array.Empty<TallyVoucherXmlSnapshot>());
+        var vouchers = _repository.GetAllVoucherXmlAuthority(link.CompanyKey, financialYear);
+        return (link, vouchers);
+    }
+
     public async Task<TallyReportSnapshot> GetReportAsync(
         string reportName,
         DateTime fromDate,

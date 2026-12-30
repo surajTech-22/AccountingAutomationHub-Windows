@@ -269,6 +269,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         BatchConfirmReadyCommand = new RelayCommand(() => ExecuteBatchConfirmReady(skipPrompt: false), CanBatchConfirmReady);
         BatchRemoveDuplicatesCommand = new RelayCommand(() => ExecuteBatchRemoveDuplicates(), CanBatchRemoveDuplicates);
         BatchRerunYellowOcrCommand = new RelayCommand(() => ExecuteBatchRerunYellowOcr(), CanBatchRerunYellowOcr);
+        SelectAllQueueScansCommand = new RelayCommand(() => SetAllVisibleQueueChecked(true), () => Queue.Count > 0);
+        ClearAllQueueScansCommand = new RelayCommand(() => SetAllVisibleQueueChecked(false), () => Queue.Any(x => x.IsCheckedForLink));
         ToggleSideBySidePhotoCommand = new RelayCommand(() => IsSideBySidePhotoOpen = !IsSideBySidePhotoOpen);
         OpenConfirmedHistoryCommand = new RelayCommand(() => { BatchHistoryTabIndex = 0; IsBatchHistoryOpen = true; });
         OpenRejectedHistoryCommand = new RelayCommand(() => { BatchHistoryTabIndex = 1; IsBatchHistoryOpen = true; });
@@ -457,6 +459,28 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
     public RelayCommand BatchConfirmReadyCommand { get; }
     public RelayCommand BatchRemoveDuplicatesCommand { get; }
     public RelayCommand BatchRerunYellowOcrCommand { get; }
+    public RelayCommand SelectAllQueueScansCommand { get; }
+    public RelayCommand ClearAllQueueScansCommand { get; }
+
+    private void SetAllVisibleQueueChecked(bool isChecked)
+    {
+        IEnumerable<MobileInvoiceQueueItem> targets = isChecked
+            ? (IsGridViewMode && GridDisplayItems.Count > 0
+                ? GridDisplayItems
+                : QueueView.Cast<object>().OfType<MobileInvoiceQueueItem>())
+            : Queue;
+        foreach (var item in targets.ToArray())
+        {
+            if (item.IsCheckedForLink != isChecked)
+                item.IsCheckedForLink = isChecked;
+        }
+        CheckedCount = Queue.Count(x => x.IsCheckedForLink);
+        SelectAllQueueScansCommand.RaiseCanExecuteChanged();
+        ClearAllQueueScansCommand.RaiseCanExecuteChanged();
+        LinkSelectedScansCommand.RaiseCanExecuteChanged();
+        SendToBankOcrCommand.RaiseCanExecuteChanged();
+        NotifyBatchActionStates();
+    }
     public RelayCommand ToggleSideBySidePhotoCommand { get; }
     public RelayCommand OpenConfirmedHistoryCommand { get; }
     public RelayCommand OpenRejectedHistoryCommand { get; }
@@ -1093,6 +1117,8 @@ public sealed class MobileLinkViewModel : PageViewModel, IDisposable
         BatchConfirmReadyCommand.RaiseCanExecuteChanged();
         BatchRemoveDuplicatesCommand.RaiseCanExecuteChanged();
         BatchRerunYellowOcrCommand.RaiseCanExecuteChanged();
+        SelectAllQueueScansCommand.RaiseCanExecuteChanged();
+        ClearAllQueueScansCommand.RaiseCanExecuteChanged();
         UndoLastRejectCommand.RaiseCanExecuteChanged();
     }
 

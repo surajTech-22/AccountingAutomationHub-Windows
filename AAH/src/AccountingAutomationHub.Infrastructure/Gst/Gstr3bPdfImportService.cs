@@ -136,14 +136,10 @@ public sealed partial class Gstr3bPdfImportService(SqliteGstRepository repositor
 
         var ecommerceOperator = ExtractRowVector(
             text,
-            @"^\s*\(\s*i\s*\)\s*Taxable\s+supplies\s+on\s+which\s+electronic\s+commerce\s+operator\s+pays\s+tax\s+u/s\s+9\s*\(\s*5\s*\)",
+            @"^\s*\(\s*i\s*\)\s*Taxable\s+supplies\s+on\s+which\s+electronic\s+commerce\s+operator\s+pays\s+tax\s+u/s\s+9\s*\(\s*5\s*\)(?:\s*\[[^\]]*\])?",
             @"^\s*\(\s*ii\s*\)\s*Taxable\s+supplies\s+made\s+by\s+registered\s+person",
             5);
-        var ecommerceSupplier = ExtractRowVector(
-            text,
-            @"^\s*\(\s*ii\s*\)\s*Taxable\s+supplies\s+made\s+by\s+registered\s+person",
-            @"^\s*3\.2\s+Out\s+of\s+supplies",
-            5);
+        var ecommerceSupplier = ExtractTable311SupplierVector(text);
 
         var unregistered = ExtractRowVector(
             text,
@@ -389,8 +385,104 @@ public sealed partial class Gstr3bPdfImportService(SqliteGstRepository repositor
         record.RawFields["nil_sales_detection_source"] = record.IsNilReturn
             ? "EXPLICIT NIL RETURN"
             : nilSales ? "NO OUTWARD LIABILITY" : string.Empty;
-        record.RawFields["nil_parser_version"] = "FIX44";
+        record.RawFields["nil_parser_version"] = "FIX44-311-95";
         return record;
+    }
+
+    public static decimal[] ExtractTable311SupplierVector(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return new decimal[5];
+        var start = Regex.Match(
+            text,
+            @"^\s*\(\s*ii\s*\)\s*Taxable\s+supplies\s+made\s+by\s+registered\s+person",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline);
+        if (!start.Success) return new decimal[5];
+
+        var remainder = text[(start.Index + start.Length)..];
+        var next = Regex.Match(
+            remainder,
+            @"^\s*(?:3\.2\s+Out\s+of\s+supplies|[A-Z]\.\s*Table\s+3\.2\b|Table\s+3\.2\b)",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline);
+        var segment = next.Success
+            ? remainder[..next.Index]
+            : remainder[..Math.Min(remainder.Length, 1000)];
+
+        // Advance past the statutory citation "u/s 9(5)" / "section 9(5)" and optional
+        // bracketed helper text so digits inside "9(5)" are never parsed as taxable value.
+        var afterCitation = Regex.Match(
+            segment,
+            @"(?:u/s|section)\s+9\s*\(\s*5\s*\)(?:\s*\[[^\]]*\])?",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        if (afterCitation.Success)
+            segment = segment[(afterCitation.Index + afterCitation.Length)..];
+
+        return ParseVector(segment, 5);
+    }
+
+    internal static bool RepairTable311Section95RawFields(
+        string rawText,
+        IDictionary<string, string> fields,
+        bool isNilReturn,
+        bool parseValid,
+        decimal outwardTaxable,
+        decimal outwardIgst,
+        decimal outwardCgst,
+        decimal outwardSgst,
+        decimal outwardCess)
+    {
+        if (fields is null || fields.Count == 0) return false;
+        fields.TryGetValue("table_3_1_1.registered_supplier_9_5.taxable_value", out var currentTaxable);
+        fields.TryGetValue("table_3_1_1.registered_supplier_9_5.igst", out var currentIgst);
+        fields.TryGetValue("table_3_1_1.registered_supplier_9_5.cgst", out var currentCgst);
+        var hasTaxable9Bug = string.Equals(currentTaxable?.Trim(), "9.00", StringComparison.Ordinal);
+        var hasPageBreak95Bug =
+            string.Equals(currentIgst?.Trim(), "9.00", StringComparison.Ordinal) &&
+            string.Equals(currentCgst?.Trim(), "5.00", StringComparison.Ordinal);
+        if (!hasTaxable9Bug && !hasPageBreak95Bug)
+        {
+            return false;
+        }
+
+        var supplierVector = string.IsNullOrWhiteSpace(rawText)
+            ? new decimal[5]
+            : ExtractTable311SupplierVector(rawText);
+        if (hasTaxable9Bug && !hasPageBreak95Bug && Math.Abs(supplierVector[0] - 9m) <= 0.005m)
+            return false;
+
+        AddTaxableVector(fields, "table_3_1_1.registered_supplier_9_5", supplierVector);
+
+        static decimal ReadFieldDecimal(IDictionary<string, string> map, string key) =>
+            map.TryGetValue(key, out var raw) &&
+            decimal.TryParse(raw, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed)
+                ? parsed
+                : 0m;
+
+        static bool VectorIsZero(IDictionary<string, string> map, string prefix) =>
+            Math.Abs(ReadFieldDecimal(map, $"{prefix}.taxable_value")) <= 0.005m &&
+            Math.Abs(ReadFieldDecimal(map, $"{prefix}.igst")) <= 0.005m &&
+            Math.Abs(ReadFieldDecimal(map, $"{prefix}.cgst")) <= 0.005m &&
+            Math.Abs(ReadFieldDecimal(map, $"{prefix}.sgst")) <= 0.005m &&
+            Math.Abs(ReadFieldDecimal(map, $"{prefix}.cess")) <= 0.005m;
+
+        var noOutwardLiability =
+            Math.Abs(outwardTaxable) <= 0.005m &&
+            Math.Abs(outwardIgst) <= 0.005m &&
+            Math.Abs(outwardCgst) <= 0.005m &&
+            Math.Abs(outwardSgst) <= 0.005m &&
+            Math.Abs(outwardCess) <= 0.005m &&
+            VectorIsZero(fields, "table_3_1.zero_rated") &&
+            VectorIsZero(fields, "table_3_1.nil_exempted") &&
+            VectorIsZero(fields, "table_3_1.non_gst_outward") &&
+            VectorIsZero(fields, "table_3_1_1.ecommerce_operator_9_5") &&
+            supplierVector.All(v => Math.Abs(v) <= 0.005m);
+
+        var nilSales = isNilReturn || (parseValid && noOutwardLiability);
+        fields["is_nil_sales_period"] = nilSales ? "YES" : "NO";
+        fields["nil_sales_detection_source"] = isNilReturn
+            ? "EXPLICIT NIL RETURN"
+            : nilSales ? "NO OUTWARD LIABILITY" : string.Empty;
+        fields["nil_parser_version"] = "FIX44-311-95";
+        return true;
     }
 
     private static string ReadPdfText(string path)

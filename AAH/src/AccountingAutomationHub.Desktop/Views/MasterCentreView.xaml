@@ -109,6 +109,16 @@
                             Command="{Binding RefreshCommand}"
                             Padding="14,8"
                             Margin="0,0,8,6" />
+                    <Button Content="Select All"
+                            Click="SelectAllMasters_Click"
+                            Padding="12,8"
+                            Margin="0,0,6,6"
+                            ToolTip="Select all visible Ledger/Group rows in the grid (Ctrl+A)" />
+                    <Button Content="Clear"
+                            Click="ClearMasterSelection_Click"
+                            Padding="10,8"
+                            Margin="0,0,8,6"
+                            ToolTip="Clear Master grid row selection" />
                 </WrapPanel>
             </Grid>
         </Border>

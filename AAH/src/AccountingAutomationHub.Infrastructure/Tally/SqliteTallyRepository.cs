@@ -1730,6 +1730,40 @@ public sealed class SqliteTallyRepository
         return result;
     }
 
+    public IReadOnlyList<TallyVoucherXmlSnapshot> GetAllVoucherXmlAuthority(
+        string companyKey,
+        string financialYear)
+    {
+        if (string.IsNullOrWhiteSpace(companyKey) || string.IsNullOrWhiteSpace(financialYear))
+            return Array.Empty<TallyVoucherXmlSnapshot>();
+        var result = new List<TallyVoucherXmlSnapshot>();
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT MasterId,AlterId,Guid,VoucherDate,VoucherType,OriginalXml
+            FROM TallyVoucherXmlAuthority
+            WHERE CompanyKey=$CompanyKey AND FinancialYear=$FinancialYear
+            ORDER BY VoucherDate,MasterId;
+            """;
+        command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
+        command.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            result.Add(new TallyVoucherXmlSnapshot(
+                reader.GetString(0),
+                reader.GetString(2),
+                reader.GetString(4),
+                ParseDateNullable(reader.GetString(3)),
+                DecompressPayload(reader.GetString(5)))
+            {
+                AlterId = reader.GetString(1)
+            });
+        }
+        return result;
+    }
+
     public bool HasCompleteVoucherXmlAuthority(string companyKey, string financialYear, int expectedVoucherCount = 0)
     {
         using var connection = OpenConnection();

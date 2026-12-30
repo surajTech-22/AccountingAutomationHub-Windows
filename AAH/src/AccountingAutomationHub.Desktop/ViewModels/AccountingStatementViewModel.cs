@@ -90,6 +90,12 @@ public sealed class AccountingStatementViewModel : PageViewModel
     private string _lastWarmStatementFingerprint = string.Empty;
     private IReadOnlyList<MasterRecord> _preparedMasters = [];
     private IReadOnlyList<LedgerTotalSnapshot> _preparedLedgerTotals = [];
+    private string _selectedDataSource = "Tally Linked";
+    private string _activeDataSourceLabel = "AAH Books";
+    private TallyAuthorityLedgerBookBuilder.TallyAuthorityLedgerBook? _tallyLedgerBook;
+    private long _tallyBookClientId;
+    private string _tallyBookFinancialYear = string.Empty;
+    private bool _tallyBookAttempted;
 
     public AccountingStatementViewModel(
         bool profitAndLoss,
@@ -119,8 +125,57 @@ public sealed class AccountingStatementViewModel : PageViewModel
         // mutations from the Balance Sheet can invalidate other prepared module streams.
     }
 
-    public void AttachTallyCoordinator(TallyLiveConnectionCoordinator coordinator) =>
+    public void AttachTallyCoordinator(TallyLiveConnectionCoordinator coordinator)
+    {
+        if (_tallyCoordinator is not null)
+            _tallyCoordinator.AuthoritySynchronized -= OnTallyAuthoritySynchronized;
         _tallyCoordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
+        _tallyCoordinator.AuthoritySynchronized += OnTallyAuthoritySynchronized;
+        InvalidateTallyBook();
+    }
+
+    private void OnTallyAuthoritySynchronized(object? sender, TallyAuthoritySyncedEventArgs e)
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null || client.Id != e.ClientId ||
+            !client.FinancialYear.Equals(e.FinancialYear, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        InvalidateTallyBook();
+        if (!IsTallyLinkedRequested || _generatedAt is null) return;
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+            dispatcher.BeginInvoke(new Action(RefreshFromTallyAuthority));
+        else
+            RefreshFromTallyAuthority();
+    }
+
+    private void InvalidateTallyBook()
+    {
+        _tallyLedgerBook = null;
+        _tallyBookClientId = 0;
+        _tallyBookFinancialYear = string.Empty;
+        _tallyBookAttempted = false;
+    }
+
+    private void RefreshFromTallyAuthority()
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null) return;
+        try
+        {
+            _preparedMasters = _masterRepository.Get(client.Id, client.FinancialYear, false, string.Empty) ?? [];
+            _preparedClientId = client.Id;
+            _preparedFinancialYear = client.FinancialYear;
+            InvalidateTallyBook();
+            Refresh();
+        }
+        catch (Exception exception)
+        {
+            StatusText = $"{StatementName} Tally refresh failed: {exception.Message}";
+        }
+    }
 
     public ObservableCollection<AccountingStatementLine> LeftRows { get; } = [];
     public ObservableCollection<AccountingStatementLine> RightRows { get; } = [];
@@ -130,8 +185,27 @@ public sealed class AccountingStatementViewModel : PageViewModel
     public ObservableCollection<LedgerMovementDetail> LedgerTransactions { get; } = [];
     public RelayCommand RefreshCommand { get; }
     public IReadOnlyList<string> ViewModeOptions { get; } = ["Tally View", "Schedule III View"];
+    public IReadOnlyList<string> DataSourceOptions { get; } = ["Tally Linked", "AAH Books"];
+    public string SelectedDataSource
+    {
+        get => _selectedDataSource;
+        set
+        {
+            var normalized = string.IsNullOrWhiteSpace(value) ? "Tally Linked" : value.Trim();
+            if (!SetProperty(ref _selectedDataSource, normalized)) return;
+            OnPropertyChanged(nameof(IsTallyLinkedRequested));
+            OnPropertyChanged(nameof(ViewModeCaption));
+            OnPropertyChanged(nameof(CanDeleteLedgerEntries));
+            InvalidateTallyBook();
+            if (_generatedAt is not null || _clientContext.CurrentClient is not null)
+                Refresh();
+        }
+    }
+    public bool IsTallyLinkedRequested => SelectedDataSource.Equals("Tally Linked", StringComparison.OrdinalIgnoreCase);
+    public string ActiveDataSourceLabel { get => _activeDataSourceLabel; private set => SetProperty(ref _activeDataSourceLabel, value); }
+    public bool IsUsingTallyAuthority => IsTallyLinkedRequested && _tallyLedgerBook is not null && _tallyLedgerBook.VoucherCount > 0;
     public bool CanCreateClosingEntry => !_profitAndLoss && DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.EditAccounting);
-    public bool CanDeleteLedgerEntries => !_profitAndLoss && DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.DeleteAccounting);
+    public bool CanDeleteLedgerEntries => !_profitAndLoss && !IsUsingTallyAuthority && DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.DeleteAccounting);
     public string SelectedViewMode
     {
         get => _selectedViewMode;
@@ -147,8 +221,8 @@ public sealed class AccountingStatementViewModel : PageViewModel
         }
     }
     public string ViewModeCaption => IsScheduleIIIView
-        ? "Schedule III vertical presentation mapped from the actual Tally Group hierarchy"
-        : "Tally-style Balance Sheet / Profit & Loss statement. Use Groups to drill down without changing the statement layout.";
+        ? $"Schedule III vertical presentation · Source: {ActiveDataSourceLabel}"
+        : $"Tally-style Balance Sheet / Profit & Loss · Source: {ActiveDataSourceLabel}. Use Groups to drill down.";
     public bool IsScheduleIIIView => SelectedViewMode.Equals("Schedule III View", StringComparison.OrdinalIgnoreCase);
     public bool IsTallyView => !IsScheduleIIIView;
     public bool IsStatementScreen => _navigationMode.Equals("Statement", StringComparison.OrdinalIgnoreCase);
@@ -201,6 +275,12 @@ public sealed class AccountingStatementViewModel : PageViewModel
     {
         var client = _clientContext.CurrentClient;
         if (client is null) return;
+        if (IsTallyLinkedRequested && _tallyCoordinator is not null)
+        {
+            InvalidateTallyBook();
+            Refresh();
+            return;
+        }
         if (_preparedClientId == client.Id &&
             _preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase))
         {
@@ -221,12 +301,14 @@ public sealed class AccountingStatementViewModel : PageViewModel
         var masters = snapshot.StatementMasters ?? [];
         var ledgerTotals = (snapshot.LedgerTotals ?? []).Where(HasFinancialValue).ToArray();
         var fingerprint = ComputeStatementFingerprint(masters, ledgerTotals);
-        if (_preparedClientId == snapshot.ClientId &&
-            _preparedFinancialYear.Equals(snapshot.FinancialYear, StringComparison.OrdinalIgnoreCase) &&
+        var scopeChanged = _preparedClientId != snapshot.ClientId ||
+                           !_preparedFinancialYear.Equals(snapshot.FinancialYear, StringComparison.OrdinalIgnoreCase);
+        if (!scopeChanged &&
             _generatedAt is not null &&
             string.Equals(_lastWarmStatementFingerprint, fingerprint, StringComparison.Ordinal))
             return;
 
+        if (scopeChanged) InvalidateTallyBook();
         _preparedMasters = masters;
         _preparedLedgerTotals = ledgerTotals;
         _preparedClientId = snapshot.ClientId;
@@ -277,9 +359,15 @@ public sealed class AccountingStatementViewModel : PageViewModel
             Refresh();
             return;
         }
+        InvalidateTallyBook();
         _ledgerTotalService.Invalidate(client.Id, client.FinancialYear);
         _preparedLedgerTotals = [];
         _lastWarmStatementFingerprint = string.Empty;
+        if (IsTallyLinkedRequested && _tallyCoordinator is not null)
+        {
+            RefreshFromTallyAuthority();
+            return;
+        }
         _workspaceStateCache.Invalidate(client.Id, client.FinancialYear, ClientWorkspaceModule.Statements);
         _workspaceStateCache.QueueModuleRefresh(client.Id, client.FinancialYear, ClientWorkspaceModule.Statements);
     }
@@ -335,7 +423,9 @@ public sealed class AccountingStatementViewModel : PageViewModel
             RaiseNavigationProperties();
             return;
         }
-        var snapshot = _ledgerTotalService.Get(client.Id, client.FinancialYear, SelectedLedgerName);
+        var snapshot = IsUsingTallyAuthority
+            ? _tallyLedgerBook!.Get(SelectedLedgerName)
+            : _ledgerTotalService.Get(client.Id, client.FinancialYear, SelectedLedgerName);
         if (snapshot is null)
         {
             RaiseNavigationProperties();
@@ -347,15 +437,23 @@ public sealed class AccountingStatementViewModel : PageViewModel
         SelectedLedgerClosing = snapshot.ClosingBalance;
         OnPropertyChanged(nameof(SelectedLedgerOpeningText));
         OnPropertyChanged(nameof(SelectedLedgerClosingText));
-        foreach (var movement in _ledgerTotalService.GetMovements(client.Id, client.FinancialYear, SelectedLedgerName)) LedgerTransactions.Add(movement);
+        var movements = IsUsingTallyAuthority
+            ? _tallyLedgerBook!.GetMovements(SelectedLedgerName)
+            : _ledgerTotalService.GetMovements(client.Id, client.FinancialYear, SelectedLedgerName);
+        foreach (var movement in movements) LedgerTransactions.Add(movement);
         HasLedgerDetail = true;
-        StatusText = $"Ledger account • {SelectedLedgerName} • {LedgerTransactions.Count:N0} transaction(s).";
+        StatusText = $"Ledger account ({ActiveDataSourceLabel}) • {SelectedLedgerName} • {LedgerTransactions.Count:N0} transaction(s).";
         RaiseNavigationProperties();
     }
 
     public void DeleteSelectedLedgerTransactions(IReadOnlyCollection<LedgerMovementDetail> selectedRows)
     {
         if (!IsBalanceSheet || !IsLedgerScreen) return;
+        if (IsUsingTallyAuthority)
+        {
+            StatusText = "Switch Data Source to 'AAH Books' to delete AAH Cash/Journal entries, or alter/delete Tally vouchers directly in Tally or Ledger Verification.";
+            return;
+        }
         if (!CanDeleteLedgerEntries)
         {
             StatusText = "Your role does not have permission to delete accounting entries.";
@@ -530,7 +628,9 @@ public sealed class AccountingStatementViewModel : PageViewModel
         LedgerTransactions.Clear();
         var client = _clientContext.CurrentClient;
         if (client is null) return;
-        var snapshot = _ledgerTotalService.Get(client.Id, client.FinancialYear, ledgerName);
+        var snapshot = IsUsingTallyAuthority
+            ? _tallyLedgerBook!.Get(ledgerName)
+            : _ledgerTotalService.Get(client.Id, client.FinancialYear, ledgerName);
         if (snapshot is null) return;
         SelectedLedgerName = ledgerName;
         SelectedLedgerOpening = snapshot.OpeningBalance;
@@ -539,9 +639,12 @@ public sealed class AccountingStatementViewModel : PageViewModel
         SelectedLedgerClosing = snapshot.ClosingBalance;
         OnPropertyChanged(nameof(SelectedLedgerOpeningText));
         OnPropertyChanged(nameof(SelectedLedgerClosingText));
-        foreach (var movement in _ledgerTotalService.GetMovements(client.Id, client.FinancialYear, ledgerName)) LedgerTransactions.Add(movement);
+        var movements = IsUsingTallyAuthority
+            ? _tallyLedgerBook!.GetMovements(ledgerName)
+            : _ledgerTotalService.GetMovements(client.Id, client.FinancialYear, ledgerName);
+        foreach (var movement in movements) LedgerTransactions.Add(movement);
         HasLedgerDetail = true;
-        StatusText = $"Ledger account • {SelectedLedgerName} • {LedgerTransactions.Count:N0} transaction(s).";
+        StatusText = $"Ledger account ({ActiveDataSourceLabel}) • {SelectedLedgerName} • {LedgerTransactions.Count:N0} transaction(s).";
         RaiseNavigationProperties();
     }
 
@@ -605,12 +708,80 @@ public sealed class AccountingStatementViewModel : PageViewModel
             if (_preparedClientId != client.Id ||
                 !_preparedFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase))
             {
-                QueueBackgroundPrepare(client.Id, client.FinancialYear);
-                return;
+                if (IsTallyLinkedRequested && _tallyCoordinator is not null)
+                {
+                    _preparedMasters = _masterRepository.Get(client.Id, client.FinancialYear, false, string.Empty) ?? [];
+                    _preparedClientId = client.Id;
+                    _preparedFinancialYear = client.FinancialYear;
+                    InvalidateTallyBook();
+                }
+                else
+                {
+                    QueueBackgroundPrepare(client.Id, client.FinancialYear);
+                    return;
+                }
             }
 
+            IReadOnlyList<LedgerTotalSnapshot> activeLedgerTotals;
+            if (IsTallyLinkedRequested && _tallyCoordinator is not null)
+            {
+                if (!_tallyBookAttempted || _tallyBookClientId != client.Id ||
+                    !_tallyBookFinancialYear.Equals(client.FinancialYear, StringComparison.OrdinalIgnoreCase))
+                {
+                    _tallyBookAttempted = true;
+                    _tallyBookClientId = client.Id;
+                    _tallyBookFinancialYear = client.FinancialYear;
+                    var (link, tallyVouchers) = _tallyCoordinator.GetSyncedVoucherXmlAuthority(client.Id, client.FinancialYear);
+                    if (link is not null && tallyVouchers.Count > 0)
+                    {
+                        var mastersForTally = _preparedMasters.Count > 0
+                            ? _preparedMasters
+                            : (_masterRepository.Get(client.Id, client.FinancialYear, false, string.Empty) ?? []);
+                        if (_preparedMasters.Count == 0) _preparedMasters = mastersForTally;
+                        _tallyLedgerBook = TallyAuthorityLedgerBookBuilder.Build(
+                            client.Id,
+                            client.FinancialYear,
+                            link.CompanyName,
+                            mastersForTally,
+                            tallyVouchers);
+                    }
+                    else
+                    {
+                        _tallyLedgerBook = null;
+                    }
+                }
+            }
+            else
+            {
+                _tallyLedgerBook = null;
+            }
+
+            if (IsUsingTallyAuthority)
+            {
+                activeLedgerTotals = _tallyLedgerBook!.Snapshots;
+                ActiveDataSourceLabel = string.IsNullOrWhiteSpace(_tallyLedgerBook.CompanyName)
+                    ? $"Tally Linked · {_tallyLedgerBook.VoucherCount:N0} vouchers"
+                    : $"Tally Linked · {_tallyLedgerBook.CompanyName} · {_tallyLedgerBook.VoucherCount:N0} vouchers";
+            }
+            else
+            {
+                if (_preparedLedgerTotals.Count == 0)
+                {
+                    _preparedLedgerTotals = (_ledgerTotalService.GetAll(client.Id, client.FinancialYear) ?? [])
+                        .Where(HasFinancialValue)
+                        .ToArray();
+                }
+                activeLedgerTotals = _preparedLedgerTotals;
+                ActiveDataSourceLabel = IsTallyLinkedRequested
+                    ? "AAH Books (no synced Tally vouchers for this FY)"
+                    : "AAH Books";
+            }
+            OnPropertyChanged(nameof(IsUsingTallyAuthority));
+            OnPropertyChanged(nameof(ViewModeCaption));
+            OnPropertyChanged(nameof(CanDeleteLedgerEntries));
+
             var groupIndex = BuildGroupIndex(_preparedMasters);
-            var allSnapshots = _preparedLedgerTotals
+            var allSnapshots = activeLedgerTotals
                 .Where(HasFinancialValue)
                 .Select(snapshot => new LedgerPlacement(snapshot, ResolveRootGroup(snapshot.ParentGroup, groupIndex)))
                 .ToArray();

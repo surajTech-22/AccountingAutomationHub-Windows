@@ -138,6 +138,16 @@
                                        Margin="0,0,0,6"
                                        SearchText="{Binding SearchText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
         <WrapPanel Grid.Row="1" Margin="0,0,0,6">
+            <Button Content="Select All"
+                    Click="SelectAllRows_Click"
+                    Padding="10,6"
+                    Margin="0,0,6,0"
+                    ToolTip="Select all visible rows in this Sales grid (Ctrl+A)"/>
+            <Button Content="Clear"
+                    Click="ClearSelection_Click"
+                    Padding="9,6"
+                    Margin="0,0,8,0"
+                    ToolTip="Clear current row selection"/>
             <Button Content="Delete Selected Rows"
                     Click="DeleteSelectedRows_Click"
                     IsEnabled="{Binding CanDeleteSales}"

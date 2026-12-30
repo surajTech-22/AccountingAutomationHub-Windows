@@ -366,6 +366,38 @@ public partial class GstReconciliationView : UserControl
             await viewModel.AutoSaveNilSalesSelectionsAsync();
     }
 
+    private async void SelectAllNilSales_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not GstReconciliationViewModel viewModel || !viewModel.CanControlGst) return;
+        var changed = false;
+        foreach (var option in viewModel.NilSalesOptions)
+        {
+            if (option.CanSelect && !option.IsSelected)
+            {
+                option.IsSelected = true;
+                changed = true;
+            }
+        }
+        if (changed)
+            await viewModel.AutoSaveNilSalesSelectionsAsync();
+    }
+
+    private async void ClearAllNilSales_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not GstReconciliationViewModel viewModel || !viewModel.CanControlGst) return;
+        var changed = false;
+        foreach (var option in viewModel.NilSalesOptions)
+        {
+            if (option.CanSelect && option.IsSelected)
+            {
+                option.IsSelected = false;
+                changed = true;
+            }
+        }
+        if (changed)
+            await viewModel.AutoSaveNilSalesSelectionsAsync();
+    }
+
     private void OpenSales_Click(object sender, RoutedEventArgs e)
     {
         if (DataContext is GstReconciliationViewModel vm)

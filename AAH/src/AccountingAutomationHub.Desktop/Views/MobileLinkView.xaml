@@ -697,6 +697,12 @@
                     <StackPanel Margin="0,0,0,8">
                         <TextBlock Text="Invoice Queue" FontSize="16" FontWeight="SemiBold"/>
                         <TextBlock Text="{Binding QueueSummary}" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,3,0,6" TextWrapping="Wrap"/>
+                        <UniformGrid Columns="2" Rows="1" Margin="0,0,0,4">
+                            <Button Content="Select All" Command="{Binding SelectAllQueueScansCommand}" Padding="6,4" Margin="0,0,3,0" FontSize="11"
+                                    ToolTip="Check all visible scans in the queue"/>
+                            <Button Content="Clear" Command="{Binding ClearAllQueueScansCommand}" Padding="6,4" Margin="3,0,0,0" FontSize="11"
+                                    ToolTip="Uncheck all scans in the queue"/>
+                        </UniformGrid>
                         <UniformGrid Columns="2" Rows="2" Margin="0,0,0,2">
                             <Button Content="Link Pages" Command="{Binding LinkSelectedScansCommand}" Padding="6,4" Margin="0,0,3,4" FontSize="11"
                                     ToolTip="Check 2 or more pages below and click to combine into one multi-page invoice."/>
@@ -955,6 +961,12 @@
                         </StackPanel>
 
                         <!-- High-Speed One-Click Batch Actions -->
+                        <Button Content="Select All" Command="{Binding SelectAllQueueScansCommand}"
+                                Padding="6,2.5" Margin="0,0,3,2" FontSize="10.5"
+                                ToolTip="Check all visible cards in the queue"/>
+                        <Button Content="Clear" Command="{Binding ClearAllQueueScansCommand}"
+                                Padding="6,2.5" Margin="0,0,5,2" FontSize="10.5"
+                                ToolTip="Uncheck all cards in the queue"/>
                         <Button Content="{Binding BatchConfirmButtonLabel}" Command="{Binding BatchConfirmReadyCommand}"
                                 Padding="7,2.5" Margin="0,0,3,2" FontSize="10.5" FontWeight="Bold"
                                 Background="{DynamicResource SuccessSoftBrush}" Foreground="{DynamicResource SuccessTextBrush}" BorderBrush="{DynamicResource SuccessBrush}"

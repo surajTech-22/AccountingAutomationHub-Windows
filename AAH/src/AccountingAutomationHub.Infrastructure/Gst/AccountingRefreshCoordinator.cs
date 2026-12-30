@@ -271,7 +271,13 @@ public sealed class AccountingRefreshCoordinator(
                 ParseValid = record.ParseValid || IsYes(Raw(record, "parse_valid", string.Empty)),
                 LegalNilSource = Raw(record, "nil_detection_source", string.Empty),
                 NilSales = IsYes(Raw(record, "is_nil_sales_period", record.IsNilReturn ? "YES" : "NO")),
-                NilSalesSource = Raw(record, "nil_sales_detection_source", record.IsNilReturn ? "EXPLICIT NIL RETURN" : string.Empty)
+                NilSalesSource = Raw(record, "nil_sales_detection_source", record.IsNilReturn ? "EXPLICIT NIL RETURN" : string.Empty),
+                HasPortalOutwardLiability =
+                    Math.Abs(record.OutwardTaxable) > 0.005m ||
+                    Math.Abs(record.OutwardIgst) > 0.005m ||
+                    Math.Abs(record.OutwardCgst) > 0.005m ||
+                    Math.Abs(record.OutwardSgst) > 0.005m ||
+                    Math.Abs(record.OutwardCess) > 0.005m
             })
             .Where(row => ValidAutomaticPeriod(row.PeriodEndKey, row.Frequency, closingKey))
             .ToArray();
@@ -291,13 +297,14 @@ public sealed class AccountingRefreshCoordinator(
             return;
         }
 
-        // Fix44: GSTR-3B is automatic authority wherever a valid return exists for the
-        // period. Manual Nil selections are retained only for periods for which there is
-        // no valid GSTR-3B authority yet. This prevents RefreshAsync from erasing a manual
-        // fallback selection immediately after the user clicks it, while still allowing a
-        // later GSTR-3B to automatically correct/classify that same period.
-        var authoritativePeriods = valid
-            .Where(row => row.Frequency.Equals(latestFrequency, StringComparison.OrdinalIgnoreCase))
+        // Fix44: GSTR-3B is automatic authority wherever a valid return proves either
+        // a Nil Return/Nil Sales period OR positive outward taxable liability. Manual
+        // Nil selections are retained when no GSTR-3B proves positive outward liability
+        // (and there are no outward Sales in Books), so clicking Nil Filing never
+        // silently unchecks itself on a zero-outward GSTR-3B period.
+        var portalOutwardAuthoritativePeriods = valid
+            .Where(row => row.Frequency.Equals(latestFrequency, StringComparison.OrdinalIgnoreCase) &&
+                          (row.NilSales || row.HasPortalOutwardLiability))
             .Select(row => row.PeriodEndKey)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
@@ -305,7 +312,7 @@ public sealed class AccountingRefreshCoordinator(
         journalRepository.SaveSettings(settings);
         var outwardPeriods = journalGenerationService.GetOutwardPeriodKeys(client.Id, client.FinancialYear);
         var nil = existingSelected
-            .Where(period => !authoritativePeriods.Contains(period))
+            .Where(period => !portalOutwardAuthoritativePeriods.Contains(period) && !outwardPeriods.Contains(period))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var conflicts = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -365,12 +372,28 @@ public sealed class AccountingRefreshCoordinator(
                 Raw(record, "nil_detection_source", string.Empty)
                     .Equals("EXPLICIT TEXT", StringComparison.OrdinalIgnoreCase);
             var nilSales = IsYes(Raw(record, "is_nil_sales_period", explicitNil ? "YES" : "NO"));
+            var hasPortalOutwardLiability =
+                Math.Abs(record.OutwardTaxable) > 0.005m ||
+                Math.Abs(record.OutwardIgst) > 0.005m ||
+                Math.Abs(record.OutwardCgst) > 0.005m ||
+                Math.Abs(record.OutwardSgst) > 0.005m ||
+                Math.Abs(record.OutwardCess) > 0.005m;
 
-            if (!nilSales ||
-                !ValidAutomaticPeriod(periodEndKey, frequency, closingKey) ||
+            if (!ValidAutomaticPeriod(periodEndKey, frequency, closingKey) ||
                 currentFrequency.Length > 0 && !frequency.Equals(currentFrequency, StringComparison.OrdinalIgnoreCase) ||
                 !parseValid && !explicitNil)
             {
+                continue;
+            }
+
+            if (!nilSales)
+            {
+                if (hasPortalOutwardLiability && options.TryGetValue(periodEndKey, out var nonNilOption))
+                {
+                    nonNilOption.IsSelected = false;
+                    nonNilOption.IsAutomatic = true;
+                    nonNilOption.Source = "GSTR-3B has outward supplies";
+                }
                 continue;
             }
 

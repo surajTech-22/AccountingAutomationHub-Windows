@@ -378,6 +378,15 @@ public partial class AdvancedClosingEntryWindow : Window
         e.Handled = true;
     }
 
+    private void SelectAllHeader_Click(object sender, RoutedEventArgs e)
+    {
+        var select = (sender as CheckBox)?.IsChecked == true;
+        foreach (var item in _view.Cast<object>().OfType<AdvancedClosingLedgerRow>())
+            item.IsSelected = select;
+        if (!select) LedgerGrid.UnselectAll();
+        UpdateSelectionCaption();
+    }
+
     private void SelectFiltered_Click(object sender, RoutedEventArgs e)
     {
         foreach (var item in _view.Cast<object>().OfType<AdvancedClosingLedgerRow>()) item.IsSelected = true;

@@ -47,6 +47,12 @@ public partial class SalesRecordsGrid : UserControl
         Loaded += (_, _) => RebuildColumns();
     }
 
+    private void SelectAllRows_Click(object sender, RoutedEventArgs e) =>
+        DataGridCellSelectionBehavior.SelectAllRows(RecordsGrid);
+
+    private void ClearSelection_Click(object sender, RoutedEventArgs e) =>
+        DataGridCellSelectionBehavior.ClearRowSelection(RecordsGrid);
+
     public IEnumerable? ItemsSource
     {
         get => (IEnumerable?)GetValue(ItemsSourceProperty);

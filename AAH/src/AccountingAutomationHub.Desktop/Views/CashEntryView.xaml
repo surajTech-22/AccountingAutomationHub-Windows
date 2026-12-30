@@ -291,6 +291,10 @@
                             <Button Content="Repair Existing Closure Entries" Command="{Binding RepairAdvancedClosureCashCommand}" Padding="10,7" Margin="0,0,0,6" ToolTip="Recalculate previously generated AAH Advanced Closure Cash rows using the corrected transaction amount + date authority."/>
                             <Button Content="Delete Selected Row" Command="{Binding DeleteCashEntryCommand}" Padding="10,7" Margin="0,0,0,6"/>
                             <UniformGrid Columns="2" Margin="0,0,0,6">
+                                <Button Content="Select All" Click="SelectAllCashEntries_Click" Padding="8,6" Margin="0,0,4,0" ToolTip="Select all visible Cash Entry rows (Ctrl+A)"/>
+                                <Button Content="Clear" Click="ClearCashSelection_Click" Padding="8,6" Margin="4,0,0,0" ToolTip="Clear current Cash Entry row selection"/>
+                            </UniformGrid>
+                            <UniformGrid Columns="2" Margin="0,0,0,6">
                                 <Button Content="Bulk Approve" Click="BulkApproveCashEntries_Click" IsEnabled="{Binding CanApproveAccounting}" Padding="8,6" Margin="0,0,4,0" ToolTip="Approve all selected Ready Cash rows in one step."/>
                                 <Button Content="Bulk Reverse" Click="BulkReverseCashEntries_Click" IsEnabled="{Binding CanEditAccounting}" Padding="8,6" Margin="4,0,0,0" ToolTip="Create reversal Drafts for all selected Cash rows."/>
                             </UniformGrid>

@@ -301,6 +301,10 @@
                     </Grid.RowDefinitions>
 
                     <WrapPanel Margin="0,0,0,8" VerticalAlignment="Center">
+                        <Button Content="Select All" Click="BankStatementSelectAll_Click" Margin="0,0,6,0" Padding="10,7"
+                                ToolTip="Select all visible Bank Statement rows (Ctrl+A)"/>
+                        <Button Content="Clear" Click="BankStatementClearSelection_Click" Margin="0,0,8,0" Padding="9,7"
+                                ToolTip="Clear current Bank Statement selection"/>
                         <Button Content="Save Selected Transaction" Command="{Binding SaveTransactionCommand}" Margin="0,0,8,0" Padding="12,7"/>
                         <Button Content="Manual Cash Contra" Click="ManualCashContra_Click" Margin="0,0,8,0" Padding="12,7"
                                 ToolTip="Select one or more Bank Statement rows. Opens a separate review panel before applying Contra."/>

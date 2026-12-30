@@ -30,6 +30,18 @@ public partial class MasterCentreView : UserControl
 
     private void MasterGrid_SelectionChanged(object sender, SelectionChangedEventArgs e) => SyncMasterGridSelection();
 
+    private void SelectAllMasters_Click(object sender, RoutedEventArgs e)
+    {
+        DataGridCellSelectionBehavior.SelectAllRows(MasterGrid);
+        SyncMasterGridSelection();
+    }
+
+    private void ClearMasterSelection_Click(object sender, RoutedEventArgs e)
+    {
+        DataGridCellSelectionBehavior.ClearRowSelection(MasterGrid);
+        SyncMasterGridSelection();
+    }
+
     private void SyncMasterGridSelection()
     {
         if (DataContext is MasterCentreViewModel viewModel)

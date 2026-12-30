@@ -53,7 +53,8 @@ internal static class AccountingModuleRegressionTests
         TestPortalChromeProfilePruning();
         TestV400738GstTaxBreakupPersistenceAndHydration();
         TestV400739NonAccountingHeartbeatsDoNotInvalidateWorkspaceCache();
-        Console.WriteLine("PASS all v4.0.0.739 Accounting module infrastructure regression tests.");
+        TestV400784Gstr3bTable311Section95AndNilFilingSelection();
+        Console.WriteLine("PASS all v4.0.0.784 Accounting module infrastructure regression tests.");
     }
 
     private static void TestGstJournalManualSalesCessAndRule88ASetOff()
@@ -1147,6 +1148,323 @@ internal static class AccountingModuleRegressionTests
             var afterAccountingStamp = SqliteNonAccountingWriteTracker.GetLogicalSourceStamp(dbPath);
             Check(afterAccountingStamp != baselineStamp,
                 "Real accounting write (ReplaceReturn) MUST advance workspace logical source stamp.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void TestV400784Gstr3bTable311Section95AndNilFilingSelection()
+    {
+        // 1. Filed GSTR-3B Table 3.1.1(ii): "u/s 9(5)" must NEVER be parsed as 9.00 taxable value.
+        const string filedZeroText = """
+            (ii) Taxable supplies made by registered person through electronic commerce
+            operator, on which electronic commerce operator is required to pay tax u/s 9(5)
+            [to be furnished by registered person making supplies through electronic
+            commerce operator]
+            0.00 - - - -
+            3.2 Out of supplies made in 3.1 (a) and 3.1.1 (i) above
+            """;
+        var zeroVec = Gstr3bPdfImportService.ExtractTable311SupplierVector(filedZeroText);
+        Check(zeroVec.Length == 5 && zeroVec.All(v => v == 0m),
+            $"Expected all zeros for filed Table 3.1.1(ii), got [{string.Join(", ", zeroVec)}].");
+
+        const string filedNonZeroText = """
+            (ii) Taxable supplies made by registered person through electronic commerce
+            operator, on which electronic commerce operator is required to pay tax u/s 9(5)
+            [to be furnished by registered person making supplies through electronic
+            commerce operator]
+            1,250.50 - - - -
+            3.2 Out of supplies made in 3.1 (a) and 3.1.1 (i) above
+            """;
+        var nonZeroVec = Gstr3bPdfImportService.ExtractTable311SupplierVector(filedNonZeroText);
+        Check(nonZeroVec[0] == 1250.50m && nonZeroVec[1] == 0m && nonZeroVec[2] == 0m && nonZeroVec[3] == 0m && nonZeroVec[4] == 0m,
+            $"Expected [1250.50, 0, 0, 0, 0] for non-zero Table 3.1.1(ii), got [{string.Join(", ", nonZeroVec)}].");
+
+        // 2. System Generated GSTR-3B with page break [1] before u/s 9(5) and "C. Table 3.2" end marker.
+        const string sysGenText = """
+            (ii) Taxable supplies made by registered person through electronic commerce
+            System Generated FORM GSTR-3B
+            [1]
+            operator is required to pay tax u/s 9(5) [to be furnished by registered person
+            making supplies through electronic commerce operator]
+            0.00
+            C. Table 3.2 of FORM GSTR-3B : Of the supplies shown in 3.1(a) above
+            """;
+        var sysGenVec = Gstr3bPdfImportService.ExtractTable311SupplierVector(sysGenText);
+        Check(sysGenVec.Length == 5 && sysGenVec.All(v => v == 0m),
+            $"Expected all zeros for system-generated Table 3.1.1(ii), got [{string.Join(", ", sysGenVec)}].");
+
+        // 3. Startup DB repair in SqliteGstRepository + AccountingRefreshCoordinator automatic & manual Nil Filing preservation.
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-fa-nil784-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+
+            var clients = new SqliteClientRepository(dbPath);
+            clients.Initialize();
+            var client = clients.Save(new ClientProfile
+            {
+                ClientCode = "NIL784",
+                ClientName = "Mitansh Gujarat Test",
+                Gstin = "24AAQCM7513B1ZM",
+                FinancialYear = "2025-26"
+            });
+
+            var purchaseRepo = new SqlitePurchaseRecordRepository(dbPath);
+            purchaseRepo.Initialize();
+            var salesRepo = new SqliteSalesRecordRepository(dbPath);
+            salesRepo.Initialize();
+            var journalRepo = new SqliteJournalRepository();
+            journalRepo.Initialize();
+            var gstRepo = new SqliteGstRepository(dbPath);
+            gstRepo.Initialize();
+            var masterRepo = new SqliteMasterRepository();
+            masterRepo.Initialize();
+
+            // Seed Purchase ITC in Oct 2025 (zero sales), Nov 2025 (zero sales), and Jan 2026 (has portal outward supplies).
+            purchaseRepo.SaveManualImport(
+                client.Id,
+                client.FinancialYear,
+                new PurchaseManualImportResult
+                {
+                    SourcePath = @"C:\temp\pur-oct.xlsx",
+                    PurchaseRows = 3,
+                    Records =
+                    [
+                        new PurchaseImportRecord
+                        {
+                            Destination = "Purchase",
+                            DocumentType = "Tax Invoice",
+                            SupplierName = "Gujarat Vendor",
+                            SupplierGstin = "27AAAAA1111A1Z1",
+                            DocumentNumber = "INV-OCT-1",
+                            DocumentDate = new DateTime(2025, 10, 15),
+                            GstDate = new DateTime(2025, 10, 15),
+                            TaxableValue = 6610.17m,
+                            Igst = 1189.83m,
+                            DocumentValue = 7800.00m
+                        },
+                        new PurchaseImportRecord
+                        {
+                            Destination = "Purchase",
+                            DocumentType = "Tax Invoice",
+                            SupplierName = "Gujarat Vendor",
+                            SupplierGstin = "27AAAAA1111A1Z1",
+                            DocumentNumber = "INV-NOV-1",
+                            DocumentDate = new DateTime(2025, 11, 15),
+                            GstDate = new DateTime(2025, 11, 15),
+                            TaxableValue = 11694.92m,
+                            Cgst = 1052.54m,
+                            Sgst = 1052.54m,
+                            DocumentValue = 13800.00m
+                        },
+                        new PurchaseImportRecord
+                        {
+                            Destination = "Purchase",
+                            DocumentType = "Tax Invoice",
+                            SupplierName = "Gujarat Vendor",
+                            SupplierGstin = "27AAAAA1111A1Z1",
+                            DocumentNumber = "INV-JAN-1",
+                            DocumentDate = new DateTime(2026, 1, 15),
+                            GstDate = new DateTime(2026, 1, 15),
+                            TaxableValue = 10000.00m,
+                            Cgst = 900.00m,
+                            Sgst = 900.00m,
+                            DocumentValue = 11800.00m
+                        }
+                    ]
+                },
+                replaceExisting: false);
+
+            // Seed corrupted pre-v4.0.0.784 GSTR-3B return for 202510 (taxable_value="9.00", is_nil_sales_period="NO")
+            // AND a valid outward-supplies return for 202601 (OutwardTaxable=50000).
+            gstRepo.ReplaceReturn(new Gstr3bReturnRecord
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                Gstin = client.Gstin,
+                PeriodKey = "202510",
+                PeriodLabel = "Oct-2025",
+                FilingFrequency = "Monthly",
+                ParseValid = true,
+                RawText = filedZeroText,
+                RawFields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["period_end_key"] = "202510",
+                    ["filing_frequency"] = "Monthly",
+                    ["parse_valid"] = "YES",
+                    ["is_nil_sales_period"] = "NO",
+                    ["table_3_1.zero_rated.taxable_value"] = "0.00",
+                    ["table_3_1.nil_exempted.taxable_value"] = "0.00",
+                    ["table_3_1.non_gst_outward.taxable_value"] = "0.00",
+                    ["table_3_1_1.ecommerce_operator_9_5.taxable_value"] = "0.00",
+                    ["table_3_1_1.registered_supplier_9_5.taxable_value"] = "9.00",
+                    ["table_3_1_1.registered_supplier_9_5.igst"] = "5.00"
+                }
+            });
+            gstRepo.ReplaceReturn(new Gstr3bReturnRecord
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                Gstin = client.Gstin,
+                PeriodKey = "202601",
+                PeriodLabel = "Jan-2026",
+                FilingFrequency = "Monthly",
+                OutwardTaxable = 50000m,
+                OutwardCgst = 4500m,
+                OutwardSgst = 4500m,
+                ParseValid = true,
+                RawText = filedZeroText,
+                RawFields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["period_end_key"] = "202601",
+                    ["filing_frequency"] = "Monthly",
+                    ["parse_valid"] = "YES",
+                    ["is_nil_sales_period"] = "NO",
+                    ["table_3_1_1.registered_supplier_9_5.taxable_value"] = "9.00"
+                }
+            });
+
+            // Re-run InitializeCore() (simulating next app launch) to trigger RepairTable311Section95NilSales startup migration.
+            typeof(SqliteGstRepository)
+                .GetMethod("InitializeCore", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(new SqliteGstRepository(dbPath), null);
+
+            var repairedReturns = gstRepo.GetReturns(client.Id, client.FinancialYear)
+                .ToDictionary(r => r.PeriodKey, StringComparer.OrdinalIgnoreCase);
+            Check(repairedReturns["202510"].RawFields["table_3_1_1.registered_supplier_9_5.taxable_value"] == "0.00",
+                "Startup repair failed to fix 202510 Table 3.1.1(ii) taxable_value from 9.00 to 0.00.");
+            Check(repairedReturns["202510"].RawFields["is_nil_sales_period"] == "YES",
+                "Startup repair failed to reclassify zero-outward 202510 as is_nil_sales_period=YES.");
+            Check(repairedReturns["202601"].RawFields["table_3_1_1.registered_supplier_9_5.taxable_value"] == "0.00",
+                "Startup repair failed to fix 202601 Table 3.1.1(ii) taxable_value from 9.00 to 0.00.");
+            Check(repairedReturns["202601"].RawFields["is_nil_sales_period"] == "NO",
+                "Startup repair must keep positive-outward 202601 as is_nil_sales_period=NO.");
+
+            // Verify AccountingRefreshCoordinator auto-selects 202510 as Nil Sales and preserves manual Nil Sales
+            // for zero-outward 202511 (even if a valid GSTR-3B return exists with is_nil_sales_period=NO and 0 outward).
+            gstRepo.ReplaceReturn(new Gstr3bReturnRecord
+            {
+                ClientId = client.Id,
+                FinancialYear = client.FinancialYear,
+                Gstin = client.Gstin,
+                PeriodKey = "202511",
+                PeriodLabel = "Nov-2025",
+                FilingFrequency = "Monthly",
+                ParseValid = true,
+                RawFields = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["period_end_key"] = "202511",
+                    ["filing_frequency"] = "Monthly",
+                    ["parse_valid"] = "YES",
+                    ["is_nil_sales_period"] = "NO",
+                    ["nil_parser_version"] = "FIX44-311-95"
+                }
+            });
+
+            var journalGen = new GstJournalGenerationService(journalRepo, purchaseRepo, salesRepo);
+            var masterSync = new MasterSynchronizationService(masterRepo, purchaseRepo, salesRepo, journalRepo);
+            var gstRecon = new GstReconciliationService(gstRepo, journalRepo, purchaseRepo);
+            var coordinator = new AccountingRefreshCoordinator(masterSync, journalGen, gstRecon, gstRepo, journalRepo);
+
+            coordinator.SaveNilSalesSelectionsAsync(client, ["202511", "202601"]).GetAwaiter().GetResult();
+
+            var settings = journalRepo.GetSettings(client.Id, client.FinancialYear);
+            var savedPeriods = GstJournalGenerationService.ParsePipePeriodSet(settings.NilSalesPeriods);
+            Check(savedPeriods.Contains("202510"), "Auto-detected Nil Sales period 202510 should be selected.");
+            Check(savedPeriods.Contains("202511"), "Manual Nil Filing selection on zero-outward 202511 must NOT be erased on refresh.");
+            Check(!savedPeriods.Contains("202601"), "Period 202601 with portal outward supplies must NOT remain selected as Nil Sales.");
+
+            var options = coordinator.GetNilSalesOptions(client).ToDictionary(o => o.PeriodKey, StringComparer.OrdinalIgnoreCase);
+            Check(options["202510"].IsSelected && options["202510"].IsAutomatic,
+                "202510 option should appear selected and automatic.");
+            Check(options["202511"].IsSelected && !options["202511"].IsAutomatic,
+                "202511 manual Nil Filing option should remain selected and user-editable.");
+            Check(!options["202601"].IsSelected && options["202601"].IsAutomatic &&
+                  options["202601"].Source == "GSTR-3B has outward supplies",
+                $"202601 with portal outward supplies should be automatic/locked unselected, got Selected={options["202601"].IsSelected}, Auto={options["202601"].IsAutomatic}, Source='{options["202601"].Source}'.");
+
+            // 4. TallyAuthorityLedgerBookBuilder: verify Balance Sheet & P&L linkage to TallyVoucherXmlAuthority
+            // (includes Tally-only Journals, direct Tally edits, opening balances, ignores cancelled/optional, zero double-counting).
+            var tallyMasters = new[]
+            {
+                new MasterRecord { Type = "Group", Name = "Capital Account", Parent = "Primary" },
+                new MasterRecord { Type = "Group", Name = "Current Assets", Parent = "Primary" },
+                new MasterRecord { Type = "Group", Name = "Current Liabilities", Parent = "Primary" },
+                new MasterRecord { Type = "Group", Name = "Indirect Expenses", Parent = "Primary" },
+                new MasterRecord { Type = "Group", Name = "Sales Accounts", Parent = "Primary" },
+                new MasterRecord { Type = "Ledger", Name = "Owners Capital", Parent = "Capital Account", OpeningBalance = -100000m, Source = "Live Tally" },
+                new MasterRecord { Type = "Ledger", Name = "HDFC Bank", Parent = "Current Assets", OpeningBalance = 100000m, Source = "Live Tally" },
+                new MasterRecord { Type = "Ledger", Name = "Professional Fees", Parent = "Indirect Expenses", OpeningBalance = 0m, Source = "Live Tally" },
+                new MasterRecord { Type = "Ledger", Name = "CA Santoshkumar", Parent = "Current Liabilities", OpeningBalance = 0m, Source = "Live Tally" },
+                new MasterRecord { Type = "Ledger", Name = "Sales @ 18%", Parent = "Sales Accounts", OpeningBalance = 0m, Source = "Live Tally" }
+            };
+            var tallyVouchers = new[]
+            {
+                // Tally-only Journal (Professional Fees Dr 15,000 / CA Santoshkumar Cr 15,000)
+                new TallyVoucherXmlSnapshot(
+                    "2394", "GUID-2394", "Journal", new DateTime(2025, 7, 5),
+                    """
+                    <VOUCHER VCHTYPE="Journal">
+                      <DATE>20250705</DATE>
+                      <VOUCHERTYPENAME>Journal</VOUCHERTYPENAME>
+                      <VOUCHERNUMBER>82</VOUCHERNUMBER>
+                      <PARTYLEDGERNAME>CA Santoshkumar</PARTYLEDGERNAME>
+                      <NARRATION>Audit &amp; Professional fees</NARRATION>
+                      <ALLLEDGERENTRIES.LIST><LEDGERNAME>Professional Fees</LEDGERNAME><AMOUNT>-15000.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+                      <ALLLEDGERENTRIES.LIST><LEDGERNAME>CA Santoshkumar</LEDGERNAME><AMOUNT>15000.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+                    </VOUCHER>
+                    """),
+                // Sales voucher using LEDGERENTRIES.LIST + ALLINVENTORYENTRIES.LIST/ACCOUNTINGALLOCATIONS.LIST
+                new TallyVoucherXmlSnapshot(
+                    "1662", "GUID-1662", "Sales", new DateTime(2026, 1, 1),
+                    """
+                    <VOUCHER VCHTYPE="Sales">
+                      <DATE>20260101</DATE>
+                      <VOUCHERTYPENAME>Sales</VOUCHERTYPENAME>
+                      <VOUCHERNUMBER>199</VOUCHERNUMBER>
+                      <LEDGERENTRIES.LIST><LEDGERNAME>HDFC Bank</LEDGERNAME><AMOUNT>-50000.00</AMOUNT></LEDGERENTRIES.LIST>
+                      <ALLINVENTORYENTRIES.LIST>
+                        <ACCOUNTINGALLOCATIONS.LIST><LEDGERNAME>Sales @ 18%</LEDGERNAME><AMOUNT>50000.00</AMOUNT></ACCOUNTINGALLOCATIONS.LIST>
+                      </ALLINVENTORYENTRIES.LIST>
+                    </VOUCHER>
+                    """),
+                // Cancelled voucher must be excluded
+                new TallyVoucherXmlSnapshot(
+                    "9999", "GUID-9999", "Journal", new DateTime(2025, 8, 1),
+                    """
+                    <VOUCHER VCHTYPE="Journal">
+                      <DATE>20250801</DATE>
+                      <ISCANCELLED>Yes</ISCANCELLED>
+                      <ALLLEDGERENTRIES.LIST><LEDGERNAME>Professional Fees</LEDGERNAME><AMOUNT>-99999.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+                      <ALLLEDGERENTRIES.LIST><LEDGERNAME>HDFC Bank</LEDGERNAME><AMOUNT>99999.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+                    </VOUCHER>
+                    """)
+            };
+            var tallyBook = AccountingAutomationHub.Infrastructure.Accounting.TallyAuthorityLedgerBookBuilder.Build(
+                client.Id, client.FinancialYear, "Mitansh Test Co", tallyMasters, tallyVouchers);
+            Check(tallyBook.VoucherCount == 2, $"Expected 2 active Tally vouchers (excluding cancelled), got {tallyBook.VoucherCount}.");
+            Check(tallyBook.Get("HDFC Bank")?.ClosingBalance == 150000m,
+                $"Expected HDFC Bank closing 150,000 Dr, got {tallyBook.Get("HDFC Bank")?.ClosingBalance}.");
+            Check(tallyBook.Get("Professional Fees")?.ClosingBalance == 15000m,
+                $"Expected Professional Fees closing 15,000 Dr, got {tallyBook.Get("Professional Fees")?.ClosingBalance}.");
+            Check(tallyBook.Get("CA Santoshkumar")?.ClosingBalance == -15000m,
+                $"Expected CA Santoshkumar closing 15,000 Cr (-15000), got {tallyBook.Get("CA Santoshkumar")?.ClosingBalance}.");
+            Check(tallyBook.Get("Sales @ 18%")?.ClosingBalance == -50000m,
+                $"Expected Sales @ 18% closing 50,000 Cr (-50000), got {tallyBook.Get("Sales @ 18%")?.ClosingBalance}.");
+            Check(tallyBook.Snapshots.Sum(s => s.ClosingBalance) == 0m,
+                $"Tally-linked Trial Balance must sum to 0.00, got {tallyBook.Snapshots.Sum(s => s.ClosingBalance)}.");
+            Check(tallyBook.GetMovements("Professional Fees").Count == 1,
+                "Expected 1 Tally movement for Professional Fees.");
+
+            Console.WriteLine("PASS v4.0.0.784 GSTR-3B Table 3.1.1(ii) u/s 9(5), Nil Filing guard & Tally-linked Balance Sheet authority.");
         }
         finally
         {

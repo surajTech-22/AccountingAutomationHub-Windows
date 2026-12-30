@@ -76,6 +76,22 @@ public partial class CashEntryView : UserControl
             DispatcherPriority.DataBind);
     }
 
+    private void SelectAllCashEntries_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = ViewModel;
+        if (vm is null) return;
+        var grid = vm.IsDebitCreditLayout ? CashDebitCreditGrid : CashSingleAmountGrid;
+        AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.SelectAllRows(grid);
+    }
+
+    private void ClearCashSelection_Click(object sender, RoutedEventArgs e)
+    {
+        var vm = ViewModel;
+        if (vm is null) return;
+        var grid = vm.IsDebitCreditLayout ? CashDebitCreditGrid : CashSingleAmountGrid;
+        AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.ClearRowSelection(grid);
+    }
+
     private void BulkDeleteCashEntries_Click(object sender, RoutedEventArgs e)
     {
         var vm = ViewModel;

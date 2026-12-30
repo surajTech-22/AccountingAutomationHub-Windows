@@ -73,7 +73,7 @@
             </Grid.ColumnDefinitions>
             <controls:MultiSearchFilterBar x:Name="SearchFilterBar" Grid.Column="0" MinWidth="360"/>
             <ComboBox x:Name="GroupFilterBox" Grid.Column="1" Margin="8,0,0,0" MinHeight="38" SelectionChanged="GroupFilter_Changed" ToolTip="Filter Closure Entry ledgers by Master Group."/>
-            <Button Grid.Column="2" Content="Select Filtered" Margin="8,0,0,0" Padding="10,5" Click="SelectFiltered_Click"/>
+            <Button Grid.Column="2" Content="Select All" Margin="8,0,0,0" Padding="10,5" Click="SelectFiltered_Click" ToolTip="Select all visible filtered ledgers"/>
             <Button Grid.Column="3" Content="Clear Selection" Margin="8,0,0,0" Padding="10,5" Click="ClearSelection_Click"/>
             <StackPanel Grid.Column="4" Orientation="Horizontal" Margin="12,0,0,0">
                 <Button Content="Preview Selected" Padding="12,6" Margin="0,0,8,0" Click="PreviewSelected_Click"/>
@@ -85,7 +85,12 @@
                   IsReadOnly="True" RowHeaderWidth="0" SelectionMode="Extended" GridLinesVisibility="Horizontal"
                   PreviewKeyDown="LedgerGrid_PreviewKeyDown" ToolTip="Ctrl/Shift selects rows; Space toggles the Closure checkbox for all highlighted rows.">
             <DataGrid.Columns>
-                <DataGridTemplateColumn Header="Select" SortMemberPath="IsSelected" Width="65">
+                <DataGridTemplateColumn SortMemberPath="IsSelected" Width="76">
+                    <DataGridTemplateColumn.HeaderTemplate>
+                        <DataTemplate>
+                            <CheckBox x:Name="HeaderSelectAllBox" Content="All" Click="SelectAllHeader_Click" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="Select or clear all visible ledgers"/>
+                        </DataTemplate>
+                    </DataGridTemplateColumn.HeaderTemplate>
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
                             <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Center" VerticalAlignment="Center" Focusable="False"/>

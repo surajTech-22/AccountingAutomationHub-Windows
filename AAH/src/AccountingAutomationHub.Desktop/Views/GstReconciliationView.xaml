@@ -378,6 +378,19 @@
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
                     <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                            <Button Content="Select All"
+                                    Click="SelectAllNilSales_Click"
+                                    IsEnabled="{Binding CanControlGst}"
+                                    Padding="10,4"
+                                    Margin="0,0,6,0"
+                                    ToolTip="Select all eligible manual Nil Filing periods and apply immediately" />
+                            <Button Content="Clear All"
+                                    Click="ClearAllNilSales_Click"
+                                    IsEnabled="{Binding CanControlGst}"
+                                    Padding="10,4"
+                                    ToolTip="Clear all manual Nil Filing selections (automatic GSTR-3B Nil periods stay controlled by portal evidence)" />
+                        </StackPanel>
                         <StackPanel>
                             <TextBlock Text="Active-client GST Control Panel parity" FontWeight="SemiBold" />
                             <TextBlock Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" TextWrapping="Wrap">

@@ -2472,7 +2472,8 @@ public static class DataGridColumnFilterBehavior
 
         var allowRowHide = GetAllowRowHiding(grid);
         var manageCols = GetManageColumnLayout(grid);
-        if (!allowRowHide && !manageCols)
+        var isMultiSelect = grid.SelectionMode != DataGridSelectionMode.Single;
+        if (!allowRowHide && !manageCols && !isMultiSelect)
             return;
 
         var selected = GetActiveOrSelectedItems(grid);
@@ -2489,6 +2490,25 @@ public static class DataGridColumnFilterBehavior
             StripTaggedMenuItems(existingMenu);
 
         var itemsAdded = 0;
+        if (isMultiSelect && grid.Items.Count > 0)
+        {
+            if (existingMenu is not null && targetMenu.Items.Count > 0)
+                targetMenu.Items.Add(TagMenuItem(new Separator()));
+
+            var selectAllItem = new MenuItem { Header = "Select All Rows  (Ctrl+A)" };
+            selectAllItem.Click += (_, _) => DataGridCellSelectionBehavior.SelectAllRows(grid);
+            targetMenu.Items.Add(TagMenuItem(selectAllItem));
+            itemsAdded++;
+
+            if (grid.SelectedItems.Count > 0 || grid.SelectedCells.Count > 0)
+            {
+                var clearSelItem = new MenuItem { Header = "Clear Selection" };
+                clearSelItem.Click += (_, _) => DataGridCellSelectionBehavior.ClearRowSelection(grid);
+                targetMenu.Items.Add(TagMenuItem(clearSelItem));
+                itemsAdded++;
+            }
+        }
+
         if (allowRowHide && hideableTargets.Length > 0)
         {
             var hideableKeys = hideableTargets
@@ -2499,7 +2519,7 @@ public static class DataGridColumnFilterBehavior
             var anyCurrentlyHidden = hideableKeys.Any(k => state.HiddenRowKeys.Contains(k));
             var anyCurrentlyVisible = hideableKeys.Any(k => !state.HiddenRowKeys.Contains(k));
 
-            if (existingMenu is not null && targetMenu.Items.Count > 0)
+            if (itemsAdded > 0 || (existingMenu is not null && targetMenu.Items.Count > 0))
                 targetMenu.Items.Add(TagMenuItem(new Separator()));
 
             if (anyCurrentlyHidden)

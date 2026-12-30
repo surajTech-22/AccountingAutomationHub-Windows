@@ -179,6 +179,12 @@ public partial class AccountingStatementView : UserControl
         }
     }
 
+    private void SelectAllLedgerEntries_Click(object sender, RoutedEventArgs e) =>
+        DataGridCellSelectionBehavior.SelectAllRows(LedgerTransactionsGrid);
+
+    private void ClearLedgerSelection_Click(object sender, RoutedEventArgs e) =>
+        DataGridCellSelectionBehavior.ClearRowSelection(LedgerTransactionsGrid);
+
     private void DeleteLedgerEntries_Click(object sender, RoutedEventArgs e)
     {
         if (ViewModel is null) return;

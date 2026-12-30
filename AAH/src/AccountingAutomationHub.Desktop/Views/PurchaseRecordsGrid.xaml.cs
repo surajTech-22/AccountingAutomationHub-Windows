@@ -119,6 +119,12 @@ public partial class PurchaseRecordsGrid :
             .Select(group => group.First())
             .ToArray();
 
+    private void SelectAllRows_Click(object sender, RoutedEventArgs e) =>
+        AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.SelectAllRows(RecordsGrid);
+
+    private void ClearSelection_Click(object sender, RoutedEventArgs e) =>
+        AccountingAutomationHub.Desktop.Behaviors.DataGridCellSelectionBehavior.ClearRowSelection(RecordsGrid);
+
     private PurchaseImportRecord[] GetSelectedOrActiveRows()
     {
         var selected = GetSelectedRows();
