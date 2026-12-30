@@ -55,7 +55,8 @@ internal static class AccountingModuleRegressionTests
         TestV400739NonAccountingHeartbeatsDoNotInvalidateWorkspaceCache();
         TestV400784Gstr3bTable311Section95AndNilFilingSelection();
         TestV400785CombinedYearEndMultiLedgerJournalAndCashClosure();
-        Console.WriteLine("PASS all v4.0.0.785 Accounting module infrastructure regression tests.");
+        TestV400787TallyToBalanceSheetLiveLinkageAndRenameSync();
+        Console.WriteLine("PASS all v4.0.0.787 Accounting module infrastructure regression tests.");
     }
 
     private static void TestGstJournalManualSalesCessAndRule88ASetOff()
@@ -1623,6 +1624,172 @@ internal static class AccountingModuleRegressionTests
                 $"Expected 1 Payment voucher with 3 entries balancing 20,000 Dr == 20,000 Cr, got {prepared[0].VoucherType} with {prepared[0].EntryCount} entries (Dr={prepared[0].TotalDr}, Cr={prepared[0].TotalCr}).");
 
             Console.WriteLine("PASS v4.0.0.785 Combined Year-End multi-ledger Journal & Cash Closure (+ grouped Tally export).");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void TestV400787TallyToBalanceSheetLiveLinkageAndRenameSync()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-fa-bs787-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+
+            var clients = new SqliteClientRepository(dbPath);
+            clients.Initialize();
+            var client = clients.Save(new ClientProfile
+            {
+                ClientCode = "BS787",
+                ClientName = "Tally Balance Sheet Live Sync Test",
+                Gstin = "29AAQCM7513B1ZC",
+                FinancialYear = "2025-26"
+            });
+
+            var masterRepo = new SqliteMasterRepository();
+            masterRepo.Initialize();
+            var stockRepo = new SqliteStockMasterRepository();
+            stockRepo.Initialize();
+            var tallyRepo = new SqliteTallyRepository();
+            tallyRepo.Initialize();
+            var masterImport = new TallyMasterImportService();
+            var liveMasterSync = new TallyLiveMasterSynchronizationService(masterRepo, stockRepo, masterImport);
+
+            const string companyKey = "TEST-COMPANY-KEY-787";
+            const string companyName = "Mitansh Test Co";
+
+            // 1. Seed initial Live Tally Masters with a non-zero opening balance on Alpha Traders (MID 501)
+            const string initialMasterXml = """
+                <ENVELOPE><BODY><DATA><COLLECTION>
+                  <GROUP NAME="Sundry Debtors"><NAME>Sundry Debtors</NAME><PARENT>Current Assets</PARENT><MASTERID>10</MASTERID><GUID>g-grp-10</GUID><ALTERID>10</ALTERID></GROUP>
+                  <GROUP NAME="Sundry Creditors"><NAME>Sundry Creditors</NAME><PARENT>Current Liabilities</PARENT><MASTERID>11</MASTERID><GUID>g-grp-11</GUID><ALTERID>11</ALTERID></GROUP>
+                  <GROUP NAME="Bank Accounts"><NAME>Bank Accounts</NAME><PARENT>Current Assets</PARENT><MASTERID>12</MASTERID><GUID>g-grp-12</GUID><ALTERID>12</ALTERID></GROUP>
+                  <LEDGER NAME="Alpha Traders"><NAME>Alpha Traders</NAME><PARENT>Sundry Debtors</PARENT><OPENINGBALANCE>-50000.00</OPENINGBALANCE><MASTERID>501</MASTERID><GUID>g-led-501</GUID><ALTERID>100</ALTERID></LEDGER>
+                  <LEDGER NAME="HDFC Bank"><NAME>HDFC Bank</NAME><PARENT>Bank Accounts</PARENT><OPENINGBALANCE>-10000.00</OPENINGBALANCE><MASTERID>502</MASTERID><GUID>g-led-502</GUID><ALTERID>101</ALTERID></LEDGER>
+                </COLLECTION></DATA></BODY></ENVELOPE>
+                """;
+            liveMasterSync.Synchronize(initialMasterXml, client.Id, client.FinancialYear, companyName);
+
+            var alphaInitial = masterRepo.Get(client.Id, client.FinancialYear, false, string.Empty)
+                .Single(m => m.TallyMasterId == "501");
+            Check(alphaInitial.Name == "Alpha Traders" && alphaInitial.Parent == "Sundry Debtors" && alphaInitial.OpeningBalance == 50000m,
+                $"Expected initial Alpha Traders under Sundry Debtors with OB=50,000 Dr, got Name={alphaInitial.Name} Parent={alphaInitial.Parent} OB={alphaInitial.OpeningBalance}.");
+
+            // 2. Seed historical TallyVoucherXmlAuthority + TallyVoucherIndex referencing "Alpha Traders"
+            const string histVoucherXml = """
+                <VOUCHER VCHTYPE="Receipt">
+                  <DATE>20250615</DATE>
+                  <VOUCHERTYPENAME>Receipt</VOUCHERTYPENAME>
+                  <VOUCHERNUMBER>R-101</VOUCHERNUMBER>
+                  <PARTYLEDGERNAME>Alpha Traders</PARTYLEDGERNAME>
+                  <ALLLEDGERENTRIES.LIST><LEDGERNAME>HDFC Bank</LEDGERNAME><AMOUNT>-15000.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+                  <ALLLEDGERENTRIES.LIST><LEDGERNAME>Alpha Traders</LEDGERNAME><AMOUNT>15000.00</AMOUNT></ALLLEDGERENTRIES.LIST>
+                </VOUCHER>
+                """;
+            tallyRepo.ReplaceVoucherXmlAuthority(companyKey, client.FinancialYear,
+            [
+                new TallyVoucherXmlSnapshot("9001", "v-guid-9001", "Receipt", new DateTime(2025, 6, 15), histVoucherXml)
+                {
+                    AlterId = "500"
+                }
+            ]);
+            tallyRepo.ReplaceVoucherIndex(companyKey, client.FinancialYear,
+            [
+                new TallyVoucherIndexRecord
+                {
+                    CompanyKey = companyKey,
+                    FinancialYear = client.FinancialYear,
+                    MasterId = "9001",
+                    AlterId = "500",
+                    Guid = "v-guid-9001",
+                    VoucherDate = new DateTime(2025, 6, 15),
+                    VoucherType = "Receipt",
+                    VoucherNumber = "R-101",
+                    PartyLedger = "Alpha Traders",
+                    DebitLedgers = "HDFC Bank",
+                    CreditLedgers = "Alpha Traders",
+                    Amount = 15000m
+                }
+            ]);
+
+            // 3. Simulate Tally delta where Alpha Traders (MID 501) is RENAMED to "Alpha Retail Pvt Ltd",
+            //    moved to Sundry Creditors, and its OpeningBalance is CLEARED to empty (<OPENINGBALANCE/> = 0)!
+            const string deltaXml = """
+                <ENVELOPE><BODY><DATA><COLLECTION>
+                  <LEDGER NAME="Alpha Retail Pvt Ltd"><NAME>Alpha Retail Pvt Ltd</NAME><PARENT>Sundry Creditors</PARENT><OPENINGBALANCE></OPENINGBALANCE><MASTERID>501</MASTERID><GUID>g-led-501</GUID><ALTERID>102</ALTERID></LEDGER>
+                </COLLECTION></DATA></BODY></ENVELOPE>
+                """;
+            liveMasterSync.SynchronizeDelta(deltaXml, client.Id, client.FinancialYear, companyName);
+
+            var alphaAfter = masterRepo.Get(client.Id, client.FinancialYear, false, string.Empty)
+                .Single(m => m.TallyMasterId == "501");
+            Check(alphaAfter.Name == "Alpha Retail Pvt Ltd",
+                $"Expected renamed ledger 'Alpha Retail Pvt Ltd', got '{alphaAfter.Name}'.");
+            Check(alphaAfter.Parent == "Sundry Creditors",
+                $"Expected updated parent 'Sundry Creditors', got '{alphaAfter.Parent}'.");
+            Check(alphaAfter.OpeningBalance == 0m,
+                $"Expected cleared OpeningBalance 0m (not stale 50,000m), got {alphaAfter.OpeningBalance}.");
+
+            // 4. Propagate renamed ledger into TallyVoucherXmlAuthority + TallyVoucherIndex
+            var rewritten = tallyRepo.PropagateRenamedLedgersInVoucherAuthority(
+                companyKey,
+                client.FinancialYear,
+                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Alpha Traders"] = "Alpha Retail Pvt Ltd" });
+            Check(rewritten == 1, $"Expected 1 rewritten voucher XML row, got {rewritten}.");
+
+            var updatedIndex = tallyRepo.GetVoucherIndexRange(
+                companyKey, client.FinancialYear, new DateTime(2025, 4, 1), new DateTime(2026, 3, 31));
+            Check(updatedIndex.Count == 1 &&
+                  updatedIndex[0].PartyLedger == "Alpha Retail Pvt Ltd" &&
+                  updatedIndex[0].CreditLedgers == "Alpha Retail Pvt Ltd",
+                $"Expected TallyVoucherIndex updated to renamed ledger, got Party='{updatedIndex[0].PartyLedger}' Cr='{updatedIndex[0].CreditLedgers}'.");
+
+            // 5. Build Balance Sheet TallyAuthorityLedgerBook and verify NO orphan old name, exact new group & balance!
+            var refreshedMasters = masterRepo.Get(client.Id, client.FinancialYear, false, string.Empty);
+            var refreshedVouchers = tallyRepo.GetAllVoucherXmlAuthority(companyKey, client.FinancialYear);
+            var book = AccountingAutomationHub.Infrastructure.Accounting.TallyAuthorityLedgerBookBuilder.Build(
+                client.Id, client.FinancialYear, companyName, refreshedMasters, refreshedVouchers);
+            Check(book.Get("Alpha Traders") is null,
+                "Old renamed ledger name 'Alpha Traders' must NOT appear as an orphan in Tally Balance Sheet book.");
+            var newSnap = book.Get("Alpha Retail Pvt Ltd");
+            Check(newSnap is not null &&
+                  newSnap.ParentGroup == "Sundry Creditors" &&
+                  newSnap.OpeningBalance == 0m &&
+                  newSnap.TotalCredit == 15000m &&
+                  newSnap.ClosingBalance == -15000m,
+                $"Expected renamed ledger under Sundry Creditors with OB=0 and Closing=-15,000 Cr, got Parent='{newSnap?.ParentGroup}' OB={newSnap?.OpeningBalance} Cr={newSnap?.TotalCredit} Cl={newSnap?.ClosingBalance}.");
+
+            // 6. Verify source-level wiring contracts for immediate Tally sync & Balance Sheet live refresh
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "AAH", "src")))
+                dir = dir.Parent;
+            Check(dir is not null, "Could not locate repository root for v4.0.0.787 contracts.");
+            var desktopDir = Path.Combine(dir!.FullName, "AAH", "src", "AccountingAutomationHub.Desktop");
+            var mainVm = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "MainWindowViewModel.cs"));
+            var coord = File.ReadAllText(Path.Combine(desktopDir, "Services", "TallyLiveConnectionCoordinator.cs"));
+            var stmtVm = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "AccountingStatementViewModel.cs"));
+
+            Check(!mainVm.Contains("_workspaceStateCache.IsStartupPreparationComplete && _automationService.IsInitialLocalPreparationComplete", StringComparison.Ordinal),
+                "Tally coordinator must not be blocked behind the multi-minute AutoImport startup disk scan.");
+            var forceIdx = coord.IndexOf("if (forceLinkedSynchronization)", StringComparison.Ordinal);
+            var prepIdx = coord.IndexOf("else if (!IsInitialLocalPreparationReady())", StringComparison.Ordinal);
+            Check(forceIdx > 0 && prepIdx > forceIdx,
+                "Manual/forced Tally refresh must be evaluated before IsInitialLocalPreparationReady deferral.");
+            Check(coord.Contains("RefreshLiveAuthorityDeltaAsync", StringComparison.Ordinal) &&
+                  coord.Contains("PropagateRenamedLedgersInVoucherAuthority", StringComparison.Ordinal),
+                "TallyLiveConnectionCoordinator must expose live delta refresh and propagate renamed ledgers.");
+            Check(stmtVm.Contains("PullLiveTallyDeltaAndRefreshAsync", StringComparison.Ordinal) &&
+                  stmtVm.Contains("RefreshLiveAuthorityDeltaAsync", StringComparison.Ordinal),
+                "AccountingStatementViewModel Refresh must trigger live Tally delta sync.");
+
+            Console.WriteLine("PASS v4.0.0.787 Tally-to-Balance-Sheet live linkage, rename propagation, and zero opening balance sync.");
         }
         finally
         {
