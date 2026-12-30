@@ -1679,7 +1679,7 @@ public sealed class TallyBankVoucherImportService
                 $"BANKMID={bankMid}",
                 $"COUNTERMID={counterpartMid}",
                 $"AMOUNT={item.Transaction.Amount.ToString("0.00", CultureInfo.InvariantCulture)}",
-                $"REF={NormalizeLiveMatchText(item.ReferenceNumber).ToUpperInvariant()}",
+                $"REF={NormalizeBankReferenceForMatch(item.ReferenceNumber).ToUpperInvariant()}",
                 $"NARR={NormalizeLiveMatchText(item.Transaction.Narration).ToUpperInvariant()}",
                 $"DRMID={debitMid}",
                 $"CRMID={creditMid}"
@@ -1818,7 +1818,7 @@ public sealed class TallyBankVoucherImportService
                 $"BANKMID={bankMid}",
                 $"COUNTERMID={counterpartMid}",
                 $"AMOUNT={Math.Abs(live.Amount).ToString("0.00", CultureInfo.InvariantCulture)}",
-                $"REF={NormalizeLiveMatchText(live.Reference).ToUpperInvariant()}",
+                $"REF={NormalizeBankReferenceForMatch(live.Reference).ToUpperInvariant()}",
                 $"NARR={NormalizeLiveMatchText(live.Narration).ToUpperInvariant()}",
                 $"DRMID={string.Join(",", debitIds)}",
                 $"CRMID={string.Join(",", creditIds)}"
@@ -1903,7 +1903,7 @@ public sealed class TallyBankVoucherImportService
 
             if (durableBinding is null)
             {
-                var normalizedRef = NormalizeLiveMatchText(sourceReference);
+                var normalizedRef = NormalizeBankReferenceForMatch(sourceReference);
                 var normalizedNarr = NormalizeLiveMatchText(transaction.Narration);
                 var matchingSplits = liveBefore.Where(item =>
                         item.VoucherDate?.Date == transaction.TransactionDate.Date &&
@@ -1933,50 +1933,64 @@ public sealed class TallyBankVoucherImportService
             }
 
             // If no TallySourceBinding exists yet (e.g. after linking/re-linking a Tally company),
-            // but BankTallyExportLinks already bound this row to a live Tally Suspense voucher,
-            // safely alter that exact MASTERID from Suspense -> AAH's mapped ledger instead of
-            // duplicating or blocking as unowned.
+            // but BankTallyExportLinks already bound this row to a live non-split Tally voucher
+            // whose physical identity matches and whose counterpart still equals what AAH last
+            // verified (Suspense or previously exported ledger such as Cash), safely confirm or
+            // alter that exact MASTERID in-place instead of duplicating or blocking as unowned.
             if (durableBinding is null &&
                 exportTreatment is not null &&
                 exportTreatment.Value.TallyMasterId.Length > 0 &&
-                (exportTreatment.Value.CounterpartLedger.Equals(UnmappedBankSuspenseLedger, StringComparison.OrdinalIgnoreCase) ||
-                 exportTreatment.Value.CounterpartLedger.Equals("Suspense A/c", StringComparison.OrdinalIgnoreCase)))
+                !exportTreatment.Value.CounterpartLedger.StartsWith(
+                    SqliteBankingRepository.TallySplitCounterpartPrefix,
+                    StringComparison.OrdinalIgnoreCase))
             {
-                var liveSuspense = liveBefore.FirstOrDefault(item =>
+                var liveLinked = liveBefore.FirstOrDefault(item =>
                     item.MasterId.Trim().Equals(exportTreatment.Value.TallyMasterId, StringComparison.OrdinalIgnoreCase));
-                if (liveSuspense is not null &&
-                    !reservedLiveMasterIds.Contains(liveSuspense.MasterId.Trim()) &&
-                    !IsSplitBankVoucher(liveSuspense))
+                if (liveLinked is not null &&
+                    !reservedLiveMasterIds.Contains(liveLinked.MasterId.Trim()) &&
+                    !IsSplitBankVoucher(liveLinked) &&
+                    liveLinked.VoucherDate?.Date == transaction.TransactionDate.Date &&
+                    Math.Abs(Math.Abs(liveLinked.Amount) - transaction.Amount) <= 0.01m &&
+                    LiveBankLedgerIdentityMatches(liveLinked, transaction, bankLedger))
                 {
                     var liveBankMid = ReadVersionField(desiredVersion, "BANKMID");
-                    var liveCp = ResolveLiveCounterpart(liveSuspense, liveBankMid);
-                    var liveIsStillSuspense =
+                    var liveLinkedMid = liveLinked.MasterId.Trim();
+                    var liveDesiredVersion = BuildLiveBankVersion(liveLinked, liveBankMid);
+                    if (liveDesiredVersion.Equals(desiredVersion, StringComparison.Ordinal))
+                    {
+                        reservedLiveMasterIds.Add(liveLinkedMid);
+                        ConfirmBankVersion(intent, liveLinked,
+                            "Bound BankTallyExportLinks MASTERID already equals the current AAH Bank version.");
+                        result.ExactDuplicatesSkipped++;
+                        continue;
+                    }
+
+                    var liveCp = ResolveLiveCounterpart(liveLinked, liveBankMid);
+                    var expectedCp = exportTreatment.Value.CounterpartLedger.Trim();
+                    var expectedIsSuspense =
+                        expectedCp.Equals(UnmappedBankSuspenseLedger, StringComparison.OrdinalIgnoreCase) ||
+                        expectedCp.Equals("Suspense A/c", StringComparison.OrdinalIgnoreCase);
+                    var liveIsSuspense =
                         liveCp.Equals(UnmappedBankSuspenseLedger, StringComparison.OrdinalIgnoreCase) ||
                         liveCp.Equals("Suspense A/c", StringComparison.OrdinalIgnoreCase);
-                    if (liveIsStillSuspense)
+                    var liveMatchesBoundCounterpart =
+                        (expectedIsSuspense && liveIsSuspense) ||
+                        (expectedCp.Length > 0 && TallyMasterNamesEquivalent(liveCp, expectedCp));
+                    if (liveMatchesBoundCounterpart)
                     {
-                        var liveSuspenseMid = liveSuspense.MasterId.Trim();
-                        var liveDesiredVersion = BuildLiveBankVersion(liveSuspense, liveBankMid);
-                        reservedLiveMasterIds.Add(liveSuspenseMid);
-                        if (liveDesiredVersion.Equals(desiredVersion, StringComparison.Ordinal))
-                        {
-                            ConfirmBankVersion(intent, liveSuspense,
-                                "Bound Tally Suspense MASTERID already equals the current AAH Bank version.");
-                            result.ExactDuplicatesSkipped++;
-                            continue;
-                        }
+                        reservedLiveMasterIds.Add(liveLinkedMid);
                         _tallyRepository.ConfirmSourceBindingVersion(
                             client.Id, client.FinancialYear, company.CompanyKey, "Bank Voucher",
-                            sourceKey, sourceKey, liveSuspenseMid, liveSuspense.Guid.Trim(),
-                            liveSuspense.ContentHash, liveDesiredVersion, LiveAlterId(liveSuspense),
-                            "Bound live Tally Suspense Bank MASTERID captured as previous verified version before Suspense->Mapped ALTER.");
+                            sourceKey, sourceKey, liveLinkedMid, liveLinked.Guid.Trim(),
+                            liveLinked.ContentHash, liveDesiredVersion, LiveAlterId(liveLinked),
+                            "Bound live Tally Bank MASTERID captured as previous verified version before in-place ALTER.");
                         _tallyRepository.StageSourceBindingChange(
                             client.Id, client.FinancialYear, company.CompanyKey, "Bank Voucher",
-                            sourceKey, sourceKey, liveSuspenseMid, liveSuspense.Guid.Trim(), contentHash,
+                            sourceKey, sourceKey, liveLinkedMid, liveLinked.Guid.Trim(), contentHash,
                             desiredVersion, "ALTER", "ModifyPending",
-                            "Bound live Tally Suspense Bank MASTERID staged for in-place ALTER to mapped AAH ledger.");
+                            "Bound live Tally Bank MASTERID staged for in-place ALTER to updated AAH ledger/mode.");
                         batchFingerprints[sourceKey] = contentHash;
-                        ready.Add(intent with { ExistingTallyMasterId = liveSuspenseMid });
+                        ready.Add(intent with { ExistingTallyMasterId = liveLinkedMid });
                         continue;
                     }
                 }
@@ -3166,7 +3180,7 @@ liveBefore = await RefreshVoucherAuthorityAsync(fromDate, toDate);
         BankPendingTallyDuplicateDeleteRecord pending,
         BankAccountRecord account)
     {
-        var reference = NormalizeLiveMatchText(pending.ReferenceNumber);
+        var reference = NormalizeBankReferenceForMatch(pending.ReferenceNumber);
         var narration = NormalizeLiveMatchText(pending.Narration);
         var amount = pending.Amount;
         var bankLedger = account.AuthorityName.Trim();
@@ -3213,7 +3227,7 @@ liveBefore = await RefreshVoucherAuthorityAsync(fromDate, toDate);
             // CREATE/ALTER classification. Both reference and narration must match
             // exactly after whitespace normalization; the top/counterpart Ledger remains
             // the only deliberately excluded field.
-            return NormalizeLiveMatchText(item.Reference).Equals(reference, StringComparison.OrdinalIgnoreCase) &&
+            return NormalizeBankReferenceForMatch(item.Reference).Equals(reference, StringComparison.OrdinalIgnoreCase) &&
                    NormalizeLiveMatchText(item.Narration).Equals(narration, StringComparison.OrdinalIgnoreCase);
         });
     }
@@ -3886,11 +3900,11 @@ liveBefore = await RefreshVoucherAuthorityAsync(fromDate, toDate);
 
         if (original is null)
         {
-            var reference = NormalizeLiveMatchText(transaction.ReferenceNumber);
+            var reference = NormalizeBankReferenceForMatch(transaction.ReferenceNumber);
             if (reference.Length > 0)
             {
                 var referenceMatches = candidates.Where(candidate =>
-                        NormalizeLiveMatchText(candidate.ReferenceNumber)
+                        NormalizeBankReferenceForMatch(candidate.ReferenceNumber)
                             .Equals(reference, StringComparison.OrdinalIgnoreCase))
                     .OrderByDescending(candidate => candidate.TransactionDate)
                     .ToArray();
@@ -3982,7 +3996,7 @@ liveBefore = await RefreshVoucherAuthorityAsync(fromDate, toDate);
             .ToArray();
         if (sameDateAmount.Length == 0) return LiveBankVoucherMatch.None;
 
-        var normalizedReference = NormalizeLiveMatchText(reference);
+        var normalizedReference = NormalizeBankReferenceForMatch(reference);
         var sourceNarration = NormalizeLiveMatchText(transaction.Narration);
 
         // Fix74 strict Bank first-pass identity. Every stable Bank-source field must
@@ -4149,7 +4163,7 @@ liveBefore = await RefreshVoucherAuthorityAsync(fromDate, toDate);
             NormalizeLiveMatchText(live.VoucherType).ToUpperInvariant(),
             Math.Abs(live.Amount).ToString("0.00", CultureInfo.InvariantCulture),
             liveBankMarker,
-            NormalizeLiveMatchText(live.Reference).ToUpperInvariant(),
+            NormalizeBankReferenceForMatch(live.Reference).ToUpperInvariant(),
             NormalizeLiveMatchText(live.Narration).ToUpperInvariant());
     }
 
@@ -4174,9 +4188,10 @@ liveBefore = await RefreshVoucherAuthorityAsync(fromDate, toDate);
         string normalizedSourceNarration,
         TallyVoucherIndexRecord live)
     {
-        var liveReference = NormalizeLiveMatchText(live.Reference);
+        var expectedReference = NormalizeBankReferenceForMatch(normalizedReference);
+        var liveReference = NormalizeBankReferenceForMatch(live.Reference);
         var liveNarration = NormalizeLiveMatchText(live.Narration);
-        return liveReference.Equals(normalizedReference, StringComparison.OrdinalIgnoreCase) &&
+        return liveReference.Equals(expectedReference, StringComparison.OrdinalIgnoreCase) &&
                liveNarration.Equals(normalizedSourceNarration, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -4347,6 +4362,16 @@ liveBefore = await RefreshVoucherAuthorityAsync(fromDate, toDate);
     private static string NormalizeLiveMatchText(string? value) =>
         string.Join(' ', (value ?? string.Empty)
             .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+
+    public static string NormalizeBankReferenceForMatch(string? value)
+    {
+        var normalized = NormalizeLiveMatchText(value);
+        if (normalized.Length == 0) return string.Empty;
+        // Bank statements frequently emit placeholder all-zero cheque/reference numbers
+        // (for example "000000000000000") that Tally stores as a blank Reference. Treat
+        // all-zero references as empty so matching and duplicate checks stay exact.
+        return normalized.All(ch => ch == '0') ? string.Empty : normalized;
+    }
 
     private static bool TryNormalizeMode(
         string mode,

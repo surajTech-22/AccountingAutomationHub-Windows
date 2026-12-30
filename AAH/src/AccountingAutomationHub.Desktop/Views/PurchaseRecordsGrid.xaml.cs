@@ -18,6 +18,7 @@ public partial class PurchaseRecordsGrid :
     private PurchaseImportRecord[] _pendingMultiSelectRows = [];
     private PurchaseImportRecord? _pendingMultiSelectAnchor;
     private PurchaseImportRecord? _lastActiveRow;
+    private PendingBulkFieldApply? _pendingBulkApply;
     public static readonly DependencyProperty ItemsSourceProperty =
         DependencyProperty.Register(
             nameof(ItemsSource),
@@ -167,7 +168,16 @@ public partial class PurchaseRecordsGrid :
             {
                 _pendingMultiSelectRows = selected;
                 _pendingMultiSelectAnchor = clickedRow;
+                if (combo is not null)
+                    ArmSelectorFromControl(combo, clickedRow, selected);
                 return;
+            }
+
+            if (combo is not null &&
+                !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) &&
+                !Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+            {
+                ArmSelectorFromControl(combo, clickedRow);
             }
 
             // SearchableComboBox's inner TextBox handles MouseLeftButtonDown before DataGridCell
@@ -315,6 +325,14 @@ public partial class PurchaseRecordsGrid :
             ArmSelectorEdit(combo, row, row.GstApplicability);
     }
 
+    private void GstTreatment_DropDownOpened(
+        object? sender,
+        EventArgs e)
+    {
+        if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
+            ArmSelectorEdit(combo, row, row.GstApplicability);
+    }
+
     private void GstTreatment_DropDownClosed(
         object sender,
         EventArgs e)
@@ -323,6 +341,7 @@ public partial class PurchaseRecordsGrid :
             ScheduleAutomaticSaveIfValueChanged(
                 combo,
                 row,
+                "GST Treatment",
                 () => row.GstApplicability,
                 ApplyGstTreatmentToTargetRow,
                 finalizeIfUnchanged: false);
@@ -336,6 +355,7 @@ public partial class PurchaseRecordsGrid :
             ScheduleAutomaticSaveIfValueChanged(
                 combo,
                 row,
+                "GST Treatment",
                 () => row.GstApplicability,
                 ApplyGstTreatmentToTargetRow,
                 finalizeIfUnchanged: true);
@@ -446,6 +466,14 @@ public partial class PurchaseRecordsGrid :
             ArmSelectorEdit(combo, row, row.PurchaseLedger);
     }
 
+    private void CostLedger_DropDownOpened(
+        object? sender,
+        EventArgs e)
+    {
+        if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
+            ArmSelectorEdit(combo, row, row.PurchaseLedger);
+    }
+
     private void CostLedger_DropDownClosed(
         object sender,
         EventArgs e)
@@ -454,6 +482,7 @@ public partial class PurchaseRecordsGrid :
             ScheduleAutomaticSaveIfValueChanged(
                 combo,
                 row,
+                "Purchase / Cost Ledger",
                 () => row.PurchaseLedger,
                 (target, value) =>
                 {
@@ -472,6 +501,7 @@ public partial class PurchaseRecordsGrid :
             ScheduleAutomaticSaveIfValueChanged(
                 combo,
                 row,
+                "Purchase / Cost Ledger",
                 () => row.PurchaseLedger,
                 (target, value) =>
                 {
@@ -490,6 +520,14 @@ public partial class PurchaseRecordsGrid :
             ArmSelectorEdit(combo, row, ReadTaxLedgerValue(row, combo.Tag?.ToString()));
     }
 
+    private void TaxLedger_DropDownOpened(
+        object? sender,
+        EventArgs e)
+    {
+        if (sender is SearchableComboBox { DataContext: PurchaseImportRecord row } combo)
+            ArmSelectorEdit(combo, row, ReadTaxLedgerValue(row, combo.Tag?.ToString()));
+    }
+
     private void TaxLedger_DropDownClosed(
         object sender,
         EventArgs e)
@@ -500,6 +538,7 @@ public partial class PurchaseRecordsGrid :
             ScheduleAutomaticSaveIfValueChanged(
                 combo,
                 row,
+                ResolveTaxLedgerFieldLabel(tag),
                 () => ReadTaxLedgerValue(row, tag),
                 (target, value) => WriteTaxLedgerValue(target, tag, value),
                 finalizeIfUnchanged: false);
@@ -516,10 +555,42 @@ public partial class PurchaseRecordsGrid :
             ScheduleAutomaticSaveIfValueChanged(
                 combo,
                 row,
+                ResolveTaxLedgerFieldLabel(tag),
                 () => ReadTaxLedgerValue(row, tag),
                 (target, value) => WriteTaxLedgerValue(target, tag, value),
                 finalizeIfUnchanged: true);
         }
+    }
+
+    private static string ResolveTaxLedgerFieldLabel(string? taxTag) =>
+        taxTag?.ToUpperInvariant() switch
+        {
+            "IGST" => "IGST Ledger",
+            "CGST" => "CGST Ledger",
+            "SGST" => "SGST Ledger",
+            _ => "Tax Ledger"
+        };
+
+    private void ArmSelectorFromControl(
+        SearchableComboBox combo,
+        PurchaseImportRecord row,
+        PurchaseImportRecord[]? explicitTargets = null)
+    {
+        var tag = combo.Tag?.ToString();
+        if (!string.IsNullOrWhiteSpace(tag))
+        {
+            ArmSelectorEdit(combo, row, ReadTaxLedgerValue(row, tag), explicitTargets);
+            return;
+        }
+
+        if (string.Equals(combo.Name, "PurchaseLedgerSelector", StringComparison.Ordinal))
+        {
+            ArmSelectorEdit(combo, row, row.PurchaseLedger, explicitTargets);
+            return;
+        }
+
+        if (string.Equals(combo.Name, "AccountingGstTreatmentSelector", StringComparison.Ordinal))
+            ArmSelectorEdit(combo, row, row.GstApplicability, explicitTargets);
     }
 
     private static string ReadTaxLedgerValue(PurchaseImportRecord row, string? taxTag) =>
@@ -552,20 +623,37 @@ public partial class PurchaseRecordsGrid :
         }
     }
 
-    private void ArmSelectorEdit(SearchableComboBox combo, PurchaseImportRecord row, string value)
+    private void ArmSelectorEdit(
+        SearchableComboBox combo,
+        PurchaseImportRecord row,
+        string value,
+        PurchaseImportRecord[]? explicitTargets = null)
     {
         _lastActiveRow = row;
         var state = _selectorEditStates.GetValue(combo, _ => new SelectorEditState());
-        if (state.IsArmed && ReferenceEquals(state.Row, row)) return;
+        if (state.IsArmed && ReferenceEquals(state.Row, row))
+        {
+            if (explicitTargets is { Length: > 1 })
+                state.TargetRows = explicitTargets;
+            else
+            {
+                var refreshed = CaptureSelectorTargetRows(row);
+                if (refreshed.Length > 1) state.TargetRows = refreshed;
+            }
+            return;
+        }
         state.Row = row;
         state.OriginalValue = (value ?? string.Empty).Trim();
-        state.TargetRows = CaptureSelectorTargetRows(row);
+        state.TargetRows = explicitTargets is { Length: > 1 }
+            ? explicitTargets
+            : CaptureSelectorTargetRows(row);
         state.IsArmed = true;
     }
 
     private void ScheduleAutomaticSaveIfValueChanged(
         SearchableComboBox combo,
         PurchaseImportRecord row,
+        string fieldLabel,
         Func<string> readCurrentValue,
         Func<PurchaseImportRecord, string, bool> applyToTargetRow,
         bool finalizeIfUnchanged)
@@ -584,33 +672,110 @@ public partial class PurchaseRecordsGrid :
                     return;
 
                 var current = (readCurrentValue() ?? string.Empty).Trim();
+                var targets = deferredState.TargetRows.Length > 1
+                    ? deferredState.TargetRows
+                    : CaptureSelectorTargetRows(row);
+
                 if (string.Equals(deferredState.OriginalValue, current, StringComparison.Ordinal))
                 {
+                    if (targets.Length > 1 && current.Length > 0)
+                        ShowBulkLedgerApplyPrompt(fieldLabel, current, row, targets, applyToTargetRow);
                     if (finalizeIfUnchanged) deferredState.IsArmed = false;
                     return;
                 }
 
                 deferredState.OriginalValue = current;
-                var targets = deferredState.TargetRows.Length > 0 ? deferredState.TargetRows : [row];
                 if (finalizeIfUnchanged) deferredState.IsArmed = false;
-
-                var modified = new List<PurchaseImportRecord> { row };
-                foreach (var extra in targets)
-                {
-                    if (ReferenceEquals(extra, row)) continue;
-                    if (applyToTargetRow(extra, current))
-                        modified.Add(extra);
-                }
 
                 if (DataContext is PurchaseImportViewModel { CanEditPurchase: true } viewModel)
                 {
                     RecordsGrid.CommitEdit(DataGridEditingUnit.Cell, true);
                     RecordsGrid.CommitEdit(DataGridEditingUnit.Row, true);
-                    viewModel.QueueAutomaticSaveBatch(modified);
+                    viewModel.QueueAutomaticSaveBatch([row]);
                 }
+
+                if (targets.Length > 1 && current.Length > 0)
+                    ShowBulkLedgerApplyPrompt(fieldLabel, current, row, targets, applyToTargetRow);
+                else
+                    HideBulkLedgerApplyPrompt();
             },
             DispatcherPriority.DataBind);
     }
+
+    private void ShowBulkLedgerApplyPrompt(
+        string fieldLabel,
+        string value,
+        PurchaseImportRecord editedRow,
+        PurchaseImportRecord[] targets,
+        Func<PurchaseImportRecord, string, bool> applyToTargetRow)
+    {
+        if (BulkLedgerApplyBanner is null || BulkLedgerApplyText is null || BulkLedgerApplyButton is null)
+            return;
+
+        var remaining = targets.Count(extra =>
+            !ReferenceEquals(extra, editedRow) &&
+            !string.Equals(ReadFieldValueForBulk(extra, fieldLabel), value, StringComparison.Ordinal));
+        if (remaining <= 0)
+        {
+            HideBulkLedgerApplyPrompt();
+            return;
+        }
+
+        _pendingBulkApply = new PendingBulkFieldApply(fieldLabel, value, targets, applyToTargetRow);
+        BulkLedgerApplyText.Text =
+            $"{targets.Length:N0} rows selected · {fieldLabel} set to \"{value}\" — apply to all {targets.Length:N0} selected rows ({remaining:N0} remaining)?";
+        BulkLedgerApplyButton.Content = $"Apply to All {targets.Length:N0} Selected";
+        BulkLedgerApplyBanner.Visibility = Visibility.Visible;
+    }
+
+    private static string ReadFieldValueForBulk(PurchaseImportRecord row, string fieldLabel) =>
+        fieldLabel switch
+        {
+            "Purchase / Cost Ledger" => (row.PurchaseLedger ?? string.Empty).Trim(),
+            "IGST Ledger" => (row.IgstLedger ?? string.Empty).Trim(),
+            "CGST Ledger" => (row.CgstLedger ?? string.Empty).Trim(),
+            "SGST Ledger" => (row.SgstLedger ?? string.Empty).Trim(),
+            "GST Treatment" => (row.GstApplicability ?? string.Empty).Trim(),
+            _ => string.Empty
+        };
+
+    private void HideBulkLedgerApplyPrompt()
+    {
+        _pendingBulkApply = null;
+        if (BulkLedgerApplyBanner is not null)
+            BulkLedgerApplyBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void ApplyBulkLedger_Click(object sender, RoutedEventArgs e)
+    {
+        var pending = _pendingBulkApply;
+        HideBulkLedgerApplyPrompt();
+        if (pending is null || DataContext is not PurchaseImportViewModel { CanEditPurchase: true } viewModel)
+            return;
+
+        var modified = new List<PurchaseImportRecord>();
+        foreach (var target in pending.Targets)
+        {
+            if (pending.ApplyToTargetRow(target, pending.Value))
+                modified.Add(target);
+        }
+
+        if (modified.Count > 0)
+        {
+            RecordsGrid.CommitEdit(DataGridEditingUnit.Cell, true);
+            RecordsGrid.CommitEdit(DataGridEditingUnit.Row, true);
+            viewModel.QueueAutomaticSaveBatch(modified, immediate: true);
+        }
+    }
+
+    private void DismissBulkLedger_Click(object sender, RoutedEventArgs e) =>
+        HideBulkLedgerApplyPrompt();
+
+    private sealed record PendingBulkFieldApply(
+        string FieldLabel,
+        string Value,
+        PurchaseImportRecord[] Targets,
+        Func<PurchaseImportRecord, string, bool> ApplyToTargetRow);
 
     private sealed class SelectorEditState
     {

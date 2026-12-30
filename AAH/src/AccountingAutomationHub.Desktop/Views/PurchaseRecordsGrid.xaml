@@ -50,6 +50,7 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
         <controls:MultiSearchFilterBar x:Name="SearchFilterBar"
@@ -101,8 +102,38 @@
                     ToolTip="For a multi-rate 2B-only invoice, add another line then enter Taxable and Rate %. AAH calculates the tax and validates the complete invoice before inclusion."/>
         </WrapPanel>
 
+        <Border x:Name="BulkLedgerApplyBanner"
+                Grid.Row="2"
+                Visibility="Collapsed"
+                Margin="0,0,0,6"
+                Padding="10,6"
+                CornerRadius="6"
+                Background="{DynamicResource InfoSoftBrush}"
+                BorderBrush="{DynamicResource InfoBrush}"
+                BorderThickness="1">
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                    <Button x:Name="BulkLedgerApplyButton"
+                            Content="Apply to All Selected"
+                            Style="{StaticResource PrimaryButtonStyle}"
+                            Click="ApplyBulkLedger_Click"
+                            IsEnabled="{Binding CanEditPurchase}"
+                            Padding="12,5"
+                            Margin="0,0,6,0"/>
+                    <Button Content="Dismiss"
+                            Click="DismissBulkLedger_Click"
+                            Padding="10,5"/>
+                </StackPanel>
+                <TextBlock x:Name="BulkLedgerApplyText"
+                           VerticalAlignment="Center"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
+                           TextWrapping="Wrap"/>
+            </DockPanel>
+        </Border>
+
         <DataGrid x:Name="RecordsGrid"
-              Grid.Row="2"
+              Grid.Row="3"
               ItemsSource="{Binding ItemsSource, RelativeSource={RelativeSource AncestorType=UserControl}}"
               behaviors:DataGridColumnFilterBehavior.GridLayoutId="PurchaseRecordsGrid"
               behaviors:DataGridColumnFilterBehavior.RequiredColumns="Client GSTIN,Status,GST Treatment,GSTIN,Supplier,Document No."
@@ -175,6 +206,7 @@
                                                          UpdateSourceWhileTyping="False"
                                                          SelectFirstVisibleOnNoMatch="False"
                                                          GotKeyboardFocus="GstTreatment_GotKeyboardFocus"
+                                                         DropDownOpened="GstTreatment_DropDownOpened"
                                                          DropDownClosed="GstTreatment_DropDownClosed"
                                                          LostKeyboardFocus="GstTreatment_LostKeyboardFocus"
                                                          MinWidth="155"
@@ -354,6 +386,7 @@
                                                      EnableMouseWheelSelection="False"
                                                      SelectFirstVisibleOnNoMatch="False"
                                                      GotKeyboardFocus="CostLedger_GotKeyboardFocus"
+                                                     DropDownOpened="CostLedger_DropDownOpened"
                                                      DropDownClosed="CostLedger_DropDownClosed"
                                                      LostKeyboardFocus="CostLedger_LostKeyboardFocus"
                                                      MinWidth="190"
@@ -394,6 +427,7 @@
                                                      EnableMouseWheelSelection="False"
                                                      SelectFirstVisibleOnNoMatch="False"
                                                      GotKeyboardFocus="TaxLedger_GotKeyboardFocus"
+                                                     DropDownOpened="TaxLedger_DropDownOpened"
                                                      DropDownClosed="TaxLedger_DropDownClosed"
                                                      LostKeyboardFocus="TaxLedger_LostKeyboardFocus"
                                                      MinWidth="180"
@@ -419,6 +453,7 @@
                                                      EnableMouseWheelSelection="False"
                                                      SelectFirstVisibleOnNoMatch="False"
                                                      GotKeyboardFocus="TaxLedger_GotKeyboardFocus"
+                                                     DropDownOpened="TaxLedger_DropDownOpened"
                                                      DropDownClosed="TaxLedger_DropDownClosed"
                                                      LostKeyboardFocus="TaxLedger_LostKeyboardFocus"
                                                      MinWidth="180"
@@ -444,6 +479,7 @@
                                                      EnableMouseWheelSelection="False"
                                                      SelectFirstVisibleOnNoMatch="False"
                                                      GotKeyboardFocus="TaxLedger_GotKeyboardFocus"
+                                                     DropDownOpened="TaxLedger_DropDownOpened"
                                                      DropDownClosed="TaxLedger_DropDownClosed"
                                                      LostKeyboardFocus="TaxLedger_LostKeyboardFocus"
                                                      MinWidth="180"

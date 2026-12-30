@@ -2,6 +2,7 @@ using AccountingAutomationHub.Domain.Banking;
 using AccountingAutomationHub.Domain.Masters;
 using AccountingAutomationHub.Domain.Tally;
 using AccountingAutomationHub.Infrastructure.Banking;
+using AccountingAutomationHub.Infrastructure.Tally;
 using Microsoft.Data.Sqlite;
 
 internal static class TallyDirectBankAdoptionTests
@@ -189,7 +190,17 @@ internal static class TallyDirectBankAdoptionTests
             var txs3 = repo.GetTransactions(23, "2025-26", includeArchived: false).ToDictionary(t => t.TransactionId);
             Check(txs3["BTX-5"].LedgerName == "Office Rent", "AAH-side edit to Office Rent must remain intact.");
 
-            Console.WriteLine("PASS: TallyDirectBankAdoptionTests (unbound auto-bind, direct Tally adoption, Active preservation, split protection, Suspense bind, and AAH-edit gate).");
+            // Zero-padded placeholder cheque/reference numbers must normalize to empty so HDFC "000000000000000" matches Tally blank Reference
+            Check(TallyBankVoucherImportService.NormalizeBankReferenceForMatch("000000000000000") == string.Empty,
+                "All-zero 15-digit bank reference must normalize to empty.");
+            Check(TallyBankVoucherImportService.NormalizeBankReferenceForMatch("  000  ") == string.Empty,
+                "All-zero whitespace-padded bank reference must normalize to empty.");
+            Check(TallyBankVoucherImportService.NormalizeBankReferenceForMatch("0000000000000001") == "0000000000000001",
+                "Non-zero bank reference must remain intact.");
+            Check(TallyBankVoucherImportService.NormalizeBankReferenceForMatch("CHQ-001") == "CHQ-001",
+                "Alphanumeric bank reference must remain intact.");
+
+            Console.WriteLine("PASS: TallyDirectBankAdoptionTests (unbound auto-bind, direct Tally adoption, Active preservation, split protection, Suspense bind, AAH-edit gate, and zero-ref normalization).");
         }
         finally
         {

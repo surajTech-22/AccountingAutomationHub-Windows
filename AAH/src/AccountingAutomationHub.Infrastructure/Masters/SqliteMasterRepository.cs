@@ -3241,6 +3241,7 @@ public sealed class SqliteMasterRepository : IMasterRepository
                     static bool BankParent(string? parent)
                     {
                         var key = Compact(parent);
+                        if (key.Contains("UNSECURED", StringComparison.Ordinal)) return false;
                         return key.Contains("BANK", StringComparison.Ordinal) ||
                                key.Contains("SECUREDLOAN", StringComparison.Ordinal) ||
                                key.Contains("LOANLIABILITY", StringComparison.Ordinal);

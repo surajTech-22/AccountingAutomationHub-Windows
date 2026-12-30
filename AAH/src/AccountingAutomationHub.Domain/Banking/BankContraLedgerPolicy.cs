@@ -10,10 +10,20 @@ public static class BankContraLedgerPolicy
     public static string NormalizeGroupKey(string? groupName) =>
         new((groupName ?? string.Empty).Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
 
+    public static bool IsUnsecuredLoanGroupName(string? groupName)
+    {
+        var raw = (groupName ?? string.Empty).Trim();
+        if (raw.Length == 0) return false;
+        var key = NormalizeGroupKey(raw);
+        if (key.Contains("UNSECURED", StringComparison.Ordinal)) return true;
+        return raw.ToUpperInvariant().Contains("UNSECURED", StringComparison.Ordinal);
+    }
+
     public static bool IsDirectBankOrOverdraftGroupName(string? groupName)
     {
         var raw = (groupName ?? string.Empty).Trim();
         if (raw.Length == 0) return false;
+        if (IsUnsecuredLoanGroupName(raw)) return false;
 
         var key = NormalizeGroupKey(raw);
         if (key is "BANKACCOUNTS" or "BANKACCOUNT"
@@ -34,7 +44,8 @@ public static class BankContraLedgerPolicy
             upper.Contains("SECURED LOAN", StringComparison.Ordinal) ||
             upper.Contains("OD A/C", StringComparison.Ordinal) ||
             upper.Contains("OD ACCOUNT", StringComparison.Ordinal) ||
-            upper.Contains("OCC", StringComparison.Ordinal))
+            upper.Contains("OCC A/C", StringComparison.Ordinal) ||
+            upper.Contains("OCC ACCOUNT", StringComparison.Ordinal))
         {
             return true;
         }
@@ -43,6 +54,22 @@ public static class BankContraLedgerPolicy
                !upper.Contains("CHARGE", StringComparison.Ordinal) &&
                !upper.Contains("EXPENSE", StringComparison.Ordinal) &&
                !upper.Contains("INTEREST", StringComparison.Ordinal);
+    }
+
+    public static bool IsUnsecuredLoanGroup(
+        string? groupName,
+        IReadOnlyDictionary<string, string>? groupHierarchy = null) =>
+        MatchesHierarchy(groupName, IsUnsecuredLoanGroupName, groupHierarchy);
+
+    public static bool IsUnsecuredLoanLedger(
+        string? ledgerName,
+        IReadOnlyDictionary<string, string> ledgerGroups,
+        IReadOnlyDictionary<string, string>? groupHierarchy = null)
+    {
+        var trimmed = (ledgerName ?? string.Empty).Trim();
+        if (trimmed.Length == 0) return false;
+        return ledgerGroups.TryGetValue(trimmed, out var group) &&
+               IsUnsecuredLoanGroup(group, groupHierarchy);
     }
 
     public static bool IsDirectCashInHandGroupName(string? groupName)

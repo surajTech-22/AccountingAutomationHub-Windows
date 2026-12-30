@@ -57,6 +57,7 @@
                                          EnableMouseWheelSelection="False"
                                          SelectFirstVisibleOnNoMatch="False"
                                          GotKeyboardFocus="LedgerSelector_GotKeyboardFocus"
+                                         DropDownOpened="LedgerSelector_DropDownOpened"
                                          DropDownClosed="LedgerSelector_DropDownClosed"
                                          LostKeyboardFocus="LedgerSelector_LostKeyboardFocus"
                                          MinWidth="180"
@@ -76,6 +77,7 @@
                                          EnableMouseWheelSelection="False"
                                          SelectFirstVisibleOnNoMatch="False"
                                          GotKeyboardFocus="LedgerSelector_GotKeyboardFocus"
+                                         DropDownOpened="LedgerSelector_DropDownOpened"
                                          DropDownClosed="LedgerSelector_DropDownClosed"
                                          LostKeyboardFocus="LedgerSelector_LostKeyboardFocus"
                                          MinWidth="175"
@@ -95,6 +97,7 @@
                                          EnableMouseWheelSelection="False"
                                          SelectFirstVisibleOnNoMatch="False"
                                          GotKeyboardFocus="LedgerSelector_GotKeyboardFocus"
+                                         DropDownOpened="LedgerSelector_DropDownOpened"
                                          DropDownClosed="LedgerSelector_DropDownClosed"
                                          LostKeyboardFocus="LedgerSelector_LostKeyboardFocus"
                                          MinWidth="175"
@@ -114,6 +117,7 @@
                                          EnableMouseWheelSelection="False"
                                          SelectFirstVisibleOnNoMatch="False"
                                          GotKeyboardFocus="LedgerSelector_GotKeyboardFocus"
+                                         DropDownOpened="LedgerSelector_DropDownOpened"
                                          DropDownClosed="LedgerSelector_DropDownClosed"
                                          LostKeyboardFocus="LedgerSelector_LostKeyboardFocus"
                                          MinWidth="175"
@@ -124,6 +128,7 @@
     </UserControl.Resources>
     <Grid>
         <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -139,7 +144,36 @@
                     Padding="11,6"
                     ToolTip="Delete the selected saved Sales rows from AAH. Tally vouchers and original source files are not deleted."/>
         </WrapPanel>
-        <DataGrid x:Name="RecordsGrid" Grid.Row="2"
+        <Border x:Name="BulkLedgerApplyBanner"
+                Grid.Row="2"
+                Visibility="Collapsed"
+                Margin="0,0,0,6"
+                Padding="10,6"
+                CornerRadius="6"
+                Background="{DynamicResource InfoSoftBrush}"
+                BorderBrush="{DynamicResource InfoBrush}"
+                BorderThickness="1">
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                    <Button x:Name="BulkLedgerApplyButton"
+                            Content="Apply to All Selected"
+                            Style="{StaticResource PrimaryButtonStyle}"
+                            Click="ApplyBulkLedger_Click"
+                            IsEnabled="{Binding CanEditSales}"
+                            Padding="12,5"
+                            Margin="0,0,6,0"/>
+                    <Button Content="Dismiss"
+                            Click="DismissBulkLedger_Click"
+                            Padding="10,5"/>
+                </StackPanel>
+                <TextBlock x:Name="BulkLedgerApplyText"
+                           VerticalAlignment="Center"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
+                           TextWrapping="Wrap"/>
+            </DockPanel>
+        </Border>
+        <DataGrid x:Name="RecordsGrid" Grid.Row="3"
               ItemsSource="{Binding ItemsSource, RelativeSource={RelativeSource AncestorType=UserControl}}"
               behaviors:DataGridColumnFilterBehavior.GridLayoutId="SalesRecordsGrid"
               behaviors:DataGridColumnFilterBehavior.RequiredColumns="Client GSTIN,Customer,Document No."

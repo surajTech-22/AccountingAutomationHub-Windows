@@ -436,6 +436,13 @@ public sealed class SqliteBankingRepository : IBankingRepository
             RepairContraModeForBankAndCashLedgers(connection);
             SetBankingMaintenanceMarker(connection, fixContraModeKey);
         }
+
+        const string fixUnsecuredLoanContraModeKey = "FIX-BANK-UNSECURED-LOAN-CONTRA-MODE-V1";
+        if (!HasBankingMaintenanceMarker(connection, fixUnsecuredLoanContraModeKey) && TableExists(connection, "Masters"))
+        {
+            RepairWrongContraModeForUnsecuredLoanLedgers(connection);
+            SetBankingMaintenanceMarker(connection, fixUnsecuredLoanContraModeKey);
+        }
     }
 
     public bool HasRecords(long clientId, string financialYear)
@@ -3686,6 +3693,62 @@ public sealed class SqliteBankingRepository : IBankingRepository
             using var update = connection.CreateCommand();
             update.Transaction = tx;
             update.CommandText = "UPDATE BankTransactions SET Mode='Contra' WHERE Id=$Id;";
+            update.Parameters.AddWithValue("$Id", id);
+            update.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
+    private static void RepairWrongContraModeForUnsecuredLoanLedgers(SqliteConnection connection)
+    {
+        var lookups = LoadContraMasterLookups(connection);
+        if (lookups.Count == 0) return;
+
+        var fixes = new List<(long Id, string Mode)>();
+        using (var read = connection.CreateCommand())
+        {
+            read.CommandText =
+                "SELECT Id,ClientId,FinancialYear,COALESCE(LedgerName,''),COALESCE(Debit,0),COALESCE(Credit,0) " +
+                "FROM BankTransactions " +
+                "WHERE TRIM(COALESCE(LedgerName,'')) <> '' " +
+                "AND UPPER(TRIM(COALESCE(Mode,''))) = 'CONTRA' " +
+                "AND TRIM(COALESCE(MatchId,'')) = '' " +
+                "AND COALESCE(RecordStatus,'') NOT LIKE 'Archived%';";
+            using var reader = read.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = reader.GetInt64(0);
+                var clientId = reader.GetInt64(1);
+                var fyKey = reader.GetString(2).Trim().ToUpperInvariant();
+                var ledgerName = reader.GetString(3).Trim();
+                var debit = ReadDecimal(reader, 4);
+                var credit = ReadDecimal(reader, 5);
+                if (!lookups.TryGetValue((clientId, fyKey), out var lookup)) continue;
+                if (BankContraLedgerPolicy.IsUnsecuredLoanLedger(ledgerName, lookup.LedgerGroups, lookup.GroupHierarchy) &&
+                    !BankContraLedgerPolicy.IsContraCounterpartLedger(ledgerName, lookup.LedgerGroups, lookup.GroupHierarchy))
+                {
+                    var resolvedMode = BankContraLedgerPolicy.ResolveModeForLedger(
+                        "Contra",
+                        ledgerName,
+                        debit,
+                        credit,
+                        lookup.LedgerGroups,
+                        lookup.GroupHierarchy);
+                    if (!resolvedMode.Equals("Contra", StringComparison.OrdinalIgnoreCase))
+                        fixes.Add((id, resolvedMode));
+                }
+            }
+        }
+
+        if (fixes.Count == 0) return;
+
+        using var tx = connection.BeginTransaction();
+        foreach (var (id, mode) in fixes)
+        {
+            using var update = connection.CreateCommand();
+            update.Transaction = tx;
+            update.CommandText = "UPDATE BankTransactions SET Mode=$Mode WHERE Id=$Id;";
+            update.Parameters.AddWithValue("$Mode", mode);
             update.Parameters.AddWithValue("$Id", id);
             update.ExecuteNonQuery();
         }

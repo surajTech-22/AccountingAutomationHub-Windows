@@ -177,13 +177,16 @@ internal static class BankTransferUtrMatchingTests
     {
         var groups = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
-            ["Secured Loan From Banks"] = "Secured Loans"
+            ["Secured Loan From Banks"] = "Secured Loans",
+            ["Director Unsecured Loans"] = "Unsecured Loans"
         };
         var ledgers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["Synthetic Bank OD - 6810"] = "Secured Loan From Banks",
             ["Cash"] = "Cash-in-Hand",
-            ["Bank Charges"] = "Indirect Expenses"
+            ["Bank Charges"] = "Indirect Expenses",
+            ["Natavara Singh Unsecured Loan"] = "Unsecured Loans",
+            ["Director Loan Sub"] = "Director Unsecured Loans"
         };
 
         Check(BankContraLedgerPolicy.ResolveModeForLedger("Payment", "Synthetic Bank OD - 6810", 32000m, 0m, ledgers, groups) == "Contra",
@@ -192,6 +195,28 @@ internal static class BankTransferUtrMatchingTests
             "Mapping a Receipt row to Cash-in-Hand must switch Mode to Contra.");
         Check(BankContraLedgerPolicy.ResolveModeForLedger("Contra", "Bank Charges", 20m, 0m, ledgers, groups) == "Payment",
             "Re-mapping a Contra debit row to Indirect Expenses must switch Mode back to Payment.");
+        Check(!BankContraLedgerPolicy.IsBankOrOverdraftGroup("Unsecured Loans"),
+            "Unsecured Loans must NEVER match IsBankOrOverdraftGroup via SECURED LOAN substring.");
+        Check(!BankContraLedgerPolicy.IsContraCounterpartGroup("Director Unsecured Loans", groups),
+            "Sub-groups under Unsecured Loans must NEVER match IsContraCounterpartGroup.");
+        Check(!BankContraLedgerPolicy.IsBankOrOverdraftGroup("Occupancy Expenses"),
+            "Occupancy Expenses must not falsely match OCC substring.");
+        Check(BankContraLedgerPolicy.ResolveModeForLedger("Contra", "Natavara Singh Unsecured Loan", 0m, 500000m, ledgers, groups) == "Receipt",
+            "Re-mapping a Contra credit row to Unsecured Loans must flip Mode to Receipt.");
+        Check(BankContraLedgerPolicy.ResolveModeForLedger("Contra", "Natavara Singh Unsecured Loan", 25000m, 0m, ledgers, groups) == "Payment",
+            "Re-mapping a Contra debit row to Unsecured Loans must flip Mode to Payment.");
+        Check(BankContraLedgerPolicy.ResolveModeForLedger("Contra", "Director Loan Sub", 0m, 100000m, ledgers, groups) == "Receipt",
+            "Re-mapping a Contra credit row to a sub-group of Unsecured Loans must flip Mode to Receipt.");
+
+        var notifyProbe = new BankTransactionRecord { Mode = "Contra", LedgerName = "Cash" };
+        var notifiedProps = new List<string>();
+        notifyProbe.PropertyChanged += (_, args) => { if (args.PropertyName is not null) notifiedProps.Add(args.PropertyName); };
+        notifyProbe.LedgerName = "Natavara Singh Unsecured Loan";
+        notifyProbe.Mode = "Receipt";
+        Check(notifiedProps.Contains(nameof(BankTransactionRecord.LedgerName)) &&
+              notifiedProps.Contains(nameof(BankTransactionRecord.Mode)),
+            "BankTransactionRecord must raise PropertyChanged for LedgerName and Mode so live DataGrid cells repaint immediately.");
+
         Check(!BankContraLedgerPolicy.IsBankOrOverdraftGroup("Cash-in-Hand"),
             "IsBankOrOverdraftGroup must exclude Cash-in-Hand so Bank rename/list selectors stay bank-only.");
         Check(BankContraLedgerPolicy.IsBankOrOverdraftGroup("Secured Loan From Banks") &&
@@ -248,6 +273,22 @@ internal static class BankTransferUtrMatchingTests
                 Type = "Ledger",
                 Name = "Bank Charges",
                 Parent = "Indirect Expenses"
+            });
+            masterRepo.Save(new MasterRecord
+            {
+                ClientId = clientId,
+                FinancialYear = fy,
+                Type = "Group",
+                Name = "Unsecured Loans",
+                Parent = "Loans (Liability)"
+            });
+            masterRepo.Save(new MasterRecord
+            {
+                ClientId = clientId,
+                FinancialYear = fy,
+                Type = "Ledger",
+                Name = "Natavara Singh Unsecured Loan",
+                Parent = "Unsecured Loans"
             });
 
             var bank = bankingRepo.UpsertAccount(new BankAccountRecord
@@ -318,16 +359,32 @@ internal static class BankTransferUtrMatchingTests
                     MappingStatus = "Mapping Required",
                     Fingerprint = "fp-maint-3",
                     RecordStatus = "Active"
+                },
+                new BankTransactionRecord
+                {
+                    ClientId = clientId,
+                    FinancialYear = fy,
+                    StatementId = stmtId,
+                    BankAccountId = bank.Id,
+                    TransactionDate = new DateTime(2025, 5, 21),
+                    Narration = "CASH DEPOSIT BY - NATWAR",
+                    NormalizedNarration = "CASH DEPOSIT BY NATWAR",
+                    Credit = 500000m,
+                    Mode = "Contra",
+                    LedgerName = "Natavara Singh Unsecured Loan",
+                    MappingStatus = "Mapped",
+                    Fingerprint = "fp-maint-4",
+                    RecordStatus = "Active"
                 }
             ]);
 
-            // Reset the two v4.0.0.647 maintenance markers to simulate an existing DB upgrading to v4.0.0.647
+            // Reset the maintenance markers to simulate an existing DB upgrading
             using (var conn = new SqliteConnection(connStr))
             {
                 conn.Open();
                 using var del = conn.CreateCommand();
                 del.CommandText =
-                    "DELETE FROM BankingMaintenanceState WHERE RepairKey IN ('FIX-BANK-ESCAPED-NEWLINES-V1','FIX-BANK-CONTRA-MODE-FOR-BANK-OD-CASH-V1');";
+                    "DELETE FROM BankingMaintenanceState WHERE RepairKey IN ('FIX-BANK-ESCAPED-NEWLINES-V1','FIX-BANK-CONTRA-MODE-FOR-BANK-OD-CASH-V1','FIX-BANK-UNSECURED-LOAN-CONTRA-MODE-V1');";
                 del.ExecuteNonQuery();
             }
 
@@ -347,6 +404,8 @@ internal static class BankTransferUtrMatchingTests
                 $"Startup maintenance should switch Bank OD row Mode to Contra, got [{afterUpgrade[0].Mode}].");
             Check(afterUpgrade[1].Mode == "Payment",
                 $"Non-bank Bank Charges row should remain Payment, got [{afterUpgrade[1].Mode}].");
+            Check(afterUpgrade[3].Mode == "Receipt",
+                $"Startup maintenance must repair wrongly-Contra Unsecured Loan credit row back to Receipt, got [{afterUpgrade[3].Mode}].");
 
             // ApplyLedgerMapping batch assignment to a Secured Loan From Banks ledger must set Mode = Contra
             upgradedRepo.ApplyLedgerMapping(clientId, fy,

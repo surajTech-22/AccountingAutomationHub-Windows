@@ -3234,8 +3234,26 @@ internal static class AccountingDesktopRegressionTests
 
             var bankingCs = File.ReadAllText(Path.Combine(desktopDir, "Views", "BankingView.xaml.cs"));
             Check(bankingCs.Contains("BankStatementGrid_PreviewMouseLeftButtonDown", StringComparison.Ordinal) &&
-                  bankingCs.Contains("SaveTransactionRecordsBatch(", StringComparison.Ordinal),
-                "BankingView must capture multi-selected rows and save bulk Ledger edits in one batch.");
+                  bankingCs.Contains("SaveTransactionRecordsBatch(", StringComparison.Ordinal) &&
+                  bankingCs.Contains("BankStatementLedger_DropDownOpened", StringComparison.Ordinal) &&
+                  bankingCs.Contains("ApplyBankBulkLedger_Click", StringComparison.Ordinal),
+                "BankingView must capture multi-selected rows, arm on DropDownOpened, and provide 1-click batch Ledger apply.");
+
+            var bankingXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "BankingView.xaml"));
+            Check(bankingXaml.Contains("x:Name=\"BankBulkLedgerApplyBanner\"", StringComparison.Ordinal) &&
+                  bankingXaml.Contains("DropDownOpened=\"BankStatementLedger_DropDownOpened\"", StringComparison.Ordinal),
+                "BankingView.xaml must expose BankBulkLedgerApplyBanner and DropDownOpened arming.");
+
+            Check(purchaseGridXaml.Contains("x:Name=\"BulkLedgerApplyBanner\"", StringComparison.Ordinal) &&
+                  purchaseGridXaml.Contains("Click=\"ApplyBulkLedger_Click\"", StringComparison.Ordinal) &&
+                  purchaseGridXaml.Contains("DropDownOpened=\"CostLedger_DropDownOpened\"", StringComparison.Ordinal),
+                "PurchaseRecordsGrid.xaml must expose 1-click BulkLedgerApplyBanner and DropDownOpened arming.");
+
+            var salesGridXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "SalesRecordsGrid.xaml"));
+            Check(salesGridXaml.Contains("x:Name=\"BulkLedgerApplyBanner\"", StringComparison.Ordinal) &&
+                  salesGridXaml.Contains("Click=\"ApplyBulkLedger_Click\"", StringComparison.Ordinal) &&
+                  salesGridXaml.Contains("DropDownOpened=\"LedgerSelector_DropDownOpened\"", StringComparison.Ordinal),
+                "SalesRecordsGrid.xaml must expose 1-click BulkLedgerApplyBanner and DropDownOpened arming.");
 
             var cashCs = File.ReadAllText(Path.Combine(desktopDir, "Views", "CashEntryView.xaml.cs"));
             Check(cashCs.Contains("_pendingRowSaves", StringComparison.Ordinal),

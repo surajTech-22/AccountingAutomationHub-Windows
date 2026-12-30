@@ -295,6 +295,7 @@
                 <Grid Margin="8">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
@@ -338,8 +339,36 @@
                         <Button Content="Clear Sort" Click="BankStatementClearSort_Click" Padding="10,5" Margin="0,0,6,0"/>
                         <Button Content="Clear Sort &amp; Filter" Click="BankStatementClearSortFilter_Click" Padding="10,5"/>
                     </WrapPanel>
+                    <Border x:Name="BankBulkLedgerApplyBanner"
+                            Grid.Row="1"
+                            Visibility="Collapsed"
+                            Margin="0,0,0,8"
+                            Padding="10,6"
+                            CornerRadius="6"
+                            Background="{DynamicResource InfoSoftBrush}"
+                            BorderBrush="{DynamicResource InfoBrush}"
+                            BorderThickness="1">
+                        <DockPanel LastChildFill="True">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="12,0,0,0">
+                                <Button x:Name="BankBulkLedgerApplyButton"
+                                        Content="Apply to All Selected"
+                                        Style="{StaticResource PrimaryButtonStyle}"
+                                        Click="ApplyBankBulkLedger_Click"
+                                        Padding="12,5"
+                                        Margin="0,0,6,0"/>
+                                <Button Content="Dismiss"
+                                        Click="DismissBankBulkLedger_Click"
+                                        Padding="10,5"/>
+                            </StackPanel>
+                            <TextBlock x:Name="BankBulkLedgerApplyText"
+                                       VerticalAlignment="Center"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                       TextWrapping="Wrap"/>
+                        </DockPanel>
+                    </Border>
                     <DataGrid x:Name="BankStatementGrid"
-                              Grid.Row="1"
+                              Grid.Row="2"
                               ItemsSource="{Binding FilteredTransactions}"
                               SelectedItem="{Binding SelectedTransaction}"
                               behaviors:DataGridColumnFilterBehavior.GridLayoutId="Banking::BankStatement"
@@ -388,6 +417,7 @@
                                                                      BorderThickness="0"
                                                                      Background="Transparent"
                                                                      GotKeyboardFocus="BankStatementLedger_GotKeyboardFocus"
+                                                                     DropDownOpened="BankStatementLedger_DropDownOpened"
                                                                      DropDownClosed="BankStatementLedger_DropDownClosed"
                                                                      LostKeyboardFocus="BankStatementLedger_LostKeyboardFocus"
                                                                      PreviewKeyDown="BankStatementLedger_PreviewKeyDown"/>
@@ -398,7 +428,7 @@
                         </DataGrid.Columns>
                     </DataGrid>
 
-                    <StackPanel Grid.Row="2" Margin="2,8,0,0">
+                    <StackPanel Grid.Row="3" Margin="2,8,0,0">
                         <TextBlock Text="{Binding BankStatementDateScopeText, Mode=OneWay}" Foreground="{DynamicResource TextSecondaryBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,0,0,5"/>
                         <Expander Header="Last Import Review" IsExpanded="False">
                             <DataGrid ItemsSource="{Binding ImportIssues}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" MaxHeight="170" Margin="0,6,0,4">

@@ -22,6 +22,9 @@ public partial class BankingView : UserControl
     private BankTransactionRecord[] _pendingBankMultiSelectRows = [];
     private BankTransactionRecord? _pendingBankMultiSelectAnchor;
     private BankTransactionRecord? _lastBankStatementActiveRow;
+    private BankTransactionRecord[] _pendingBankBulkApplyTargets = [];
+    private string _pendingBankBulkApplyLedger = string.Empty;
+    private readonly ConditionalWeakTable<BankTransactionRecord, string> _bankStatementBaselineLedgers = new();
     private BankingViewModel? _observedViewModel;
     private LedgerMappingPreviewWindow? _ledgerMappingPreviewWindow;
     private BulkLedgerMappingWindow? _bulkLedgerMappingWindow;
@@ -263,8 +266,13 @@ public partial class BankingView : UserControl
             {
                 _pendingBankMultiSelectRows = selected;
                 _pendingBankMultiSelectAnchor = clickedRow;
+                if (combo is not null)
+                    ArmBankStatementLedgerEdit(combo, clickedRow, selected);
                 return;
             }
+
+            if (combo is not null)
+                ArmBankStatementLedgerEdit(combo, clickedRow);
 
             if (combo is not null && clickedCell?.Column is not null)
             {
@@ -338,22 +346,52 @@ public partial class BankingView : UserControl
         return [anchor];
     }
 
-    private void BankStatementLedger_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    private void ArmBankStatementLedgerEdit(
+        SearchableComboBox combo,
+        BankTransactionRecord row,
+        BankTransactionRecord[]? explicitTargets = null)
     {
         if (ViewModel is not { CanEditAccounting: true } viewModel) return;
-        if (sender is not SearchableComboBox { DataContext: BankTransactionRecord row } combo) return;
 
         var state = _bankStatementLedgerEditStates.GetValue(combo, _ => new BankStatementLedgerEditState());
         if (!state.IsArmed || !ReferenceEquals(state.Row, row))
         {
             state.Row = row;
-            state.OriginalValue = (row.LedgerName ?? string.Empty).Trim();
-            state.TargetRows = CaptureBankStatementTargetRows(row);
+            if (!_bankStatementBaselineLedgers.TryGetValue(row, out var baseline))
+            {
+                baseline = (row.LedgerName ?? string.Empty).Trim();
+                _bankStatementBaselineLedgers.AddOrUpdate(row, baseline);
+            }
+            state.OriginalValue = baseline;
+            state.TargetRows = explicitTargets is { Length: > 1 }
+                ? explicitTargets
+                : CaptureBankStatementTargetRows(row);
             state.IsArmed = true;
+        }
+        else if (explicitTargets is { Length: > 1 })
+        {
+            state.TargetRows = explicitTargets;
+        }
+        else
+        {
+            var refreshed = CaptureBankStatementTargetRows(row);
+            if (refreshed.Length > 1) state.TargetRows = refreshed;
         }
 
         viewModel.SelectedTransaction = row;
         viewModel.BeginBankStatementLedgerEdit(row);
+    }
+
+    private void BankStatementLedger_GotKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is SearchableComboBox { DataContext: BankTransactionRecord row } combo)
+            ArmBankStatementLedgerEdit(combo, row);
+    }
+
+    private void BankStatementLedger_DropDownOpened(object? sender, EventArgs e)
+    {
+        if (sender is SearchableComboBox { DataContext: BankTransactionRecord row } combo)
+            ArmBankStatementLedgerEdit(combo, row);
     }
 
     private void BankStatementLedger_DropDownClosed(object? sender, EventArgs e)
@@ -387,6 +425,9 @@ public partial class BankingView : UserControl
         bool finalizeIfUnchanged)
     {
         if (!_bankStatementLedgerEditStates.TryGetValue(combo, out var state) || !state.IsArmed)
+            ArmBankStatementLedgerEdit(combo, row);
+
+        if (!_bankStatementLedgerEditStates.TryGetValue(combo, out state) || !state.IsArmed)
             return;
 
         Dispatcher.BeginInvoke(() =>
@@ -406,16 +447,6 @@ public partial class BankingView : UserControl
             }
 
             var current = (combo.Text ?? string.Empty).Trim();
-            if (string.Equals(deferred.OriginalValue, current, StringComparison.OrdinalIgnoreCase))
-            {
-                if (finalizeIfUnchanged)
-                {
-                    deferred.IsArmed = false;
-                    viewModel.EndBankStatementLedgerEdit(row);
-                }
-                return;
-            }
-
             if (current.Length > 0 &&
                 !viewModel.MasterLedgerNames.Contains(current, StringComparer.OrdinalIgnoreCase))
             {
@@ -427,28 +458,94 @@ public partial class BankingView : UserControl
                 return;
             }
 
+            var targets = deferred.TargetRows.Length > 1
+                ? deferred.TargetRows
+                : CaptureBankStatementTargetRows(row);
+
+            if (string.Equals(deferred.OriginalValue, current, StringComparison.OrdinalIgnoreCase))
+            {
+                if (targets.Length > 1 && current.Length > 0)
+                    ShowBankBulkLedgerApplyPrompt(targets, row, current);
+                if (finalizeIfUnchanged)
+                {
+                    deferred.IsArmed = false;
+                    viewModel.EndBankStatementLedgerEdit(row);
+                }
+                return;
+            }
+
             deferred.OriginalValue = current;
-            var targets = deferred.TargetRows.Length > 0 ? deferred.TargetRows : [row];
+            _bankStatementBaselineLedgers.AddOrUpdate(row, current);
             if (finalizeIfUnchanged) deferred.IsArmed = false;
             row.LedgerName = current;
             combo.GetBindingExpression(ComboBox.TextProperty)?.UpdateSource();
-            var modified = new List<BankTransactionRecord> { row };
-            foreach (var extra in targets)
-            {
-                if (ReferenceEquals(extra, row)) continue;
-                if (!string.Equals((extra.LedgerName ?? string.Empty).Trim(), current, StringComparison.OrdinalIgnoreCase))
-                {
-                    extra.LedgerName = current;
-                    modified.Add(extra);
-                }
-            }
             viewModel.EndBankStatementLedgerEdit(row, applyDeferredSnapshot: false);
-            if (modified.Count > 1)
-                viewModel.SaveTransactionRecordsBatch(modified);
+            viewModel.SaveTransactionRecord(row);
+            if (targets.Length > 1 && current.Length > 0)
+                ShowBankBulkLedgerApplyPrompt(targets, row, current);
             else
-                viewModel.SaveTransactionRecord(row);
+                HideBankBulkLedgerApplyPrompt();
         }, DispatcherPriority.DataBind);
     }
+
+    private void ShowBankBulkLedgerApplyPrompt(
+        BankTransactionRecord[] targets,
+        BankTransactionRecord editedRow,
+        string ledgerName)
+    {
+        if (BankBulkLedgerApplyBanner is null || BankBulkLedgerApplyText is null || BankBulkLedgerApplyButton is null)
+            return;
+        var remaining = targets.Count(extra =>
+            !ReferenceEquals(extra, editedRow) &&
+            !string.Equals((extra.LedgerName ?? string.Empty).Trim(), ledgerName, StringComparison.OrdinalIgnoreCase));
+        if (remaining <= 0)
+        {
+            HideBankBulkLedgerApplyPrompt();
+            return;
+        }
+
+        _pendingBankBulkApplyTargets = targets;
+        _pendingBankBulkApplyLedger = ledgerName;
+        BankBulkLedgerApplyText.Text =
+            $"{targets.Length:N0} rows selected · Ledger set to \"{ledgerName}\" — apply to all {targets.Length:N0} selected rows ({remaining:N0} remaining)?";
+        BankBulkLedgerApplyButton.Content = $"Apply to All {targets.Length:N0} Selected";
+        BankBulkLedgerApplyBanner.Visibility = Visibility.Visible;
+    }
+
+    private void HideBankBulkLedgerApplyPrompt()
+    {
+        _pendingBankBulkApplyTargets = [];
+        _pendingBankBulkApplyLedger = string.Empty;
+        if (BankBulkLedgerApplyBanner is not null)
+            BankBulkLedgerApplyBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void ApplyBankBulkLedger_Click(object sender, RoutedEventArgs e)
+    {
+        var viewModel = ViewModel;
+        var ledger = _pendingBankBulkApplyLedger.Trim();
+        var targets = _pendingBankBulkApplyTargets;
+        HideBankBulkLedgerApplyPrompt();
+        if (viewModel is not { CanEditAccounting: true } || ledger.Length == 0 || targets.Length == 0)
+            return;
+
+        var modified = new List<BankTransactionRecord>();
+        foreach (var row in targets)
+        {
+            if (!string.Equals((row.LedgerName ?? string.Empty).Trim(), ledger, StringComparison.OrdinalIgnoreCase))
+            {
+                row.LedgerName = ledger;
+                _bankStatementBaselineLedgers.AddOrUpdate(row, ledger);
+                modified.Add(row);
+            }
+        }
+
+        if (modified.Count > 0)
+            viewModel.SaveTransactionRecordsBatch(modified);
+    }
+
+    private void DismissBankBulkLedger_Click(object sender, RoutedEventArgs e) =>
+        HideBankBulkLedgerApplyPrompt();
 
     private void BankStatementGrid_PreviewKeyDown(object sender, KeyEventArgs e)
     {
