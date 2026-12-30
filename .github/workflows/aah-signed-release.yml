@@ -439,7 +439,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.791: Add Bulk Edit All / Delete for created Recurring runs (Cash & Journal, editing Narration/Ledger/Common Ledger/Amount/Date Shift in-place with safe Tally ALTER identities) + Bulk Edit Selected Entries in Cash Entry, and add Auto Narration toggle (with optional custom or blank narration) across all Advanced Closure Entry modes."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.791: Add Bulk Edit All / Delete for created Recurring runs (Cash & Journal, editing Narration/Ledger/Common Ledger/Amount/Date Shift in-place with safe Tally ALTER identities) + Bulk Edit Selected Entries in Cash Entry, add Auto Narration toggle (with optional custom or blank narration) across all Advanced Closure Entry modes, and fix TallyPrime PDF/print report headers showing 'AAH Product Family Probe' by switching product detection to local metadata + pure Collection query."
           if ($LASTEXITCODE -ne 0) { throw 'Draft release publishing failed.' }
           Write-Host "Signed DRAFT created. No end-user device was updated. Stable release remains disabled."
 
@@ -473,7 +473,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.791: Add Bulk Edit All / Delete for created Recurring runs (Cash & Journal, editing Narration/Ledger/Common Ledger/Amount/Date Shift in-place with safe Tally ALTER identities) + Bulk Edit Selected Entries in Cash Entry, and add Auto Narration toggle (with optional custom or blank narration) across all Advanced Closure Entry modes."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.791: Add Bulk Edit All / Delete for created Recurring runs (Cash & Journal, editing Narration/Ledger/Common Ledger/Amount/Date Shift in-place with safe Tally ALTER identities) + Bulk Edit Selected Entries in Cash Entry, add Auto Narration toggle (with optional custom or blank narration) across all Advanced Closure Entry modes, and fix TallyPrime PDF/print report headers showing 'AAH Product Family Probe' by switching product detection to local metadata + pure Collection query."
           if ($LASTEXITCODE -ne 0) { throw 'Verified GitHub checksum release creation failed.' }
           $release=gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
           if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or

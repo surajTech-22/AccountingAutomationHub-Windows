@@ -3216,13 +3216,14 @@ public sealed class TallyHttpService : IDisposable
         var detected = TallyRuntimeFamily.Unknown;
         var evidence = string.Empty;
 
-        // Fix110 R4: for a local ERP 9 executable, classify from positive executable
-        // metadata before sending any network probe. That lets the very first ERP 9
-        // HTTP/XML request inherit the no-application-deadline transport contract.
+        // Fix110 R4 / v4.0.0.791: for a local Tally executable (ERP 9 OR TallyPrime),
+        // classify from positive executable metadata before sending any HTTP probe.
+        // This avoids sending unnecessary probes to TallyPrime and guarantees the
+        // first ERP 9 HTTP/XML request inherits the no-application-deadline contract.
         if (_endpoint.IsLoopback)
         {
             var localDetected = DetectLocalRuntimeFamilyFromExecutableMetadata(out var localEvidence);
-            if (localDetected == TallyRuntimeFamily.Erp9)
+            if (localDetected != TallyRuntimeFamily.Unknown)
             {
                 lock (_runtimeDetectionGate)
                 {
@@ -4155,11 +4156,15 @@ public sealed class TallyHttpService : IDisposable
         {
             var document = XDocument.Parse(cleaned, LoadOptions.None);
             var product = document.Descendants()
-                .FirstOrDefault(element => LocalName(element) == "TALLYPRODUCT");
+                .FirstOrDefault(element =>
+                    LocalName(element) == "TALLYPRODUCT" ||
+                    (LocalName(element) == "COMPANY" &&
+                     CleanText(ChildText(element, "MAJOR")).Length > 0 &&
+                     CleanText(ChildText(element, "MINOR")).Length > 0));
             if (product is null) return TallyRuntimeFamily.Unknown;
 
-            var majorText = CleanText(ChildText(product, "MAJOR"));
-            var minorText = CleanText(ChildText(product, "MINOR"));
+            var majorText = CleanText(ChildText(product, "MAJOR")).Trim();
+            var minorText = CleanText(ChildText(product, "MINOR")).Trim();
             if (!int.TryParse(majorText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var major) ||
                 !int.TryParse(minorText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var minor))
                 return TallyRuntimeFamily.Unknown;
@@ -4239,18 +4244,24 @@ public sealed class TallyHttpService : IDisposable
             TallyCompanyInfo.ParseTallyDate(company.StartingFrom) is not null)
             return;
 
-        try
+        // Legacy DATA report fallback is ERP 9 only: executing custom TDL <REPORT>
+        // via EXPORT DATA in TallyPrime overwrites TallyPrime's global print/export
+        // report title (e.g. causing Balance Sheet PDFs to print the probe report name).
+        if (useErp9CompatibilityTimeout)
         {
-            var response = await PostAsync(
-                BuildCompanyBookDateFormulaRequest(company.Name),
-                cancellationToken,
-                useErp9CompatibilityTimeout ? Timeout.InfiniteTimeSpan : null);
-            ApplyCompanyBookDates(company, response);
-        }
-        catch (Exception exception) when (exception is not OperationCanceledException)
-        {
-            // Identity validation remains fail-closed when neither native Company
-            // collection nor the ERP 9 formula report can return both dates.
+            try
+            {
+                var response = await PostAsync(
+                    BuildCompanyBookDateFormulaRequest(company.Name),
+                    cancellationToken,
+                    Timeout.InfiniteTimeSpan);
+                ApplyCompanyBookDates(company, response);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                // Identity validation remains fail-closed when neither native Company
+                // collection nor the ERP 9 formula report can return both dates.
+            }
         }
 
         company.FinancialYear = TallyCompanyInfo.NormalizeFinancialYear(
@@ -4879,14 +4890,18 @@ public sealed class TallyHttpService : IDisposable
         return child is null ? string.Empty : CleanText(child.Value);
     }
 
+    // v4.0.0.791: Use a pure <TYPE>Collection</TYPE> query instead of <TYPE>DATA</TYPE>
+    // with a custom <REPORT>. Executing a custom TDL <REPORT> via EXPORT DATA overwrites
+    // TallyPrime's global session print/export title variable (causing Balance Sheet / P&L
+    // PDFs exported by the user in TallyPrime to print the probe report name as their title).
     private static string BuildProductFamilyProbeRequest() =>
         """
         <ENVELOPE>
           <HEADER>
             <VERSION>1</VERSION>
-            <TALLYREQUEST>EXPORT</TALLYREQUEST>
-            <TYPE>DATA</TYPE>
-            <ID>AAH Product Family Probe</ID>
+            <TALLYREQUEST>Export</TALLYREQUEST>
+            <TYPE>Collection</TYPE>
+            <ID>AAH Product Info Collection</ID>
           </HEADER>
           <BODY>
             <DESC>
@@ -4895,27 +4910,11 @@ public sealed class TallyHttpService : IDisposable
               </STATICVARIABLES>
               <TDL>
                 <TDLMESSAGE>
-                  <REPORT NAME="AAH Product Family Probe">
-                    <FORMS>AAH Product Family Probe Form</FORMS>
-                  </REPORT>
-                  <FORM NAME="AAH Product Family Probe Form">
-                    <PARTS>AAH Product Family Probe Part</PARTS>
-                    <XMLTAG>TALLYPRODUCT</XMLTAG>
-                  </FORM>
-                  <PART NAME="AAH Product Family Probe Part">
-                    <LINES>AAH Product Family Probe Line</LINES>
-                  </PART>
-                  <LINE NAME="AAH Product Family Probe Line">
-                    <FIELDS>AAH Product Major, AAH Product Minor</FIELDS>
-                  </LINE>
-                  <FIELD NAME="AAH Product Major">
-                    <SET>$$ProdInfo:ProdMajorVersion</SET>
-                    <XMLTAG>MAJOR</XMLTAG>
-                  </FIELD>
-                  <FIELD NAME="AAH Product Minor">
-                    <SET>$$ProdInfo:ProdMinorVersion</SET>
-                    <XMLTAG>MINOR</XMLTAG>
-                  </FIELD>
+                  <COLLECTION NAME="AAH Product Info Collection">
+                    <TYPE>Company</TYPE>
+                    <COMPUTE>MAJOR : $$ProdInfo:ProdMajorVersion</COMPUTE>
+                    <COMPUTE>MINOR : $$ProdInfo:ProdMinorVersion</COMPUTE>
+                  </COLLECTION>
                 </TDLMESSAGE>
               </TDL>
             </DESC>

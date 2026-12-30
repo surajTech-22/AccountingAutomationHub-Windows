@@ -2314,6 +2314,7 @@ internal static class AccountingModuleRegressionTests
             var recXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "RecurringDirectWindow.xaml"));
             var cashXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "CashEntryView.xaml"));
             var jrnXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "JournalView.xaml"));
+            var tallyHttp = File.ReadAllText(Path.Combine(dir!.FullName, "AAH", "src", "AccountingAutomationHub.Infrastructure", "Tally", "TallyHttpService.cs"));
             Check(closingXaml.Contains("AutoNarrationBox", StringComparison.Ordinal) &&
                   closingXaml.Contains("CustomNarrationBox", StringComparison.Ordinal),
                 "AdvancedClosingEntryWindow must expose AutoNarrationBox and CustomNarrationBox.");
@@ -2323,8 +2324,11 @@ internal static class AccountingModuleRegressionTests
                   cashXaml.Contains("BulkEditCashEntries_Click", StringComparison.Ordinal) &&
                   jrnXaml.Contains("EditRecurringJournalBatch_Click", StringComparison.Ordinal),
                 "Recurring/Cash/Journal views must expose batch edit controls.");
+            Check(!tallyHttp.Contains("AAH Product Family Probe", StringComparison.Ordinal) &&
+                  tallyHttp.Contains("AAH Product Info Collection", StringComparison.Ordinal),
+                "TallyHttpService must NOT send custom DATA REPORT 'AAH Product Family Probe' (which overwrites TallyPrime PDF/print headers); must use pure Collection probe.");
 
-            Console.WriteLine("PASS v4.0.0.791 Recurring Bulk Edit All (Cash & Journal), Cash Bulk Edit Selected, and Closure Auto-Narration toggle.");
+            Console.WriteLine("PASS v4.0.0.791 Recurring Bulk Edit All (Cash & Journal), Cash Bulk Edit Selected, Closure Auto-Narration toggle, and TallyPrime PDF title fix.");
         }
         finally
         {
