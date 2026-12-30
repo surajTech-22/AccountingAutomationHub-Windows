@@ -99,6 +99,11 @@ internal sealed class PurchaseReconciler
             "RCM",
             StringComparison.OrdinalIgnoreCase);
 
+        var sourceIsRcm = isRcm ||
+            string.Equals(GetDestination(source.Section), "RCM", StringComparison.OrdinalIgnoreCase) ||
+            source.ReverseCharge.Trim().Equals("Y", StringComparison.OrdinalIgnoreCase) ||
+            source.ReverseCharge.Trim().Equals("Yes", StringComparison.OrdinalIgnoreCase);
+
         var gstApplicability = status == "2B Only"
             ? PurchaseTreatmentPolicy.NotIncludedInPurchase
             : isRcm
@@ -140,14 +145,7 @@ internal sealed class PurchaseReconciler
         decimal documentValue;
         decimal roundOff;
 
-        if (status == "2B Only")
-        {
-            documentValue = Math.Abs(source.DocumentValue);
-            if (documentValue <= 0.005m)
-                documentValue = Math.Abs(totalBeforeRound);
-            roundOff = documentValue - totalBeforeRound;
-        }
-        else if (isRcm)
+        if (sourceIsRcm)
         {
             documentValue = Math.Abs(
                 source.DocumentValue);
@@ -158,6 +156,13 @@ internal sealed class PurchaseReconciler
             }
 
             roundOff = 0m;
+        }
+        else if (status == "2B Only")
+        {
+            documentValue = Math.Abs(source.DocumentValue);
+            if (documentValue <= 0.005m)
+                documentValue = Math.Abs(totalBeforeRound);
+            roundOff = documentValue - totalBeforeRound;
         }
         else
         {

@@ -2511,12 +2511,17 @@ public sealed class PurchaseImportViewModel :
 
         // Round-off is invoice-level. Recalculate it only when the residual is a
         // genuine rounding amount; never use round-off to hide an incomplete split.
+        // For RCM invoices, supplier invoice value equals Taxable (GST is paid under RCM, not to supplier).
+        var isRcm = ResolveTwoBOnlyAccountingDestination(evidence)
+            .Equals("RCM", StringComparison.OrdinalIgnoreCase);
         foreach (var item in group) item.RoundOff = 0m;
         var invoiceValue = evidence.TwoBInvoiceValue ?? evidence.SourceDocumentValue;
         if (invoiceValue != 0m)
         {
-            var calculated = group.Sum(item =>
-                item.TaxableValue + item.Igst + item.Cgst + item.Sgst + item.Cess - item.PostTaxDiscount);
+            var calculated = isRcm
+                ? group.Sum(item => item.TaxableValue - item.PostTaxDiscount)
+                : group.Sum(item =>
+                    item.TaxableValue + item.Igst + item.Cgst + item.Sgst + item.Cess - item.PostTaxDiscount);
             var residual = decimal.Round(invoiceValue - calculated, 2, MidpointRounding.AwayFromZero);
             if (Math.Abs(residual) <= 2m)
                 group[0].RoundOff = residual;
@@ -2730,7 +2735,18 @@ public sealed class PurchaseImportViewModel :
             foreach (var item in promoted)
             {
                 item.Destination = ResolveTwoBOnlyAccountingDestination(item);
-                item.GstApplicability = item.Destination.Equals("RCM", StringComparison.OrdinalIgnoreCase)
+                var isRcmRow = item.Destination.Equals("RCM", StringComparison.OrdinalIgnoreCase);
+                if (isRcmRow)
+                {
+                    var rcmTax = item.Igst + item.Cgst + item.Sgst + item.Cess;
+                    if (Math.Abs(item.RoundOff) > 0.005m &&
+                        Math.Abs(item.RoundOff + rcmTax) <= 0.02m &&
+                        Math.Abs(Math.Abs(item.DocumentValue) - Math.Abs(item.TaxableValue)) <= 0.02m)
+                    {
+                        item.RoundOff = 0m;
+                    }
+                }
+                item.GstApplicability = isRcmRow
                     ? PurchaseTreatmentPolicy.RcmSameMonth
                     : PurchaseTreatmentPolicy.IncludedInPurchase;
                 PurchaseTreatmentPolicy.ApplyAccountingShape(item, ledgerProfile);
@@ -2982,7 +2998,17 @@ public sealed class PurchaseImportViewModel :
             var cess = invoiceRows.Sum(row => row.Cess);
             var postTaxDiscount = invoiceRows.Sum(row => row.PostTaxDiscount);
             var roundOff = invoiceRows.Sum(row => row.RoundOff);
-            var calculatedInvoice = taxable + igst + cgst + sgst + cess - postTaxDiscount + roundOff;
+            var isRcmInvoice = ResolveTwoBOnlyAccountingDestination(first)
+                .Equals("RCM", StringComparison.OrdinalIgnoreCase);
+            var rcmTotalTax = igst + cgst + sgst + cess;
+            var effectiveRoundOff = isRcmInvoice &&
+                                    Math.Abs(roundOff) > 0.005m &&
+                                    Math.Abs(roundOff + rcmTotalTax) <= 0.02m
+                ? 0m
+                : roundOff;
+            var calculatedInvoice = isRcmInvoice
+                ? taxable - postTaxDiscount + effectiveRoundOff
+                : taxable + igst + cgst + sgst + cess - postTaxDiscount + roundOff;
 
             ValidateTwoBAmount(first.TwoBTaxableValue, taxable, "Taxable", label, taxTolerance, errors);
             ValidateTwoBAmount(first.TwoBIgst, igst, "IGST", label, taxTolerance, errors);

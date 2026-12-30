@@ -1715,13 +1715,15 @@ public sealed class TallyBankVoucherImportService
             // treatment edit we keep the immutable physical evidence strict and allow only
             // TYPE / counterpart / DR-CR treatment to change. BANKMID here is the saved
             // previous Bank MASTERID, so a separate new Bank Master does not steal identity.
+            var normalizedPrevious = NormalizeLegacyBankVersionForComparison(previousVersion);
+            var normalizedLive = NormalizeLegacyBankVersionForComparison(liveVersion);
             foreach (var field in new[] { "DATE", "BANKMID", "AMOUNT", "REF", "NARR" })
             {
-                if (!ReadVersionField(previousVersion, field).Equals(
-                        ReadVersionField(liveVersion, field), StringComparison.OrdinalIgnoreCase))
+                if (!ReadVersionField(normalizedPrevious, field).Equals(
+                        ReadVersionField(normalizedLive, field), StringComparison.OrdinalIgnoreCase))
                     return false;
             }
-            return ReadVersionField(previousVersion, "BANKMID").Length > 0;
+            return ReadVersionField(normalizedPrevious, "BANKMID").Length > 0;
         }
 
         static bool IsOnlyBankMasterMigration(string previousVersion, string desiredVersion)
@@ -1731,15 +1733,17 @@ public sealed class TallyBankVoucherImportService
             // unchanged and the only desired movement is the Bank Ledger MASTERID itself.
             // Keep them visible as Bank-master migration reconciliation until an explicit
             // reconciliation action restores/rebinds the missing physical Tally Voucher.
-            var oldBankMid = ReadVersionField(previousVersion, "BANKMID");
-            var newBankMid = ReadVersionField(desiredVersion, "BANKMID");
+            var normalizedPrevious = NormalizeLegacyBankVersionForComparison(previousVersion);
+            var normalizedDesired = NormalizeLegacyBankVersionForComparison(desiredVersion);
+            var oldBankMid = ReadVersionField(normalizedPrevious, "BANKMID");
+            var newBankMid = ReadVersionField(normalizedDesired, "BANKMID");
             if (oldBankMid.Length == 0 || newBankMid.Length == 0 ||
                 oldBankMid.Equals(newBankMid, StringComparison.OrdinalIgnoreCase)) return false;
 
             foreach (var field in new[] { "DATE", "TYPE", "COUNTERMID", "AMOUNT", "REF", "NARR" })
             {
-                if (!ReadVersionField(previousVersion, field).Equals(
-                        ReadVersionField(desiredVersion, field), StringComparison.OrdinalIgnoreCase))
+                if (!ReadVersionField(normalizedPrevious, field).Equals(
+                        ReadVersionField(normalizedDesired, field), StringComparison.OrdinalIgnoreCase))
                     return false;
             }
 
@@ -2023,7 +2027,7 @@ public sealed class TallyBankVoucherImportService
                             continue;
                         }
 
-                        var previousVersion = versionState?.VerifiedVersion ?? string.Empty;
+                        var previousVersion = NormalizeLegacyBankVersionForComparison(versionState?.VerifiedVersion);
                         if (previousVersion.Length > 0)
                         {
                             var previousBankMid = ReadVersionField(previousVersion, "BANKMID");
@@ -4371,6 +4375,22 @@ liveBefore = await RefreshVoucherAuthorityAsync(fromDate, toDate);
         // (for example "000000000000000") that Tally stores as a blank Reference. Treat
         // all-zero references as empty so matching and duplicate checks stay exact.
         return normalized.All(ch => ch == '0') ? string.Empty : normalized;
+    }
+
+    public static string NormalizeLegacyBankVersionForComparison(string? version)
+    {
+        var raw = (version ?? string.Empty).Trim();
+        if (raw.Length == 0) return string.Empty;
+        var parts = raw.Split('|');
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (parts[i].StartsWith("REF=", StringComparison.OrdinalIgnoreCase))
+            {
+                var normalizedRef = NormalizeBankReferenceForMatch(parts[i][4..]).ToUpperInvariant();
+                parts[i] = $"REF={normalizedRef}";
+            }
+        }
+        return string.Join("|", parts);
     }
 
     private static bool TryNormalizeMode(

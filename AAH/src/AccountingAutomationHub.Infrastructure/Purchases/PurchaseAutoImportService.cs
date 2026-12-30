@@ -2417,7 +2417,8 @@ public sealed class PurchaseAutoImportService :
             }
 
             var applicability = PurchaseTreatmentPolicy.NotIncludedInPurchase;
-            var documentRoundOff = GetDocumentRoundOff(document, "Purchase");
+            var twoBOnlyDestination = NormalizeFlag(document.ReverseCharge) == "Y" ? "RCM" : "Purchase";
+            var documentRoundOff = GetDocumentRoundOff(document, twoBOnlyDestination);
 
             for (var index = 0; index < document.Items.Count; index++)
             {

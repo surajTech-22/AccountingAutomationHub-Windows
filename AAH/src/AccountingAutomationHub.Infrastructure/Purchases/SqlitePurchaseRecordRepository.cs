@@ -194,6 +194,63 @@ public sealed class SqlitePurchaseRecordRepository :
             "PurchaseRecords",
             "RecordJson",
             "TEXT NOT NULL DEFAULT ''");
+
+        RepairTwoBOnlyRcmTaxAsRoundOff(connection);
+    }
+
+    private static void RepairTwoBOnlyRcmTaxAsRoundOff(SqliteConnection connection)
+    {
+        var fixes = new List<(long Id, string RecordJson)>();
+        using (var read = connection.CreateCommand())
+        {
+            read.CommandText =
+                """
+                SELECT Id, COALESCE(RecordJson, '')
+                FROM PurchaseRecords
+                WHERE (UPPER(TRIM(COALESCE(Destination, ''))) = 'RCM'
+                       OR UPPER(TRIM(COALESCE(ReverseCharge, ''))) IN ('Y', 'YES', 'TRUE', '1'))
+                  AND ABS(COALESCE(RoundOff, 0)) > 0.01
+                  AND ABS(COALESCE(RoundOff, 0) + (COALESCE(Igst, 0) + COALESCE(Cgst, 0) + COALESCE(Sgst, 0) + COALESCE(Cess, 0))) <= 0.02
+                  AND ABS(ABS(COALESCE(DocumentValue, 0)) - ABS(COALESCE(TaxableValue, 0))) <= 0.02;
+                """;
+            using var reader = read.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = reader.GetInt64(0);
+                var rawJson = reader.GetString(1);
+                var updatedJson = rawJson;
+                if (!string.IsNullOrWhiteSpace(rawJson))
+                {
+                    try
+                    {
+                        if (JsonNode.Parse(rawJson) is JsonObject obj)
+                        {
+                            obj["RoundOff"] = 0m;
+                            updatedJson = obj.ToJsonString();
+                        }
+                    }
+                    catch
+                    {
+                        // Preserve existing JSON if unparseable; column RoundOff is still fixed.
+                    }
+                }
+                fixes.Add((id, updatedJson));
+            }
+        }
+
+        if (fixes.Count == 0) return;
+
+        using var tx = connection.BeginTransaction();
+        foreach (var (id, updatedJson) in fixes)
+        {
+            using var update = connection.CreateCommand();
+            update.Transaction = tx;
+            update.CommandText = "UPDATE PurchaseRecords SET RoundOff = 0, RecordJson = $RecordJson WHERE Id = $Id;";
+            update.Parameters.AddWithValue("$RecordJson", updatedJson);
+            update.Parameters.AddWithValue("$Id", id);
+            update.ExecuteNonQuery();
+        }
+        tx.Commit();
     }
 
     public bool IsAutomaticImportCurrent(
@@ -2509,6 +2566,17 @@ public sealed class SqlitePurchaseRecordRepository :
         // untouched evidence to the new Not/Included state machine.
         if (IsTwoBOnlyEvidence(record))
         {
+            var rcmTax = record.Igst + record.Cgst + record.Sgst + record.Cess;
+            if ((PurchaseTreatmentPolicy.IsRcm(record) ||
+                 record.ReverseCharge.Trim().Equals("Y", StringComparison.OrdinalIgnoreCase) ||
+                 record.ReverseCharge.Trim().Equals("Yes", StringComparison.OrdinalIgnoreCase)) &&
+                Math.Abs(record.RoundOff) > 0.005m &&
+                Math.Abs(record.RoundOff + rcmTax) <= 0.02m &&
+                Math.Abs(Math.Abs(record.DocumentValue) - Math.Abs(record.TaxableValue)) <= 0.02m)
+            {
+                record.RoundOff = 0m;
+            }
+
             if (!record.IsUserEdited || record.Destination.Equals("2B Only", StringComparison.OrdinalIgnoreCase))
             {
                 record.Destination = "2B Only";

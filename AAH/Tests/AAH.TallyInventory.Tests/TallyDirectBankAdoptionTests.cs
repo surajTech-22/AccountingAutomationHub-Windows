@@ -1,7 +1,9 @@
 using AccountingAutomationHub.Domain.Banking;
 using AccountingAutomationHub.Domain.Masters;
+using AccountingAutomationHub.Domain.Purchases;
 using AccountingAutomationHub.Domain.Tally;
 using AccountingAutomationHub.Infrastructure.Banking;
+using AccountingAutomationHub.Infrastructure.Purchases;
 using AccountingAutomationHub.Infrastructure.Tally;
 using Microsoft.Data.Sqlite;
 
@@ -199,8 +201,108 @@ internal static class TallyDirectBankAdoptionTests
                 "Non-zero bank reference must remain intact.");
             Check(TallyBankVoucherImportService.NormalizeBankReferenceForMatch("CHQ-001") == "CHQ-001",
                 "Alphanumeric bank reference must remain intact.");
+            Check(
+                TallyBankVoucherImportService.NormalizeLegacyBankVersionForComparison(
+                    "DATE=20250529|TYPE=CONTRA|BANKMID=273|COUNTERMID=31|AMOUNT=150000.00|REF=000000000000000|NARR=CASH DEPOSIT|DRMID=273|CRMID=31") ==
+                "DATE=20250529|TYPE=CONTRA|BANKMID=273|COUNTERMID=31|AMOUNT=150000.00|REF=|NARR=CASH DEPOSIT|DRMID=273|CRMID=31",
+                "Legacy Bank LastVerifiedVersion with REF=000000000000000 must normalize to REF= so bound ALTER is never conflict-blocked.");
+            Check(
+                TallyBankVoucherImportService.NormalizeLegacyBankVersionForComparison(
+                    "DATE=20260301|TYPE=PAYMENT|BANKMID=273|COUNTERMID=342|AMOUNT=15000.00|REF=0000119326810168|NARR=SALARY|DRMID=342|CRMID=273") ==
+                "DATE=20260301|TYPE=PAYMENT|BANKMID=273|COUNTERMID=342|AMOUNT=15000.00|REF=0000119326810168|NARR=SALARY|DRMID=342|CRMID=273",
+                "Legacy Bank LastVerifiedVersion with non-zero reference must remain unchanged.");
 
-            Console.WriteLine("PASS: TallyDirectBankAdoptionTests (unbound auto-bind, direct Tally adoption, Active preservation, split protection, Suspense bind, AAH-edit gate, and zero-ref normalization).");
+            // Verify 2B-only RCM never sets RoundOff = -IGST (via PurchaseReconciler) and startup repair cleans legacy rows
+            var infraAsm = typeof(SqlitePurchaseRecordRepository).Assembly;
+            var reconcilerType = infraAsm.GetType("AccountingAutomationHub.Infrastructure.Purchases.PurchaseReconciler")
+                ?? throw new InvalidOperationException("Missing PurchaseReconciler type.");
+            var sourceRowType = infraAsm.GetType("AccountingAutomationHub.Infrastructure.Purchases.PurchaseSourceRow")
+                ?? throw new InvalidOperationException("Missing PurchaseSourceRow type.");
+            var sourceKindType = infraAsm.GetType("AccountingAutomationHub.Infrastructure.Purchases.PurchaseSourceKind")
+                ?? throw new InvalidOperationException("Missing PurchaseSourceKind type.");
+            var reconciler = Activator.CreateInstance(reconcilerType)!;
+            var row2b = Activator.CreateInstance(sourceRowType)!;
+            sourceRowType.GetProperty("SourceKind")!.SetValue(row2b, Enum.Parse(sourceKindType, "TwoB"));
+            sourceRowType.GetProperty("SourceFilePath")!.SetValue(row2b, "gstr2b.json");
+            sourceRowType.GetProperty("SheetName")!.SetValue(row2b, "B2B");
+            sourceRowType.GetProperty("RowNumber")!.SetValue(row2b, 1);
+            sourceRowType.GetProperty("Section")!.SetValue(row2b, "B2B");
+            sourceRowType.GetProperty("SupplierGstin")!.SetValue(row2b, "24AABCV3609C1ZT");
+            sourceRowType.GetProperty("SupplierName")!.SetValue(row2b, "VRL LOGISTICS LIMITED.");
+            sourceRowType.GetProperty("DocumentType")!.SetValue(row2b, "RCM Invoice");
+            sourceRowType.GetProperty("DocumentNumber")!.SetValue(row2b, "2666051235");
+            sourceRowType.GetProperty("DocumentDate")!.SetValue(row2b, new DateTime(2026, 2, 10));
+            sourceRowType.GetProperty("DocumentValue")!.SetValue(row2b, 16000m);
+            sourceRowType.GetProperty("Rate")!.SetValue(row2b, 5m);
+            sourceRowType.GetProperty("RateKnown")!.SetValue(row2b, true);
+            sourceRowType.GetProperty("TaxableValue")!.SetValue(row2b, 16000m);
+            sourceRowType.GetProperty("Igst")!.SetValue(row2b, 800m);
+            sourceRowType.GetProperty("Cgst")!.SetValue(row2b, 0m);
+            sourceRowType.GetProperty("Sgst")!.SetValue(row2b, 0m);
+            sourceRowType.GetProperty("Cess")!.SetValue(row2b, 0m);
+            sourceRowType.GetProperty("PlaceOfSupply")!.SetValue(row2b, "29");
+            sourceRowType.GetProperty("ReverseCharge")!.SetValue(row2b, "Y");
+            sourceRowType.GetProperty("InvoiceType")!.SetValue(row2b, "R");
+            sourceRowType.GetProperty("ItcAvailability")!.SetValue(row2b, "Y");
+            sourceRowType.GetProperty("OriginalDocumentNumber")!.SetValue(row2b, "");
+            sourceRowType.GetProperty("Remarks")!.SetValue(row2b, "");
+            sourceRowType.GetProperty("ReturnPeriod")!.SetValue(row2b, "022026");
+            var emptyArr = Array.CreateInstance(sourceRowType, 0);
+            var twoBArr = Array.CreateInstance(sourceRowType, 1);
+            twoBArr.SetValue(row2b, 0);
+            var twoBOnlyRcm = (IReadOnlyList<PurchaseImportRecord>)reconcilerType
+                .GetMethod("Reconcile")!
+                .Invoke(reconciler, new object[] { emptyArr, twoBArr, CancellationToken.None })!;
+            Check(twoBOnlyRcm.Count == 1 && twoBOnlyRcm[0].Destination == "2B Only" && twoBOnlyRcm[0].RoundOff == 0m,
+                $"2B-only RCM invoice must keep RoundOff=0 (got Dest={twoBOnlyRcm.FirstOrDefault()?.Destination}, RoundOff={twoBOnlyRcm.FirstOrDefault()?.RoundOff}).");
+
+            var purchaseRepo = new SqlitePurchaseRecordRepository(path);
+            purchaseRepo.Initialize();
+            using (var db2 = new SqliteConnection(cs))
+            {
+                db2.Open();
+                using var ins = db2.CreateCommand();
+                ins.CommandText =
+                    """
+                    INSERT INTO PurchaseImportBatches(ClientId,ClientGstin,FinancialYear,ImportMode,Status,CreatedUtc)
+                    VALUES(23,'29AAQCM7513B1ZC','2025-26','Auto Import','Imported','2026-12-30T00:00:00Z');
+                    INSERT INTO PurchaseRecords(
+                        BatchId,ClientId,ClientGstin,CompanyName,FinancialYear,ImportMode,Destination,ReconciliationStatus,
+                        GstApplicability,SupplierGstin,SupplierName,DocumentType,DocumentNumber,DocumentDate,GstDate,
+                        SourceDocumentValue,DocumentValue,Rate,TaxableValue,Igst,Cgst,Sgst,Cess,PostTaxDiscount,RoundOff,
+                        PurchaseLedger,IgstLedger,ReverseCharge,RecordJson,CreatedUtc,UpdatedUtc,IsUserEdited
+                    ) VALUES(
+                        last_insert_rowid(),23,'29AAQCM7513B1ZC','Mitansh','2025-26','Auto Import','RCM','2B Only',
+                        'Reversed','24AABCV3609C1ZT','VRL LOGISTICS LIMITED.','RCM Invoice','2666051235','2026-02-10','2026-02-10',
+                        16000,16000,5,16000,800,0,0,0,0,-800,
+                        'Transportation Charges','Input IGST @ 5% RCM','Y',
+                        '{"Destination":"RCM","ReconciliationStatus":"2B Only","DocumentValue":16000,"TaxableValue":16000,"Igst":800,"RoundOff":-800,"ReverseCharge":"Y","PurchaseLedger":"Transportation Charges"}',
+                        '2026-12-30T00:00:00Z','2026-12-30T00:00:00Z',1
+                    );
+                    """;
+                ins.ExecuteNonQuery();
+            }
+            // Copy to a fresh DB path to exercise InitializeCore startup repair past SqliteSchemaInitializationGate
+            var repairDbPath = Path.Combine(Path.GetTempPath(), "AAH-RcmRepair-" + Guid.NewGuid().ToString("N") + ".db");
+            try
+            {
+                SqliteConnection.ClearAllPools();
+                File.Copy(path, repairDbPath, overwrite: true);
+                var repairRepo = new SqlitePurchaseRecordRepository(repairDbPath);
+                repairRepo.Initialize();
+                var repairedRows = repairRepo.GetRecords(23, "2025-26");
+                Check(repairedRows.Count == 1 && repairedRows[0].RoundOff == 0m,
+                    $"Startup PurchaseRecords repair must clear legacy 2B-only RCM RoundOff=-800 to 0 (got {repairedRows.FirstOrDefault()?.RoundOff}).");
+            }
+            finally
+            {
+                SqliteConnection.ClearAllPools();
+                try { File.Delete(repairDbPath); } catch { }
+                try { File.Delete(repairDbPath + "-wal"); } catch { }
+                try { File.Delete(repairDbPath + "-shm"); } catch { }
+            }
+
+            Console.WriteLine("PASS: TallyDirectBankAdoptionTests (unbound auto-bind, direct Tally adoption, Active preservation, split protection, Suspense bind, AAH-edit gate, zero-ref normalization, legacy version comparison, and 2B-only RCM RoundOff repair).");
         }
         finally
         {
