@@ -165,6 +165,7 @@ public sealed class AccountingStatementViewModel : PageViewModel
         if (client is null) return;
         try
         {
+            InvalidateTallyBook();
             _preparedMasters = _masterRepository.Get(client.Id, client.FinancialYear, false, string.Empty) ?? [];
             _preparedClientId = client.Id;
             _preparedFinancialYear = client.FinancialYear;
@@ -204,6 +205,30 @@ public sealed class AccountingStatementViewModel : PageViewModel
     public bool IsTallyLinkedRequested => SelectedDataSource.Equals("Tally Linked", StringComparison.OrdinalIgnoreCase);
     public string ActiveDataSourceLabel { get => _activeDataSourceLabel; private set => SetProperty(ref _activeDataSourceLabel, value); }
     public bool IsUsingTallyAuthority => IsTallyLinkedRequested && _tallyLedgerBook is not null && _tallyLedgerBook.VoucherCount > 0;
+    public TallyAuthorityLedgerBookBuilder.TallyAuthorityLedgerBook? ActiveTallyLedgerBook => IsUsingTallyAuthority ? _tallyLedgerBook : null;
+
+    public IReadOnlyList<string> GetAllBalanceSheetLedgerNames()
+    {
+        var client = _clientContext.CurrentClient;
+        if (client is null) return [];
+        var masters = _preparedMasters.Count > 0
+            ? _preparedMasters
+            : (_masterRepository.Get(client.Id, client.FinancialYear, false, string.Empty) ?? []);
+        var groupIndex = BuildGroupIndex(masters);
+        var sourceSnapshots = IsUsingTallyAuthority
+            ? _tallyLedgerBook!.Snapshots
+            : (_preparedLedgerTotals.Count > 0
+                ? _preparedLedgerTotals
+                : (_ledgerTotalService.GetAll(client.Id, client.FinancialYear) ?? []));
+        return sourceSnapshots
+            .Where(HasFinancialValue)
+            .Where(snap => !ProfitAndLossRoots.Contains(Key(ResolveRootGroup(snap.ParentGroup, groupIndex))))
+            .Select(snap => snap.LedgerName.Trim())
+            .Where(name => name.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+    }
     public bool CanCreateClosingEntry => !_profitAndLoss && DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.EditAccounting);
     public bool CanDeleteLedgerEntries => !_profitAndLoss && !IsUsingTallyAuthority && DesktopPermissionService.CanMutateAccounting(_governanceRepository, GovernancePermissions.DeleteAccounting);
     public string SelectedViewMode
@@ -335,6 +360,7 @@ public sealed class AccountingStatementViewModel : PageViewModel
         if (client is null) return;
         try
         {
+            InvalidateTallyBook();
             _preparedMasters = _masterRepository.Get(client.Id, client.FinancialYear, false, string.Empty) ?? [];
             _preparedLedgerTotals = (_ledgerTotalService.GetAll(client.Id, client.FinancialYear) ?? [])
                 .Where(HasFinancialValue)
@@ -536,7 +562,8 @@ public sealed class AccountingStatementViewModel : PageViewModel
                     if (identity.Length > 0)
                         cashAnchors.Add($"AAH|CASH|{client.Id}|{client.FinancialYear}|{identity}");
                     if (!string.IsNullOrWhiteSpace(row.SourceJobId) &&
-                        row.SourceJobId.StartsWith("R23-CASH:", StringComparison.Ordinal))
+                        (row.SourceJobId.StartsWith("R23-CASH:", StringComparison.Ordinal) ||
+                         row.SourceJobId.StartsWith(AdvancedClosingCombinedBuilder.CombinedCashJobPrefix, StringComparison.Ordinal)))
                         cashAnchors.Add($"AAH|CASH|{client.Id}|{client.FinancialYear}|{row.SourceJobId.Trim()}");
                 }
                 if (cashAnchors.Count > 0)

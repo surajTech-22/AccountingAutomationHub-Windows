@@ -2312,10 +2312,17 @@ public sealed class MainWindowViewModel :
             }
         }
 
+        var allBalanceSheetLedgers = _balanceSheetViewModel.GetAllBalanceSheetLedgerNames();
+        if (eligible.Count == 0 && allBalanceSheetLedgers.Count > 0)
+        {
+            foreach (var name in allBalanceSheetLedgers) eligible.Add(name);
+        }
+
         var scoped = eligible.OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray();
         var preselected = requested.Count > 0
             ? requested.OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray()
             : null;
+        var activeTallyBook = _balanceSheetViewModel.ActiveTallyLedgerBook;
 
         var window = new AdvancedClosingEntryWindow(
             client,
@@ -2338,7 +2345,9 @@ public sealed class MainWindowViewModel :
                 _workspaceStateCache.QueueModuleRefresh(client.Id, client.FinancialYear, ClientWorkspaceModule.Statements);
             },
             scoped,
-            preselected)
+            preselected,
+            activeTallyBook,
+            allBalanceSheetLedgers)
         {
             Owner = System.Windows.Application.Current?.MainWindow
         };
@@ -2355,7 +2364,8 @@ public sealed class MainWindowViewModel :
         var client = _clientContext.CurrentClient;
         if (client is null || line.RowType != "Ledger" || string.IsNullOrWhiteSpace(line.Label)) return;
         _ledgerTotalService.Invalidate(client.Id, client.FinancialYear);
-        var snapshot = _ledgerTotalService.Get(client.Id, client.FinancialYear, line.Label);
+        var snapshot = _balanceSheetViewModel.ActiveTallyLedgerBook?.Get(line.Label)
+                       ?? _ledgerTotalService.Get(client.Id, client.FinancialYear, line.Label);
         var balance = snapshot?.ClosingBalance ?? line.ClosingBalance;
         if (Math.Abs(balance) < 0.005m)
         {

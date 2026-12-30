@@ -9,6 +9,7 @@
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
@@ -22,66 +23,129 @@
             <TextBlock Grid.Column="1" Text="Select ledgers after filtering. Nothing is created until Create Selected Entries is pressed." VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap" MaxWidth="440"/>
         </Grid>
 
-        <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,14,0,10">
-            <Grid>
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="215"/><ColumnDefinition Width="175"/><ColumnDefinition Width="200"/><ColumnDefinition Width="200"/><ColumnDefinition Width="*"/>
-                </Grid.ColumnDefinitions>
-                <StackPanel Grid.Column="0" Margin="0,0,12,0">
-                    <TextBlock Text="Closure Method" FontWeight="SemiBold"/>
-                    <ComboBox x:Name="MethodBox" Margin="0,5,0,0" MinHeight="34" SelectionChanged="PlanSetting_Changed">
-                        <ComboBoxItem Content="Year End"/>
-                        <ComboBoxItem Content="Manual Date"/>
-                        <ComboBoxItem Content="As Per Transaction Dates"/>
-                    </ComboBox>
-                </StackPanel>
-                <StackPanel Grid.Column="1" Margin="0,0,12,0">
-                    <TextBlock Text="Manual Date" FontWeight="SemiBold"/>
-                    <DatePicker x:Name="ManualDatePicker" Margin="0,5,0,0" MinHeight="34" SelectedDateChanged="PlanSetting_Changed"/>
-                </StackPanel>
-                <StackPanel Grid.Column="2" Margin="0,0,12,0">
-                    <TextBlock Text="Maximum Amount / Day" FontWeight="SemiBold"/>
-                    <TextBox x:Name="MaximumAmountBox" Margin="0,5,0,0" MinHeight="34" VerticalContentAlignment="Center" LostFocus="MaximumAmountBox_LostFocus" ToolTip="Leave blank for no daily amount limit."/>
-                    <TextBlock Text="Blank = no limit" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
-                </StackPanel>
-                <StackPanel Grid.Column="3" Margin="0,0,12,0">
-                    <TextBlock Text="Entry Type" FontWeight="SemiBold"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
-                        <RadioButton x:Name="CashMode" Content="Cash" GroupName="EntryMode" IsChecked="True" Checked="EntryMode_Changed" Margin="0,0,18,0"/>
-                        <RadioButton x:Name="JournalMode" Content="Journal" GroupName="EntryMode" Checked="EntryMode_Changed"/>
+        <Border Grid.Row="1" Style="{StaticResource CardBorderStyle}" Padding="12" Margin="0,14,0,8">
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="215"/><ColumnDefinition Width="175"/><ColumnDefinition Width="185"/><ColumnDefinition Width="215"/><ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                        <TextBlock Text="Closure Method" FontWeight="SemiBold"/>
+                        <ComboBox x:Name="MethodBox" Margin="0,5,0,0" MinHeight="34" SelectionChanged="PlanSetting_Changed">
+                            <ComboBoxItem Content="Year End"/>
+                            <ComboBoxItem Content="Manual Date"/>
+                            <ComboBoxItem Content="As Per Transaction Dates"/>
+                        </ComboBox>
                     </StackPanel>
-                    <TextBlock x:Name="CashModeHint" Text="Cash safety: Debtor Dr → Sales Receipt; Creditor Cr → Purchase Payment; abnormal balances are skipped." FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,5,0,0"/>
-                </StackPanel>
-                <StackPanel x:Name="JournalDefaultPanel" Grid.Column="4" Visibility="Collapsed">
-                    <TextBlock Text="Default Journal Opposite Ledger" FontWeight="SemiBold"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
-                        <ComboBox x:Name="DefaultOppositeLedgerBox" IsEditable="True" IsTextSearchEnabled="True" MinHeight="34" MinWidth="260" SelectionChanged="DefaultOppositeLedgerBox_SelectionChanged" LostFocus="DefaultOppositeLedgerBox_LostFocus"/>
-                        <Button Content="Apply to Selected" Margin="8,0,0,0" Padding="10,5" Click="ApplyOppositeToSelected_Click"/>
+                    <StackPanel Grid.Column="1" Margin="0,0,12,0">
+                        <TextBlock Text="Manual Date" FontWeight="SemiBold"/>
+                        <DatePicker x:Name="ManualDatePicker" Margin="0,5,0,0" MinHeight="34" SelectedDateChanged="PlanSetting_Changed"/>
                     </StackPanel>
-                    <TextBlock Text="Each ledger can override this in its Details popup." FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
-                </StackPanel>
-            </Grid>
+                    <StackPanel Grid.Column="2" Margin="0,0,12,0">
+                        <TextBlock Text="Maximum Amount / Day" FontWeight="SemiBold"/>
+                        <TextBox x:Name="MaximumAmountBox" Margin="0,5,0,0" MinHeight="34" VerticalContentAlignment="Center" LostFocus="MaximumAmountBox_LostFocus" ToolTip="Leave blank for no daily amount limit. Disabled when Combined Year-End single entry is checked."/>
+                        <TextBlock Text="Blank = no limit" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="3" Margin="0,0,12,0">
+                        <TextBlock Text="Entry Type" FontWeight="SemiBold"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+                            <RadioButton x:Name="CashMode" Content="Cash" GroupName="EntryMode" IsChecked="True" Checked="EntryMode_Changed" Margin="0,0,18,0"/>
+                            <RadioButton x:Name="JournalMode" Content="Journal" GroupName="EntryMode" Checked="EntryMode_Changed"/>
+                        </StackPanel>
+                        <TextBlock x:Name="CashModeHint" Text="Cash safety: Debtor Dr → Sales Receipt; Creditor Cr → Purchase Payment (unless Combined Year-End is checked)." FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <StackPanel x:Name="JournalDefaultPanel" Grid.Column="4" Visibility="Collapsed">
+                        <TextBlock x:Name="JournalDefaultHeading" Text="Default / Balancing Opposite Ledger" FontWeight="SemiBold"/>
+                        <StackPanel Orientation="Horizontal" Margin="0,5,0,0">
+                            <ComboBox x:Name="DefaultOppositeLedgerBox" IsEditable="True" IsTextSearchEnabled="True" MinHeight="34" MinWidth="250" SelectionChanged="DefaultOppositeLedgerBox_SelectionChanged" LostFocus="DefaultOppositeLedgerBox_LostFocus"/>
+                            <Button x:Name="ApplyOppositeButton" Content="Apply to Selected" Margin="8,0,0,0" Padding="10,5" Click="ApplyOppositeToSelected_Click"/>
+                        </StackPanel>
+                        <TextBlock x:Name="JournalDefaultHint" Text="In Separate mode each ledger can override this in Details; in Combined Year-End mode used only for any net Dr/Cr difference." FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                </Grid>
+
+                <Border x:Name="CombineYearEndPanel"
+                        Margin="0,10,0,0"
+                        Padding="10,7"
+                        CornerRadius="6"
+                        Background="{DynamicResource SurfaceAltBrush}"
+                        BorderBrush="{DynamicResource BorderBrush}"
+                        BorderThickness="1">
+                    <StackPanel>
+                        <CheckBox x:Name="CombineYearEndSingleEntryBox"
+                                  Content="Combine selected ledgers into ONE Year-End Entry (Include Opposite Sides &amp; Auto-Balance)"
+                                  FontWeight="SemiBold"
+                                  Checked="CombineYearEndSingleEntry_Changed"
+                                  Unchecked="CombineYearEndSingleEntry_Changed"/>
+                        <TextBlock x:Name="CombineYearEndHint"
+                                   FontSize="10.5"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   Margin="22,3,0,0"
+                                   TextWrapping="Wrap"
+                                   Text="Combines all selected Dr &amp; Cr closing ledgers into 1 single Year-End voucher. Opposite sides offset each other automatically; only the net difference goes to Cash / Balancing Ledger."/>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
         </Border>
 
-        <Grid Grid.Row="2" Margin="0,0,0,10">
+        <Border x:Name="CombinedBalanceBar"
+                Grid.Row="2"
+                Visibility="Collapsed"
+                Margin="0,0,0,8"
+                Padding="10,7"
+                CornerRadius="6"
+                Background="{DynamicResource InfoSoftBrush}"
+                BorderBrush="{DynamicResource InfoBrush}"
+                BorderThickness="1">
+            <DockPanel LastChildFill="True">
+                <TextBlock x:Name="CombinedVoucherBadge"
+                           DockPanel.Dock="Right"
+                           VerticalAlignment="Center"
+                           FontWeight="Bold"
+                           Foreground="{DynamicResource AccentBrush}"
+                           Margin="14,0,0,0"/>
+                <TextBlock x:Name="CombinedBalanceSummaryText"
+                           VerticalAlignment="Center"
+                           FontWeight="SemiBold"
+                           Foreground="{DynamicResource TextPrimaryBrush}"
+                           TextWrapping="Wrap"/>
+            </DockPanel>
+        </Border>
+
+        <Grid Grid.Row="3" Margin="0,0,0,8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="220"/>
+                <ColumnDefinition Width="185"/>
+                <ColumnDefinition Width="125"/>
+                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
             </Grid.ColumnDefinitions>
-            <controls:MultiSearchFilterBar x:Name="SearchFilterBar" Grid.Column="0" MinWidth="360"/>
+            <controls:MultiSearchFilterBar x:Name="SearchFilterBar" Grid.Column="0" MinWidth="260"/>
             <ComboBox x:Name="GroupFilterBox" Grid.Column="1" Margin="8,0,0,0" MinHeight="38" SelectionChanged="GroupFilter_Changed" ToolTip="Filter Closure Entry ledgers by Master Group."/>
-            <Button Grid.Column="2" Content="Select All" Margin="8,0,0,0" Padding="10,5" Click="SelectFiltered_Click" ToolTip="Select all visible filtered ledgers"/>
-            <Button Grid.Column="3" Content="Clear Selection" Margin="8,0,0,0" Padding="10,5" Click="ClearSelection_Click"/>
-            <StackPanel Grid.Column="4" Orientation="Horizontal" Margin="12,0,0,0">
-                <Button Content="Preview Selected" Padding="12,6" Margin="0,0,8,0" Click="PreviewSelected_Click"/>
+            <ComboBox x:Name="SideFilterBox" Grid.Column="2" Margin="6,0,0,0" MinHeight="38" SelectionChanged="SideFilter_Changed" ToolTip="Filter by closing balance side (Dr / Cr) to pick opposite-side ledgers easily.">
+                <ComboBoxItem Content="All Sides" IsSelected="True"/>
+                <ComboBoxItem Content="Dr Closing"/>
+                <ComboBoxItem Content="Cr Closing"/>
+            </ComboBox>
+            <CheckBox x:Name="ShowAllLedgersBox"
+                      Grid.Column="3"
+                      Content="Include Opposite Side / All"
+                      VerticalAlignment="Center"
+                      Margin="8,0,0,0"
+                      Checked="ShowAllLedgers_Changed"
+                      Unchecked="ShowAllLedgers_Changed"
+                      ToolTip="Show all Balance Sheet ledgers (both Dr &amp; Cr sides) instead of only the rows initially highlighted on Balance Sheet."/>
+            <Button Grid.Column="4" Content="Select All" Margin="8,0,0,0" Padding="10,5" Click="SelectFiltered_Click" ToolTip="Select all visible filtered ledgers"/>
+            <Button Grid.Column="5" Content="Clear Selection" Margin="6,0,0,0" Padding="10,5" Click="ClearSelection_Click"/>
+            <StackPanel Grid.Column="6" Orientation="Horizontal" Margin="10,0,0,0">
+                <Button Content="Preview Selected" Padding="11,6" Margin="0,0,8,0" Click="PreviewSelected_Click"/>
                 <TextBlock x:Name="SelectionCaption" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}"/>
             </StackPanel>
         </Grid>
 
-        <DataGrid x:Name="LedgerGrid" Grid.Row="3" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
+        <DataGrid x:Name="LedgerGrid" Grid.Row="4" AutoGenerateColumns="False" CanUserAddRows="False" CanUserDeleteRows="False"
                   IsReadOnly="True" RowHeaderWidth="0" SelectionMode="Extended" GridLinesVisibility="Horizontal"
                   PreviewKeyDown="LedgerGrid_PreviewKeyDown" ToolTip="Ctrl/Shift selects rows; Space toggles the Closure checkbox for all highlighted rows.">
             <DataGrid.Columns>
@@ -110,7 +174,7 @@
                 <DataGridTemplateColumn Header="Planned Amount" SortMemberPath="PlannedAmount" Width="125">
                     <DataGridTemplateColumn.CellTemplate><DataTemplate><TextBlock Text="{Binding PlannedAmountText}"/></DataTemplate></DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="150" IsReadOnly="True"/>
+                <DataGridTextColumn Header="Status" Binding="{Binding Status}" Width="175" IsReadOnly="True"/>
                 <DataGridTemplateColumn Header="" Width="80">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate><Button Content="Details" Padding="7,3" Click="Details_Click"/></DataTemplate>
@@ -119,7 +183,7 @@
             </DataGrid.Columns>
         </DataGrid>
 
-        <Grid Grid.Row="4" Margin="0,12,0,0">
+        <Grid Grid.Row="5" Margin="0,12,0,0">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <TextBlock x:Name="StatusText" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" TextWrapping="Wrap"/>
             <StackPanel Grid.Column="1" Orientation="Horizontal">

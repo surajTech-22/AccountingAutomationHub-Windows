@@ -1,0 +1,318 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using AccountingAutomationHub.Domain.Banking;
+using AccountingAutomationHub.Domain.Journals;
+using AccountingAutomationHub.Infrastructure.Journals;
+
+namespace AccountingAutomationHub.Infrastructure.Accounting;
+
+/// <summary>
+/// Builds a single auto-balanced multi-ledger Year-End Closure entry for either
+/// Journal or Cash mode, including both Debit-closing (reversed Cr) and Credit-closing
+/// (opposite-side, reversed Dr) ledgers in one voucher.
+/// </summary>
+public static class AdvancedClosingCombinedBuilder
+{
+    public const string CombinedCashJobPrefix = "ACLOSE-MULTI-CASH:";
+    public const string CombinedJournalRunPrefix = "ADV-CLOSE|YEAR-MULTI|";
+    public const string CombinedCashRunPrefix = "ADV-CLOSE|YEAR-MULTI-CASH|";
+    private const decimal Tolerance = 0.005m;
+
+    public sealed record CombinedClosureCandidate(
+        string LedgerName,
+        string GroupName,
+        decimal ClosingBalance);
+
+    public sealed record CombinedClosureLeg(
+        string LedgerName,
+        string GroupName,
+        decimal Amount,
+        string DrCr);
+
+    public sealed record CombinedClosurePlan(
+        IReadOnlyList<CombinedClosureLeg> Legs,
+        IReadOnlyList<(string LedgerName, string Reason)> Skipped,
+        decimal TotalDr,
+        decimal TotalCr,
+        decimal NetDifference,
+        decimal BalancingAmount,
+        string BalancingDrCr,
+        string EffectiveVoucherType,
+        bool NeedsBalancingLedger,
+        bool UsesCashNetting,
+        string DeterministicToken,
+        string Error);
+
+    public static CombinedClosurePlan BuildPlan(
+        long clientId,
+        string financialYear,
+        DateTime closingDate,
+        bool isJournalMode,
+        string balancingLedger,
+        IReadOnlyList<CombinedClosureCandidate> candidates)
+    {
+        var trimmedBalance = (balancingLedger ?? string.Empty).Trim();
+        var legs = new List<CombinedClosureLeg>();
+        var skipped = new List<(string LedgerName, string Reason)>();
+
+        foreach (var candidate in (candidates ?? Array.Empty<CombinedClosureCandidate>())
+                     .Where(c => !string.IsNullOrWhiteSpace(c.LedgerName))
+                     .GroupBy(c => c.LedgerName.Trim(), StringComparer.OrdinalIgnoreCase)
+                     .Select(g => g.First()))
+        {
+            var name = candidate.LedgerName.Trim();
+            var group = (candidate.GroupName ?? string.Empty).Trim();
+            var closing = Round(candidate.ClosingBalance);
+            if (Math.Abs(closing) < Tolerance)
+            {
+                skipped.Add((name, "Closing balance is already zero."));
+                continue;
+            }
+
+            if (!isJournalMode && (IsCashOrBankGroup(group) ||
+                (trimmedBalance.Length > 0 && name.Equals(trimmedBalance, StringComparison.OrdinalIgnoreCase))))
+            {
+                skipped.Add((name, $"Cash mode cannot close {group} / Cash ledger against Cash."));
+                continue;
+            }
+
+            // To close a Debit closing (+), reverse with Credit ("Cr").
+            // To close a Credit closing (-), reverse with Debit ("Dr").
+            var reverseDrCr = closing > 0m ? "Cr" : "Dr";
+            legs.Add(new CombinedClosureLeg(name, group, Round(Math.Abs(closing)), reverseDrCr));
+        }
+
+        var totalDr = Round(legs.Where(l => l.DrCr == "Dr").Sum(l => l.Amount));
+        var totalCr = Round(legs.Where(l => l.DrCr == "Cr").Sum(l => l.Amount));
+        var netDiff = Round(totalDr - totalCr);
+        var balancingAmt = Round(Math.Abs(netDiff));
+        var needsBalancing = balancingAmt >= Tolerance;
+        var balancingDrCr = !needsBalancing ? string.Empty : (netDiff > 0m ? "Cr" : "Dr");
+
+        var error = string.Empty;
+        if (legs.Count == 0)
+        {
+            error = "No eligible non-zero ledgers selected for the combined Year-End entry.";
+        }
+        else if (needsBalancing && trimmedBalance.Length == 0)
+        {
+            error = isJournalMode
+                ? $"Selected Dr ({totalDr:N2}) and Cr ({totalCr:N2}) differ by {balancingAmt:N2}. Choose a Balancing / Opposite Journal Ledger to auto-balance."
+                : "Cash Ledger could not be resolved from Cash Entry settings.";
+        }
+        else if (needsBalancing && isJournalMode &&
+                 legs.Any(l => l.LedgerName.Equals(trimmedBalance, StringComparison.OrdinalIgnoreCase)))
+        {
+            error = $"Balancing Ledger '{trimmedBalance}' is also selected as a closing ledger while Net Difference is {balancingAmt:N2}. Uncheck it or choose a different Balancing Ledger.";
+        }
+
+        // In Cash mode:
+        // - If Dr > Cr (netDiff > 0): net outflow => Payment (Cr Cash for netDiff)
+        // - If Cr > Dr (netDiff < 0): net inflow => Receipt (Dr Cash for |netDiff|)
+        // - If Dr == Cr (netDiff == 0): zero Cash impact => self-balanced multi-ledger Journal!
+        var usesCashNetting = !isJournalMode && needsBalancing;
+        var effectiveVoucherType = isJournalMode || !needsBalancing
+            ? "Journal"
+            : (netDiff > 0m ? "Payment" : "Receipt");
+
+        var token = ComputeToken(clientId, financialYear, closingDate, effectiveVoucherType, trimmedBalance, legs);
+
+        return new CombinedClosurePlan(
+            legs,
+            skipped,
+            totalDr,
+            totalCr,
+            netDiff,
+            balancingAmt,
+            balancingDrCr,
+            effectiveVoucherType,
+            needsBalancing,
+            usesCashNetting,
+            token,
+            error);
+    }
+
+    public static JournalVoucher BuildJournalVoucher(
+        long clientId,
+        string financialYear,
+        DateTime closingDate,
+        CombinedClosurePlan plan,
+        string balancingLedger,
+        string createdBy)
+    {
+        if (!string.IsNullOrEmpty(plan.Error))
+            throw new InvalidOperationException(plan.Error);
+
+        var date = closingDate.Date;
+        var periodKey = GstJournalGenerationService.PeriodKey(date, "Monthly");
+        var lines = new List<JournalLine>(plan.Legs.Count + (plan.NeedsBalancingLedger ? 1 : 0));
+        var lineNo = 1;
+
+        // Place Dr lines first, then Cr lines (standard Tally Journal order).
+        foreach (var leg in plan.Legs.Where(l => l.DrCr == "Dr").OrderBy(l => l.LedgerName, StringComparer.OrdinalIgnoreCase))
+        {
+            lines.Add(new JournalLine
+            {
+                LineNumber = lineNo++,
+                LedgerName = leg.LedgerName,
+                Amount = leg.Amount,
+                DrCr = "Dr",
+                LineRole = "Advanced Closing"
+            });
+        }
+        if (plan.NeedsBalancingLedger && plan.BalancingDrCr == "Dr")
+        {
+            lines.Add(new JournalLine
+            {
+                LineNumber = lineNo++,
+                LedgerName = balancingLedger.Trim(),
+                Amount = plan.BalancingAmount,
+                DrCr = "Dr",
+                LineRole = "Advanced Closing Auto-Balance"
+            });
+        }
+        foreach (var leg in plan.Legs.Where(l => l.DrCr == "Cr").OrderBy(l => l.LedgerName, StringComparer.OrdinalIgnoreCase))
+        {
+            lines.Add(new JournalLine
+            {
+                LineNumber = lineNo++,
+                LedgerName = leg.LedgerName,
+                Amount = leg.Amount,
+                DrCr = "Cr",
+                LineRole = "Advanced Closing"
+            });
+        }
+        if (plan.NeedsBalancingLedger && plan.BalancingDrCr == "Cr")
+        {
+            lines.Add(new JournalLine
+            {
+                LineNumber = lineNo++,
+                LedgerName = balancingLedger.Trim(),
+                Amount = plan.BalancingAmount,
+                DrCr = "Cr",
+                LineRole = "Advanced Closing Auto-Balance"
+            });
+        }
+
+        var checkDr = Round(lines.Where(l => l.DrCr == "Dr").Sum(l => l.Amount));
+        var checkCr = Round(lines.Where(l => l.DrCr == "Cr").Sum(l => l.Amount));
+        if (Math.Abs(checkDr - checkCr) > Tolerance)
+            throw new InvalidOperationException($"Combined Year-End Journal failed balance gate (Dr {checkDr:N2} vs Cr {checkCr:N2}).");
+
+        var narration = plan.NeedsBalancingLedger
+            ? $"Being year-end combined closing adjustment of {plan.Legs.Count:N0} ledger(s) auto-balanced via {balancingLedger.Trim()} ({plan.BalancingAmount:N2} {plan.BalancingDrCr})."
+            : $"Being year-end combined self-balanced closing adjustment of {plan.Legs.Count:N0} ledger(s) ({checkDr:N2}).";
+
+        return new JournalVoucher
+        {
+            ClientId = clientId,
+            FinancialYear = financialYear,
+            PeriodKey = periodKey,
+            PeriodLabel = GstJournalGenerationService.PeriodLabel(periodKey, "Monthly"),
+            VoucherDate = date,
+            VoucherNumber = $"ACLOSE-YE-{plan.DeterministicToken}",
+            VoucherType = "Journal",
+            Narration = narration,
+            GenerationMode = "Manual",
+            WorkflowStatus = "Ready",
+            ReferenceNumber = "Year End Multi-Ledger",
+            SourceRunId = $"{CombinedJournalRunPrefix}{plan.DeterministicToken}",
+            SourceJobId = "MULTI-001",
+            CreatedBy = string.IsNullOrWhiteSpace(createdBy) ? Environment.UserName : createdBy,
+            IsUserEdited = true,
+            CreatedUtc = DateTime.UtcNow,
+            UpdatedUtc = DateTime.UtcNow,
+            Lines = lines
+        };
+    }
+
+    public static IReadOnlyList<CashEntryRecord> BuildCashRecords(
+        long clientId,
+        string financialYear,
+        DateTime closingDate,
+        CombinedClosurePlan plan,
+        string cashLedger,
+        string createdBy)
+    {
+        if (!string.IsNullOrEmpty(plan.Error))
+            throw new InvalidOperationException(plan.Error);
+        if (!plan.UsesCashNetting)
+            throw new InvalidOperationException("Combined Cash voucher requires a non-zero net Cash balance; zero-net entries must be posted as a balanced Journal.");
+
+        var date = closingDate.Date;
+        var common = cashLedger.Trim();
+        var runId = $"{CombinedCashRunPrefix}{plan.DeterministicToken}";
+        var groupJobId = $"{CombinedCashJobPrefix}{plan.DeterministicToken}";
+        var prefix = plan.EffectiveVoucherType.Equals("Payment", StringComparison.OrdinalIgnoreCase) ? "CMP" : "CMR";
+        var reference = $"{prefix}-{plan.DeterministicToken}";
+        var narration = $"Being year-end combined {plan.EffectiveVoucherType.ToLowerInvariant()} closing of {plan.Legs.Count:N0} ledger(s) (Net Cash {plan.BalancingAmount:N2} {plan.BalancingDrCr}).";
+
+        var records = new List<CashEntryRecord>(plan.Legs.Count);
+        var ordered = plan.Legs
+            .OrderByDescending(l => l.DrCr == "Dr")
+            .ThenBy(l => l.LedgerName, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        for (var i = 0; i < ordered.Length; i++)
+        {
+            var leg = ordered[i];
+            var isDr = leg.DrCr == "Dr";
+            records.Add(new CashEntryRecord
+            {
+                ClientId = clientId,
+                FinancialYear = financialYear,
+                EntryDate = date,
+                EntryLedger = leg.LedgerName,
+                CommonLedger = common,
+                MappedMasterLedger = leg.LedgerName,
+                Narration = narration,
+                Debit = isDr ? leg.Amount : 0m,
+                Credit = isDr ? 0m : leg.Amount,
+                SingleAmount = leg.Amount,
+                SingleDrCr = isDr ? "Dr" : "Cr",
+                VoucherType = plan.EffectiveVoucherType,
+                WorkflowStatus = "Ready",
+                Status = "Ready",
+                EntryId = $"ACLOSE-MC-{plan.DeterministicToken}-{i + 1:D3}",
+                ReferenceNumber = reference,
+                SourceRunId = runId,
+                SourceJobId = groupJobId,
+                CreatedBy = string.IsNullOrWhiteSpace(createdBy) ? Environment.UserName : createdBy,
+                IsUserEdited = true,
+                UpdatedUtc = DateTime.UtcNow
+            });
+        }
+
+        return records;
+    }
+
+    private static string ComputeToken(
+        long clientId,
+        string financialYear,
+        DateTime date,
+        string voucherType,
+        string balancingLedger,
+        IReadOnlyList<CombinedClosureLeg> legs)
+    {
+        var sb = new StringBuilder();
+        sb.Append(clientId).Append('|').Append(financialYear.Trim()).Append('|')
+          .Append(date.ToString("yyyyMMdd", CultureInfo.InvariantCulture)).Append('|')
+          .Append(voucherType).Append('|').Append(balancingLedger.Trim().ToUpperInvariant());
+        foreach (var leg in legs.OrderBy(l => l.LedgerName, StringComparer.OrdinalIgnoreCase))
+        {
+            sb.Append('|').Append(leg.LedgerName.Trim().ToUpperInvariant())
+              .Append(':').Append(leg.DrCr)
+              .Append(':').Append(leg.Amount.ToString("0.00", CultureInfo.InvariantCulture));
+        }
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(sb.ToString()));
+        return Convert.ToHexString(hash)[..8];
+    }
+
+    private static bool IsCashOrBankGroup(string groupName)
+    {
+        var key = new string((groupName ?? string.Empty).Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+        return key is "CASHINHAND" or "BANKACCOUNTS" or "BANKODAC" or "BANKOCCAC";
+    }
+
+    private static decimal Round(decimal value) => Math.Round(value, 2, MidpointRounding.AwayFromZero);
+}

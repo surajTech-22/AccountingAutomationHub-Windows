@@ -54,7 +54,8 @@ internal static class AccountingModuleRegressionTests
         TestV400738GstTaxBreakupPersistenceAndHydration();
         TestV400739NonAccountingHeartbeatsDoNotInvalidateWorkspaceCache();
         TestV400784Gstr3bTable311Section95AndNilFilingSelection();
-        Console.WriteLine("PASS all v4.0.0.784 Accounting module infrastructure regression tests.");
+        TestV400785CombinedYearEndMultiLedgerJournalAndCashClosure();
+        Console.WriteLine("PASS all v4.0.0.785 Accounting module infrastructure regression tests.");
     }
 
     private static void TestGstJournalManualSalesCessAndRule88ASetOff()
@@ -1465,6 +1466,163 @@ internal static class AccountingModuleRegressionTests
                 "Expected 1 Tally movement for Professional Fees.");
 
             Console.WriteLine("PASS v4.0.0.784 GSTR-3B Table 3.1.1(ii) u/s 9(5), Nil Filing guard & Tally-linked Balance Sheet authority.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void TestV400785CombinedYearEndMultiLedgerJournalAndCashClosure()
+    {
+        var fyEnd = new DateTime(2026, 3, 31);
+
+        // 1. Combined Year-End Journal with opposite sides (Dr & Cr) + Net Auto-Balance
+        var mixedCandidates = new[]
+        {
+            new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedClosureCandidate("Debtor Alpha", "Sundry Debtors", 15000m),     // Dr -> reversed Cr 15,000
+            new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedClosureCandidate("Debtor Beta", "Sundry Debtors", 10000m),      // Dr -> reversed Cr 10,000
+            new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedClosureCandidate("Creditor Gamma", "Sundry Creditors", -20000m), // Cr -> reversed Dr 20,000
+            new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedClosureCandidate("Zero Party", "Sundry Debtors", 0m)
+        };
+        var journalPlan = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildPlan(
+            1, "2025-26", fyEnd, isJournalMode: true, balancingLedger: "Capital Account", mixedCandidates);
+        Check(string.IsNullOrEmpty(journalPlan.Error), $"Unexpected journalPlan error: {journalPlan.Error}");
+        Check(journalPlan.Legs.Count == 3 && journalPlan.Skipped.Count == 1,
+            $"Expected 3 legs + 1 skipped, got {journalPlan.Legs.Count}/{journalPlan.Skipped.Count}.");
+        Check(journalPlan.TotalDr == 20000m && journalPlan.TotalCr == 25000m,
+            $"Expected Dr 20,000 / Cr 25,000, got Dr {journalPlan.TotalDr} / Cr {journalPlan.TotalCr}.");
+        Check(journalPlan.NeedsBalancingLedger && journalPlan.BalancingAmount == 5000m && journalPlan.BalancingDrCr == "Dr",
+            $"Expected net auto-balance 5,000 Dr, got {journalPlan.BalancingAmount} {journalPlan.BalancingDrCr}.");
+
+        var journalVoucher = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildJournalVoucher(
+            1, "2025-26", fyEnd, journalPlan, "Capital Account", "TestUser");
+        Check(journalVoucher.Lines.Count == 4, $"Expected 4 lines in combined Journal, got {journalVoucher.Lines.Count}.");
+        Check(journalVoucher.Lines.Where(l => l.DrCr == "Dr").Sum(l => l.Amount) == 25000m &&
+              journalVoucher.Lines.Where(l => l.DrCr == "Cr").Sum(l => l.Amount) == 25000m,
+            "Combined Year-End Journal must balance exactly at 25,000 Dr == 25,000 Cr.");
+
+        // 2. Self-Balanced Combined Year-End Journal (Dr == Cr => NO balancing ledger needed!)
+        var exactCandidates = new[]
+        {
+            new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedClosureCandidate("Debtor Alpha", "Sundry Debtors", 20000m),
+            new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedClosureCandidate("Creditor Gamma", "Sundry Creditors", -20000m)
+        };
+        var exactJournalPlan = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildPlan(
+            1, "2025-26", fyEnd, isJournalMode: true, balancingLedger: "", exactCandidates);
+        Check(string.IsNullOrEmpty(exactJournalPlan.Error) && !exactJournalPlan.NeedsBalancingLedger,
+            $"Self-balanced combined Journal should require no balancing ledger, got error='{exactJournalPlan.Error}'.");
+        var exactVoucher = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildJournalVoucher(
+            1, "2025-26", fyEnd, exactJournalPlan, "", "TestUser");
+        Check(exactVoucher.Lines.Count == 2, $"Expected 2 lines for self-balanced Journal, got {exactVoucher.Lines.Count}.");
+
+        // 3. Combined Year-End Cash with opposite sides:
+        //    (a) Net Outflow (Dr 20,000 > Cr 12,000 => Payment, net Cr Cash 8,000); skips Bank/Cash safely!
+        var cashOutflowCandidates = new[]
+        {
+            new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedClosureCandidate("Creditor Gamma", "Sundry Creditors", -20000m), // Cr -> Dr 20,000
+            new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedClosureCandidate("Debtor Alpha", "Sundry Debtors", 12000m),      // Dr -> Cr 12,000
+            new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedClosureCandidate("HDFC Bank", "Bank Accounts", 50000m)          // Bank skipped in Cash mode
+        };
+        var cashPayPlan = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildPlan(
+            1, "2025-26", fyEnd, isJournalMode: false, balancingLedger: "Cash", cashOutflowCandidates);
+        Check(string.IsNullOrEmpty(cashPayPlan.Error) && cashPayPlan.UsesCashNetting &&
+              cashPayPlan.EffectiveVoucherType == "Payment" && cashPayPlan.BalancingAmount == 8000m && cashPayPlan.BalancingDrCr == "Cr",
+            $"Expected combined Cash Payment 8,000 Cr Cash, got {cashPayPlan.EffectiveVoucherType} {cashPayPlan.BalancingAmount} {cashPayPlan.BalancingDrCr} err='{cashPayPlan.Error}'.");
+        Check(cashPayPlan.Skipped.Any(s => s.LedgerName == "HDFC Bank"), "Bank Accounts must be skipped in Cash combined mode.");
+
+        //    (b) Net Inflow (Cr 25,000 > Dr 20,000 => Receipt, net Dr Cash 5,000)
+        var cashRecPlan = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildPlan(
+            1, "2025-26", fyEnd, isJournalMode: false, balancingLedger: "Cash", mixedCandidates);
+        Check(string.IsNullOrEmpty(cashRecPlan.Error) && cashRecPlan.UsesCashNetting &&
+              cashRecPlan.EffectiveVoucherType == "Receipt" && cashRecPlan.BalancingAmount == 5000m && cashRecPlan.BalancingDrCr == "Dr",
+            $"Expected combined Cash Receipt 5,000 Dr Cash, got {cashRecPlan.EffectiveVoucherType} {cashRecPlan.BalancingAmount} {cashRecPlan.BalancingDrCr}.");
+
+        //    (c) Exact Zero Net Cash (Dr == Cr => auto-routes to self-balanced Journal, never 0.00 Cash line)
+        var cashZeroNetPlan = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildPlan(
+            1, "2025-26", fyEnd, isJournalMode: false, balancingLedger: "Cash", exactCandidates);
+        Check(string.IsNullOrEmpty(cashZeroNetPlan.Error) && !cashZeroNetPlan.UsesCashNetting && cashZeroNetPlan.EffectiveVoucherType == "Journal",
+            "Zero-net combined Cash selection must route to self-balanced Journal instead of 0.00 Cash voucher.");
+
+        // 4. End-to-end Tally XML Export for grouped ACLOSE-MULTI-CASH Payment voucher (1 voucher, 3 lines incl. net Cr Cash 8,000!)
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-fa-ac785-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+
+            var clients = new SqliteClientRepository(dbPath);
+            clients.Initialize();
+            var client = clients.Save(new ClientProfile
+            {
+                ClientCode = "AC785",
+                ClientName = "Combined Cash Export Test",
+                Gstin = "29AAQCM7513B1ZC",
+                FinancialYear = "2025-26"
+            });
+
+            var masterRepo = new SqliteMasterRepository();
+            masterRepo.Initialize();
+            masterRepo.Upsert(client.Id, client.FinancialYear,
+            [
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Cash", Parent = "Cash-in-Hand", Type = "Ledger", Source = "Live Tally" },
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Creditor Gamma", Parent = "Sundry Creditors", Type = "Ledger", Source = "Live Tally" },
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Debtor Alpha", Parent = "Sundry Debtors", Type = "Ledger", Source = "Live Tally" }
+            ], markUserEdited: false);
+
+            var bankRepo = new SqliteBankingRepository();
+            bankRepo.Initialize();
+            var cashService = new CashEntryService(bankRepo, masterRepo);
+            var cashSettings = cashService.EnsureSettings(client.Id, client.FinancialYear);
+            var cashRows = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildCashRecords(
+                client.Id, client.FinancialYear, fyEnd, cashPayPlan, "Cash", "TestUser");
+            Check(cashRows.Count == 2, $"Expected 2 combined Cash rows, got {cashRows.Count}.");
+            foreach (var row in cashRows)
+            {
+                var saved = cashService.ValidateAndSave(row, cashSettings);
+                Check(saved.Status == "Ready", $"Expected Ready saved combined Cash row, got '{saved.Status}'.");
+            }
+
+            // Verify LedgerTotalService computes exact net Cash (-8,000 Cr) and closes both parties cleanly!
+            var purRepo = new SqlitePurchaseRecordRepository(dbPath); purRepo.Initialize();
+            var salRepo = new SqliteSalesRecordRepository(dbPath); salRepo.Initialize();
+            var jrnRepo = new SqliteJournalRepository(); jrnRepo.Initialize();
+            var prefRepo = new SqliteClientPreferenceRepository(); prefRepo.Initialize();
+            var ledgerTotals = new AccountingAutomationHub.Infrastructure.Accounting.LedgerTotalService(
+                bankRepo, purRepo, salRepo, jrnRepo, masterRepo, prefRepo);
+            Check(ledgerTotals.Get(client.Id, client.FinancialYear, "Cash")?.ClosingBalance == -8000m,
+                $"Expected net Cash closing -8,000 Cr, got {ledgerTotals.Get(client.Id, client.FinancialYear, "Cash")?.ClosingBalance}.");
+            Check(ledgerTotals.Get(client.Id, client.FinancialYear, "Creditor Gamma")?.ClosingBalance == 20000m,
+                "Expected Creditor Gamma +20,000 Dr leg.");
+            Check(ledgerTotals.Get(client.Id, client.FinancialYear, "Debtor Alpha")?.ClosingBalance == -12000m,
+                "Expected Debtor Alpha -12,000 Cr leg.");
+
+            // Verify TallyAccountingVoucherExportService exports ONE grouped multi-ledger Payment voucher (not 2 separate vouchers)!
+            var tallyRepo = new SqliteTallyRepository(); tallyRepo.Initialize();
+            var stockRepo = new SqliteStockMasterRepository(); stockRepo.Initialize();
+            var http = new TallyHttpService();
+            var liveMasterSync = new TallyLiveMasterSynchronizationService(masterRepo, stockRepo, new TallyMasterImportService());
+            var exporter = new TallyAccountingVoucherExportService(
+                bankRepo, purRepo, salRepo, jrnRepo, masterRepo, stockRepo, tallyRepo, http, liveMasterSync);
+            var company = new TallyCompanyInfo { CompanyKey = "TEST-KEY-785", Name = "Combined Cash Co", StartingFrom = "20250401" };
+            var ranges = new[] { new TallyVoucherExportRange { FromDate = new DateTime(2025, 4, 1), ToDate = new DateTime(2026, 3, 31) } };
+            var ledgerParents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Cash"] = "Cash-in-Hand",
+                ["Creditor Gamma"] = "Sundry Creditors",
+                ["Debtor Alpha"] = "Sundry Debtors"
+            };
+            var prepared = exporter.PreviewCashVouchers(client, company, ranges, ledgerParents);
+            Check(prepared.Count == 1, $"Expected 1 grouped multi-ledger Tally Cash voucher, got {prepared.Count}.");
+            Check(prepared[0].VoucherType == "Payment" && prepared[0].EntryCount == 3 &&
+                  prepared[0].TotalDr == 20000m && prepared[0].TotalCr == 20000m,
+                $"Expected 1 Payment voucher with 3 entries balancing 20,000 Dr == 20,000 Cr, got {prepared[0].VoucherType} with {prepared[0].EntryCount} entries (Dr={prepared[0].TotalDr}, Cr={prepared[0].TotalCr}).");
+
+            Console.WriteLine("PASS v4.0.0.785 Combined Year-End multi-ledger Journal & Cash Closure (+ grouped Tally export).");
         }
         finally
         {

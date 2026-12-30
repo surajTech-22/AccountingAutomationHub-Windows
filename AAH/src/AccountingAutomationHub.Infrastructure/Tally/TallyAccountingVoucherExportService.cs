@@ -1367,6 +1367,25 @@ public sealed class TallyAccountingVoucherExportService
         }
     }
 
+    public IReadOnlyList<(string VoucherType, int EntryCount, decimal TotalDr, decimal TotalCr, string SourceAnchor)> PreviewCashVouchers(
+        ClientProfile client,
+        TallyCompanyInfo company,
+        IReadOnlyList<TallyVoucherExportRange> ranges,
+        IReadOnlyDictionary<string, string> ledgerParents)
+    {
+        var prepared = new List<PreparedVoucher>();
+        var result = new TallyVoucherExportResult();
+        AddCashEntryVouchers(client, company, ranges, ledgerParents, prepared, result, includeRecurringCash: true, skipTallyDuplicateChecks: true);
+        return prepared
+            .Select(v => (
+                v.VoucherType,
+                v.Entries.Count,
+                Round(v.Entries.Where(e => e.IsDebit).Sum(e => e.Amount)),
+                Round(v.Entries.Where(e => !e.IsDebit).Sum(e => e.Amount)),
+                v.SourceAnchor))
+            .ToArray();
+    }
+
     private void AddCashEntryVouchers(
         ClientProfile client,
         TallyCompanyInfo company,
@@ -1387,8 +1406,13 @@ public sealed class TallyAccountingVoucherExportService
         if (includeRecurringCash)
             AddRecurringCashVouchers(client, company, ranges, ledgerParents, records, target, result, skipTallyDuplicateChecks, explicitRestoreSourceAnchors);
 
+        // Year-End combined multi-ledger Cash Closure: one multi-line Payment/Receipt voucher
+        // per group with a single net Cash balancing line (allowing opposite-side Dr & Cr legs).
+        AddCombinedClosureCashVouchers(client, company, ranges, ledgerParents, records, target, result, skipTallyDuplicateChecks, explicitRestoreSourceAnchors);
+
         foreach (var row in records.Where(row =>
                      !row.SourceJobId.StartsWith("R23-CASH:", StringComparison.Ordinal) &&
+                     !row.SourceJobId.StartsWith(AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedCashJobPrefix, StringComparison.Ordinal) &&
                      ranges.Any(range => range.Contains(row.EntryDate)) &&
                      row.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase)))
         {
@@ -1518,6 +1542,109 @@ public sealed class TallyAccountingVoucherExportService
             var party = voucherType.Equals("Journal", StringComparison.OrdinalIgnoreCase) ? string.Empty : counterpart[0].LedgerName;
             var reference = first.ReferenceNumber.Trim();
             if (reference.Length == 0) { result.Unsupported++; continue; }
+            var sourceAnchor = $"AAH|CASH|{client.Id}|{client.FinancialYear}|{group.Key}";
+            var sourceKey = $"{sourceAnchor}|{date:yyyyMMdd}";
+            AddPrepared(client, company, target, result, new PreparedVoucher(
+                "Cash Voucher", sourceKey, string.Empty, date, null,
+                voucherType, string.Empty, reference, party, string.Empty, string.Empty,
+                first.Narration.Trim(), entries, SourceAnchor: sourceAnchor), skipTallyDuplicateChecks,
+                explicitRestoreSourceAnchors: explicitRestoreSourceAnchors);
+        }
+    }
+
+    private void AddCombinedClosureCashVouchers(
+        ClientProfile client,
+        TallyCompanyInfo company,
+        IReadOnlyList<TallyVoucherExportRange> ranges,
+        IReadOnlyDictionary<string, string> ledgerParents,
+        IReadOnlyList<CashEntryRecord> records,
+        ICollection<PreparedVoucher> target,
+        TallyVoucherExportResult result,
+        bool skipTallyDuplicateChecks,
+        IReadOnlySet<string>? explicitRestoreSourceAnchors = null)
+    {
+        var prefix = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedCashJobPrefix;
+        foreach (var group in records
+                     .Where(row => row.SourceJobId.StartsWith(prefix, StringComparison.Ordinal))
+                     .GroupBy(row => row.SourceJobId, StringComparer.Ordinal))
+        {
+            var rows = group.OrderBy(row => row.EntryId, StringComparer.Ordinal).ToArray();
+            if (!rows.Any(row => ranges.Any(range => range.Contains(row.EntryDate)))) continue;
+            result.Selected++;
+
+            var first = rows[0];
+            var date = first.EntryDate.Date;
+            var common = first.CommonLedger.Trim();
+            if (rows.Any(row => row.EntryDate.Date != date ||
+                    !row.CommonLedger.Trim().Equals(common, StringComparison.OrdinalIgnoreCase) ||
+                    !row.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase) ||
+                    row.Debit < 0m || row.Credit < 0m ||
+                    (row.Debit > 0m && row.Credit > 0m) ||
+                    row.Amount <= 0.005m ||
+                    !ranges.Any(range => range.Contains(row.EntryDate))))
+            {
+                result.ConflictsBlocked++;
+                result.ConflictDetails.Add($"Combined Cash Closure {group.Key}: incompatible date, cash ledger, amount or status.");
+                continue;
+            }
+
+            if (!ledgerParents.TryGetValue(common, out var commonGroup))
+            {
+                result.MissingLedgers++;
+                continue;
+            }
+
+            var counterpart = new List<VoucherLedgerEntry>();
+            var valid = true;
+            foreach (var row in rows)
+            {
+                var ledger = (row.MappedMasterLedger.Length > 0 ? row.MappedMasterLedger : row.EntryLedger).Trim();
+                if (ledger.Length == 0 || !ledgerParents.ContainsKey(ledger) ||
+                    ledger.Equals(common, StringComparison.OrdinalIgnoreCase))
+                {
+                    valid = false;
+                    break;
+                }
+                var isDr = row.Debit > 0m;
+                counterpart.Add(new VoucherLedgerEntry(ledger, Round(row.Amount), isDr, true));
+            }
+            if (!valid || counterpart.Count == 0)
+            {
+                result.MissingLedgers++;
+                continue;
+            }
+
+            var entries = counterpart
+                .GroupBy(entry => (entry.LedgerName, entry.IsDebit), new RecurringCashPostingComparer())
+                .Select(grouping => new VoucherLedgerEntry(
+                    grouping.Key.LedgerName,
+                    Round(grouping.Sum(entry => entry.Amount)),
+                    grouping.Key.IsDebit,
+                    true))
+                .ToList();
+
+            var totalDr = Round(entries.Where(e => e.IsDebit).Sum(e => e.Amount));
+            var totalCr = Round(entries.Where(e => !e.IsDebit).Sum(e => e.Amount));
+            var netDiff = Round(totalDr - totalCr);
+
+            string voucherType;
+            if (Math.Abs(netDiff) <= 0.005m)
+            {
+                voucherType = "Journal";
+            }
+            else
+            {
+                voucherType = netDiff > 0m ? "Payment" : "Receipt";
+                // Net Dr > Cr => Cash goes out (Cr Cash); Net Cr > Dr => Cash comes in (Dr Cash).
+                entries.Add(new VoucherLedgerEntry(common, Round(Math.Abs(netDiff)), netDiff < 0m, false, commonGroup));
+            }
+
+            if (!IsBalanced(entries)) { result.Unsupported++; continue; }
+
+            var party = voucherType.Equals("Journal", StringComparison.OrdinalIgnoreCase)
+                ? string.Empty
+                : entries[0].LedgerName;
+            var reference = string.IsNullOrWhiteSpace(first.ReferenceNumber) ? group.Key : first.ReferenceNumber.Trim();
             var sourceAnchor = $"AAH|CASH|{client.Id}|{client.FinancialYear}|{group.Key}";
             var sourceKey = $"{sourceAnchor}|{date:yyyyMMdd}";
             AddPrepared(client, company, target, result, new PreparedVoucher(

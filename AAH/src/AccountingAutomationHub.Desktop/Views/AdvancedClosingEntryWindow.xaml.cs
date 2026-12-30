@@ -34,6 +34,7 @@ public partial class AdvancedClosingEntryWindow : Window
     private IReadOnlyList<string> _allLedgers = [];
     private bool _allMasterLedgersLoaded;
     private readonly List<AdvancedClosingLedgerRow> _rows;
+    private readonly HashSet<string>? _initialScopedLedgerNames;
     private readonly ICollectionView _view;
     private readonly Dictionary<string, int?> _manualSplitOverrides = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _loadedSplitPreferenceKeys = new(StringComparer.OrdinalIgnoreCase);
@@ -51,7 +52,9 @@ public partial class AdvancedClosingEntryWindow : Window
         AccountingLiveChangeHub liveChangeHub,
         Action refreshAfterCreate,
         IReadOnlyCollection<string>? eligibleLedgerNames = null,
-        IReadOnlyCollection<string>? preselectedLedgerNames = null)
+        IReadOnlyCollection<string>? preselectedLedgerNames = null,
+        TallyAuthorityLedgerBookBuilder.TallyAuthorityLedgerBook? tallyLedgerBook = null,
+        IReadOnlyCollection<string>? allBalanceSheetLedgerNames = null)
     {
         InitializeComponent();
         _client = client;
@@ -62,28 +65,43 @@ public partial class AdvancedClosingEntryWindow : Window
         _clientPreferences = clientPreferences;
         _liveChangeHub = liveChangeHub;
         _refreshAfterCreate = refreshAfterCreate;
-        _planner = new AdvancedClosingEntryPlanner(ledgerTotals, banking, journals);
+        _planner = new AdvancedClosingEntryPlanner(ledgerTotals, banking, journals, tallyLedgerBook);
         _loading = true;
 
-        ClientCaption.Text = $"{(string.IsNullOrWhiteSpace(client.TradeName) ? client.ClientName : client.TradeName)}  •  FY {client.FinancialYear}";
+        var authorityLabel = _planner.IsUsingTallyAuthority
+            ? $"Linked to Tally Balance Sheet ({tallyLedgerBook!.VoucherCount:N0} synced vouchers)"
+            : "Linked to AAH Books Balance Sheet";
+        ClientCaption.Text = $"{(string.IsNullOrWhiteSpace(client.TradeName) ? client.ClientName : client.TradeName)}  •  FY {client.FinancialYear}  •  {authorityLabel}";
         MethodBox.SelectedIndex = 0;
         var (_, fyTo) = AdvancedClosingEntryPlanner.FinancialYearRange(client.FinancialYear);
         ManualDatePicker.SelectedDate = fyTo;
 
         // Fix32: do not query the full Master repository just to paint a Cash-mode
-        // Closure window. The active ledger list comes from the prepared LedgerTotal cache;
+        // Closure window. The active ledger list comes from the prepared Balance Sheet cache;
         // the complete Master ledger list is loaded only if Journal mode actually needs it.
         LoadClientSpecificSettings(fyTo);
 
-        // Fix32: historical ACLOSE repair no longer runs synchronously while the Closure
-        // window is opening. Cash workspace owns that durable background repair. Closure
-        // opening therefore paints from the prepared LedgerTotal cache without mutation work.
-
-        var eligible = eligibleLedgerNames is null
+        var initialScoped = eligibleLedgerNames is null
             ? null
             : eligibleLedgerNames.Where(name => !string.IsNullOrWhiteSpace(name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var fullBalanceSheetPool = allBalanceSheetLedgerNames is { Count: > 0 }
+            ? allBalanceSheetLedgerNames.Where(name => !string.IsNullOrWhiteSpace(name)).ToHashSet(StringComparer.OrdinalIgnoreCase)
+            : initialScoped;
+        if (fullBalanceSheetPool is not null && initialScoped is not null)
+        {
+            foreach (var name in initialScoped) fullBalanceSheetPool.Add(name);
+        }
+
+        // Keep initial selection scoped only when user actually highlighted a subset of Balance Sheet ledgers,
+        // while keeping the full Balance Sheet pool loaded so "Include Opposite Side / All" works instantly.
+        _initialScopedLedgerNames = preselectedLedgerNames is { Count: > 0 } && initialScoped is { Count: > 0 }
+            ? initialScoped
+            : null;
+        ShowAllLedgersBox.Visibility = _initialScopedLedgerNames is not null ? Visibility.Visible : Visibility.Collapsed;
+        ShowAllLedgersBox.IsChecked = _initialScopedLedgerNames is null || IsCombinedYearEndMode;
+
         _rows = _planner.BuildLedgerRows(client.Id, client.FinancialYear)
-            .Where(row => eligible is null || eligible.Contains(row.LedgerName))
+            .Where(row => fullBalanceSheetPool is null || fullBalanceSheetPool.Contains(row.LedgerName))
             .ToList();
         _allLedgers = _rows.Select(row => row.LedgerName)
             .Where(name => !string.IsNullOrWhiteSpace(name))
@@ -185,6 +203,8 @@ public partial class AdvancedClosingEntryWindow : Window
         if (entryMode.Equals("Journal", StringComparison.OrdinalIgnoreCase)) JournalMode.IsChecked = true;
         else CashMode.IsChecked = true;
         DefaultOppositeLedgerBox.Text = ReadPreference(PreferenceKey("DefaultOppositeLedger"));
+        var combinePref = ReadPreference(PreferenceKey("CombineYearEndSingleEntry"));
+        CombineYearEndSingleEntryBox.IsChecked = combinePref.Equals("True", StringComparison.OrdinalIgnoreCase);
     }
 
     private void PersistCommonSettings()
@@ -195,6 +215,7 @@ public partial class AdvancedClosingEntryWindow : Window
         WritePreference(PreferenceKey("MaximumPerDay"), MaximumAmountBox.Text?.Trim() ?? string.Empty);
         WritePreference(PreferenceKey("EntryMode"), IsJournalMode ? "Journal" : "Cash");
         WritePreference(PreferenceKey("DefaultOppositeLedger"), DefaultOppositeLedgerBox.Text?.Trim() ?? string.Empty);
+        WritePreference(PreferenceKey("CombineYearEndSingleEntry"), CombineYearEndSingleEntryBox.IsChecked == true ? "True" : "False");
     }
 
     private void PersistLedgerSettings(AdvancedClosingLedgerRow row)
@@ -225,6 +246,8 @@ public partial class AdvancedClosingEntryWindow : Window
 
     private string SelectedMethod => (MethodBox.SelectedItem as ComboBoxItem)?.Content?.ToString()?.Trim() ?? "Year End";
     private bool IsJournalMode => JournalMode.IsChecked == true;
+    private bool IsYearEndMethod => SelectedMethod.Equals("Year End", StringComparison.OrdinalIgnoreCase);
+    private bool IsCombinedYearEndMode => IsYearEndMethod && CombineYearEndSingleEntryBox?.IsChecked == true;
 
     private void Row_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -238,14 +261,56 @@ public partial class AdvancedClosingEntryWindow : Window
     private bool FilterRow(object value)
     {
         if (value is not AdvancedClosingLedgerRow row) return false;
+        if (_initialScopedLedgerNames is not null &&
+            ShowAllLedgersBox?.IsChecked != true &&
+            !_initialScopedLedgerNames.Contains(row.LedgerName) &&
+            !row.IsSelected)
+        {
+            return false;
+        }
         var group = GroupFilterBox?.SelectedItem?.ToString()?.Trim() ?? "All Groups";
-        return group.Equals("All Groups", StringComparison.OrdinalIgnoreCase) || row.GroupName.Equals(group, StringComparison.OrdinalIgnoreCase);
+        if (!group.Equals("All Groups", StringComparison.OrdinalIgnoreCase) &&
+            !row.GroupName.Equals(group, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        var side = (SideFilterBox?.SelectedItem as ComboBoxItem)?.Content?.ToString()?.Trim() ?? "All Sides";
+        if (side.Equals("Dr Closing", StringComparison.OrdinalIgnoreCase))
+            return row.ClosingBalance > 0.005m;
+        if (side.Equals("Cr Closing", StringComparison.OrdinalIgnoreCase))
+            return row.ClosingBalance < -0.005m;
+        return true;
     }
 
     private void GroupFilter_Changed(object sender, SelectionChangedEventArgs e)
     {
         if (_loading) return;
         RefreshLedgerViewSafely();
+        UpdateSelectionCaption();
+    }
+
+    private void SideFilter_Changed(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        RefreshLedgerViewSafely();
+        UpdateSelectionCaption();
+    }
+
+    private void ShowAllLedgers_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        RefreshLedgerViewSafely();
+        UpdateSelectionCaption();
+    }
+
+    private void CombineYearEndSingleEntry_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        if (IsCombinedYearEndMode && _initialScopedLedgerNames is not null && ShowAllLedgersBox.IsChecked != true)
+            ShowAllLedgersBox.IsChecked = true;
+        UpdateMethodUi();
+        PersistCommonSettings();
+        MarkPlansForRefresh();
         UpdateSelectionCaption();
     }
 
@@ -294,13 +359,26 @@ public partial class AdvancedClosingEntryWindow : Window
             EnsureAllLedgersLoaded();
             foreach (var row in _rows.Where(item => item.IsSelected)) EnsureOppositeLedgerPreferenceLoaded(row);
         }
+        UpdateMethodUi();
         PersistCommonSettings();
+        UpdateSelectionCaption();
     }
 
     private void UpdateMethodUi()
     {
         if (ManualDatePicker is null) return;
         ManualDatePicker.IsEnabled = SelectedMethod.Equals("Manual Date", StringComparison.OrdinalIgnoreCase);
+        if (CombineYearEndPanel is not null)
+            CombineYearEndPanel.Visibility = IsYearEndMethod ? Visibility.Visible : Visibility.Collapsed;
+        if (MaximumAmountBox is not null)
+            MaximumAmountBox.IsEnabled = !IsCombinedYearEndMode;
+        if (CombineYearEndHint is not null)
+        {
+            CombineYearEndHint.Text = IsJournalMode
+                ? "Combines all selected Dr & Cr closing ledgers into 1 single Year-End Journal on 31-Mar. Opposite-side ledgers offset each other; only any net difference posts to the Balancing Ledger (none needed if Dr = Cr)."
+                : "Combines all selected Dr & Cr closing ledgers into 1 single Year-End Cash Payment (if Dr > Cr) or Receipt (if Cr > Dr) on 31-Mar with 1 net Cash line. If Dr = Cr (0.00 net Cash), auto-posts as 1 balanced Journal.";
+        }
+        UpdateCombinedBalancePreview();
     }
 
     private void MaximumAmountBox_LostFocus(object sender, RoutedEventArgs e)
@@ -404,18 +482,91 @@ public partial class AdvancedClosingEntryWindow : Window
     {
         if (SelectionCaption is null) return;
         SelectionCaption.Text = $"{_rows.Count(row => row.IsSelected):N0} selected • {_view.Cast<object>().Count():N0} visible";
+        UpdateCombinedBalancePreview();
+    }
+
+    private string ResolveCashCommonLedger()
+    {
+        try
+        {
+            var settings = _banking.GetCashSettings(_client.Id, _client.FinancialYear);
+            if (!string.IsNullOrWhiteSpace(settings.DefaultCommonLedger))
+                return settings.DefaultCommonLedger.Trim();
+        }
+        catch { }
+        return "Cash";
+    }
+
+    private AdvancedClosingCombinedBuilder.CombinedClosurePlan BuildCurrentCombinedPlan(IReadOnlyList<AdvancedClosingLedgerRow> selectedRows)
+    {
+        var (_, fyTo) = AdvancedClosingEntryPlanner.FinancialYearRange(_client.FinancialYear);
+        var balancingLedger = IsJournalMode
+            ? (DefaultOppositeLedgerBox?.Text?.Trim() ?? string.Empty)
+            : ResolveCashCommonLedger();
+        var candidates = selectedRows.Select(row =>
+        {
+            var live = _planner.GetLiveSnapshot(_client.Id, _client.FinancialYear, row.LedgerName, fyTo);
+            var closing = live?.ClosingBalance ?? row.ClosingBalance;
+            return new AdvancedClosingCombinedBuilder.CombinedClosureCandidate(row.LedgerName, row.GroupName, closing);
+        }).ToArray();
+        return AdvancedClosingCombinedBuilder.BuildPlan(
+            _client.Id, _client.FinancialYear, fyTo, IsJournalMode, balancingLedger, candidates);
+    }
+
+    private void UpdateCombinedBalancePreview()
+    {
+        if (CombinedBalanceBar is null || CombinedBalanceSummaryText is null || CombinedVoucherBadge is null)
+            return;
+        if (!IsCombinedYearEndMode)
+        {
+            CombinedBalanceBar.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        CombinedBalanceBar.Visibility = Visibility.Visible;
+        var selected = _rows.Where(r => r.IsSelected).ToArray();
+        if (selected.Length == 0)
+        {
+            CombinedBalanceSummaryText.Text = "Select ledgers from either or both sides (Dr & Cr closing) to preview the single combined Year-End auto-balanced entry.";
+            CombinedVoucherBadge.Text = "1 Combined Voucher";
+            return;
+        }
+
+        var plan = BuildCurrentCombinedPlan(selected);
+        var drCount = plan.Legs.Count(l => l.DrCr == "Dr");
+        var crCount = plan.Legs.Count(l => l.DrCr == "Cr");
+        var balancingTarget = IsJournalMode
+            ? (string.IsNullOrWhiteSpace(DefaultOppositeLedgerBox.Text) ? "<choose Balancing Ledger>" : DefaultOppositeLedgerBox.Text.Trim())
+            : ResolveCashCommonLedger();
+
+        if (plan.Legs.Count == 0)
+        {
+            CombinedBalanceSummaryText.Text = $"0 closable ledgers selected ({plan.Skipped.Count:N0} skipped as zero/Cash/Bank).";
+            CombinedVoucherBadge.Text = "Nothing to close";
+            return;
+        }
+
+        var balanceText = !plan.NeedsBalancingLedger
+            ? "AUTO-BALANCED (0.00 diff — no balancing line needed)"
+            : $"Net Auto-Balance: {plan.BalancingAmount:N2} {plan.BalancingDrCr} → {balancingTarget}";
+        var skippedNote = plan.Skipped.Count > 0 ? $"  •  {plan.Skipped.Count:N0} skipped" : string.Empty;
+        CombinedBalanceSummaryText.Text =
+            $"{plan.Legs.Count:N0} ledger(s) ({drCount} Dr, {crCount} Cr)  •  Reverse Dr: {plan.TotalDr:N2}  |  Reverse Cr: {plan.TotalCr:N2}  •  {balanceText}{skippedNote}";
+        CombinedVoucherBadge.Text = $"1 {plan.EffectiveVoucherType} Voucher";
     }
 
     private void DefaultOppositeLedgerBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_loading) return;
         PersistCommonSettings();
+        UpdateCombinedBalancePreview();
     }
 
     private void DefaultOppositeLedgerBox_LostFocus(object sender, RoutedEventArgs e)
     {
         if (_loading) return;
         PersistCommonSettings();
+        UpdateCombinedBalancePreview();
     }
 
     private void ApplyOppositeToSelected_Click(object sender, RoutedEventArgs e)
@@ -443,11 +594,44 @@ public partial class AdvancedClosingEntryWindow : Window
             MessageBox.Show(this, "Select one or more ledgers first.", "Closure Entry", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
+        if (IsCombinedYearEndMode)
+        {
+            PreviewCombinedYearEnd(selected);
+            return;
+        }
         RefreshExistingGeneratedSnapshot();
         foreach (var row in selected) ReplanRow(row);
         var entries = selected.Sum(row => row.PlannedEntryCount);
         var amount = selected.Sum(row => row.PlannedAmount);
         StatusText.Text = $"Preview ready: {selected.Length:N0} ledger(s), {entries:N0} new reverse entr{(entries == 1 ? "y" : "ies")}, {amount:N2} total planned. Use Details on any ledger to inspect or change its split count.";
+    }
+
+    private void PreviewCombinedYearEnd(AdvancedClosingLedgerRow[] selected)
+    {
+        var plan = BuildCurrentCombinedPlan(selected);
+        var legMap = plan.Legs.ToDictionary(l => l.LedgerName, StringComparer.OrdinalIgnoreCase);
+        var skipMap = plan.Skipped.ToDictionary(s => s.LedgerName, s => s.Reason, StringComparer.OrdinalIgnoreCase);
+        foreach (var row in selected)
+        {
+            row.Buckets.Clear();
+            if (legMap.TryGetValue(row.LedgerName, out var leg))
+            {
+                row.PlannedEntryCount = 1;
+                row.PlannedAmount = leg.Amount;
+                row.Status = $"Combined {plan.EffectiveVoucherType}: {leg.Amount:N2} {leg.DrCr}";
+            }
+            else
+            {
+                row.PlannedEntryCount = 0;
+                row.PlannedAmount = 0m;
+                row.Status = skipMap.TryGetValue(row.LedgerName, out var reason) ? $"Skipped - {reason}" : "Zero closing";
+            }
+            row.NotifyPlanChanged();
+        }
+        UpdateCombinedBalancePreview();
+        StatusText.Text = string.IsNullOrEmpty(plan.Error)
+            ? $"Combined Year-End preview ready: 1 {plan.EffectiveVoucherType} voucher covering {plan.Legs.Count:N0} ledger(s) (Dr {plan.TotalDr:N2} | Cr {plan.TotalCr:N2} | {(plan.NeedsBalancingLedger ? $"Auto-balance {plan.BalancingAmount:N2} {plan.BalancingDrCr}" : "Self-balanced 0.00")})."
+            : plan.Error;
     }
 
     private void Details_Click(object sender, RoutedEventArgs e)
@@ -490,7 +674,7 @@ public partial class AdvancedClosingEntryWindow : Window
 
     private bool ValidatePlanningInputs()
     {
-        if (!TryMaximumAmount(out _, showError: true)) return false;
+        if (!IsCombinedYearEndMode && !TryMaximumAmount(out _, showError: true)) return false;
         if (SelectedMethod.Equals("Manual Date", StringComparison.OrdinalIgnoreCase))
         {
             if (!ManualDatePicker.SelectedDate.HasValue)
@@ -529,6 +713,12 @@ public partial class AdvancedClosingEntryWindow : Window
         if (selected.Length == 0)
         {
             MessageBox.Show(this, "Select one or more ledgers first.", "Closure Entry", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        if (IsCombinedYearEndMode)
+        {
+            CreateCombinedYearEndEntry(selected);
             return;
         }
 
@@ -599,6 +789,123 @@ public partial class AdvancedClosingEntryWindow : Window
         }
     }
 
+    private void CreateCombinedYearEndEntry(AdvancedClosingLedgerRow[] selected)
+    {
+        var (_, fyTo) = AdvancedClosingEntryPlanner.FinancialYearRange(_client.FinancialYear);
+        var cashService = new CashEntryService(_banking, _masters);
+        var cashSettings = !IsJournalMode ? cashService.EnsureSettings(_client.Id, _client.FinancialYear) : null;
+        var balancingLedger = IsJournalMode
+            ? (DefaultOppositeLedgerBox.Text?.Trim() ?? string.Empty)
+            : (cashSettings?.DefaultCommonLedger?.Trim() ?? string.Empty);
+
+        var candidates = selected.Select(row =>
+        {
+            var live = _planner.GetLiveSnapshot(_client.Id, _client.FinancialYear, row.LedgerName, fyTo);
+            var closing = live?.ClosingBalance ?? row.ClosingBalance;
+            return new AdvancedClosingCombinedBuilder.CombinedClosureCandidate(row.LedgerName, row.GroupName, closing);
+        }).ToArray();
+
+        var plan = AdvancedClosingCombinedBuilder.BuildPlan(
+            _client.Id, _client.FinancialYear, fyTo, IsJournalMode, balancingLedger, candidates);
+        PreviewCombinedYearEnd(selected);
+
+        if (!string.IsNullOrEmpty(plan.Error))
+        {
+            MessageBox.Show(this, plan.Error, "Combined Year-End Closure", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        var balanceDesc = !plan.NeedsBalancingLedger
+            ? "Self-balanced (0.00 difference — no balancing line needed)"
+            : $"{balancingLedger}: {plan.BalancingAmount:N2} {plan.BalancingDrCr}";
+        var confirmText =
+            $"Create 1 combined Year-End {plan.EffectiveVoucherType} voucher on {fyTo:dd.MM.yyyy}?\n\n" +
+            $"Ledgers included: {plan.Legs.Count:N0} ({plan.Legs.Count(l => l.DrCr == "Dr")} Dr legs, {plan.Legs.Count(l => l.DrCr == "Cr")} Cr legs)\n" +
+            $"Reverse Dr Total: {plan.TotalDr:N2}\n" +
+            $"Reverse Cr Total: {plan.TotalCr:N2}\n" +
+            $"Auto-Balance Line: {balanceDesc}\n" +
+            $"Skipped: {plan.Skipped.Count:N0} ledger(s)";
+        if (MessageBox.Show(this, confirmText, "Create Combined Year-End Closure", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+            return;
+
+        try
+        {
+            if (!plan.UsesCashNetting)
+            {
+                var voucher = AdvancedClosingCombinedBuilder.BuildJournalVoucher(
+                    _client.Id, _client.FinancialYear, fyTo, plan, balancingLedger, Environment.UserName);
+                var existingRuns = (_journals.GetVouchers(_client.Id, _client.FinancialYear) ?? [])
+                    .Select(v => v.SourceRunId)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (existingRuns.Contains(voucher.SourceRunId))
+                {
+                    MessageBox.Show(this, "This exact combined Year-End Journal voucher already exists.", "Combined Year-End Closure", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+                _journals.SaveVoucher(voucher);
+                foreach (var line in voucher.Lines)
+                    _planner.RecordSessionAdjustment(line.LedgerName, line.DrCr == "Dr" ? line.Amount : -line.Amount);
+                _liveChangeHub.Publish(_client.Id, _client.FinancialYear, AccountingLiveArea.Journal, "Combined Year-End multi-ledger closure journal");
+            }
+            else
+            {
+                var groupJobId = $"{AdvancedClosingCombinedBuilder.CombinedCashJobPrefix}{plan.DeterministicToken}";
+                var existingGroups = (_banking.GetCashEntries(_client.Id, _client.FinancialYear) ?? [])
+                    .Select(c => c.SourceJobId)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if (existingGroups.Contains(groupJobId))
+                {
+                    MessageBox.Show(this, "This exact combined Year-End Cash closure voucher already exists.", "Combined Year-End Closure", MessageBoxButton.OK, MessageBoxImage.Information);
+                    return;
+                }
+                var cashRows = AdvancedClosingCombinedBuilder.BuildCashRecords(
+                    _client.Id, _client.FinancialYear, fyTo, plan, balancingLedger, Environment.UserName);
+                foreach (var cashRow in cashRows)
+                {
+                    var saved = cashService.ValidateAndSave(cashRow, cashSettings!);
+                    if (!saved.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException($"{cashRow.EntryLedger}: {saved.Status}");
+                }
+                foreach (var leg in plan.Legs)
+                    _planner.RecordSessionAdjustment(leg.LedgerName, leg.DrCr == "Dr" ? leg.Amount : -leg.Amount);
+                if (plan.NeedsBalancingLedger)
+                    _planner.RecordSessionAdjustment(balancingLedger, plan.BalancingDrCr == "Dr" ? plan.BalancingAmount : -plan.BalancingAmount);
+                _liveChangeHub.Publish(_client.Id, _client.FinancialYear, AccountingLiveArea.Cash, "Combined Year-End multi-ledger closure cash voucher");
+            }
+
+            _ledgerTotals.Invalidate(_client.Id, _client.FinancialYear);
+            _refreshAfterCreate();
+            RefreshExistingGeneratedSnapshot();
+            foreach (var row in selected)
+            {
+                var live = _planner.GetLiveSnapshot(_client.Id, _client.FinancialYear, row.LedgerName);
+                if (live is not null)
+                {
+                    row.OpeningBalance = live.OpeningBalance;
+                    row.TotalDebit = live.TotalDebit;
+                    row.TotalCredit = live.TotalCredit;
+                    row.ClosingBalance = live.ClosingBalance;
+                    row.MovementCount = live.MovementCount;
+                }
+                row.PlannedEntryCount = 0;
+                row.PlannedAmount = 0m;
+                row.Status = Math.Abs(row.ClosingBalance) < 0.005m ? "Closing already zero" : "Updated";
+                row.NotifyPlanChanged();
+            }
+            UpdateSelectionCaption();
+
+            var tallyHint = _planner.IsUsingTallyAuthority
+                ? "\n\nExport to Tally (Dashboard → Export to Tally) to sync this voucher into Tally and refresh the Tally Linked Balance Sheet (or switch Balance Sheet source to 'AAH Books' to inspect immediately)."
+                : string.Empty;
+            StatusText.Text = $"Created 1 combined Year-End {plan.EffectiveVoucherType} voucher covering {plan.Legs.Count:N0} ledger(s).";
+            MessageBox.Show(this, $"Created 1 combined Year-End {plan.EffectiveVoucherType} voucher for {plan.Legs.Count:N0} ledger(s) successfully.{tallyHint}", "Combined Year-End Closure", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception exception)
+        {
+            MessageBox.Show(this, $"Combined Year-End Closure stopped.\n\n{exception.Message}", "Combined Year-End Closure", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
     private int CreateCashEntries((AdvancedClosingLedgerRow Row, AdvancedClosingVoucherBucket Bucket, AdvancedClosingPlannedEntry Entry)[] items)
     {
         var service = new CashEntryService(_banking, _masters);
@@ -626,7 +933,7 @@ public partial class AdvancedClosingEntryWindow : Window
                 continue;
             }
 
-            var live = _ledgerTotals.Get(_client.Id, _client.FinancialYear, row.LedgerName);
+            var live = _planner.GetLiveSnapshot(_client.Id, _client.FinancialYear, row.LedgerName);
             var liveClosing = Math.Round(live?.ClosingBalance ?? row.ClosingBalance, 2, MidpointRounding.AwayFromZero);
             if (!AdvancedClosingEntryPlanner.TryGetCashClosureSafety(
                     row.GroupName, liveClosing, out var requiredSourceType, out var requiredReverseDrCr, out var safetyReason))
@@ -695,6 +1002,7 @@ public partial class AdvancedClosingEntryWindow : Window
                 var saved = service.ValidateAndSave(entry, settings);
                 if (!saved.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException($"{item.Row.LedgerName}: {saved.Status}");
+                _planner.RecordSessionAdjustment(item.Row.LedgerName, dr ? amount : -amount);
                 created++;
             }
         }
@@ -762,6 +1070,8 @@ public partial class AdvancedClosingEntryWindow : Window
                 ]
             };
             _journals.SaveVoucher(voucher);
+            _planner.RecordSessionAdjustment(item.Row.LedgerName, selectedDr ? amount : -amount);
+            _planner.RecordSessionAdjustment(item.Row.OppositeLedger, selectedDr ? -amount : amount);
             created++;
         }
         if (created > 0) _liveChangeHub.Publish(_client.Id, _client.FinancialYear, AccountingLiveArea.Journal, "Advanced Closure Entry journal reverse entries");

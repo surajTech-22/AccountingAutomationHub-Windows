@@ -7,9 +7,9 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ImplicitUsings>disable</ImplicitUsings>
-    <Version>4.0.0.784</Version>
-    <AssemblyVersion>4.0.0.784</AssemblyVersion>
-    <FileVersion>4.0.0.784</FileVersion>
+    <Version>4.0.0.785</Version>
+    <AssemblyVersion>4.0.0.785</AssemblyVersion>
+    <FileVersion>4.0.0.785</FileVersion>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <RootNamespace>AccountingAutomationHub.Desktop</RootNamespace>
     <AssemblyName>AccountingAutomationHub</AssemblyName>

@@ -20,14 +20,113 @@ public sealed record AdvancedClosingExistingSnapshot(
 public sealed class AdvancedClosingEntryPlanner(
     LedgerTotalService ledgerTotals,
     SqliteBankingRepository banking,
-    SqliteJournalRepository journals)
+    SqliteJournalRepository journals,
+    TallyAuthorityLedgerBookBuilder.TallyAuthorityLedgerBook? tallyLedgerBook = null)
 {
     public const string SourcePrefix = "ADV-CLOSE|";
     private const decimal Tolerance = 0.005m;
+    private readonly Dictionary<string, decimal> _sessionSignedAdjustments = new(StringComparer.OrdinalIgnoreCase);
+
+    public bool IsUsingTallyAuthority => tallyLedgerBook is not null && tallyLedgerBook.VoucherCount > 0;
+
+    public void RecordSessionAdjustment(string ledgerName, decimal signedDrMinusCr)
+    {
+        if (string.IsNullOrWhiteSpace(ledgerName) || Math.Abs(signedDrMinusCr) < Tolerance) return;
+        var key = ledgerName.Trim();
+        _sessionSignedAdjustments[key] = Round(_sessionSignedAdjustments.TryGetValue(key, out var existing) ? existing + signedDrMinusCr : signedDrMinusCr);
+    }
+
+    private decimal SessionDelta(string ledgerName) =>
+        _sessionSignedAdjustments.TryGetValue((ledgerName ?? string.Empty).Trim(), out var delta) ? delta : 0m;
+
+    private IReadOnlyList<LedgerTotalSnapshot> ReadAllSnapshots(long clientId, string financialYear)
+    {
+        if (!IsUsingTallyAuthority)
+            return ledgerTotals.GetAll(clientId, financialYear) ?? [];
+        return tallyLedgerBook!.Snapshots
+            .Select(ApplySessionDelta)
+            .ToArray();
+    }
+
+    public LedgerTotalSnapshot? GetLiveSnapshot(long clientId, string financialYear, string ledgerName, DateTime? asOnDate = null)
+    {
+        if (!IsUsingTallyAuthority)
+            return ledgerTotals.Get(clientId, financialYear, ledgerName, asOnDate);
+        var baseSnap = tallyLedgerBook!.Get(ledgerName);
+        if (baseSnap is null) return null;
+        if (!asOnDate.HasValue)
+            return ApplySessionDelta(baseSnap);
+        var target = asOnDate.Value.Date;
+        decimal dr = 0m, cr = 0m;
+        var count = 0;
+        foreach (var mv in tallyLedgerBook.GetMovements(ledgerName))
+        {
+            if (mv.Date.Date > target) continue;
+            dr += mv.Debit;
+            cr += mv.Credit;
+            count++;
+        }
+        var delta = SessionDelta(baseSnap.LedgerName);
+        var drAdj = delta > 0m ? delta : 0m;
+        var crAdj = delta < 0m ? -delta : 0m;
+        var closing = Round(baseSnap.OpeningBalance + dr + drAdj - cr - crAdj);
+        return new LedgerTotalSnapshot
+        {
+            ClientId = baseSnap.ClientId,
+            FinancialYear = baseSnap.FinancialYear,
+            LedgerName = baseSnap.LedgerName,
+            ParentGroup = baseSnap.ParentGroup,
+            OpeningBalance = baseSnap.OpeningBalance,
+            TotalDebit = Round(dr + drAdj),
+            TotalCredit = Round(cr + crAdj),
+            ClosingBalance = closing,
+            AsOnDate = target,
+            DebitToDate = Round(dr + drAdj),
+            CreditToDate = Round(cr + crAdj),
+            BalanceAsOnDate = closing,
+            MovementCount = count,
+            MovementCountToDate = count
+        };
+    }
+
+    private IReadOnlyList<LedgerMovementDetail> ReadMovements(long clientId, string financialYear, string ledgerName, DateTime fromDate, DateTime toDate)
+    {
+        if (!IsUsingTallyAuthority)
+            return ledgerTotals.GetMovements(clientId, financialYear, ledgerName, fromDate, toDate) ?? [];
+        return tallyLedgerBook!.GetMovements(ledgerName)
+            .Where(item => item.Date.Date >= fromDate.Date && item.Date.Date <= toDate.Date)
+            .ToArray();
+    }
+
+    private LedgerTotalSnapshot ApplySessionDelta(LedgerTotalSnapshot snap)
+    {
+        var delta = SessionDelta(snap.LedgerName);
+        if (Math.Abs(delta) < Tolerance) return snap;
+        var drAdj = delta > 0m ? delta : 0m;
+        var crAdj = delta < 0m ? -delta : 0m;
+        var closing = Round(snap.ClosingBalance + delta);
+        return new LedgerTotalSnapshot
+        {
+            ClientId = snap.ClientId,
+            FinancialYear = snap.FinancialYear,
+            LedgerName = snap.LedgerName,
+            ParentGroup = snap.ParentGroup,
+            OpeningBalance = snap.OpeningBalance,
+            TotalDebit = Round(snap.TotalDebit + drAdj),
+            TotalCredit = Round(snap.TotalCredit + crAdj),
+            ClosingBalance = closing,
+            AsOnDate = snap.AsOnDate,
+            DebitToDate = Round(snap.DebitToDate + drAdj),
+            CreditToDate = Round(snap.CreditToDate + crAdj),
+            BalanceAsOnDate = closing,
+            MovementCount = snap.MovementCount + 1,
+            MovementCountToDate = snap.MovementCountToDate + 1
+        };
+    }
 
     public IReadOnlyList<AdvancedClosingLedgerRow> BuildLedgerRows(long clientId, string financialYear)
     {
-        return (ledgerTotals.GetAll(clientId, financialYear) ?? [])
+        return ReadAllSnapshots(clientId, financialYear)
             .Where(item => !string.IsNullOrWhiteSpace(item.LedgerName))
             .OrderBy(item => item.ParentGroup, StringComparer.OrdinalIgnoreCase)
             .ThenBy(item => item.LedgerName, StringComparer.OrdinalIgnoreCase)
@@ -136,7 +235,7 @@ public sealed class AdvancedClosingEntryPlanner(
         // Details replan and Create so a repeated run sees entries created moments earlier.
         // Fix32: this is a cache lookup for ONE ledger. GetAll rebuilt every ledger snapshot
         // on each selected-row replan and made Closure performance scale with screen size.
-        var liveRow = ledgerTotals.Get(clientId, financialYear, row.LedgerName);
+        var liveRow = GetLiveSnapshot(clientId, financialYear, row.LedgerName);
         if (liveRow is not null)
         {
             row.OpeningBalance = liveRow.OpeningBalance;
@@ -181,7 +280,7 @@ public sealed class AdvancedClosingEntryPlanner(
                 return;
             }
 
-            var movements = (ledgerTotals.GetMovements(clientId, financialYear, row.LedgerName, fyFrom, fyTo) ?? [])
+            var movements = ReadMovements(clientId, financialYear, row.LedgerName, fyFrom, fyTo)
                 .Where(item => !IsAdvancedClosingMovement(item))
                 .Where(item => IsPrimaryClosureSourceVoucherType(NormalizeVoucherType(item.VoucherType)))
                 .Where(item => !cashMode || NormalizeVoucherType(item.VoucherType).Equals(requiredCashSourceType, StringComparison.OrdinalIgnoreCase))
@@ -286,7 +385,7 @@ public sealed class AdvancedClosingEntryPlanner(
                 : fyTo;
             if (asOn < fyFrom) asOn = fyFrom;
             if (asOn > fyTo) asOn = fyTo;
-            var snapshot = ledgerTotals.Get(clientId, financialYear, row.LedgerName, asOn);
+            var snapshot = GetLiveSnapshot(clientId, financialYear, row.LedgerName, asOn);
             if (cashMode)
             {
                 var cashAsOnClosing = Round(snapshot?.ClosingBalance ?? row.ClosingBalance);
@@ -299,12 +398,12 @@ public sealed class AdvancedClosingEntryPlanner(
                     return;
                 }
             }
-            var sourceMovements = (ledgerTotals.GetMovements(clientId, financialYear, row.LedgerName, fyFrom, asOn) ?? [])
+            var sourceMovements = ReadMovements(clientId, financialYear, row.LedgerName, fyFrom, asOn)
                 .Where(item => !IsAdvancedClosingMovement(item))
                 .ToArray();
             // Year-end/manual closure must calculate the balance before any previously generated
             // Advanced Closure entries. Otherwise a partial prior run would be subtracted twice.
-            var balance = Round((snapshot?.OpeningBalance ?? 0m) + sourceMovements.Sum(item => item.Debit - item.Credit));
+            var balance = Round((snapshot?.OpeningBalance ?? 0m) + sourceMovements.Sum(item => item.Debit - item.Credit) + (IsUsingTallyAuthority ? SessionDelta(row.LedgerName) : 0m));
             if (Math.Abs(balance) >= Tolerance)
             {
                 var code = method.Equals("Manual Date", StringComparison.OrdinalIgnoreCase) ? "MANUAL" : "YEAR";
