@@ -33,6 +33,8 @@
                         <TextBlock Text="Closure Method" FontWeight="SemiBold"/>
                         <ComboBox x:Name="MethodBox" Margin="0,5,0,0" MinHeight="34" SelectionChanged="PlanSetting_Changed">
                             <ComboBoxItem Content="Year End"/>
+                            <ComboBoxItem Content="Monthly"/>
+                            <ComboBoxItem Content="Weekly"/>
                             <ComboBoxItem Content="Manual Date"/>
                             <ComboBoxItem Content="As Per Transaction Dates"/>
                         </ComboBox>
@@ -43,7 +45,7 @@
                     </StackPanel>
                     <StackPanel Grid.Column="2" Margin="0,0,12,0">
                         <TextBlock Text="Maximum Amount / Day" FontWeight="SemiBold"/>
-                        <TextBox x:Name="MaximumAmountBox" Margin="0,5,0,0" MinHeight="34" VerticalContentAlignment="Center" LostFocus="MaximumAmountBox_LostFocus" ToolTip="Leave blank for no daily amount limit. Disabled when Combined Year-End single entry is checked."/>
+                        <TextBox x:Name="MaximumAmountBox" Margin="0,5,0,0" MinHeight="34" VerticalContentAlignment="Center" LostFocus="MaximumAmountBox_LostFocus" ToolTip="Leave blank for no daily amount limit. Disabled when Combined single entry is checked."/>
                         <TextBlock Text="Blank = no limit" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0"/>
                     </StackPanel>
                     <StackPanel Grid.Column="3" Margin="0,0,12,0">
@@ -52,7 +54,7 @@
                             <RadioButton x:Name="CashMode" Content="Cash" GroupName="EntryMode" IsChecked="True" Checked="EntryMode_Changed" Margin="0,0,18,0"/>
                             <RadioButton x:Name="JournalMode" Content="Journal" GroupName="EntryMode" Checked="EntryMode_Changed"/>
                         </StackPanel>
-                        <TextBlock x:Name="CashModeHint" Text="Cash safety: Debtor Dr → Sales Receipt; Creditor Cr → Purchase Payment (unless Combined Year-End is checked)." FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,5,0,0" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="CashModeHint" Text="Cash safety: Debtor Dr → Sales Receipt; Creditor Cr → Purchase Payment (unless Combined multi-ledger is checked)." FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,5,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                     <StackPanel x:Name="JournalDefaultPanel" Grid.Column="4" Visibility="Collapsed">
                         <TextBlock x:Name="JournalDefaultHeading" Text="Default / Balancing Opposite Ledger" FontWeight="SemiBold"/>
@@ -60,7 +62,7 @@
                             <ComboBox x:Name="DefaultOppositeLedgerBox" IsEditable="True" IsTextSearchEnabled="True" MinHeight="34" MinWidth="250" SelectionChanged="DefaultOppositeLedgerBox_SelectionChanged" LostFocus="DefaultOppositeLedgerBox_LostFocus"/>
                             <Button x:Name="ApplyOppositeButton" Content="Apply to Selected" Margin="8,0,0,0" Padding="10,5" Click="ApplyOppositeToSelected_Click"/>
                         </StackPanel>
-                        <TextBlock x:Name="JournalDefaultHint" Text="In Separate mode each ledger can override this in Details; in Combined Year-End mode used only for any net Dr/Cr difference." FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="JournalDefaultHint" Text="In Separate mode each ledger can override this in Details; in Combined mode used only for any net Dr/Cr difference." FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                 </Grid>
 

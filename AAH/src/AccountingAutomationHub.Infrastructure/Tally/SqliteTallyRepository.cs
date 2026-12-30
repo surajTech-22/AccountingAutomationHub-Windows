@@ -2375,6 +2375,128 @@ public sealed class SqliteTallyRepository
         return result;
     }
 
+    /// <summary>
+    /// Returns every SourceKey currently proved present in the linked Tally company for
+    /// Dashboard export counts and month status tiles:
+    /// 1) TallyImportFingerprints (Status = 'Imported'),
+    /// 2) TallySourceBindings (State = 'Verified' with live TallyMasterId — covers vouchers
+    ///    that already existed in Tally and were matched/verified without a fresh write), and
+    /// 3) BankTallyExportLinks (for Bank Voucher with live TallyMasterId — covers Tally-split
+    ///    bank vouchers verified directly against Tally).
+    /// Any key whose binding is currently DeletedInTally/DeletedFromAah/Missing/Conflict
+    /// (without an active Verified binding) is excluded so deleted vouchers honestly show pending.
+    /// </summary>
+    public IReadOnlySet<string> GetDashboardVerifiedOrImportedSourceKeys(
+        long clientId,
+        string financialYear,
+        string companyKey,
+        string entityType)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var fy = (financialYear ?? string.Empty).Trim();
+        var key = (companyKey ?? string.Empty).Trim();
+        var type = (entityType ?? string.Empty).Trim();
+        if (clientId <= 0 || fy.Length == 0 || key.Length == 0 || type.Length == 0)
+            return result;
+
+        using var connection = OpenConnection();
+
+        void AddQueryKeys(string sql)
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("$ClientId", clientId);
+            cmd.Parameters.AddWithValue("$FinancialYear", fy);
+            cmd.Parameters.AddWithValue("$CompanyKey", key);
+            cmd.Parameters.AddWithValue("$EntityType", type);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var sk = reader.IsDBNull(0) ? string.Empty : reader.GetString(0).Trim();
+                if (sk.Length > 0) result.Add(sk);
+            }
+        }
+
+        AddQueryKeys("""
+            SELECT DISTINCT SourceKey
+            FROM TallyImportFingerprints
+            WHERE ClientId = $ClientId
+              AND FinancialYear = $FinancialYear
+              AND CompanyKey = $CompanyKey
+              AND EntityType = $EntityType
+              AND Status = 'Imported' COLLATE NOCASE;
+            """);
+
+        var verifiedBindings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT DISTINCT SourceKey
+                FROM TallySourceBindings
+                WHERE ClientId = $ClientId
+                  AND FinancialYear = $FinancialYear
+                  AND CompanyKey = $CompanyKey
+                  AND EntityType = $EntityType
+                  AND State = 'Verified' COLLATE NOCASE
+                  AND TRIM(COALESCE(TallyMasterId, '')) <> '';
+                """;
+            cmd.Parameters.AddWithValue("$ClientId", clientId);
+            cmd.Parameters.AddWithValue("$FinancialYear", fy);
+            cmd.Parameters.AddWithValue("$CompanyKey", key);
+            cmd.Parameters.AddWithValue("$EntityType", type);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var sk = reader.IsDBNull(0) ? string.Empty : reader.GetString(0).Trim();
+                if (sk.Length > 0)
+                {
+                    verifiedBindings.Add(sk);
+                    result.Add(sk);
+                }
+            }
+        }
+
+        if (type.Equals("Bank Voucher", StringComparison.OrdinalIgnoreCase))
+        {
+            AddQueryKeys("""
+                SELECT DISTINCT SourceKey
+                FROM BankTallyExportLinks
+                WHERE ClientId = $ClientId
+                  AND FinancialYear = $FinancialYear
+                  AND CompanyKey = $CompanyKey
+                  AND TRIM(COALESCE(TallyMasterId, '')) <> '';
+                """);
+        }
+
+        // If a voucher was explicitly marked deleted/missing/conflict in TallySourceBindings
+        // and does not have an active Verified binding, do not count stale fingerprints as imported.
+        using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT DISTINCT SourceKey
+                FROM TallySourceBindings
+                WHERE ClientId = $ClientId
+                  AND FinancialYear = $FinancialYear
+                  AND CompanyKey = $CompanyKey
+                  AND EntityType = $EntityType
+                  AND State IN ('DeletedInTally', 'DeletedFromAah', 'Missing', 'Conflict') COLLATE NOCASE;
+                """;
+            cmd.Parameters.AddWithValue("$ClientId", clientId);
+            cmd.Parameters.AddWithValue("$FinancialYear", fy);
+            cmd.Parameters.AddWithValue("$CompanyKey", key);
+            cmd.Parameters.AddWithValue("$EntityType", type);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var sk = reader.IsDBNull(0) ? string.Empty : reader.GetString(0).Trim();
+                if (sk.Length > 0 && !verifiedBindings.Contains(sk))
+                    result.Remove(sk);
+            }
+        }
+
+        return result;
+    }
+
     public (string MasterId, string Guid, string LastContentHash, string State)? GetSourceBinding(
         long clientId, string financialYear, string companyKey, string entityType, string sourceAnchor)
     {

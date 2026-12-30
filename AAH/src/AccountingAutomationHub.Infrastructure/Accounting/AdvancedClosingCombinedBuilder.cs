@@ -19,6 +19,22 @@ public static class AdvancedClosingCombinedBuilder
     public const string CombinedCashRunPrefix = "ADV-CLOSE|YEAR-MULTI-CASH|";
     private const decimal Tolerance = 0.005m;
 
+    public sealed record PeriodCutoff(
+        DateTime PeriodStart,
+        DateTime PeriodEnd,
+        string Label,
+        string Code);
+
+    public sealed record PeriodicLedgerSeries(
+        string LedgerName,
+        string GroupName,
+        decimal OpeningBalance,
+        IReadOnlyList<(DateTime Date, decimal SignedAmount)> Movements);
+
+    public sealed record PeriodicCombinedPlan(
+        PeriodCutoff Cutoff,
+        CombinedClosurePlan Plan);
+
     public sealed record CombinedClosureCandidate(
         string LedgerName,
         string GroupName,
@@ -43,6 +59,131 @@ public static class AdvancedClosingCombinedBuilder
         bool UsesCashNetting,
         string DeterministicToken,
         string Error);
+
+    public static IReadOnlyList<PeriodCutoff> BuildPeriodCutoffs(
+        DateTime fyFrom,
+        DateTime fyTo,
+        string method)
+    {
+        var start = fyFrom.Date;
+        var end = fyTo.Date;
+        if (end < start) return [];
+
+        if (method.Equals("Monthly", StringComparison.OrdinalIgnoreCase))
+        {
+            var list = new List<PeriodCutoff>(12);
+            var cursor = new DateTime(start.Year, start.Month, 1);
+            while (cursor <= end)
+            {
+                var pStart = cursor < start ? start : cursor;
+                var monthEnd = cursor.AddMonths(1).AddDays(-1);
+                var pEnd = monthEnd > end ? end : monthEnd;
+                list.Add(new PeriodCutoff(
+                    pStart,
+                    pEnd,
+                    pEnd.ToString("MMM yyyy", CultureInfo.InvariantCulture),
+                    $"MO-{pEnd:yyyyMM}"));
+                cursor = cursor.AddMonths(1);
+            }
+            return list;
+        }
+
+        if (method.Equals("Weekly", StringComparison.OrdinalIgnoreCase))
+        {
+            var list = new List<PeriodCutoff>(54);
+            var pStart = start;
+            while (pStart <= end)
+            {
+                // Close each week on Sunday (or FY end if earlier).
+                var daysUntilSunday = ((int)DayOfWeek.Sunday - (int)pStart.DayOfWeek + 7) % 7;
+                var weekEnd = pStart.AddDays(daysUntilSunday);
+                var pEnd = weekEnd > end ? end : weekEnd;
+                list.Add(new PeriodCutoff(
+                    pStart,
+                    pEnd,
+                    $"Wk {pEnd:dd.MM.yyyy}",
+                    $"WK-{pEnd:yyyyMMdd}"));
+                pStart = pEnd.AddDays(1);
+            }
+            return list;
+        }
+
+        return [new PeriodCutoff(start, end, "Year End", "YE")];
+    }
+
+    public static IReadOnlyList<PeriodicCombinedPlan> BuildPeriodicPlans(
+        long clientId,
+        string financialYear,
+        DateTime fyFrom,
+        DateTime fyTo,
+        string method,
+        bool isJournalMode,
+        string balancingLedger,
+        IReadOnlyList<PeriodicLedgerSeries> series)
+    {
+        var cutoffs = BuildPeriodCutoffs(fyFrom, fyTo, method);
+        if (cutoffs.Count == 0 || series is null || series.Count == 0)
+            return [];
+
+        var distinctSeries = series
+            .Where(s => !string.IsNullOrWhiteSpace(s.LedgerName))
+            .GroupBy(s => s.LedgerName.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Select(g => g.First())
+            .ToArray();
+
+        // Track running closing balance per ledger across sequential periods so each
+        // period closes ONLY the balance remaining at that cutoff and resets to 0.00
+        // (never double-closing earlier months/weeks!).
+        var running = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
+        var sortedMovements = new Dictionary<string, (DateTime Date, decimal SignedAmount)[]>(StringComparer.OrdinalIgnoreCase);
+        var moveIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in distinctSeries)
+        {
+            var name = item.LedgerName.Trim();
+            running[name] = Round(item.OpeningBalance);
+            sortedMovements[name] = (item.Movements ?? [])
+                .Where(m => m.Date.Date >= fyFrom.Date && m.Date.Date <= fyTo.Date && Math.Abs(m.SignedAmount) >= Tolerance)
+                .OrderBy(m => m.Date.Date)
+                .ToArray();
+            moveIndex[name] = 0;
+        }
+
+        var result = new List<PeriodicCombinedPlan>();
+        foreach (var cutoff in cutoffs)
+        {
+            var candidates = new List<CombinedClosureCandidate>();
+            foreach (var item in distinctSeries)
+            {
+                var name = item.LedgerName.Trim();
+                var mvs = sortedMovements[name];
+                var idx = moveIndex[name];
+                var bal = running[name];
+                while (idx < mvs.Length && mvs[idx].Date.Date <= cutoff.PeriodEnd)
+                {
+                    bal = Round(bal + mvs[idx].SignedAmount);
+                    idx++;
+                }
+                moveIndex[name] = idx;
+                running[name] = bal;
+
+                if (Math.Abs(bal) >= Tolerance)
+                    candidates.Add(new CombinedClosureCandidate(name, item.GroupName, bal));
+            }
+
+            if (candidates.Count == 0) continue;
+
+            var plan = BuildPlan(clientId, financialYear, cutoff.PeriodEnd, isJournalMode, balancingLedger, candidates);
+            if (plan.Legs.Count == 0) continue;
+
+            result.Add(new PeriodicCombinedPlan(cutoff, plan));
+
+            // Every ledger included in this period's voucher is closed back to 0.00 as of PeriodEnd.
+            foreach (var leg in plan.Legs)
+                running[leg.LedgerName] = 0m;
+        }
+
+        return result;
+    }
 
     public static CombinedClosurePlan BuildPlan(
         long clientId,
@@ -139,7 +280,9 @@ public static class AdvancedClosingCombinedBuilder
         DateTime closingDate,
         CombinedClosurePlan plan,
         string balancingLedger,
-        string createdBy)
+        string createdBy,
+        string? periodLabel = null,
+        string? periodCode = null)
     {
         if (!string.IsNullOrEmpty(plan.Error))
             throw new InvalidOperationException(plan.Error);
@@ -200,9 +343,11 @@ public static class AdvancedClosingCombinedBuilder
         if (Math.Abs(checkDr - checkCr) > Tolerance)
             throw new InvalidOperationException($"Combined Year-End Journal failed balance gate (Dr {checkDr:N2} vs Cr {checkCr:N2}).");
 
+        var resolvedLabel = string.IsNullOrWhiteSpace(periodLabel) ? "Year End" : periodLabel.Trim();
+        var resolvedCode = string.IsNullOrWhiteSpace(periodCode) ? "YE" : periodCode.Trim().ToUpperInvariant();
         var narration = plan.NeedsBalancingLedger
-            ? $"Being year-end combined closing adjustment of {plan.Legs.Count:N0} ledger(s) auto-balanced via {balancingLedger.Trim()} ({plan.BalancingAmount:N2} {plan.BalancingDrCr})."
-            : $"Being year-end combined self-balanced closing adjustment of {plan.Legs.Count:N0} ledger(s) ({checkDr:N2}).";
+            ? $"Being {resolvedLabel.ToLowerInvariant()} combined closing adjustment of {plan.Legs.Count:N0} ledger(s) auto-balanced via {balancingLedger.Trim()} ({plan.BalancingAmount:N2} {plan.BalancingDrCr})."
+            : $"Being {resolvedLabel.ToLowerInvariant()} combined self-balanced closing adjustment of {plan.Legs.Count:N0} ledger(s) ({checkDr:N2}).";
 
         return new JournalVoucher
         {
@@ -211,12 +356,12 @@ public static class AdvancedClosingCombinedBuilder
             PeriodKey = periodKey,
             PeriodLabel = GstJournalGenerationService.PeriodLabel(periodKey, "Monthly"),
             VoucherDate = date,
-            VoucherNumber = $"ACLOSE-YE-{plan.DeterministicToken}",
+            VoucherNumber = $"ACLOSE-{resolvedCode}-{plan.DeterministicToken}",
             VoucherType = "Journal",
             Narration = narration,
             GenerationMode = "Manual",
             WorkflowStatus = "Ready",
-            ReferenceNumber = "Year End Multi-Ledger",
+            ReferenceNumber = $"{resolvedLabel} Multi-Ledger",
             SourceRunId = $"{CombinedJournalRunPrefix}{plan.DeterministicToken}",
             SourceJobId = "MULTI-001",
             CreatedBy = string.IsNullOrWhiteSpace(createdBy) ? Environment.UserName : createdBy,
@@ -233,7 +378,8 @@ public static class AdvancedClosingCombinedBuilder
         DateTime closingDate,
         CombinedClosurePlan plan,
         string cashLedger,
-        string createdBy)
+        string createdBy,
+        string? periodLabel = null)
     {
         if (!string.IsNullOrEmpty(plan.Error))
             throw new InvalidOperationException(plan.Error);
@@ -246,7 +392,8 @@ public static class AdvancedClosingCombinedBuilder
         var groupJobId = $"{CombinedCashJobPrefix}{plan.DeterministicToken}";
         var prefix = plan.EffectiveVoucherType.Equals("Payment", StringComparison.OrdinalIgnoreCase) ? "CMP" : "CMR";
         var reference = $"{prefix}-{plan.DeterministicToken}";
-        var narration = $"Being year-end combined {plan.EffectiveVoucherType.ToLowerInvariant()} closing of {plan.Legs.Count:N0} ledger(s) (Net Cash {plan.BalancingAmount:N2} {plan.BalancingDrCr}).";
+        var resolvedLabel = string.IsNullOrWhiteSpace(periodLabel) ? "year-end" : periodLabel.Trim().ToLowerInvariant();
+        var narration = $"Being {resolvedLabel} combined {plan.EffectiveVoucherType.ToLowerInvariant()} closing of {plan.Legs.Count:N0} ledger(s) (Net Cash {plan.BalancingAmount:N2} {plan.BalancingDrCr}).";
 
         var records = new List<CashEntryRecord>(plan.Legs.Count);
         var ordered = plan.Legs

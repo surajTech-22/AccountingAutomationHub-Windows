@@ -57,7 +57,8 @@ internal static class AccountingModuleRegressionTests
         TestV400785CombinedYearEndMultiLedgerJournalAndCashClosure();
         TestV400787TallyToBalanceSheetLiveLinkageAndRenameSync();
         TestV400788DuplicateShadowDisambiguationAndAtomicCombinedCash();
-        Console.WriteLine("PASS all v4.0.0.788 Accounting module infrastructure regression tests.");
+        TestV400789DashboardVerifiedCountsAndMonthlyWeeklyClosure();
+        Console.WriteLine("PASS all v4.0.0.789 Accounting module infrastructure regression tests.");
     }
 
     private static void TestGstJournalManualSalesCessAndRule88ASetOff()
@@ -1888,6 +1889,142 @@ internal static class AccountingModuleRegressionTests
                 "AdvancedClosingEntryWindow must pre-validate all combined cash rows atomically (save: false) and clean up broken partial batches.");
 
             Console.WriteLine("PASS v4.0.0.788 Duplicate shadow disambiguation and atomic combined Year-End Cash save.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void TestV400789DashboardVerifiedCountsAndMonthlyWeeklyClosure()
+    {
+        // 1. Verify Monthly & Weekly periodic combined multi-ledger builder (running balance reset, zero-period skip, exact total closure)
+        var fyFrom = new DateTime(2025, 4, 1);
+        var fyTo = new DateTime(2026, 3, 31);
+        var monthCutoffs = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildPeriodCutoffs(fyFrom, fyTo, "Monthly");
+        Check(monthCutoffs.Count == 12 && monthCutoffs[0].PeriodEnd == new DateTime(2025, 4, 30) && monthCutoffs[^1].PeriodEnd == fyTo,
+            $"Expected 12 Monthly cutoffs Apr 2025..Mar 2026, got {monthCutoffs.Count}.");
+        var weekCutoffs = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildPeriodCutoffs(fyFrom, fyTo, "Weekly");
+        Check(weekCutoffs.Count >= 52 && weekCutoffs.Count <= 54 && weekCutoffs[0].PeriodEnd.DayOfWeek == DayOfWeek.Sunday && weekCutoffs[^1].PeriodEnd == fyTo,
+            $"Expected 52-54 Weekly cutoffs ending Sundays + 31-Mar, got {weekCutoffs.Count}.");
+
+        // Ledger A: Opening 10,000 Dr + Apr-10 5,000 Dr + Jun-15 8,000 Dr (May is zero!)
+        // Ledger B: Opening 0 + Apr-20 4,000 Cr + Jun-18 12,000 Cr (opposite side!)
+        var series = new[]
+        {
+            new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.PeriodicLedgerSeries(
+                "Debtor A", "Sundry Debtors", 10000m,
+                [(new DateTime(2025, 4, 10), 5000m), (new DateTime(2025, 6, 15), 8000m)]),
+            new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.PeriodicLedgerSeries(
+                "Creditor B", "Sundry Creditors", 0m,
+                [(new DateTime(2025, 4, 20), -4000m), (new DateTime(2025, 6, 18), -12000m)])
+        };
+
+        // Monthly Combined Cash:
+        // - Apr 30: Debtor A (15,000 Dr -> Cr 15,000) & Creditor B (-4,000 Cr -> Dr 4,000) => Receipt, Net Cash 11,000 Dr
+        // - May 31: 0 balance on both -> SKIPPED!
+        // - Jun 30: ONLY incremental Jun balances: Debtor A (8,000 Dr -> Cr 8,000) & Creditor B (-12,000 Cr -> Dr 12,000) => Payment, Net Cash 4,000 Cr
+        var monthlyPlans = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildPeriodicPlans(
+            1, "2025-26", fyFrom, fyTo, "Monthly", isJournalMode: false, balancingLedger: "Cash", series);
+        Check(monthlyPlans.Count == 2, $"Expected exactly 2 non-zero Monthly vouchers (Apr + Jun), got {monthlyPlans.Count}.");
+        Check(monthlyPlans[0].Cutoff.PeriodEnd == new DateTime(2025, 4, 30) &&
+              monthlyPlans[0].Plan.EffectiveVoucherType == "Receipt" &&
+              monthlyPlans[0].Plan.TotalCr == 15000m && monthlyPlans[0].Plan.TotalDr == 4000m &&
+              monthlyPlans[0].Plan.BalancingAmount == 11000m && monthlyPlans[0].Plan.BalancingDrCr == "Dr",
+            $"Unexpected Apr Monthly plan: {monthlyPlans[0].Plan.EffectiveVoucherType} Dr={monthlyPlans[0].Plan.TotalDr} Cr={monthlyPlans[0].Plan.TotalCr} Bal={monthlyPlans[0].Plan.BalancingAmount} {monthlyPlans[0].Plan.BalancingDrCr}.");
+        Check(monthlyPlans[1].Cutoff.PeriodEnd == new DateTime(2025, 6, 30) &&
+              monthlyPlans[1].Plan.EffectiveVoucherType == "Payment" &&
+              monthlyPlans[1].Plan.TotalCr == 8000m && monthlyPlans[1].Plan.TotalDr == 12000m &&
+              monthlyPlans[1].Plan.BalancingAmount == 4000m && monthlyPlans[1].Plan.BalancingDrCr == "Cr",
+            $"Unexpected Jun Monthly plan (running balance must reset after Apr!): {monthlyPlans[1].Plan.EffectiveVoucherType} Dr={monthlyPlans[1].Plan.TotalDr} Cr={monthlyPlans[1].Plan.TotalCr} Bal={monthlyPlans[1].Plan.BalancingAmount} {monthlyPlans[1].Plan.BalancingDrCr}.");
+
+        // Weekly Combined Journal:
+        // Apr 6 (OB 10,000), Apr 13 (+5,000), Apr 20 (-4,000), Jun 15 (+8,000), Jun 22 (-12,000) => 5 distinct non-zero weeks!
+        var weeklyPlans = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildPeriodicPlans(
+            1, "2025-26", fyFrom, fyTo, "Weekly", isJournalMode: true, balancingLedger: "Capital Account", series);
+        Check(weeklyPlans.Count == 5, $"Expected 5 non-zero Weekly vouchers, got {weeklyPlans.Count}.");
+        var sumDebtorAClosed = weeklyPlans.SelectMany(p => p.Plan.Legs).Where(l => l.LedgerName == "Debtor A").Sum(l => l.DrCr == "Cr" ? l.Amount : -l.Amount);
+        var sumCreditorBClosed = weeklyPlans.SelectMany(p => p.Plan.Legs).Where(l => l.LedgerName == "Creditor B").Sum(l => l.DrCr == "Dr" ? l.Amount : -l.Amount);
+        Check(sumDebtorAClosed == 23000m && sumCreditorBClosed == 16000m,
+            $"Weekly reversals must sum to exact FY balances (23,000 & 16,000), got {sumDebtorAClosed} & {sumCreditorBClosed}.");
+
+        // 2. Verify SqliteTallyRepository.GetDashboardVerifiedOrImportedSourceKeys union & deletion exclusion
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-fa-dash789-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+
+            var clients = new SqliteClientRepository(dbPath);
+            clients.Initialize();
+            var client = clients.Save(new ClientProfile
+            {
+                ClientCode = "DASH789",
+                ClientName = "Dashboard Verified Count Test",
+                Gstin = "29AAQCM7513B1ZC",
+                FinancialYear = "2025-26"
+            });
+
+            var tallyRepo = new SqliteTallyRepository();
+            tallyRepo.Initialize();
+            new SqliteBankingRepository().Initialize();
+            var clientId = client.Id;
+            const string fy = "2025-26";
+            const string ck = "COMP-KEY-789";
+
+            // Seed: 1 Fingerprint-only, 1 TallySourceBindings Verified (no fingerprint!), 1 BankTallyExportLinks split (no binding!), 1 DeletedInTally
+            using (var con = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadWriteCreate, Cache = SqliteCacheMode.Private }.ToString()))
+            {
+                con.Open();
+                using var cmd = con.CreateCommand();
+                cmd.CommandText = $"""
+                    INSERT INTO TallyImportFingerprints(ClientId,FinancialYear,CompanyKey,EntityType,SourceKey,ContentHash,Status,ResponseSummary,FirstSeenUtc,LastSeenUtc,SeenCount)
+                    VALUES
+                      ({clientId},'2025-26','COMP-KEY-789','Sales Voucher','AAH|SALES|789|2025-26|SALES|20250410||INV-1','h1','Imported','ok','2026-12-30T00:00:00Z','2026-12-30T00:00:00Z',1),
+                      ({clientId},'2025-26','COMP-KEY-789','Sales Voucher','AAH|SALES|789|2025-26|SALES|20250412||INV-DEL','h3','Imported','ok','2026-12-30T00:00:00Z','2026-12-30T00:00:00Z',1);
+                    INSERT INTO TallySourceBindings(ClientId,FinancialYear,CompanyKey,EntityType,SourceAnchor,SourceKey,TallyMasterId,TallyGuid,LastContentHash,State,LastResponse,UpdatedUtc)
+                    VALUES
+                      ({clientId},'2025-26','COMP-KEY-789','Sales Voucher','AAH|SALES|789|2025-26|PID:2','AAH|SALES|789|2025-26|SALES|20250411||INV-2','501','g-501','h2','Verified','matched','2026-12-30T00:00:00Z'),
+                      ({clientId},'2025-26','COMP-KEY-789','Sales Voucher','AAH|SALES|789|2025-26|PID:3','AAH|SALES|789|2025-26|SALES|20250412||INV-DEL','502','g-502','h3','DeletedInTally','deleted','2026-12-30T00:00:00Z'),
+                      ({clientId},'2025-26','COMP-KEY-789','Bank Voucher','AAH-BANK:789:2025-26:BTX-1','AAH-BANK:789:2025-26:BTX-1','601','g-601','hb1','Verified','matched','2026-12-30T00:00:00Z');
+                    INSERT INTO BankTallyExportLinks(ClientId,FinancialYear,TransactionId,SourceKey,CompanyKey,TallyMasterId,VerifiedUtc,LastVoucherType,LastBankLedger,LastCounterpartLedger)
+                    VALUES
+                      ({clientId},'2025-26',9002,'AAH-BANK:789:2025-26:BTX-SPLIT','COMP-KEY-789','602','2026-12-30T00:00:00Z','Payment','HDFC','__TALLY_SPLIT__:A | B');
+                    """;
+                cmd.ExecuteNonQuery();
+            }
+
+            var salesKeys = tallyRepo.GetDashboardVerifiedOrImportedSourceKeys(clientId, fy, ck, "Sales Voucher");
+            Check(salesKeys.Contains("AAH|SALES|789|2025-26|SALES|20250410||INV-1") &&
+                  salesKeys.Contains("AAH|SALES|789|2025-26|SALES|20250411||INV-2") &&
+                  !salesKeys.Contains("AAH|SALES|789|2025-26|SALES|20250412||INV-DEL"),
+                $"Sales dashboard keys mismatch: count={salesKeys.Count} keys=[{string.Join(", ", salesKeys)}].");
+
+            var bankKeys = tallyRepo.GetDashboardVerifiedOrImportedSourceKeys(clientId, fy, ck, "Bank Voucher");
+            Check(bankKeys.Contains("AAH-BANK:789:2025-26:BTX-1") &&
+                  bankKeys.Contains("AAH-BANK:789:2025-26:BTX-SPLIT"),
+                $"Bank dashboard keys must include both Verified bindings and Tally-split BankTallyExportLinks; got [{string.Join(", ", bankKeys)}].");
+
+            // 3. Verify DashboardViewModel & AdvancedClosingEntryWindow contracts
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "AAH", "src")))
+                dir = dir.Parent;
+            Check(dir is not null, "Could not locate repository root for v4.0.0.789 contracts.");
+            var desktopDir = Path.Combine(dir!.FullName, "AAH", "src", "AccountingAutomationHub.Desktop");
+            var dashVm = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "DashboardViewModel.cs"));
+            var closingXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "AdvancedClosingEntryWindow.xaml"));
+            Check(dashVm.Contains("GetDashboardVerifiedOrImportedSourceKeys", StringComparison.Ordinal) &&
+                  dashVm.Contains("CombinedCashJobPrefix", StringComparison.Ordinal),
+                "DashboardViewModel must use GetDashboardVerifiedOrImportedSourceKeys and group CombinedCashJobPrefix rows.");
+            Check(closingXaml.Contains("<ComboBoxItem Content=\"Monthly\"/>", StringComparison.Ordinal) &&
+                  closingXaml.Contains("<ComboBoxItem Content=\"Weekly\"/>", StringComparison.Ordinal),
+                "AdvancedClosingEntryWindow MethodBox must expose Monthly and Weekly closure options.");
+
+            Console.WriteLine("PASS v4.0.0.789 Dashboard verified counts (incl. grouped Cash) and Monthly/Weekly Combined & Separate Closure.");
         }
         finally
         {

@@ -2373,12 +2373,12 @@ public sealed class DashboardViewModel :
         {
             try
             {
-                importedBank = _tallyRepository.GetImportedSourceKeys(client.Id, client.FinancialYear, link.CompanyKey, "Bank Voucher");
-                importedPurchases = _tallyRepository.GetImportedSourceKeys(client.Id, client.FinancialYear, link.CompanyKey, "Purchase Voucher");
-                importedSales = _tallyRepository.GetImportedSourceKeys(client.Id, client.FinancialYear, link.CompanyKey, "Sales Voucher");
-                importedCash = _tallyRepository.GetImportedSourceKeys(client.Id, client.FinancialYear, link.CompanyKey, "Cash Voucher");
-                importedJournals = _tallyRepository.GetImportedSourceKeys(client.Id, client.FinancialYear, link.CompanyKey, "Manual Journal")
-                    .Concat(_tallyRepository.GetImportedSourceKeys(client.Id, client.FinancialYear, link.CompanyKey, "GST Journal"))
+                importedBank = _tallyRepository.GetDashboardVerifiedOrImportedSourceKeys(client.Id, client.FinancialYear, link.CompanyKey, "Bank Voucher");
+                importedPurchases = _tallyRepository.GetDashboardVerifiedOrImportedSourceKeys(client.Id, client.FinancialYear, link.CompanyKey, "Purchase Voucher");
+                importedSales = _tallyRepository.GetDashboardVerifiedOrImportedSourceKeys(client.Id, client.FinancialYear, link.CompanyKey, "Sales Voucher");
+                importedCash = _tallyRepository.GetDashboardVerifiedOrImportedSourceKeys(client.Id, client.FinancialYear, link.CompanyKey, "Cash Voucher");
+                importedJournals = _tallyRepository.GetDashboardVerifiedOrImportedSourceKeys(client.Id, client.FinancialYear, link.CompanyKey, "Manual Journal")
+                    .Concat(_tallyRepository.GetDashboardVerifiedOrImportedSourceKeys(client.Id, client.FinancialYear, link.CompanyKey, "GST Journal"))
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
             }
             catch { }
@@ -2632,12 +2632,22 @@ public sealed class DashboardViewModel :
         ClientProfile client,
         IEnumerable<CashEntryRecord> records,
         DateTime from,
-        DateTime to) =>
-        records
+        DateTime to)
+    {
+        var multiCashPrefix = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedCashJobPrefix;
+        return records
             .Where(row => IsInside(row.EntryDate, from, to) &&
                           row.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase))
             .Select(row =>
             {
+                var jobId = (row.SourceJobId ?? string.Empty).Trim();
+                // Combined multi-ledger Closure Cash (ACLOSE-MULTI-CASH:*) and grouped Recurring Cash
+                // (R23-CASH:*) export as ONE single Tally voucher per SourceJobId + date.
+                if (jobId.StartsWith(multiCashPrefix, StringComparison.OrdinalIgnoreCase) ||
+                    jobId.StartsWith("R23-CASH:", StringComparison.OrdinalIgnoreCase))
+                {
+                    return $"AAH|CASH|{client.Id}|{client.FinancialYear}|{jobId}|{row.EntryDate:yyyyMMdd}";
+                }
                 var identity = row.EntryId.Trim().Length > 0
                     ? row.EntryId.Trim()
                     : row.Id.ToString(CultureInfo.InvariantCulture);
@@ -2645,6 +2655,7 @@ public sealed class DashboardViewModel :
             })
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
 
     private static IReadOnlyList<string> BuildJournalSourceKeys(
         ClientProfile client,
@@ -5141,15 +5152,15 @@ public sealed class DashboardViewModel :
         try
         {
             return module.Equals("Bank", StringComparison.OrdinalIgnoreCase)
-                ? _tallyRepository.GetImportedSourceKeys(client.Id, client.FinancialYear, companyKey, "Bank Voucher")
+                ? _tallyRepository.GetDashboardVerifiedOrImportedSourceKeys(client.Id, client.FinancialYear, companyKey, "Bank Voucher")
                 : module.Equals("Purchase", StringComparison.OrdinalIgnoreCase)
-                    ? _tallyRepository.GetImportedSourceKeys(client.Id, client.FinancialYear, companyKey, "Purchase Voucher")
+                    ? _tallyRepository.GetDashboardVerifiedOrImportedSourceKeys(client.Id, client.FinancialYear, companyKey, "Purchase Voucher")
                 : module.Equals("Sales", StringComparison.OrdinalIgnoreCase)
-                    ? _tallyRepository.GetImportedSourceKeys(client.Id, client.FinancialYear, companyKey, "Sales Voucher")
+                    ? _tallyRepository.GetDashboardVerifiedOrImportedSourceKeys(client.Id, client.FinancialYear, companyKey, "Sales Voucher")
                 : module.Equals("Cash", StringComparison.OrdinalIgnoreCase)
-                    ? _tallyRepository.GetImportedSourceKeys(client.Id, client.FinancialYear, companyKey, "Cash Voucher")
-                : _tallyRepository.GetImportedSourceKeys(client.Id, client.FinancialYear, companyKey, "Manual Journal")
-                    .Concat(_tallyRepository.GetImportedSourceKeys(client.Id, client.FinancialYear, companyKey, "GST Journal"))
+                    ? _tallyRepository.GetDashboardVerifiedOrImportedSourceKeys(client.Id, client.FinancialYear, companyKey, "Cash Voucher")
+                : _tallyRepository.GetDashboardVerifiedOrImportedSourceKeys(client.Id, client.FinancialYear, companyKey, "Manual Journal")
+                    .Concat(_tallyRepository.GetDashboardVerifiedOrImportedSourceKeys(client.Id, client.FinancialYear, companyKey, "GST Journal"))
                     .ToHashSet(StringComparer.OrdinalIgnoreCase);
         }
         catch
