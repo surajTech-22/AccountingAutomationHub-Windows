@@ -65,7 +65,19 @@ public sealed class CashEntryService(IBankingRepository repository,SqliteMasterR
         if(commonMatches?.Length==1) entry.CommonLedger=commonMatches[0].Name.Trim();
         var isContra=errors.Count==0&&IsCashOrBank(entryGroup)&&IsCashOrBank(commonGroup);
         entry.MappedMasterLedger=entryMatches?.Length==1?entry.EntryLedger:string.Empty;
-        entry.VoucherType=errors.Count>0?string.Empty:isContra?"Contra":IsCashOrBank(commonGroup)?entry.Debit>0?"Payment":"Receipt":"Journal";
+        var isCombinedCashClosure = !string.IsNullOrWhiteSpace(entry.SourceJobId) &&
+            entry.SourceJobId.StartsWith(AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedCashJobPrefix, StringComparison.Ordinal) &&
+            (entry.VoucherType.Equals("Payment", StringComparison.OrdinalIgnoreCase) ||
+             entry.VoucherType.Equals("Receipt", StringComparison.OrdinalIgnoreCase));
+        entry.VoucherType = errors.Count > 0
+            ? string.Empty
+            : isContra
+                ? "Contra"
+                : isCombinedCashClosure
+                    ? (entry.VoucherType.Equals("Payment", StringComparison.OrdinalIgnoreCase) ? "Payment" : "Receipt")
+                    : IsCashOrBank(commonGroup)
+                        ? (entry.Debit > 0 ? "Payment" : "Receipt")
+                        : "Journal";
         entry.Status=errors.Count==0?"Ready":string.Join("; ",errors);
         entry.CreatedBy = string.IsNullOrWhiteSpace(entry.CreatedBy) ? Environment.UserName : entry.CreatedBy;
         if (!entry.WorkflowStatus.Equals("Approved", StringComparison.OrdinalIgnoreCase))

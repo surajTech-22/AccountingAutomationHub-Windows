@@ -2336,6 +2336,11 @@ public sealed class DashboardViewModel :
         var selectedSalesKeys = SalesTallyExportMonths.Where(item => item.IsSelected).Select(item => item.PeriodKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var selectedCashKeys = CashTallyExportMonths.Where(item => item.IsSelected).Select(item => item.PeriodKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var selectedJournalKeys = JournalTallyExportMonths.Where(item => item.IsSelected).Select(item => item.PeriodKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var previousPopulatedBankKeys = BankTallyExportMonths.Where(item => item.SourceCount > 0).Select(item => item.PeriodKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var previousPopulatedPurchaseKeys = PurchaseTallyExportMonths.Where(item => item.SourceCount > 0).Select(item => item.PeriodKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var previousPopulatedSalesKeys = SalesTallyExportMonths.Where(item => item.SourceCount > 0).Select(item => item.PeriodKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var previousPopulatedCashKeys = CashTallyExportMonths.Where(item => item.SourceCount > 0).Select(item => item.PeriodKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var previousPopulatedJournalKeys = JournalTallyExportMonths.Where(item => item.SourceCount > 0).Select(item => item.PeriodKey).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var bankSelectionSaved = !isNewClient;
         var purchaseSelectionSaved = !isNewClient;
         var salesSelectionSaved = !isNewClient;
@@ -2384,6 +2389,22 @@ public sealed class DashboardViewModel :
             catch { }
         }
 
+        bool ShouldSelectExportMonth(
+            TallyExportMonthOption option,
+            bool selectionSaved,
+            HashSet<string> selectedKeys,
+            HashSet<string> previousPopulatedKeys)
+        {
+            if (option.SourceCount <= 0) return false;
+            if (!selectionSaved) return _selectAllExportMonths;
+            if (selectedKeys.Contains(option.PeriodKey)) return true;
+            // When a previously empty month gains new source rows during the session
+            // (e.g. an April closure voucher added after Cash previously started in May),
+            // auto-select it if other months are already selected or Select All is on.
+            var newlyPopulated = !isNewClient && !previousPopulatedKeys.Contains(option.PeriodKey);
+            return newlyPopulated && (selectedKeys.Count > 0 || _selectAllExportMonths);
+        }
+
         for (var index = 0; index < 12; index++)
         {
             var from = fyFrom.AddMonths(index); var to = from.AddMonths(1).AddDays(-1);
@@ -2395,11 +2416,11 @@ public sealed class DashboardViewModel :
             var sale = BuildTallyExportMonthOption(index, from, to, BuildSalesSourceKeys(client, sales, from, to), importedSales);
             var cash = BuildTallyExportMonthOption(index, from, to, BuildCashSourceKeys(client, cashEntries, from, to), importedCash);
             var journal = BuildTallyExportMonthOption(index, from, to, BuildJournalSourceKeys(client, journals, from, to), importedJournals);
-            bank.IsSelected = bankSelectionSaved ? selectedBankKeys.Contains(bank.PeriodKey) : _selectAllExportMonths && bank.SourceCount > 0;
-            purchase.IsSelected = purchaseSelectionSaved ? selectedPurchaseKeys.Contains(purchase.PeriodKey) : _selectAllExportMonths && purchase.SourceCount > 0;
-            sale.IsSelected = salesSelectionSaved ? selectedSalesKeys.Contains(sale.PeriodKey) : _selectAllExportMonths && sale.SourceCount > 0;
-            cash.IsSelected = cashSelectionSaved ? selectedCashKeys.Contains(cash.PeriodKey) : _selectAllExportMonths && cash.SourceCount > 0;
-            journal.IsSelected = journalSelectionSaved ? selectedJournalKeys.Contains(journal.PeriodKey) : _selectAllExportMonths && journal.SourceCount > 0;
+            bank.IsSelected = ShouldSelectExportMonth(bank, bankSelectionSaved, selectedBankKeys, previousPopulatedBankKeys);
+            purchase.IsSelected = ShouldSelectExportMonth(purchase, purchaseSelectionSaved, selectedPurchaseKeys, previousPopulatedPurchaseKeys);
+            sale.IsSelected = ShouldSelectExportMonth(sale, salesSelectionSaved, selectedSalesKeys, previousPopulatedSalesKeys);
+            cash.IsSelected = ShouldSelectExportMonth(cash, cashSelectionSaved, selectedCashKeys, previousPopulatedCashKeys);
+            journal.IsSelected = ShouldSelectExportMonth(journal, journalSelectionSaved, selectedJournalKeys, previousPopulatedJournalKeys);
             BankTallyExportMonths.Add(bank); PurchaseTallyExportMonths.Add(purchase); SalesTallyExportMonths.Add(sale);
             CashTallyExportMonths.Add(cash); JournalTallyExportMonths.Add(journal);
         }

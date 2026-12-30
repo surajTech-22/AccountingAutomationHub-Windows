@@ -111,6 +111,84 @@ public static class AdvancedClosingCombinedBuilder
         return [new PeriodCutoff(start, end, "Year End", "YE")];
     }
 
+    /// <summary>
+    /// Computes future-safe periodic closing allocations for a single ledger across ordered
+    /// period cutoffs.
+    /// Rules:
+    /// 1. If the ledger's net FY closing balance is already 0.00, returns all zeros (never
+    ///    churns already-settled or previously closed ledgers).
+    /// 2. Every non-zero period allocation has the EXACT SAME sign as the final FY closing
+    ///    balance and never exceeds the balance available at that cutoff or prematurely
+    ///    closes balances that a later Bank/Voucher settlement naturally offsets.
+    /// 3. The sum of all period allocations equals the ledger's final FY closing balance.
+    /// </summary>
+    public static decimal[] ComputePeriodicAllocations(
+        decimal openingBalance,
+        IReadOnlyList<(DateTime Date, decimal SignedAmount)> movements,
+        IReadOnlyList<PeriodCutoff> cutoffs)
+    {
+        var allocations = new decimal[cutoffs.Count];
+        if (cutoffs.Count == 0) return allocations;
+
+        var fyFrom = cutoffs[0].PeriodStart;
+        var fyTo = cutoffs[^1].PeriodEnd;
+        var sorted = (movements ?? [])
+            .Where(m => m.Date.Date >= fyFrom && m.Date.Date <= fyTo && Math.Abs(m.SignedAmount) >= Tolerance)
+            .OrderBy(m => m.Date.Date)
+            .ToArray();
+
+        var rawBalances = new decimal[cutoffs.Count];
+        var running = Round(openingBalance);
+        var idx = 0;
+        for (var i = 0; i < cutoffs.Count; i++)
+        {
+            var end = cutoffs[i].PeriodEnd;
+            while (idx < sorted.Length && sorted[idx].Date.Date <= end)
+            {
+                running = Round(running + sorted[idx].SignedAmount);
+                idx++;
+            }
+            rawBalances[i] = running;
+        }
+
+        var finalClosing = rawBalances[^1];
+        if (Math.Abs(finalClosing) < Tolerance)
+            return allocations;
+
+        var safeCeiling = new decimal[cutoffs.Count];
+        if (finalClosing > 0m)
+        {
+            var minSoFar = finalClosing;
+            for (var i = cutoffs.Count - 1; i >= 0; i--)
+            {
+                if (rawBalances[i] < minSoFar) minSoFar = rawBalances[i];
+                safeCeiling[i] = minSoFar > 0m ? Round(minSoFar) : 0m;
+            }
+        }
+        else
+        {
+            var maxSoFar = finalClosing;
+            for (var i = cutoffs.Count - 1; i >= 0; i--)
+            {
+                if (rawBalances[i] > maxSoFar) maxSoFar = rawBalances[i];
+                safeCeiling[i] = maxSoFar < 0m ? Round(maxSoFar) : 0m;
+            }
+        }
+
+        var closedSoFar = 0m;
+        for (var i = 0; i < cutoffs.Count; i++)
+        {
+            var delta = Round(safeCeiling[i] - closedSoFar);
+            if (Math.Abs(delta) >= Tolerance)
+            {
+                allocations[i] = delta;
+                closedSoFar = Round(closedSoFar + delta);
+            }
+        }
+
+        return allocations;
+    }
+
     public static IReadOnlyList<PeriodicCombinedPlan> BuildPeriodicPlans(
         long clientId,
         string financialYear,
@@ -131,43 +209,27 @@ public static class AdvancedClosingCombinedBuilder
             .Select(g => g.First())
             .ToArray();
 
-        // Track running closing balance per ledger across sequential periods so each
-        // period closes ONLY the balance remaining at that cutoff and resets to 0.00
-        // (never double-closing earlier months/weeks!).
-        var running = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
-        var sortedMovements = new Dictionary<string, (DateTime Date, decimal SignedAmount)[]>(StringComparer.OrdinalIgnoreCase);
-        var moveIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        foreach (var item in distinctSeries)
+        // Precompute future-safe periodic allocations per ledger so each period closes
+        // ONLY the share of that ledger's actual net FY closing balance that has permanently
+        // arisen by PeriodEnd (never touching 0.00-closing ledgers and never creating fake
+        // opposite-side refunds when a later Bank receipt/payment settles earlier invoices).
+        var perLedgerAllocations = new (PeriodicLedgerSeries Series, decimal[] Allocations)[distinctSeries.Length];
+        for (var s = 0; s < distinctSeries.Length; s++)
         {
-            var name = item.LedgerName.Trim();
-            running[name] = Round(item.OpeningBalance);
-            sortedMovements[name] = (item.Movements ?? [])
-                .Where(m => m.Date.Date >= fyFrom.Date && m.Date.Date <= fyTo.Date && Math.Abs(m.SignedAmount) >= Tolerance)
-                .OrderBy(m => m.Date.Date)
-                .ToArray();
-            moveIndex[name] = 0;
+            var item = distinctSeries[s];
+            perLedgerAllocations[s] = (item, ComputePeriodicAllocations(item.OpeningBalance, item.Movements, cutoffs));
         }
 
         var result = new List<PeriodicCombinedPlan>();
-        foreach (var cutoff in cutoffs)
+        for (var i = 0; i < cutoffs.Count; i++)
         {
+            var cutoff = cutoffs[i];
             var candidates = new List<CombinedClosureCandidate>();
-            foreach (var item in distinctSeries)
+            foreach (var (item, allocations) in perLedgerAllocations)
             {
-                var name = item.LedgerName.Trim();
-                var mvs = sortedMovements[name];
-                var idx = moveIndex[name];
-                var bal = running[name];
-                while (idx < mvs.Length && mvs[idx].Date.Date <= cutoff.PeriodEnd)
-                {
-                    bal = Round(bal + mvs[idx].SignedAmount);
-                    idx++;
-                }
-                moveIndex[name] = idx;
-                running[name] = bal;
-
+                var bal = allocations[i];
                 if (Math.Abs(bal) >= Tolerance)
-                    candidates.Add(new CombinedClosureCandidate(name, item.GroupName, bal));
+                    candidates.Add(new CombinedClosureCandidate(item.LedgerName.Trim(), item.GroupName, bal));
             }
 
             if (candidates.Count == 0) continue;
@@ -176,10 +238,6 @@ public static class AdvancedClosingCombinedBuilder
             if (plan.Legs.Count == 0) continue;
 
             result.Add(new PeriodicCombinedPlan(cutoff, plan));
-
-            // Every ledger included in this period's voucher is closed back to 0.00 as of PeriodEnd.
-            foreach (var leg in plan.Legs)
-                running[leg.LedgerName] = 0m;
         }
 
         return result;

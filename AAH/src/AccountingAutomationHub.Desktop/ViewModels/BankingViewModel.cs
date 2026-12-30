@@ -6149,7 +6149,8 @@ public sealed class BankingViewModel : PageViewModel
             if (identity.Length > 0)
                 anchors.Add($"AAH|CASH|{client.Id}|{client.FinancialYear}|{identity}");
             if (!string.IsNullOrWhiteSpace(row.SourceJobId) &&
-                row.SourceJobId.StartsWith("R23-CASH:", StringComparison.Ordinal))
+                (row.SourceJobId.StartsWith("R23-CASH:", StringComparison.Ordinal) ||
+                 row.SourceJobId.StartsWith(AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedCashJobPrefix, StringComparison.Ordinal)))
                 anchors.Add($"AAH|CASH|{client.Id}|{client.FinancialYear}|{row.SourceJobId.Trim()}");
         }
         return anchors.Count == 0
@@ -7601,11 +7602,34 @@ public sealed class BankingViewModel : PageViewModel
             return;
         }
 
+        var combinedJobIds = rows
+            .Where(item => !string.IsNullOrWhiteSpace(item.SourceJobId) &&
+                           item.SourceJobId.StartsWith(AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedCashJobPrefix, StringComparison.Ordinal))
+            .Select(item => item.SourceJobId.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToHashSet(StringComparer.Ordinal);
+        var expandedSiblingCount = 0;
+        if (combinedJobIds.Count > 0)
+        {
+            var allClientCash = _repository.GetCashEntries(CurrentClientId, CurrentFinancialYear);
+            var expanded = rows
+                .Concat(allClientCash.Where(item => !string.IsNullOrWhiteSpace(item.SourceJobId) && combinedJobIds.Contains(item.SourceJobId.Trim())))
+                .GroupBy(item => item.Id)
+                .Select(group => group.First())
+                .ToArray();
+            expandedSiblingCount = Math.Max(0, expanded.Length - rows.Length);
+            rows = expanded;
+        }
+
         var closureCount = rows.Count(AdvancedClosingCashRepairService.IsOwnedTransactionDateCash);
         var closureNote = closureCount > 0
             ? $"\n\n{closureCount:N0} selected row(s) are AAH-generated Advanced Closure entries."
             : string.Empty;
-        var message = $"Delete {rows.Length:N0} selected Cash entr{(rows.Length == 1 ? "y" : "ies")}?{closureNote}\n\nThis deletes the selected AAH Cash rows only; unselected Cash entries are untouched.";
+        var combinedNote = combinedJobIds.Count > 0
+            ? $"\n\nIncludes {combinedJobIds.Count:N0} Combined Closure Cash voucher(s)" +
+              (expandedSiblingCount > 0 ? $" (+{expandedSiblingCount:N0} sibling line(s) auto-included so the whole combined voucher deletes cleanly)." : ".")
+            : string.Empty;
+        var message = $"Delete {rows.Length:N0} Cash entr{(rows.Length == 1 ? "y" : "ies")}?{closureNote}{combinedNote}\n\nThis deletes the selected AAH Cash rows only; unselected Cash entries are untouched.";
         if (MessageBox.Show(message, "Bulk Delete Cash Entries", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
 
         var deleted = _repository.DeleteCashEntries(CurrentClientId, CurrentFinancialYear, rows.Select(item => item.Id).ToArray());
@@ -7622,6 +7646,7 @@ public sealed class BankingViewModel : PageViewModel
                          (queuedTallyDeletes > 0
                              ? $" Queued {queuedTallyDeletes:N0} AAH-created Tally voucher(s) for background deletion."
                              : string.Empty);
+        _liveChangeHub.Publish(CurrentClientId, CurrentFinancialYear, AccountingLiveArea.Cash, "Cash entries bulk deleted");
     }
 
     public void ApproveSelectedCashEntries(IReadOnlyCollection<CashEntryRecord> selectedRows)
@@ -7701,10 +7726,36 @@ public sealed class BankingViewModel : PageViewModel
     {
         if (SelectedCashEntry is null || SelectedCashEntry.Id <= 0) return;
         if (!DemandGovernancePermission(GovernancePermissions.DeleteAccounting, "delete Cash entries")) return;
-        if (MessageBox.Show("Delete the selected Cash Entry?", "Cash Entry", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         var deletedEntry = SelectedCashEntry;
         var deletedClientId = deletedEntry.ClientId;
         var deletedFinancialYear = deletedEntry.FinancialYear;
+
+        if (!string.IsNullOrWhiteSpace(deletedEntry.SourceJobId) &&
+            deletedEntry.SourceJobId.StartsWith(AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedCashJobPrefix, StringComparison.Ordinal))
+        {
+            var jobId = deletedEntry.SourceJobId.Trim();
+            var batchRows = _repository.GetCashEntries(deletedClientId, deletedFinancialYear)
+                .Where(item => string.Equals(item.SourceJobId?.Trim(), jobId, StringComparison.Ordinal))
+                .ToArray();
+            if (batchRows.Length > 1)
+            {
+                if (MessageBox.Show(
+                        $"This row belongs to a Combined Closure Cash voucher ({batchRows.Length:N0} ledger line(s) on {deletedEntry.EntryDate:dd-MM-yyyy}).\n\nDelete the entire combined voucher ({batchRows.Length:N0} rows)?",
+                        "Cash Entry", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                    return;
+                _repository.DeleteCashEntries(deletedClientId, deletedFinancialYear, batchRows.Select(r => r.Id).ToArray());
+                var queuedBatchDeletes = QueueDeletedCashEntriesTallyDeletes(batchRows);
+                _ledgerTotalService.Invalidate(deletedClientId, deletedFinancialYear);
+                ReloadCashEntries();
+                CashStatusText = queuedBatchDeletes > 0
+                    ? $"Deleted Combined Cash voucher ({batchRows.Length:N0} lines). Queued {queuedBatchDeletes:N0} AAH-created Tally voucher(s) for background deletion."
+                    : $"Deleted Combined Cash voucher ({batchRows.Length:N0} lines).";
+                _liveChangeHub.Publish(deletedClientId, deletedFinancialYear, AccountingLiveArea.Cash, "Combined Cash voucher deleted");
+                return;
+            }
+        }
+
+        if (MessageBox.Show("Delete the selected Cash Entry?", "Cash Entry", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         _repository.DeleteCashEntry(deletedEntry.Id);
         var queuedTallyDeletes = QueueDeletedCashEntriesTallyDeletes(new[] { deletedEntry });
         _ledgerTotalService.Invalidate(deletedClientId, deletedFinancialYear);

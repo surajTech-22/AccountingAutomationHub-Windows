@@ -403,22 +403,46 @@ public sealed class AdvancedClosingEntryPlanner(
             var code = isMonthly ? "MONTH" : "WEEK";
             var cutoffs = AdvancedClosingCombinedBuilder.BuildPeriodCutoffs(fyFrom, fyTo, method);
             var snapshot = GetLiveSnapshot(clientId, financialYear, row.LedgerName);
+            var finalClosing = Round(snapshot?.ClosingBalance ?? row.ClosingBalance);
+            if (Math.Abs(finalClosing) < Tolerance)
+            {
+                row.PlannedEntryCount = 0;
+                row.PlannedAmount = 0m;
+                row.Status = "Zero closing";
+                row.NotifyPlanChanged();
+                return;
+            }
+            if (cashMode && !TryGetCashClosureSafety(row.GroupName, finalClosing, out _, out _, out var cashSafetyReason))
+            {
+                row.PlannedEntryCount = 0;
+                row.PlannedAmount = 0m;
+                row.Status = cashSafetyReason;
+                row.NotifyPlanChanged();
+                return;
+            }
+
             var allLiveMovements = ReadMovements(clientId, financialYear, row.LedgerName, fyFrom, fyTo)
                 .OrderBy(m => m.Date.Date)
                 .ToArray();
-            var running = Round(snapshot?.OpeningBalance ?? 0m);
-            var mvIdx = 0;
-            var anySkippedBySafety = false;
-            var lastSafetyReason = string.Empty;
+            var opening = Round(snapshot?.OpeningBalance ?? 0m);
+            var signedMoves = allLiveMovements
+                .Select(m => (m.Date.Date, Round(m.Debit - m.Credit)))
+                .ToList();
+            var sessionDelta = IsUsingTallyAuthority ? SessionDelta(row.LedgerName) : 0m;
+            if (Math.Abs(sessionDelta) >= Tolerance)
+                signedMoves.Add((fyTo, sessionDelta));
 
-            foreach (var cutoff in cutoffs)
+            var allocations = AdvancedClosingCombinedBuilder.ComputePeriodicAllocations(opening, signedMoves, cutoffs);
+            var mvIdx = 0;
+
+            for (var i = 0; i < cutoffs.Count; i++)
             {
+                var cutoff = cutoffs[i];
                 var periodDates = new List<DateTime>();
                 var periodMovementsCount = 0;
                 while (mvIdx < allLiveMovements.Length && allLiveMovements[mvIdx].Date.Date <= cutoff.PeriodEnd)
                 {
                     var mv = allLiveMovements[mvIdx++];
-                    running = Round(running + mv.Debit - mv.Credit);
                     if (!IsAdvancedClosingMovement(mv))
                     {
                         periodDates.Add(mv.Date.Date);
@@ -426,34 +450,17 @@ public sealed class AdvancedClosingEntryPlanner(
                     }
                 }
 
-                if (Math.Abs(running) < Tolerance) continue;
-
-                if (cashMode && !TryGetCashClosureSafety(row.GroupName, running, out _, out _, out var safetyReason))
-                {
-                    anySkippedBySafety = true;
-                    lastSafetyReason = safetyReason;
-                    continue;
-                }
+                var periodBalance = allocations[i];
+                if (Math.Abs(periodBalance) < Tolerance) continue;
 
                 var label = isMonthly ? $"Monthly ({cutoff.Label})" : $"Weekly ({cutoff.Label})";
                 var identity = BuildIdentity(clientId, financialYear, code, row.LedgerName, label, cutoff.PeriodEnd);
                 var sourceDates = periodDates.Distinct().OrderBy(d => d).ToArray();
-                var bucket = BuildBucket(identity, label, Math.Max(1, periodMovementsCount), running, sourceDates, [], row.LedgerName, existingCash, existingJournals);
+                var bucket = BuildBucket(identity, label, Math.Max(1, periodMovementsCount), periodBalance, sourceDates, [], row.LedgerName, existingCash, existingJournals);
                 if (manualCounts is not null && manualCounts.TryGetValue(identity, out var requestedCount))
                     bucket.ManualSplitCount = requestedCount;
                 PlanBucket(bucket, "Manual Date", cutoff.PeriodEnd, maximumPerDay, fyFrom, fyTo, dailyUsage);
                 row.Buckets.Add(bucket);
-                // Reset running balance after scheduling closure for this period so next period closes only incremental movement.
-                running = 0m;
-            }
-
-            if (row.Buckets.Count == 0 && anySkippedBySafety)
-            {
-                row.PlannedEntryCount = 0;
-                row.PlannedAmount = 0m;
-                row.Status = lastSafetyReason;
-                row.NotifyPlanChanged();
-                return;
             }
         }
         else

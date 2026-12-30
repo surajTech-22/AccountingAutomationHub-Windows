@@ -58,7 +58,8 @@ internal static class AccountingModuleRegressionTests
         TestV400787TallyToBalanceSheetLiveLinkageAndRenameSync();
         TestV400788DuplicateShadowDisambiguationAndAtomicCombinedCash();
         TestV400789DashboardVerifiedCountsAndMonthlyWeeklyClosure();
-        Console.WriteLine("PASS all v4.0.0.789 Accounting module infrastructure regression tests.");
+        TestV400790MonthlyFutureSafeAllocationAndCombinedCashFixes();
+        Console.WriteLine("PASS all v4.0.0.790 Accounting module infrastructure regression tests.");
     }
 
     private static void TestGstJournalManualSalesCessAndRule88ASetOff()
@@ -2025,6 +2026,137 @@ internal static class AccountingModuleRegressionTests
                 "AdvancedClosingEntryWindow MethodBox must expose Monthly and Weekly closure options.");
 
             Console.WriteLine("PASS v4.0.0.789 Dashboard verified counts (incl. grouped Cash) and Monthly/Weekly Combined & Separate Closure.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void TestV400790MonthlyFutureSafeAllocationAndCombinedCashFixes()
+    {
+        var fyFrom = new DateTime(2025, 4, 1);
+        var fyTo = new DateTime(2026, 3, 31);
+
+        // 1. Future-safe Monthly allocation:
+        //  - Manjula Karatagi: May +1,85,120 Dr, Jun +9,250 Dr, Jul -3,00,000 Cr (Bank receipt) => net -1,05,630 Cr.
+        //    Must NOT create fake May/Jun Cash receipts + Jul 3,00,000 refund; must ONLY close 1,05,630 Dr in Jul!
+        //  - Settled Party: Apr +50,000 Dr, May -50,000 Cr => 0.00 FY closing. Must be SKIPPED completely!
+        //  - Partial Bank Debtor: Apr +1,00,000 Dr, May +50,000 Dr, Jun -1,20,000 Cr, Jul +40,000 Dr => net +70,000 Dr.
+        //    Must close Apr 30,000 Cr (never reversed), skip May/Jun, close Jul 40,000 Cr; sum = 70,000 exact!
+        var series = new[]
+        {
+            new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.PeriodicLedgerSeries(
+                "Manjula Karatagi", "Sundry Debtors", 0m,
+                [
+                    (new DateTime(2025, 5, 13), 69950m),
+                    (new DateTime(2025, 5, 20), 115170m),
+                    (new DateTime(2025, 6, 2), 9250m),
+                    (new DateTime(2025, 7, 15), -300000m)
+                ]),
+            new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.PeriodicLedgerSeries(
+                "Settled Zero Party", "Sundry Debtors", 0m,
+                [
+                    (new DateTime(2025, 4, 10), 50000m),
+                    (new DateTime(2025, 5, 10), -50000m)
+                ]),
+            new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.PeriodicLedgerSeries(
+                "Partial Bank Debtor", "Sundry Debtors", 0m,
+                [
+                    (new DateTime(2025, 4, 12), 100000m),
+                    (new DateTime(2025, 5, 15), 50000m),
+                    (new DateTime(2025, 6, 20), -120000m),
+                    (new DateTime(2025, 7, 5), 40000m)
+                ])
+        };
+
+        var monthlyPlans = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildPeriodicPlans(
+            23, "2025-26", fyFrom, fyTo, "Monthly", isJournalMode: false, balancingLedger: "Cash", series);
+
+        // Expect ONLY 2 monthly vouchers: Apr 2025 (Partial Bank Debtor 30,000 Cr) and Jul 2025 (Manjula 1,05,630 Dr + Partial Bank Debtor 40,000 Cr).
+        Check(monthlyPlans.Count == 2, $"Expected 2 future-safe Monthly vouchers (Apr & Jul), got {monthlyPlans.Count}.");
+        Check(monthlyPlans[0].Cutoff.PeriodEnd == new DateTime(2025, 4, 30) &&
+              monthlyPlans[1].Cutoff.PeriodEnd == new DateTime(2025, 7, 31),
+            $"Expected cutoffs 2025-04-30 and 2025-07-31, got {monthlyPlans[0].Cutoff.PeriodEnd:yyyy-MM-dd} & {monthlyPlans[1].Cutoff.PeriodEnd:yyyy-MM-dd}.");
+
+        var allLegs = monthlyPlans.SelectMany(p => p.Plan.Legs).ToArray();
+        Check(!allLegs.Any(l => l.LedgerName == "Settled Zero Party"),
+            "Already-zero FY closing ledger must never be included in Monthly/Weekly closure.");
+
+        var manjulaLegs = allLegs.Where(l => l.LedgerName == "Manjula Karatagi").ToArray();
+        Check(manjulaLegs.Length == 1 && manjulaLegs[0].DrCr == "Dr" && manjulaLegs[0].Amount == 105630m,
+            $"Manjula Karatagi must have exactly 1 Dr leg of 1,05,630 in Jul (no fake May/Jun receipts or 3L refund), got {manjulaLegs.Length} leg(s).");
+
+        var partialLegs = allLegs.Where(l => l.LedgerName == "Partial Bank Debtor").ToArray();
+        Check(partialLegs.Length == 2 && partialLegs.All(l => l.DrCr == "Cr") && partialLegs.Sum(l => l.Amount) == 70000m,
+            $"Partial Bank Debtor must have 2 Cr legs summing to 70,000 (30,000 Apr + 40,000 Jul), got {partialLegs.Length} legs totaling {partialLegs.Sum(l => l.Amount)}.");
+
+        // 2. Verify CashEntryService preserves Combined Cash VoucherType across both Dr & Cr offset rows
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-fa-v790-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+
+            var clients = new SqliteClientRepository(dbPath);
+            clients.Initialize();
+            var client = clients.Save(new ClientProfile
+            {
+                ClientCode = "V790",
+                ClientName = "Combined Cash Type Preservation Test",
+                Gstin = "29AAQCM7513B1ZC",
+                FinancialYear = "2025-26"
+            });
+
+            var masterRepo = new SqliteMasterRepository();
+            masterRepo.Initialize();
+            var bankRepo = new SqliteBankingRepository();
+            bankRepo.Initialize();
+            masterRepo.Upsert(client.Id, client.FinancialYear,
+            [
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Cash", Parent = "Cash-in-Hand", Type = "Ledger", Source = "Live Tally", TallyMasterId = "10" },
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Debtor Big", Parent = "Sundry Debtors", Type = "Ledger", Source = "Live Tally", TallyMasterId = "11" },
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Creditor Small", Parent = "Sundry Creditors", Type = "Ledger", Source = "Live Tally", TallyMasterId = "12" }
+            ], markUserEdited: false);
+
+            var cashService = new CashEntryService(bankRepo, masterRepo);
+            var settings = cashService.EnsureSettings(client.Id, client.FinancialYear);
+            var plan = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildPlan(
+                client.Id, client.FinancialYear, new DateTime(2025, 6, 30), isJournalMode: false, "Cash",
+                [
+                    new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedClosureCandidate("Debtor Big", "Sundry Debtors", 50000m),
+                    new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedClosureCandidate("Creditor Small", "Sundry Creditors", -10000m)
+                ]);
+            Check(plan.EffectiveVoucherType == "Receipt", $"Expected net Receipt, got {plan.EffectiveVoucherType}.");
+            var records = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildCashRecords(
+                client.Id, client.FinancialYear, new DateTime(2025, 6, 30), plan, "Cash", "tester", "Jun 2025");
+            foreach (var rec in records)
+            {
+                var saved = cashService.ValidateAndSave(rec, settings, save: true);
+                Check(saved.Status == "Ready" && saved.VoucherType == "Receipt",
+                    $"Combined Receipt row '{saved.EntryLedger}' must keep VoucherType='Receipt', got '{saved.VoucherType}' (Status='{saved.Status}').");
+            }
+
+            // 3. Verify DashboardViewModel newly-populated month auto-selection & BankingViewModel Tally delete propagation
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "AAH", "src")))
+                dir = dir.Parent;
+            Check(dir is not null, "Could not locate repository root for v4.0.0.790 contracts.");
+            var desktopDir = Path.Combine(dir!.FullName, "AAH", "src", "AccountingAutomationHub.Desktop");
+            var dashVm = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "DashboardViewModel.cs"));
+            var bankVm = File.ReadAllText(Path.Combine(desktopDir, "ViewModels", "BankingViewModel.cs"));
+            Check(dashVm.Contains("ShouldSelectExportMonth", StringComparison.Ordinal) &&
+                  dashVm.Contains("previousPopulatedCashKeys", StringComparison.Ordinal),
+                "DashboardViewModel must auto-select newly populated export months (e.g. April).");
+            Check(bankVm.Contains("CombinedCashJobPrefix", StringComparison.Ordinal) &&
+                  bankVm.Contains("Delete the entire combined voucher", StringComparison.Ordinal),
+                "BankingViewModel must propagate ACLOSE-MULTI-CASH deletes to Tally and delete full combined batches.");
+
+            Console.WriteLine("PASS v4.0.0.790 Future-safe Monthly/Weekly allocation, newly populated export month selection, and Combined Cash delete/type fixes.");
         }
         finally
         {
