@@ -282,7 +282,29 @@ public partial class JournalView : UserControl
         if (DataContext is not JournalViewModel vm || vm.RecurringClientId <= 0) return;
         if (System.Windows.Application.Current is not App app || app.Preferences is null) return;
         var window = new RecurringDirectWindow(
-            vm.RecurringClientId, vm.RecurringFinancialYear, "Journal", app.Preferences, vm.Refresh)
+            vm.RecurringClientId, vm.RecurringFinancialYear, "Journal", app.Preferences,
+            vm.Refresh,
+            initialPlanId: null,
+            onRunDeleted: vm.NotifyRecurringJournalRunDeleted)
+        {
+            Owner = Window.GetWindow(this)
+        };
+        window.ShowDialog();
+    }
+
+    private void EditRecurringJournalBatch_Click(object sender, RoutedEventArgs e)
+    {
+        if (DataContext is not JournalViewModel vm || vm.RecurringClientId <= 0) return;
+        if (System.Windows.Application.Current is not App app || app.Preferences is null) return;
+        var selectedRun = vm.SelectedVoucher?.SourceRunId?.Trim() ?? string.Empty;
+        var initialPlan = selectedRun.StartsWith("R23:", StringComparison.OrdinalIgnoreCase)
+            ? selectedRun["R23:".Length..].Trim()
+            : "__OPEN_MANAGE__";
+        var window = new RecurringDirectWindow(
+            vm.RecurringClientId, vm.RecurringFinancialYear, "Journal", app.Preferences,
+            vm.Refresh,
+            initialPlanId: initialPlan,
+            onRunDeleted: vm.NotifyRecurringJournalRunDeleted)
         {
             Owner = Window.GetWindow(this)
         };

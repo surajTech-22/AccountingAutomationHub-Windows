@@ -18,6 +18,41 @@ namespace AccountingAutomationHub.Infrastructure.Governance;
 
 public sealed record RecurringDirectResult(string PlanId, int Created, int Existing, int Total, string Status);
 public sealed record RecurringDirectRun(string PlanId, string Module, string Status, string LastError, string PlanJson);
+public sealed record RecurringDirectRunSummary(
+    string PlanId,
+    string Module,
+    string Status,
+    string AmountMode,
+    int EntryCount,
+    decimal TotalAmount,
+    DateTime? StartDate,
+    DateTime? EndDate,
+    string LedgersSummary,
+    IReadOnlyList<string> DistinctLedgers,
+    string Narration,
+    string UpdatedUtc,
+    string PlanJson);
+public sealed record RecurringDirectBatchEditRequest(
+    string PlanId,
+    bool UpdateNarration = false,
+    string NewNarration = "",
+    bool UpdateLedger = false,
+    string SourceLedgerName = "",
+    long NewLedgerMasterId = 0,
+    string NewLedgerName = "",
+    bool UpdateCommonLedger = false,
+    long NewCommonMasterId = 0,
+    string NewCommonLedgerName = "",
+    bool UpdateAmount = false,
+    decimal? NewFixedAmountPerEntry = null,
+    decimal? NewLumpSumTotal = null,
+    int ShiftDays = 0);
+public sealed record RecurringDirectBatchEditResult(string PlanId, int UpdatedCount, decimal TotalAmount, string Status);
+public sealed record RecurringDirectDeleteResult(
+    string PlanId,
+    int DeletedCount,
+    IReadOnlyList<CashEntryRecord> DeletedCashEntries,
+    IReadOnlyList<JournalVoucher> DeletedJournalVouchers);
 
 // Direct generation is independent of the legacy hourly profile scheduler.
 // The frozen plan and each source write are journalled in the same SQLite database.
@@ -377,5 +412,388 @@ public sealed class RecurringDirectService
         using var connection=Open();using var command=connection.CreateCommand();
         command.CommandText="UPDATE RecurringDirectRuns SET Status=$S,LastError=$E,UpdatedUtc=$U WHERE PlanId=$P;";
         command.Parameters.AddWithValue("$S",status);command.Parameters.AddWithValue("$E",error);command.Parameters.AddWithValue("$U",DateTime.UtcNow.ToString("O"));command.Parameters.AddWithValue("$P",planId);command.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<RecurringDirectRunSummary> GetCompletedRuns(long clientId, string fy, string module)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(fy) || string.IsNullOrWhiteSpace(module)) return [];
+        var isCash = module.Equals("Cash", StringComparison.OrdinalIgnoreCase);
+
+        var runMeta = new Dictionary<string, (string Status, string PlanJson, string UpdatedUtc)>(StringComparer.OrdinalIgnoreCase);
+        using (var connection = Open())
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = "SELECT PlanId,Status,PlanJson,UpdatedUtc FROM RecurringDirectRuns WHERE ClientId=$C AND FinancialYear=$F AND Module=$M ORDER BY UpdatedUtc DESC LIMIT 200;";
+            command.Parameters.AddWithValue("$C", clientId);
+            command.Parameters.AddWithValue("$F", fy.Trim());
+            command.Parameters.AddWithValue("$M", module.Trim());
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+                runMeta[reader.GetString(0)] = (reader.GetString(1), reader.GetString(2), reader.GetString(3));
+        }
+
+        var summaries = new List<RecurringDirectRunSummary>();
+        if (isCash)
+        {
+            var cashGroups = (_banking.GetCashEntries(clientId, fy) ?? [])
+                .Where(row => !string.IsNullOrWhiteSpace(row.SourceRunId) &&
+                              row.SourceRunId.StartsWith("R23:", StringComparison.OrdinalIgnoreCase))
+                .GroupBy(row => row.SourceRunId["R23:".Length..].Trim(), StringComparer.OrdinalIgnoreCase);
+
+            foreach (var group in cashGroups)
+            {
+                var rows = group.OrderBy(r => r.EntryDate).ThenBy(r => r.Id).ToArray();
+                if (rows.Length == 0) continue;
+                runMeta.TryGetValue(group.Key, out var meta);
+                var amountMode = ExtractAmountMode(meta.PlanJson);
+                var ledgers = rows.Select(r => r.EntryLedger.Trim())
+                    .Where(n => n.Length > 0)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                var total = decimal.Round(rows.Sum(r => r.Amount), 2, MidpointRounding.AwayFromZero);
+                var narrations = rows.Select(r => (r.Narration ?? string.Empty).Trim())
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+                var narrationSummary = narrations.Length == 1 ? narrations[0] : "(mixed narrations)";
+                var updated = !string.IsNullOrWhiteSpace(meta.UpdatedUtc)
+                    ? meta.UpdatedUtc
+                    : rows.Max(r => r.UpdatedUtc).ToString("O");
+                summaries.Add(new RecurringDirectRunSummary(
+                    group.Key, "Cash", string.IsNullOrWhiteSpace(meta.Status) ? "Completed" : meta.Status,
+                    amountMode, rows.Length, total, rows[0].EntryDate.Date, rows[^1].EntryDate.Date,
+                    string.Join(", ", ledgers), ledgers, narrationSummary, updated, meta.PlanJson ?? string.Empty));
+            }
+        }
+        else
+        {
+            var journalGroups = (_journals.GetVouchers(clientId, fy) ?? [])
+                .Where(v => !string.IsNullOrWhiteSpace(v.SourceRunId) &&
+                            v.SourceRunId.StartsWith("R23:", StringComparison.OrdinalIgnoreCase))
+                .GroupBy(v => v.SourceRunId["R23:".Length..].Trim(), StringComparer.OrdinalIgnoreCase);
+
+            foreach (var group in journalGroups)
+            {
+                var vouchers = group.OrderBy(v => v.VoucherDate).ThenBy(v => v.PersistentId).ToArray();
+                if (vouchers.Length == 0) continue;
+                runMeta.TryGetValue(group.Key, out var meta);
+                var amountMode = ExtractAmountMode(meta.PlanJson);
+                var ledgers = vouchers.SelectMany(v => v.Lines ?? [])
+                    .Select(l => l.LedgerName.Trim())
+                    .Where(n => n.Length > 0)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+                var total = decimal.Round(vouchers.Sum(v => (v.Lines ?? []).Where(l => l.DrCr == "Dr").Sum(l => l.Amount)), 2, MidpointRounding.AwayFromZero);
+                var narrations = vouchers.Select(v => (v.Narration ?? string.Empty).Trim())
+                    .Distinct(StringComparer.Ordinal)
+                    .ToArray();
+                var narrationSummary = narrations.Length == 1 ? narrations[0] : "(mixed narrations)";
+                var updated = !string.IsNullOrWhiteSpace(meta.UpdatedUtc)
+                    ? meta.UpdatedUtc
+                    : vouchers.Max(v => v.UpdatedUtc).ToString("O");
+                summaries.Add(new RecurringDirectRunSummary(
+                    group.Key, "Journal", string.IsNullOrWhiteSpace(meta.Status) ? "Completed" : meta.Status,
+                    amountMode, vouchers.Length, total, vouchers[0].VoucherDate.Date, vouchers[^1].VoucherDate.Date,
+                    string.Join(", ", ledgers), ledgers, narrationSummary, updated, meta.PlanJson ?? string.Empty));
+            }
+        }
+
+        return summaries
+            .OrderByDescending(s => s.UpdatedUtc, StringComparer.Ordinal)
+            .ToArray();
+    }
+
+    public RecurringDirectBatchEditResult BulkEditRun(long clientId, string fy, string module, RecurringDirectBatchEditRequest request)
+    {
+        EnsurePermission();
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrWhiteSpace(request.PlanId))
+            throw new InvalidOperationException("Select a created recurring run first.");
+        if (!request.UpdateNarration && !request.UpdateLedger && !request.UpdateCommonLedger &&
+            !request.UpdateAmount && request.ShiftDays == 0)
+            throw new InvalidOperationException("Select at least one field to update across the recurring run.");
+
+        var runId = "R23:" + request.PlanId.Trim();
+        var (fyStart, fyEnd) = FinancialYearRange(fy);
+        var masters = GetMasters(clientId, fy);
+
+        lock (_gate)
+        {
+            if (module.Equals("Cash", StringComparison.OrdinalIgnoreCase))
+            {
+                var rows = (_banking.GetCashEntries(clientId, fy) ?? [])
+                    .Where(row => string.Equals(row.SourceRunId?.Trim(), runId, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(row => row.EntryDate)
+                    .ThenBy(row => row.Id)
+                    .ToArray();
+                if (rows.Length == 0)
+                    throw new InvalidOperationException("No live Cash entries were found for this recurring run.");
+
+                var settings = _banking.GetCashSettings(clientId, fy);
+                MasterRecord? targetLedger = request.UpdateLedger
+                    ? ResolveMaster(masters, request.NewLedgerMasterId, request.NewLedgerName)
+                    : null;
+                MasterRecord? targetCommon = request.UpdateCommonLedger
+                    ? ResolveMaster(masters, request.NewCommonMasterId, request.NewCommonLedgerName)
+                    : null;
+
+                var sourceFilter = (request.SourceLedgerName ?? string.Empty).Trim();
+                var targetRows = sourceFilter.Length > 0
+                    ? rows.Where(r => r.EntryLedger.Trim().Equals(sourceFilter, StringComparison.OrdinalIgnoreCase)).ToArray()
+                    : rows;
+                if ((request.UpdateLedger || request.UpdateAmount) && targetRows.Length == 0)
+                    throw new InvalidOperationException($"No rows in this recurring run match ledger '{sourceFilter}'.");
+
+                decimal[]? distributedAmounts = null;
+                if (request.UpdateAmount)
+                {
+                    if (request.NewFixedAmountPerEntry.HasValue)
+                    {
+                        var amt = decimal.Round(request.NewFixedAmountPerEntry.Value, 2, MidpointRounding.AwayFromZero);
+                        if (amt < 0.01m) throw new InvalidOperationException("New amount per entry must be at least 0.01.");
+                        distributedAmounts = Enumerable.Repeat(amt, targetRows.Length).ToArray();
+                    }
+                    else if (request.NewLumpSumTotal.HasValue)
+                    {
+                        var totalAmt = decimal.Round(request.NewLumpSumTotal.Value, 2, MidpointRounding.AwayFromZero);
+                        if (totalAmt < 0.01m) throw new InvalidOperationException("New total Lump Sum amount must be at least 0.01.");
+                        distributedAmounts = RecurringDirectPlanner.Distribute(totalAmt, targetRows.Length, true, new Random(42)).ToArray();
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException("Enter either a new Fixed Amount per entry or a new Lump Sum Total.");
+                    }
+                }
+
+                var amountById = new Dictionary<long, decimal>();
+                if (distributedAmounts is not null)
+                {
+                    for (var i = 0; i < targetRows.Length; i++)
+                        amountById[targetRows[i].Id] = distributedAmounts[i];
+                }
+                var targetIdSet = targetRows.Select(r => r.Id).ToHashSet();
+
+                // Apply edits in-memory and pre-validate EVERY row before committing.
+                var now = DateTime.UtcNow;
+                foreach (var row in rows)
+                {
+                    if (request.ShiftDays != 0)
+                    {
+                        var shifted = row.EntryDate.Date.AddDays(request.ShiftDays);
+                        if (shifted < fyStart || shifted > fyEnd)
+                            throw new InvalidOperationException($"Shifting dates by {request.ShiftDays:+#;-#;0} day(s) moves {row.EntryDate:dd-MM-yyyy} outside FY {fy}.");
+                        row.EntryDate = shifted;
+                    }
+                    if (request.UpdateNarration)
+                        row.Narration = (request.NewNarration ?? string.Empty).Trim();
+                    if (targetLedger is not null && targetIdSet.Contains(row.Id))
+                        row.EntryLedger = targetLedger.Name;
+                    if (targetCommon is not null)
+                        row.CommonLedger = targetCommon.Name;
+                    if (amountById.TryGetValue(row.Id, out var newAmount))
+                    {
+                        var isDr = row.Debit > 0m || row.SingleDrCr.Equals("Dr", StringComparison.OrdinalIgnoreCase);
+                        row.Debit = isDr ? newAmount : 0m;
+                        row.Credit = isDr ? 0m : newAmount;
+                        row.SingleAmount = newAmount;
+                        row.SingleDrCr = isDr ? "Dr" : "Cr";
+                    }
+                    row.IsUserEdited = true;
+                    row.UpdatedUtc = now;
+
+                    _cash.ValidateAndSave(row, settings, save: false);
+                    if (!row.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException($"{row.EntryDate:dd-MM-yyyy} {row.EntryLedger}: {row.Status}");
+                }
+
+                using (var connection = Open())
+                using (var transaction = connection.BeginTransaction())
+                {
+                    foreach (var row in rows)
+                        _cashWriter.SaveCashEntryInTransaction(row, connection, transaction);
+                    transaction.Commit();
+                }
+
+                TouchRunTimestamp(request.PlanId.Trim());
+                var grandTotal = decimal.Round(rows.Sum(r => r.Amount), 2, MidpointRounding.AwayFromZero);
+                return new RecurringDirectBatchEditResult(request.PlanId.Trim(), rows.Length, grandTotal, $"Updated all {rows.Length:N0} recurring Cash row(s) in-place.");
+            }
+            else
+            {
+                var vouchers = (_journals.GetVouchers(clientId, fy) ?? [])
+                    .Where(v => string.Equals(v.SourceRunId?.Trim(), runId, StringComparison.OrdinalIgnoreCase))
+                    .OrderBy(v => v.VoucherDate)
+                    .ThenBy(v => v.PersistentId)
+                    .ToArray();
+                if (vouchers.Length == 0)
+                    throw new InvalidOperationException("No live Journal vouchers were found for this recurring run.");
+
+                MasterRecord? targetLedger = request.UpdateLedger
+                    ? ResolveMaster(masters, request.NewLedgerMasterId, request.NewLedgerName)
+                    : null;
+                var sourceFilter = (request.SourceLedgerName ?? string.Empty).Trim();
+                if (request.UpdateLedger && sourceFilter.Length == 0)
+                    throw new InvalidOperationException("Select which Journal ledger to replace before applying a Ledger change.");
+
+                decimal[]? voucherAmounts = null;
+                if (request.UpdateAmount)
+                {
+                    if (request.NewFixedAmountPerEntry.HasValue)
+                    {
+                        var amt = decimal.Round(request.NewFixedAmountPerEntry.Value, 2, MidpointRounding.AwayFromZero);
+                        if (amt < 0.01m) throw new InvalidOperationException("New voucher amount must be at least 0.01.");
+                        voucherAmounts = Enumerable.Repeat(amt, vouchers.Length).ToArray();
+                    }
+                    else if (request.NewLumpSumTotal.HasValue)
+                    {
+                        var totalAmt = decimal.Round(request.NewLumpSumTotal.Value, 2, MidpointRounding.AwayFromZero);
+                        if (totalAmt < 0.01m) throw new InvalidOperationException("New total Lump Sum amount must be at least 0.01.");
+                        voucherAmounts = RecurringDirectPlanner.Distribute(totalAmt, vouchers.Length, true, new Random(42)).ToArray();
+                    }
+                    else
+                    {
+                        throw new InvalidOperationException("Enter either a new Fixed Amount per voucher or a new Lump Sum Total.");
+                    }
+                }
+
+                var now = DateTime.UtcNow;
+                for (var idx = 0; idx < vouchers.Length; idx++)
+                {
+                    var voucher = vouchers[idx];
+                    if (request.ShiftDays != 0)
+                    {
+                        var shifted = voucher.VoucherDate.Date.AddDays(request.ShiftDays);
+                        if (shifted < fyStart || shifted > fyEnd)
+                            throw new InvalidOperationException($"Shifting dates by {request.ShiftDays:+#;-#;0} day(s) moves {voucher.VoucherDate:dd-MM-yyyy} outside FY {fy}.");
+                        voucher.VoucherDate = shifted;
+                        voucher.PeriodKey = shifted.ToString("yyyy-MM", CultureInfo.InvariantCulture);
+                        voucher.PeriodLabel = shifted.ToString("MMM yyyy", CultureInfo.InvariantCulture);
+                    }
+                    if (request.UpdateNarration)
+                        voucher.Narration = (request.NewNarration ?? string.Empty).Trim();
+                    if (targetLedger is not null)
+                    {
+                        foreach (var line in voucher.Lines)
+                        {
+                            if (line.LedgerName.Trim().Equals(sourceFilter, StringComparison.OrdinalIgnoreCase))
+                                line.LedgerName = targetLedger.Name;
+                        }
+                    }
+                    if (voucherAmounts is not null)
+                    {
+                        ScaleJournalVoucherAmount(voucher, voucherAmounts[idx]);
+                    }
+                    var dr = decimal.Round(voucher.Lines.Where(l => l.DrCr == "Dr").Sum(l => l.Amount), 2, MidpointRounding.AwayFromZero);
+                    var cr = decimal.Round(voucher.Lines.Where(l => l.DrCr == "Cr").Sum(l => l.Amount), 2, MidpointRounding.AwayFromZero);
+                    if (voucher.Lines.Count < 2 || dr != cr || dr <= 0m)
+                        throw new InvalidOperationException($"Journal {voucher.VoucherNumber} failed balance validation (Dr {dr:N2} vs Cr {cr:N2}).");
+                    voucher.IsUserEdited = true;
+                    voucher.UpdatedUtc = now;
+                }
+
+                foreach (var voucher in vouchers)
+                    _journals.SaveVoucher(voucher);
+
+                TouchRunTimestamp(request.PlanId.Trim());
+                var grandTotal = decimal.Round(vouchers.Sum(v => v.Lines.Where(l => l.DrCr == "Dr").Sum(l => l.Amount)), 2, MidpointRounding.AwayFromZero);
+                return new RecurringDirectBatchEditResult(request.PlanId.Trim(), vouchers.Length, grandTotal, $"Updated all {vouchers.Length:N0} recurring Journal voucher(s) in-place.");
+            }
+        }
+    }
+
+    public RecurringDirectDeleteResult DeleteRunEntries(long clientId, string fy, string module, string planId)
+    {
+        if (!_governance.HasPermission(Environment.UserName, GovernancePermissions.DeleteAccounting))
+            throw new UnauthorizedAccessException("The current user does not have permission to delete accounting entries.");
+        if (string.IsNullOrWhiteSpace(planId))
+            throw new InvalidOperationException("Select a recurring run to delete.");
+
+        var trimmedPlan = planId.Trim();
+        var runId = "R23:" + trimmedPlan;
+        lock (_gate)
+        {
+            if (module.Equals("Cash", StringComparison.OrdinalIgnoreCase))
+            {
+                var rows = (_banking.GetCashEntries(clientId, fy) ?? [])
+                    .Where(row => string.Equals(row.SourceRunId?.Trim(), runId, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                if (rows.Length > 0)
+                    _cashWriter.DeleteCashEntries(clientId, fy, rows.Select(r => r.Id).ToArray());
+                UpdateRun(trimmedPlan, "Deleted", string.Empty);
+                return new RecurringDirectDeleteResult(trimmedPlan, rows.Length, rows, []);
+            }
+            else
+            {
+                var vouchers = (_journals.GetVouchers(clientId, fy) ?? [])
+                    .Where(v => string.Equals(v.SourceRunId?.Trim(), runId, StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                foreach (var voucher in vouchers)
+                    if (voucher.PersistentId > 0) _journals.DeleteVoucher(voucher.PersistentId);
+                UpdateRun(trimmedPlan, "Deleted", string.Empty);
+                return new RecurringDirectDeleteResult(trimmedPlan, vouchers.Length, [], vouchers);
+            }
+        }
+    }
+
+    private void TouchRunTimestamp(string planId)
+    {
+        using var connection = Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE RecurringDirectRuns SET UpdatedUtc=$U WHERE PlanId=$P;";
+        command.Parameters.AddWithValue("$U", DateTime.UtcNow.ToString("O"));
+        command.Parameters.AddWithValue("$P", planId);
+        command.ExecuteNonQuery();
+    }
+
+    private static string ExtractAmountMode(string? planJson)
+    {
+        if (string.IsNullOrWhiteSpace(planJson)) return "Fixed Amount";
+        try
+        {
+            var plan = JsonSerializer.Deserialize<RecurringDirectPlan>(planJson, Json);
+            return string.IsNullOrWhiteSpace(plan?.AmountMode) ? "Fixed Amount" : plan.AmountMode;
+        }
+        catch { return "Fixed Amount"; }
+    }
+
+    private static (DateTime Start, DateTime End) FinancialYearRange(string fy)
+    {
+        var first = int.Parse((fy ?? "2025-26").Split('-')[0], CultureInfo.InvariantCulture);
+        var start = new DateTime(first, 4, 1);
+        return (start, start.AddYears(1).AddDays(-1));
+    }
+
+    private static void ScaleJournalVoucherAmount(JournalVoucher voucher, decimal targetTotal)
+    {
+        void ScaleSide(string side)
+        {
+            var sideLines = voucher.Lines.Where(l => l.DrCr.Equals(side, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (sideLines.Length == 0) return;
+            if (sideLines.Length == 1)
+            {
+                sideLines[0].Amount = targetTotal;
+                return;
+            }
+            var oldSum = sideLines.Sum(l => l.Amount);
+            var allocated = 0m;
+            for (var i = 0; i < sideLines.Length; i++)
+            {
+                if (i == sideLines.Length - 1)
+                {
+                    sideLines[i].Amount = decimal.Round(targetTotal - allocated, 2, MidpointRounding.AwayFromZero);
+                }
+                else
+                {
+                    var share = oldSum > 0m
+                        ? decimal.Round(targetTotal * (sideLines[i].Amount / oldSum), 2, MidpointRounding.AwayFromZero)
+                        : decimal.Round(targetTotal / sideLines.Length, 2, MidpointRounding.AwayFromZero);
+                    sideLines[i].Amount = share;
+                    allocated += share;
+                }
+            }
+        }
+        ScaleSide("Dr");
+        ScaleSide("Cr");
     }
 }

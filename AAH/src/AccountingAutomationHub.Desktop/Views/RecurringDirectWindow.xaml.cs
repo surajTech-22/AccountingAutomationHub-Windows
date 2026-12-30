@@ -76,6 +76,7 @@ public partial class RecurringDirectWindow : Window
     private readonly string _fy;
     private readonly string _module;
     private readonly Action _refresh;
+    private readonly Action<RecurringDirectDeleteResult>? _onRunDeleted;
     private readonly IReadOnlyList<DateTime> _holidays;
     private readonly DateTime _fyStart, _fyEnd;
     private string _planId=Guid.NewGuid().ToString("N");
@@ -96,12 +97,15 @@ public partial class RecurringDirectWindow : Window
     public ObservableCollection<string> FrequencyChoices { get; }=[];
     public ObservableCollection<int> TimesChoices { get; }=[];
     public ObservableCollection<RecurringPatternDateEditor> PatternDates { get; }=[];
+    public ObservableCollection<RecurringDirectRunSummary> CompletedRuns { get; }=[];
 
     public RecurringDirectWindow(long clientId,string financialYear,string module,
-        ApplicationPreferenceService preferences,Action refresh)
+        ApplicationPreferenceService preferences,Action refresh,
+        string? initialPlanId = null,
+        Action<RecurringDirectDeleteResult>? onRunDeleted = null)
     {
         if(clientId<=0 || (module!="Cash" && module!="Journal"))throw new InvalidOperationException("Open a valid Client/FY first.");
-        _clientId=clientId;_fy=financialYear;_module=module;_refresh=refresh;
+        _clientId=clientId;_fy=financialYear;_module=module;_refresh=refresh;_onRunDeleted=onRunDeleted;
         var first=int.Parse(financialYear.Split('-')[0],CultureInfo.InvariantCulture);
         _fyStart=new DateTime(first,4,1);_fyEnd=_fyStart.AddYears(1).AddDays(-1);
         _service=new RecurringDirectService(new SqliteBankingRepository(),new SqliteMasterRepository(),new SqliteJournalRepository(),new SqliteGovernanceRepository());
@@ -110,6 +114,7 @@ public partial class RecurringDirectWindow : Window
         DataContext=this;
         Heading.Text=$"{module} Recurring · {financialYear}";
         CommonColumn.Visibility=module=="Cash"?Visibility.Visible:Visibility.Collapsed;
+        EditCommonLedgerRow.Visibility=module=="Cash"?Visibility.Visible:Visibility.Collapsed;
         BalanceButton.Visibility=RemoveBalanceButton.Visibility=module=="Journal"?Visibility.Visible:Visibility.Collapsed;
         LineHelp.Text=module=="Cash"
             ? "Each row has Ledger, Group, Dr/Cr, Amount and Cash/Common Ledger. Existing Groups prefill. Dr creates a Payment and Cr a Receipt against Cash. Multiple lines of the same direction and Cash Ledger form one voucher."
@@ -129,6 +134,9 @@ public partial class RecurringDirectWindow : Window
         _updating=false;
         RestoreSelection();
         UpdateTotals();UpdateMode();UpdateDatesSummary();UpdateScheduleHelp();
+        LoadCompletedRuns(initialPlanId);
+        if (!string.IsNullOrWhiteSpace(initialPlanId))
+            MainTabs.SelectedItem = ManageRunsTab;
     }
 
     private static decimal ParseAmount(string value)
@@ -627,10 +635,12 @@ public partial class RecurringDirectWindow : Window
             var answer=MessageBox.Show(this,$"Create {PreviewRows.Count:N0} normal accounting voucher(s) across {distinctDates:N0} distinct date(s)?\n\nTotal: {_preview.Sum(x=>x.Amount):N2}\n\nEntries will be saved directly as Ready, not Draft. Tally export remains separate.{extra}","Confirm Recurring Entries",MessageBoxButton.YesNo,similar.Count>0?MessageBoxImage.Warning:MessageBoxImage.Question,MessageBoxResult.No);
             if(answer!=MessageBoxResult.Yes)return;
             CreateButton.IsEnabled=false;var result=_service.Create(plan);_refresh();
+            var createdPlanId = plan.PlanId;
             _planId=Guid.NewGuid().ToString("N");_previewPlan=null;_preview=[];_frozen=null;_allocationResult=null;PreviewRows.Clear();AllocationRows.Clear();PreviewGrid.Visibility=Visibility.Collapsed;_manualAllocations.Clear();
             SaveSelection();
-            MessageBox.Show(this,$"Created {result.Created:N0} new accounting line(s)/voucher(s). Existing: {result.Existing:N0}.\n\nThe selected schedule and template remain available for another run. Tally export is separate.","Recurring Entries",MessageBoxButton.OK,MessageBoxImage.Information);
-            StatusText.Text="Generation completed. The next plan has a fresh identity.";
+            LoadCompletedRuns(createdPlanId);
+            MessageBox.Show(this,$"Created {result.Created:N0} new accounting line(s)/voucher(s). Existing: {result.Existing:N0}.\n\nYou can bulk-edit all entries in this batch anytime from the 'Created Runs (Edit All / Delete)' tab. Tally export is separate.","Recurring Entries",MessageBoxButton.OK,MessageBoxImage.Information);
+            StatusText.Text="Generation completed. Open 'Created Runs (Edit All / Delete)' tab to bulk-edit this series.";
         }
         catch(Exception ex){StatusText.Text=ex.Message;MessageBox.Show(this,ex.Message,"Recurring Generation",MessageBoxButton.OK,MessageBoxImage.Warning);}
     }
@@ -692,5 +702,211 @@ public partial class RecurringDirectWindow : Window
             while(Lines.Count<(IsCash?1:2))AddLine();_updating=false;UpdateMode();UpdateDatesSummary();UpdateScheduleHelp();
         }
         catch{_updating=false;StatusText.Text="Saved recurring selection could not be restored. Existing accounting records are unchanged.";}
+    }
+
+    private void MainTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded || !ReferenceEquals(e.Source, MainTabs)) return;
+        if (ReferenceEquals(MainTabs.SelectedItem, ManageRunsTab))
+            LoadCompletedRuns((CreatedRunsGrid.SelectedItem as RecurringDirectRunSummary)?.PlanId);
+    }
+
+    private void RefreshRuns_Click(object sender, RoutedEventArgs e) =>
+        LoadCompletedRuns((CreatedRunsGrid.SelectedItem as RecurringDirectRunSummary)?.PlanId);
+
+    private void LoadCompletedRuns(string? selectPlanId = null)
+    {
+        if (CreatedRunsGrid is null) return;
+        try
+        {
+            var runs = _service.GetCompletedRuns(_clientId, _fy, _module);
+            CompletedRuns.Clear();
+            foreach (var run in runs) CompletedRuns.Add(run);
+            ManageRunsTab.Header = $"Created Runs ({CompletedRuns.Count:N0}) — Edit All";
+
+            RecurringDirectRunSummary? match = null;
+            if (!string.IsNullOrWhiteSpace(selectPlanId))
+            {
+                var wanted = selectPlanId.Trim();
+                if (wanted.StartsWith("R23:", StringComparison.OrdinalIgnoreCase))
+                    wanted = wanted["R23:".Length..].Trim();
+                match = CompletedRuns.FirstOrDefault(r => r.PlanId.Equals(wanted, StringComparison.OrdinalIgnoreCase));
+            }
+            CreatedRunsGrid.SelectedItem = match ?? CompletedRuns.FirstOrDefault();
+            UpdateSelectedRunEditorUi();
+        }
+        catch (Exception ex) { StatusText.Text = ex.Message; }
+    }
+
+    private void CreatedRunsGrid_SelectionChanged(object sender, SelectionChangedEventArgs e) =>
+        UpdateSelectedRunEditorUi();
+
+    private void BatchEditField_Toggled(object sender, RoutedEventArgs e) =>
+        UpdateBatchEditControlStates();
+
+    private void UpdateSelectedRunEditorUi()
+    {
+        if (SelectedRunCaption is null) return;
+        var run = CreatedRunsGrid.SelectedItem as RecurringDirectRunSummary;
+        if (run is null)
+        {
+            SelectedRunCaption.Text = CompletedRuns.Count == 0
+                ? $"No created {_module} recurring runs found for FY {_fy}."
+                : "Select a recurring run above to edit all its entries at once.";
+            EditSourceLedgerCombo.ItemsSource = null;
+            EditNarrationText.Text = string.Empty;
+            EditAmountText.Text = string.Empty;
+            ApplyBatchEditButton.IsEnabled = false;
+            DeleteRunButton.IsEnabled = false;
+            UpdateBatchEditControlStates();
+            return;
+        }
+
+        SelectedRunCaption.Text = $"Selected Run {run.PlanId}  •  {run.EntryCount:N0} entr{(run.EntryCount == 1 ? "y" : "ies")} ({run.StartDate:dd-MMM-yyyy} → {run.EndDate:dd-MMM-yyyy})  •  Total {run.TotalAmount:N2}";
+        EditNarrationText.Text = run.Narration == "(mixed narrations)" ? string.Empty : run.Narration;
+        var perEntry = run.EntryCount > 0 ? decimal.Round(run.TotalAmount / run.EntryCount, 2, MidpointRounding.AwayFromZero) : 0m;
+        EditAmountText.Text = Money(perEntry);
+
+        var sourceOptions = new List<string>();
+        if (IsCash) sourceOptions.Add("(All Ledgers)");
+        sourceOptions.AddRange(run.DistinctLedgers);
+        EditSourceLedgerCombo.ItemsSource = sourceOptions;
+        EditSourceLedgerCombo.SelectedIndex = sourceOptions.Count > 0 ? 0 : -1;
+
+        ApplyBatchEditButton.IsEnabled = true;
+        DeleteRunButton.IsEnabled = true;
+        UpdateBatchEditControlStates();
+    }
+
+    private void UpdateBatchEditControlStates()
+    {
+        if (EditNarrationText is null) return;
+        var hasRun = CreatedRunsGrid.SelectedItem is RecurringDirectRunSummary;
+        EditNarrationText.IsEnabled = hasRun && EditNarrationBox.IsChecked == true;
+        EditSourceLedgerCombo.IsEnabled = hasRun && EditLedgerBox.IsChecked == true;
+        EditTargetLedgerCombo.IsEnabled = hasRun && EditLedgerBox.IsChecked == true;
+        EditTargetCommonCombo.IsEnabled = hasRun && IsCash && EditCommonLedgerBox.IsChecked == true;
+        EditAmountModeCombo.IsEnabled = hasRun && EditAmountBox.IsChecked == true;
+        EditAmountText.IsEnabled = hasRun && EditAmountBox.IsChecked == true;
+        EditShiftDaysText.IsEnabled = hasRun && EditShiftDaysBox.IsChecked == true;
+    }
+
+    private void ApplyBatchEdit_Click(object sender, RoutedEventArgs e)
+    {
+        if (CreatedRunsGrid.SelectedItem is not RecurringDirectRunSummary run) return;
+        try
+        {
+            var updNarr = EditNarrationBox.IsChecked == true;
+            var updLedger = EditLedgerBox.IsChecked == true;
+            var updCommon = IsCash && EditCommonLedgerBox.IsChecked == true;
+            var updAmount = EditAmountBox.IsChecked == true;
+            var updShift = EditShiftDaysBox.IsChecked == true;
+
+            if (!updNarr && !updLedger && !updCommon && !updAmount && !updShift)
+                throw new InvalidOperationException("Check at least one field (Narration, Ledger, Common Ledger, Amount, or Shift Dates) to apply.");
+
+            var sourceLedger = EditSourceLedgerCombo.SelectedItem?.ToString() ?? string.Empty;
+            if (sourceLedger.Equals("(All Ledgers)", StringComparison.OrdinalIgnoreCase)) sourceLedger = string.Empty;
+
+            long targetLedgerId = 0;
+            string targetLedgerName = string.Empty;
+            if (updLedger)
+            {
+                if (EditTargetLedgerCombo.SelectedValue is not long id || id <= 0)
+                    throw new InvalidOperationException("Select the target replacement Ledger.");
+                targetLedgerId = id;
+                targetLedgerName = Choice(id)?.Name ?? string.Empty;
+            }
+
+            long targetCommonId = 0;
+            string targetCommonName = string.Empty;
+            if (updCommon)
+            {
+                if (EditTargetCommonCombo.SelectedValue is not long cid || cid <= 0)
+                    throw new InvalidOperationException("Select the new Cash / Common Ledger.");
+                targetCommonId = cid;
+                targetCommonName = Choice(cid)?.Name ?? string.Empty;
+            }
+
+            decimal? fixedAmt = null;
+            decimal? lumpAmt = null;
+            if (updAmount)
+            {
+                var parsed = ParseAmount(EditAmountText.Text);
+                if (parsed <= 0m) throw new InvalidOperationException("Enter a positive amount.");
+                if (EditAmountModeCombo.SelectedIndex == 1) lumpAmt = parsed;
+                else fixedAmt = parsed;
+            }
+
+            var shiftDays = 0;
+            if (updShift)
+            {
+                if (!int.TryParse((EditShiftDaysText.Text ?? string.Empty).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out shiftDays) || shiftDays == 0)
+                    throw new InvalidOperationException("Enter a non-zero integer number of days to shift (e.g. 1 or -1).");
+            }
+
+            var changes = new List<string>();
+            if (updNarr) changes.Add(string.IsNullOrWhiteSpace(EditNarrationText.Text) ? "Narration → (blank)" : $"Narration → \"{EditNarrationText.Text.Trim()}\"");
+            if (updLedger) changes.Add($"Ledger {(sourceLedger.Length == 0 ? "(All)" : sourceLedger)} → {targetLedgerName}");
+            if (updCommon) changes.Add($"Common Ledger → {targetCommonName}");
+            if (updAmount) changes.Add(lumpAmt.HasValue ? $"Divide New Total {lumpAmt.Value:N2}" : $"Fixed Amount / Entry → {fixedAmt!.Value:N2}");
+            if (shiftDays != 0) changes.Add($"Shift Dates by {shiftDays:+#;-#;0} day(s)");
+
+            var confirm = $"Update ALL {run.EntryCount:N0} entr{(run.EntryCount == 1 ? "y" : "ies")} in recurring run {run.PlanId}?\n\n" +
+                          string.Join("\n", changes.Select(c => "• " + c)) +
+                          "\n\nExisting voucher identities are preserved so Tally updates via safe ALTER.";
+            if (MessageBox.Show(this, confirm, "Bulk Edit Recurring Run", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
+                return;
+
+            var req = new RecurringDirectBatchEditRequest(
+                PlanId: run.PlanId,
+                UpdateNarration: updNarr,
+                NewNarration: EditNarrationText.Text ?? string.Empty,
+                UpdateLedger: updLedger,
+                SourceLedgerName: sourceLedger,
+                NewLedgerMasterId: targetLedgerId,
+                NewLedgerName: targetLedgerName,
+                UpdateCommonLedger: updCommon,
+                NewCommonMasterId: targetCommonId,
+                NewCommonLedgerName: targetCommonName,
+                UpdateAmount: updAmount,
+                NewFixedAmountPerEntry: fixedAmt,
+                NewLumpSumTotal: lumpAmt,
+                ShiftDays: shiftDays);
+
+            var res = _service.BulkEditRun(_clientId, _fy, _module, req);
+            _refresh();
+            LoadCompletedRuns(run.PlanId);
+            StatusText.Text = res.Status;
+            MessageBox.Show(this, $"{res.Status}\nNew Total: {res.TotalAmount:N2}", "Bulk Edit Recurring Run", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = ex.Message;
+            MessageBox.Show(this, ex.Message, "Bulk Edit Recurring Run", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void DeleteRun_Click(object sender, RoutedEventArgs e)
+    {
+        if (CreatedRunsGrid.SelectedItem is not RecurringDirectRunSummary run) return;
+        try
+        {
+            var confirm = $"Delete ALL {run.EntryCount:N0} entr{(run.EntryCount == 1 ? "y" : "ies")} in recurring run {run.PlanId} ({run.StartDate:dd-MMM-yyyy} → {run.EndDate:dd-MMM-yyyy}, Total {run.TotalAmount:N2})?\n\nAny AAH-created Tally vouchers for this run will also be queued for background deletion.";
+            if (MessageBox.Show(this, confirm, "Delete Recurring Run", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                return;
+
+            var del = _service.DeleteRunEntries(_clientId, _fy, _module, run.PlanId);
+            _onRunDeleted?.Invoke(del);
+            _refresh();
+            LoadCompletedRuns(null);
+            StatusText.Text = $"Deleted {del.DeletedCount:N0} recurring entr{(del.DeletedCount == 1 ? "y" : "ies")} from run {run.PlanId}.";
+            MessageBox.Show(this, StatusText.Text, "Delete Recurring Run", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+        catch (Exception ex)
+        {
+            StatusText.Text = ex.Message;
+            MessageBox.Show(this, ex.Message, "Delete Recurring Run", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 }

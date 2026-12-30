@@ -205,6 +205,10 @@ public partial class AdvancedClosingEntryWindow : Window
         DefaultOppositeLedgerBox.Text = ReadPreference(PreferenceKey("DefaultOppositeLedger"));
         var combinePref = ReadPreference(PreferenceKey("CombineYearEndSingleEntry"));
         CombineYearEndSingleEntryBox.IsChecked = combinePref.Equals("True", StringComparison.OrdinalIgnoreCase);
+        var autoNarrationPref = ReadPreference(PreferenceKey("AutoNarration"));
+        AutoNarrationBox.IsChecked = !autoNarrationPref.Equals("False", StringComparison.OrdinalIgnoreCase);
+        CustomNarrationBox.Text = ReadPreference(PreferenceKey("CustomNarration"));
+        UpdateNarrationUi();
     }
 
     private void PersistCommonSettings()
@@ -216,6 +220,8 @@ public partial class AdvancedClosingEntryWindow : Window
         WritePreference(PreferenceKey("EntryMode"), IsJournalMode ? "Journal" : "Cash");
         WritePreference(PreferenceKey("DefaultOppositeLedger"), DefaultOppositeLedgerBox.Text?.Trim() ?? string.Empty);
         WritePreference(PreferenceKey("CombineYearEndSingleEntry"), CombineYearEndSingleEntryBox.IsChecked == true ? "True" : "False");
+        WritePreference(PreferenceKey("AutoNarration"), IsAutoNarrationEnabled ? "True" : "False");
+        WritePreference(PreferenceKey("CustomNarration"), CustomNarrationText);
     }
 
     private void PersistLedgerSettings(AdvancedClosingLedgerRow row)
@@ -251,6 +257,34 @@ public partial class AdvancedClosingEntryWindow : Window
     private bool IsWeeklyMethod => SelectedMethod.Equals("Weekly", StringComparison.OrdinalIgnoreCase);
     private bool IsPeriodicMethod => IsYearEndMethod || IsMonthlyMethod || IsWeeklyMethod;
     private bool IsCombinedYearEndMode => IsPeriodicMethod && CombineYearEndSingleEntryBox?.IsChecked == true;
+    private bool IsAutoNarrationEnabled => AutoNarrationBox?.IsChecked != false;
+    private string CustomNarrationText => CustomNarrationBox?.Text?.Trim() ?? string.Empty;
+
+    private void AutoNarration_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        UpdateNarrationUi();
+        PersistCommonSettings();
+    }
+
+    private void CustomNarrationBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (_loading) return;
+        UpdateNarrationUi();
+        PersistCommonSettings();
+    }
+
+    private void UpdateNarrationUi()
+    {
+        if (CustomNarrationBox is null || NarrationHintText is null) return;
+        var auto = IsAutoNarrationEnabled;
+        CustomNarrationBox.IsEnabled = !auto;
+        NarrationHintText.Text = auto
+            ? "Auto Narration ON (uncheck to leave narration blank or enter custom narration)"
+            : CustomNarrationText.Length == 0
+                ? "Auto Narration OFF — entries will be created with BLANK narration"
+                : $"Auto Narration OFF — entries will use custom narration: \"{CustomNarrationText}\"";
+    }
 
     private void Row_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -967,7 +1001,8 @@ public partial class AdvancedClosingEntryWindow : Window
                 {
                     var voucher = AdvancedClosingCombinedBuilder.BuildJournalVoucher(
                         _client.Id, _client.FinancialYear, pp.Cutoff.PeriodEnd, plan, balancingLedger, Environment.UserName,
-                        pp.Cutoff.Label, pp.Cutoff.Code);
+                        pp.Cutoff.Label, pp.Cutoff.Code,
+                        autoNarration: IsAutoNarrationEnabled, customNarration: CustomNarrationText);
                     if (allExistingJournals.Contains(voucher.SourceRunId))
                     {
                         alreadyExistedCount++;
@@ -990,7 +1025,8 @@ public partial class AdvancedClosingEntryWindow : Window
 
                     var cashRows = AdvancedClosingCombinedBuilder.BuildCashRecords(
                         _client.Id, _client.FinancialYear, pp.Cutoff.PeriodEnd, plan, balancingLedger, Environment.UserName,
-                        pp.Cutoff.Label);
+                        pp.Cutoff.Label,
+                        autoNarration: IsAutoNarrationEnabled, customNarration: CustomNarrationText);
                     foreach (var cashRow in cashRows)
                     {
                         var preview = cashService.ValidateAndSave(cashRow, cashSettings!, save: false);
@@ -1170,7 +1206,9 @@ public partial class AdvancedClosingEntryWindow : Window
                     EntryLedger = item.Row.LedgerName,
                     CommonLedger = cashLedger,
                     MappedMasterLedger = item.Row.LedgerName,
-                    Narration = AdvancedClosingEntryPlanner.BuildSimpleCashNarration(item.Entry.DrCr),
+                    Narration = IsAutoNarrationEnabled
+                        ? AdvancedClosingEntryPlanner.BuildSimpleCashNarration(item.Entry.DrCr)
+                        : CustomNarrationText,
                     Debit = dr ? amount : 0m,
                     Credit = dr ? 0m : amount,
                     SingleAmount = amount,
@@ -1239,7 +1277,9 @@ public partial class AdvancedClosingEntryWindow : Window
                 VoucherDate = date,
                 VoucherNumber = $"ACLOSE-{item.Bucket.Token}-{item.Entry.Sequence:D3}",
                 VoucherType = "Journal",
-                Narration = BuildNarration(item.Row, item.Bucket),
+                Narration = IsAutoNarrationEnabled
+                    ? BuildNarration(item.Row, item.Bucket)
+                    : CustomNarrationText,
                 GenerationMode = "Manual",
                 WorkflowStatus = "Ready",
                 ReferenceNumber = item.Bucket.VoucherType,

@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.790)"
+        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.791)"
         required: true
-        default: "v4.0.0.790"
+        default: "v4.0.0.791"
         type: string
       publish_signed_draft:
         description: "Legacy signed DRAFT mode; requires PFX secrets"
@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   build-android-signed:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.790]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.791]') }}
     name: Build signed AAHMobile APK (optional if secrets configured)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -120,16 +120,16 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/aah-upload.jks"
 
-  # v4.0.0.790: Future-safe Monthly/Weekly closure allocation (skip 0.00 FY-closing ledgers & never create opposite-side Cash refunds on later Bank settlements), auto-select newly populated Tally export months (e.g. April), propagate Combined Cash closure deletes to Tally cleanly, and preserve Combined Cash VoucherType.
+  # v4.0.0.791: Add Bulk Edit All / Delete for created Recurring runs (Cash & Journal) + Bulk Edit Selected in Cash Entry, and add Auto Narration toggle (+ optional custom narration) in Advanced Closure Entry.
   build-channel:
     needs: [build-android-signed]
     # pull requests, branch drift, failed builds, or unrelated commits.
-    if: ${{ (github.event_name == 'workflow_dispatch') || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.790]') ) }}
+    if: ${{ (github.event_name == 'workflow_dispatch') || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.791]') ) }}
     name: Build AAH Setup and verified auto-update release
     runs-on: windows-latest
     timeout-minutes: 85
     env:
-      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.790' }}
+      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.791' }}
       PUBLISH_DRAFT: ${{ inputs.publish_signed_draft }}
       PUBLISH_CHECKSUM: ${{ inputs.publish_checksum_release || github.event_name == 'workflow_run' }}
       AAH_CODESIGN_PFX_B64: ${{ secrets.AAH_CODESIGN_PFX_B64 }}
@@ -439,7 +439,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.790: Future-safe Monthly/Weekly closure allocation (skip 0.00 FY-closing ledgers and never create fake opposite-side Cash refunds when later Bank receipts/payments settle earlier invoices), auto-select newly populated Tally export months (e.g. April), propagate ACLOSE-MULTI-CASH deletes cleanly to Tally with full-batch deletion, and preserve Combined Cash VoucherType."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.791: Add Bulk Edit All / Delete for created Recurring runs (Cash & Journal, editing Narration/Ledger/Common Ledger/Amount/Date Shift in-place with safe Tally ALTER identities) + Bulk Edit Selected Entries in Cash Entry, and add Auto Narration toggle (with optional custom or blank narration) across all Advanced Closure Entry modes."
           if ($LASTEXITCODE -ne 0) { throw 'Draft release publishing failed.' }
           Write-Host "Signed DRAFT created. No end-user device was updated. Stable release remains disabled."
 
@@ -473,7 +473,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.790: Future-safe Monthly/Weekly closure allocation (skip 0.00 FY-closing ledgers and never create fake opposite-side Cash refunds when later Bank receipts/payments settle earlier invoices), auto-select newly populated Tally export months (e.g. April), propagate ACLOSE-MULTI-CASH deletes cleanly to Tally with full-batch deletion, and preserve Combined Cash VoucherType."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.791: Add Bulk Edit All / Delete for created Recurring runs (Cash & Journal, editing Narration/Ledger/Common Ledger/Amount/Date Shift in-place with safe Tally ALTER identities) + Bulk Edit Selected Entries in Cash Entry, and add Auto Narration toggle (with optional custom or blank narration) across all Advanced Closure Entry modes."
           if ($LASTEXITCODE -ne 0) { throw 'Verified GitHub checksum release creation failed.' }
           $release=gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
           if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or

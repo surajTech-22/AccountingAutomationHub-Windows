@@ -12,7 +12,9 @@
             <TextBlock x:Name="Heading" FontSize="22" FontWeight="SemiBold"/>
             <TextBlock Text="Independent generation — select ledgers, real calendar periods, dates and amounts. Existing entries are not required." TextWrapping="Wrap" Margin="0,4,0,10" Foreground="{DynamicResource TextSecondaryBrush}"/>
         </StackPanel>
-        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <TabControl x:Name="MainTabs" Grid.Row="1" SelectionChanged="MainTabs_SelectionChanged">
+            <TabItem x:Name="CreateTab" Header="Create Recurring Series">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="4">
             <StackPanel>
                 <Border Style="{StaticResource CardBorderStyle}" Margin="0,0,0,10">
                     <StackPanel>
@@ -195,7 +197,113 @@
                     </StackPanel>
                 </Border>
             </StackPanel>
-        </ScrollViewer>
+                </ScrollViewer>
+            </TabItem>
+
+            <TabItem x:Name="ManageRunsTab" Header="Created Runs (Edit All / Delete)">
+                <Grid Margin="6">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                        <Button DockPanel.Dock="Right" Content="Refresh Runs" Click="RefreshRuns_Click" Padding="12,6" Margin="8,0,0,0"/>
+                        <TextBlock Text="Select any created recurring series below to edit ALL entries in that batch at once (Narration, Ledger, Common Ledger, Amount, or Date Shift) in-place, or delete the whole batch."
+                                   TextWrapping="Wrap" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}"/>
+                    </DockPanel>
+
+                    <DataGrid x:Name="CreatedRunsGrid" Grid.Row="1" ItemsSource="{Binding CompletedRuns}"
+                              AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" RowHeaderWidth="0"
+                              SelectionMode="Single" SelectionChanged="CreatedRunsGrid_SelectionChanged" MinHeight="180">
+                        <DataGrid.Columns>
+                            <DataGridTextColumn Header="Start" Binding="{Binding StartDate, StringFormat={}{0:dd-MMM-yyyy}}" Width="105"/>
+                            <DataGridTextColumn Header="End" Binding="{Binding EndDate, StringFormat={}{0:dd-MMM-yyyy}}" Width="105"/>
+                            <DataGridTextColumn Header="Entries" Binding="{Binding EntryCount}" Width="75"/>
+                            <DataGridTextColumn Header="Total Amount" Binding="{Binding TotalAmount, StringFormat={}{0:N2}}" Width="120"/>
+                            <DataGridTextColumn Header="Mode" Binding="{Binding AmountMode}" Width="100"/>
+                            <DataGridTextColumn Header="Ledgers" Binding="{Binding LedgersSummary}" Width="1.4*" MinWidth="180"/>
+                            <DataGridTextColumn Header="Narration" Binding="{Binding Narration}" Width="1.4*" MinWidth="180"/>
+                            <DataGridTextColumn Header="Plan ID" Binding="{Binding PlanId}" Width="130"/>
+                        </DataGrid.Columns>
+                    </DataGrid>
+
+                    <Border Grid.Row="2" Style="{StaticResource CardBorderStyle}" Margin="0,10,0,0" Padding="12">
+                        <StackPanel>
+                            <TextBlock x:Name="SelectedRunCaption" Text="Select a recurring run above to edit all its entries at once." FontWeight="SemiBold" Margin="0,0,0,8"/>
+
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="170"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <CheckBox x:Name="EditNarrationBox" Content="Update Narration" VerticalAlignment="Center" Checked="BatchEditField_Toggled" Unchecked="BatchEditField_Toggled"/>
+                                <TextBox x:Name="EditNarrationText" Grid.Column="1" IsEnabled="False" Padding="7,4" ToolTip="Leave blank with Update Narration checked to clear narration on all entries in this run."/>
+                            </Grid>
+
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="170"/>
+                                    <ColumnDefinition Width="220"/>
+                                    <ColumnDefinition Width="34"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <CheckBox x:Name="EditLedgerBox" Content="Change Ledger" VerticalAlignment="Center" Checked="BatchEditField_Toggled" Unchecked="BatchEditField_Toggled"/>
+                                <ComboBox x:Name="EditSourceLedgerCombo" Grid.Column="1" IsEnabled="False" ToolTip="Which existing ledger in this run to replace"/>
+                                <TextBlock Grid.Column="2" Text="→" HorizontalAlignment="Center" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                <ComboBox x:Name="EditTargetLedgerCombo" Grid.Column="3" IsEnabled="False"
+                                          ItemsSource="{Binding LedgerChoices}" DisplayMemberPath="Display" SelectedValuePath="Id" IsTextSearchEnabled="True"/>
+                            </Grid>
+
+                            <Grid x:Name="EditCommonLedgerRow" Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="170"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <CheckBox x:Name="EditCommonLedgerBox" Content="Change Common Ledger" VerticalAlignment="Center" Checked="BatchEditField_Toggled" Unchecked="BatchEditField_Toggled"/>
+                                <ComboBox x:Name="EditTargetCommonCombo" Grid.Column="1" IsEnabled="False"
+                                          ItemsSource="{Binding LedgerChoices}" DisplayMemberPath="Display" SelectedValuePath="Id" IsTextSearchEnabled="True"/>
+                            </Grid>
+
+                            <Grid Margin="0,0,0,8">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="170"/>
+                                    <ColumnDefinition Width="220"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="180"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <CheckBox x:Name="EditAmountBox" Content="Update Amount" VerticalAlignment="Center" Checked="BatchEditField_Toggled" Unchecked="BatchEditField_Toggled"/>
+                                <ComboBox x:Name="EditAmountModeCombo" Grid.Column="1" SelectedIndex="0" IsEnabled="False">
+                                    <ComboBoxItem Content="Fixed Amount per Entry"/>
+                                    <ComboBoxItem Content="Divide New Total (Lump Sum)"/>
+                                </ComboBox>
+                                <TextBox x:Name="EditAmountText" Grid.Column="3" IsEnabled="False" Padding="7,4" HorizontalContentAlignment="Right" ToolTip="Enter new amount per entry or new lump-sum total."/>
+                                <TextBlock Grid.Column="4" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"
+                                           Text="Preserves existing voucher IDs so Tally performs a safe ALTER."/>
+                            </Grid>
+
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="170"/>
+                                    <ColumnDefinition Width="110"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <CheckBox x:Name="EditShiftDaysBox" Content="Shift All Dates (days)" VerticalAlignment="Center" Checked="BatchEditField_Toggled" Unchecked="BatchEditField_Toggled"/>
+                                <TextBox x:Name="EditShiftDaysText" Grid.Column="1" IsEnabled="False" Padding="7,4" Text="0" HorizontalContentAlignment="Right" ToolTip="Positive shifts forward (e.g. +1), negative shifts backward (e.g. -2). Must stay inside the Financial Year."/>
+                                <TextBlock Grid.Column="2" Margin="10,0,0,0" VerticalAlignment="Center" FontSize="10.5" Foreground="{DynamicResource TextSecondaryBrush}"
+                                           Text="Optional: e.g. +1 or -1 to shift all dates in this recurring batch within the FY."/>
+                            </Grid>
+
+                            <WrapPanel>
+                                <Button x:Name="ApplyBatchEditButton" Content="Apply Changes to All Entries in Run" Click="ApplyBatchEdit_Click" Padding="14,7" Margin="0,0,10,0" Style="{StaticResource PrimaryButtonStyle}" IsEnabled="False"/>
+                                <Button x:Name="DeleteRunButton" Content="Delete Entire Run" Click="DeleteRun_Click" Padding="14,7" IsEnabled="False"/>
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </TabItem>
+        </TabControl>
         <Grid Grid.Row="2" Margin="0,10,0,0">
             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <TextBlock x:Name="StatusText" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{DynamicResource ActionRequiredBrush}" Margin="0,0,12,0"/>

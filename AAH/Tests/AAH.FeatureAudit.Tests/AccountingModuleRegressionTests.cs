@@ -59,7 +59,8 @@ internal static class AccountingModuleRegressionTests
         TestV400788DuplicateShadowDisambiguationAndAtomicCombinedCash();
         TestV400789DashboardVerifiedCountsAndMonthlyWeeklyClosure();
         TestV400790MonthlyFutureSafeAllocationAndCombinedCashFixes();
-        Console.WriteLine("PASS all v4.0.0.790 Accounting module infrastructure regression tests.");
+        TestV400791RecurringBulkEditAndClosureNarrationToggle();
+        Console.WriteLine("PASS all v4.0.0.791 Accounting module infrastructure regression tests.");
     }
 
     private static void TestGstJournalManualSalesCessAndRule88ASetOff()
@@ -2157,6 +2158,173 @@ internal static class AccountingModuleRegressionTests
                 "BankingViewModel must propagate ACLOSE-MULTI-CASH deletes to Tally and delete full combined batches.");
 
             Console.WriteLine("PASS v4.0.0.790 Future-safe Monthly/Weekly allocation, newly populated export month selection, and Combined Cash delete/type fixes.");
+        }
+        finally
+        {
+            ApplicationDataPaths.ConfigureRootOverride(null);
+            SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch { }
+        }
+    }
+
+    private static void TestV400791RecurringBulkEditAndClosureNarrationToggle()
+    {
+        // 1. Closure Entry Auto Narration toggle (blank, custom, and auto) for Combined Journal & Cash
+        var planJrn = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildPlan(
+            1, "2025-26", new DateTime(2026, 3, 31), isJournalMode: true, "Capital Account",
+            [new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedClosureCandidate("Debtor A", "Sundry Debtors", 25000m)]);
+        var jrnBlank = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildJournalVoucher(
+            1, "2025-26", new DateTime(2026, 3, 31), planJrn, "Capital Account", "tester", "Year End", "YE",
+            autoNarration: false, customNarration: "");
+        var jrnCustom = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildJournalVoucher(
+            1, "2025-26", new DateTime(2026, 3, 31), planJrn, "Capital Account", "tester", "Year End", "YE",
+            autoNarration: false, customNarration: "  Custom Closure Note  ");
+        var jrnAuto = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildJournalVoucher(
+            1, "2025-26", new DateTime(2026, 3, 31), planJrn, "Capital Account", "tester", "Year End", "YE",
+            autoNarration: true);
+        Check(jrnBlank.Narration == string.Empty, $"Expected blank Journal narration when AutoNarration=false, got '{jrnBlank.Narration}'.");
+        Check(jrnCustom.Narration == "Custom Closure Note", $"Expected custom Journal narration, got '{jrnCustom.Narration}'.");
+        Check(jrnAuto.Narration.Contains("combined closing adjustment", StringComparison.OrdinalIgnoreCase),
+            $"Expected automatic Journal narration, got '{jrnAuto.Narration}'.");
+
+        var planCash = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildPlan(
+            1, "2025-26", new DateTime(2026, 3, 31), isJournalMode: false, "Cash",
+            [new AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.CombinedClosureCandidate("Debtor A", "Sundry Debtors", 25000m)]);
+        var cashBlank = AccountingAutomationHub.Infrastructure.Accounting.AdvancedClosingCombinedBuilder.BuildCashRecords(
+            1, "2025-26", new DateTime(2026, 3, 31), planCash, "Cash", "tester", "Year End",
+            autoNarration: false, customNarration: "");
+        Check(cashBlank.All(r => r.Narration == string.Empty), "Combined Cash closure rows must have blank narration when AutoNarration=false.");
+
+        // 2. RecurringDirectService BulkEditRun & DeleteRunEntries for BOTH Cash and Journal
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"aah-fa-v791-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            ApplicationDataPaths.ConfigureRootOverride(tempRoot);
+            ApplicationDataPaths.EnsureFolders();
+            var dbPath = ApplicationDataPaths.DatabasePath;
+
+            var clients = new SqliteClientRepository(dbPath);
+            clients.Initialize();
+            var client = clients.Save(new ClientProfile
+            {
+                ClientCode = "V791",
+                ClientName = "Recurring Bulk Edit Test",
+                Gstin = "29AAQCM7513B1ZC",
+                FinancialYear = "2025-26"
+            });
+
+            var banking = new SqliteBankingRepository();
+            var masters = new SqliteMasterRepository();
+            var journals = new SqliteJournalRepository();
+            var governance = new SqliteGovernanceRepository();
+            var recService = new AccountingAutomationHub.Infrastructure.Governance.RecurringDirectService(banking, masters, journals, governance);
+
+            masters.Upsert(client.Id, client.FinancialYear,
+            [
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Cash", Parent = "Cash-in-Hand", Type = "Ledger", Source = "Live Tally", TallyMasterId = "10" },
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Rent Expense", Parent = "Indirect Expenses", Type = "Ledger", Source = "Live Tally", TallyMasterId = "11" },
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Office Rent", Parent = "Indirect Expenses", Type = "Ledger", Source = "Live Tally", TallyMasterId = "12" },
+                new MasterRecord { ClientId = client.Id, FinancialYear = client.FinancialYear, Name = "Outstanding Rent", Parent = "Current Liabilities", Type = "Ledger", Source = "Live Tally", TallyMasterId = "13" }
+            ], markUserEdited: false);
+
+            var allMasters = masters.Get(client.Id, client.FinancialYear, false, string.Empty);
+            long MasterId(string name) => allMasters.Single(m => m.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).PersistentId;
+
+            // Create 3-month Cash Recurring run
+            var cashPlanId = "PLAN791CASH";
+            var cashDates = new[] { new DateTime(2025, 4, 5), new DateTime(2025, 5, 5), new DateTime(2025, 6, 5) };
+            var cashPlan = new AccountingAutomationHub.Application.Governance.RecurringDirectPlan(
+                cashPlanId, client.Id, client.FinancialYear, "Cash", "Fixed Amount", 5000m, cashDates,
+                [new AccountingAutomationHub.Application.Governance.RecurringDirectLine("Rent Expense", "Indirect Expenses", "Dr", 5000m, "Cash", false, MasterId("Rent Expense"), MasterId("Cash"))],
+                "Old Rent Narration", [5000m, 5000m, 5000m]);
+            var cashCreated = recService.Create(cashPlan);
+            Check(cashCreated.Created == 3, $"Expected 3 recurring Cash entries, got {cashCreated.Created}.");
+
+            var cashRuns = recService.GetCompletedRuns(client.Id, client.FinancialYear, "Cash");
+            Check(cashRuns.Count == 1 && cashRuns[0].PlanId == cashPlanId && cashRuns[0].EntryCount == 3 && cashRuns[0].TotalAmount == 15000m,
+                $"GetCompletedRuns Cash mismatch: count={cashRuns.Count}");
+
+            var beforeRows = banking.GetCashEntries(client.Id, client.FinancialYear).OrderBy(r => r.EntryDate).ToArray();
+            var beforeIds = beforeRows.Select(r => (r.Id, r.EntryId, r.SourceJobId)).ToArray();
+
+            var editCashRes = recService.BulkEditRun(client.Id, client.FinancialYear, "Cash",
+                new AccountingAutomationHub.Infrastructure.Governance.RecurringDirectBatchEditRequest(
+                    PlanId: cashPlanId,
+                    UpdateNarration: true, NewNarration: "",
+                    UpdateLedger: true, SourceLedgerName: "Rent Expense", NewLedgerMasterId: MasterId("Office Rent"), NewLedgerName: "Office Rent",
+                    UpdateAmount: true, NewLumpSumTotal: 18000m,
+                    ShiftDays: 2));
+            Check(editCashRes.UpdatedCount == 3 && editCashRes.TotalAmount == 18000m,
+                $"BulkEditRun Cash result mismatch: updated={editCashRes.UpdatedCount} total={editCashRes.TotalAmount}");
+
+            var afterRows = banking.GetCashEntries(client.Id, client.FinancialYear).OrderBy(r => r.EntryDate).ToArray();
+            Check(afterRows.Length == 3 &&
+                  afterRows.Select(r => (r.Id, r.EntryId, r.SourceJobId)).SequenceEqual(beforeIds) &&
+                  afterRows.All(r => r.EntryLedger == "Office Rent" && r.Narration == string.Empty && r.Status == "Ready") &&
+                  afterRows[0].EntryDate == new DateTime(2025, 4, 7) &&
+                  afterRows.Sum(r => r.Amount) == 18000m,
+                "BulkEditRun Cash must preserve IDs/SourceJobIds, clear narration, switch ledger, shift dates +2d, and total 18,000 exact.");
+
+            // Create 2-month Journal Recurring run & bulk edit
+            var jrnPlanId = "PLAN791JRN";
+            var jrnDates = new[] { new DateTime(2025, 7, 10), new DateTime(2025, 8, 10) };
+            var jrnPlan = new AccountingAutomationHub.Application.Governance.RecurringDirectPlan(
+                jrnPlanId, client.Id, client.FinancialYear, "Journal", "Fixed Amount", 10000m, jrnDates,
+                [
+                    new AccountingAutomationHub.Application.Governance.RecurringDirectLine("Rent Expense", "Indirect Expenses", "Dr", 10000m, "", false, MasterId("Rent Expense"), 0),
+                    new AccountingAutomationHub.Application.Governance.RecurringDirectLine("Outstanding Rent", "Current Liabilities", "Cr", 10000m, "", true, MasterId("Outstanding Rent"), 0)
+                ],
+                "Old Jrn", [10000m, 10000m]);
+            var jrnCreated = recService.Create(jrnPlan);
+            Check(jrnCreated.Created == 2, $"Expected 2 recurring Journal vouchers, got {jrnCreated.Created}.");
+            var beforeJrnIds = journals.GetVouchers(client.Id, client.FinancialYear).OrderBy(v => v.VoucherDate).Select(v => v.PersistentId).ToArray();
+
+            var editJrnRes = recService.BulkEditRun(client.Id, client.FinancialYear, "Journal",
+                new AccountingAutomationHub.Infrastructure.Governance.RecurringDirectBatchEditRequest(
+                    PlanId: jrnPlanId,
+                    UpdateNarration: true, NewNarration: "Revised Rent",
+                    UpdateLedger: true, SourceLedgerName: "Rent Expense", NewLedgerMasterId: MasterId("Office Rent"), NewLedgerName: "Office Rent",
+                    UpdateAmount: true, NewFixedAmountPerEntry: 12500m));
+            Check(editJrnRes.UpdatedCount == 2 && editJrnRes.TotalAmount == 25000m,
+                $"BulkEditRun Journal mismatch: updated={editJrnRes.UpdatedCount} total={editJrnRes.TotalAmount}");
+
+            var afterJrns = journals.GetVouchers(client.Id, client.FinancialYear).OrderBy(v => v.VoucherDate).ToArray();
+            Check(afterJrns.Select(v => v.PersistentId).SequenceEqual(beforeJrnIds) &&
+                  afterJrns.All(v => v.Narration == "Revised Rent" &&
+                                     v.Lines.Any(l => l.LedgerName == "Office Rent" && l.DrCr == "Dr" && l.Amount == 12500m) &&
+                                     v.Lines.Any(l => l.LedgerName == "Outstanding Rent" && l.DrCr == "Cr" && l.Amount == 12500m)),
+                "BulkEditRun Journal must preserve PersistentIds and update ledger, amount, and narration cleanly.");
+
+            var delCash = recService.DeleteRunEntries(client.Id, client.FinancialYear, "Cash", cashPlanId);
+            var delJrn = recService.DeleteRunEntries(client.Id, client.FinancialYear, "Journal", jrnPlanId);
+            Check(delCash.DeletedCount == 3 && delCash.DeletedCashEntries.Count == 3 &&
+                  delJrn.DeletedCount == 2 && delJrn.DeletedJournalVouchers.Count == 2 &&
+                  banking.GetCashEntries(client.Id, client.FinancialYear).Count == 0 &&
+                  journals.GetVouchers(client.Id, client.FinancialYear).Count == 0,
+                "DeleteRunEntries must delete all entries of the recurring run and return deleted records for Tally sync.");
+
+            // 3. UI contracts
+            var dir = new DirectoryInfo(AppContext.BaseDirectory);
+            while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "AAH", "src")))
+                dir = dir.Parent;
+            Check(dir is not null, "Could not locate repository root for v4.0.0.791 contracts.");
+            var desktopDir = Path.Combine(dir!.FullName, "AAH", "src", "AccountingAutomationHub.Desktop");
+            var closingXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "AdvancedClosingEntryWindow.xaml"));
+            var recXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "RecurringDirectWindow.xaml"));
+            var cashXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "CashEntryView.xaml"));
+            var jrnXaml = File.ReadAllText(Path.Combine(desktopDir, "Views", "JournalView.xaml"));
+            Check(closingXaml.Contains("AutoNarrationBox", StringComparison.Ordinal) &&
+                  closingXaml.Contains("CustomNarrationBox", StringComparison.Ordinal),
+                "AdvancedClosingEntryWindow must expose AutoNarrationBox and CustomNarrationBox.");
+            Check(recXaml.Contains("ManageRunsTab", StringComparison.Ordinal) &&
+                  recXaml.Contains("ApplyBatchEdit_Click", StringComparison.Ordinal) &&
+                  cashXaml.Contains("EditRecurringCashBatch_Click", StringComparison.Ordinal) &&
+                  cashXaml.Contains("BulkEditCashEntries_Click", StringComparison.Ordinal) &&
+                  jrnXaml.Contains("EditRecurringJournalBatch_Click", StringComparison.Ordinal),
+                "Recurring/Cash/Journal views must expose batch edit controls.");
+
+            Console.WriteLine("PASS v4.0.0.791 Recurring Bulk Edit All (Cash & Journal), Cash Bulk Edit Selected, and Closure Auto-Narration toggle.");
         }
         finally
         {

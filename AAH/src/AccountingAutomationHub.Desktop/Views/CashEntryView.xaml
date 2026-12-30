@@ -288,6 +288,7 @@
                                 <Button Content="Approve" Command="{Binding ApproveCashEntryCommand}" Padding="8,6" Margin="4,4,0,0"/>
                             </UniformGrid>
                             <TextBlock Text="Clone/Reverse create linked Drafts. Recurring opens a schedule with frequency and start/end dates; profiles are visible in Finance Center." TextWrapping="Wrap" FontSize="10" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,8"/>
+                            <Button Content="Edit Recurring Batch" Click="EditRecurringCashBatch_Click" IsEnabled="{Binding CanEditAccounting}" Padding="10,7" Margin="0,0,0,6" ToolTip="Edit or delete all entries of a created Cash Recurring run at once."/>
                             <Button Content="Repair Existing Closure Entries" Command="{Binding RepairAdvancedClosureCashCommand}" Padding="10,7" Margin="0,0,0,6" ToolTip="Recalculate previously generated AAH Advanced Closure Cash rows using the corrected transaction amount + date authority."/>
                             <Button Content="Delete Selected Row" Command="{Binding DeleteCashEntryCommand}" Padding="10,7" Margin="0,0,0,6"/>
                             <UniformGrid Columns="2" Margin="0,0,0,6">
@@ -298,6 +299,7 @@
                                 <Button Content="Bulk Approve" Click="BulkApproveCashEntries_Click" IsEnabled="{Binding CanApproveAccounting}" Padding="8,6" Margin="0,0,4,0" ToolTip="Approve all selected Ready Cash rows in one step."/>
                                 <Button Content="Bulk Reverse" Click="BulkReverseCashEntries_Click" IsEnabled="{Binding CanEditAccounting}" Padding="8,6" Margin="4,0,0,0" ToolTip="Create reversal Drafts for all selected Cash rows."/>
                             </UniformGrid>
+                            <Button Content="Bulk Edit Selected Entries" Click="BulkEditCashEntries_Click" IsEnabled="{Binding CanEditAccounting}" Padding="10,7" Margin="0,0,0,6" ToolTip="Update Narration, Ledger, Common Ledger, or Amount across all selected Cash rows in one click."/>
                             <Button Content="Bulk Delete Selected Entries" Click="BulkDeleteCashEntries_Click" IsEnabled="{Binding CanDeleteAccounting}" Padding="10,7" ToolTip="Use Ctrl/Shift or Ctrl+A in the Cash grid, then delete only those selected rows."/>
                         </StackPanel>
                         </ScrollViewer>

@@ -2504,7 +2504,113 @@ public sealed class BankingViewModel : PageViewModel
     {
         var client = _clientContext.CurrentClient;
         if (client is null) return;
+        _ledgerTotalService.Invalidate(client.Id, client.FinancialYear);
+        ReloadCashEntries();
         _workspaceStateCache.QueueModuleRefresh(client.Id, client.FinancialYear, ClientWorkspaceModule.Cash);
+        _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Cash, "Recurring Cash batch updated");
+    }
+
+    public void NotifyRecurringCashRunDeleted(AccountingAutomationHub.Infrastructure.Governance.RecurringDirectDeleteResult result)
+    {
+        if (result is null || result.DeletedCashEntries.Count == 0) return;
+        var queued = QueueDeletedCashEntriesTallyDeletes(result.DeletedCashEntries);
+        var client = _clientContext.CurrentClient;
+        if (client is not null)
+        {
+            _ledgerTotalService.Invalidate(client.Id, client.FinancialYear);
+            ReloadCashEntries();
+            _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Cash, "Recurring Cash run deleted");
+        }
+        CashStatusText = queued > 0
+            ? $"Deleted {result.DeletedCount:N0} recurring Cash entry/entries. Queued {queued:N0} AAH-created Tally voucher(s) for background deletion."
+            : $"Deleted {result.DeletedCount:N0} recurring Cash entry/entries.";
+    }
+
+    public int BulkEditSelectedCashEntries(
+        IReadOnlyCollection<CashEntryRecord> selectedRows,
+        bool updateNarration,
+        string newNarration,
+        bool updateLedger,
+        string newLedger,
+        bool updateCommonLedger,
+        string newCommonLedger,
+        bool updateAmount,
+        decimal? newAmount)
+    {
+        if (selectedRows is null || selectedRows.Count == 0)
+            throw new InvalidOperationException("Select one or more Cash rows first.");
+        if (!DemandGovernancePermission(GovernancePermissions.EditAccounting, "bulk edit Cash entries"))
+            return 0;
+
+        var rows = selectedRows
+            .Where(item => item.Id > 0 && item.ClientId == CurrentClientId &&
+                           item.FinancialYear.Equals(CurrentFinancialYear, StringComparison.OrdinalIgnoreCase))
+            .GroupBy(item => item.Id)
+            .Select(group => group.First())
+            .ToArray();
+        if (rows.Length == 0)
+            throw new InvalidOperationException("No valid Cash rows are selected for the current Client/FY.");
+
+        var settings = _cashEntryService.EnsureSettings(CurrentClientId, CurrentFinancialYear);
+        var staged = new List<CashEntryRecord>(rows.Length);
+        var now = DateTime.UtcNow;
+        foreach (var src in rows)
+        {
+            var copy = new CashEntryRecord
+            {
+                Id = src.Id,
+                ClientId = src.ClientId,
+                FinancialYear = src.FinancialYear,
+                EntryDate = src.EntryDate,
+                EntryLedger = updateLedger ? (newLedger ?? string.Empty).Trim() : src.EntryLedger,
+                CommonLedger = updateCommonLedger ? (newCommonLedger ?? string.Empty).Trim() : src.CommonLedger,
+                MappedMasterLedger = src.MappedMasterLedger,
+                Debit = src.Debit,
+                Credit = src.Credit,
+                SingleAmount = src.SingleAmount,
+                SingleDrCr = src.SingleDrCr,
+                Narration = updateNarration ? (newNarration ?? string.Empty).Trim() : src.Narration,
+                VoucherType = src.VoucherType,
+                Status = src.Status,
+                EntryId = src.EntryId,
+                IsUserEdited = true,
+                UpdatedUtc = now,
+                WorkflowStatus = src.WorkflowStatus,
+                ReferenceNumber = src.ReferenceNumber,
+                AttachmentPath = src.AttachmentPath,
+                ReversalOfId = src.ReversalOfId,
+                ClonedFromId = src.ClonedFromId,
+                RecurringProfileId = src.RecurringProfileId,
+                SourceRunId = src.SourceRunId,
+                SourceJobId = src.SourceJobId,
+                CreatedBy = src.CreatedBy,
+                ApprovedBy = src.ApprovedBy,
+                ApprovedUtc = src.ApprovedUtc
+            };
+            if (updateAmount && newAmount.HasValue)
+            {
+                var amt = Math.Round(newAmount.Value, 2, MidpointRounding.AwayFromZero);
+                if (amt < 0.01m) throw new InvalidOperationException("Amount must be at least 0.01.");
+                var isDr = copy.Debit > 0m || copy.SingleDrCr.Equals("Dr", StringComparison.OrdinalIgnoreCase);
+                copy.Debit = isDr ? amt : 0m;
+                copy.Credit = isDr ? 0m : amt;
+                copy.SingleAmount = amt;
+                copy.SingleDrCr = isDr ? "Dr" : "Cr";
+            }
+            var preview = _cashEntryService.ValidateAndSave(copy, settings, save: false);
+            if (!preview.Status.Equals("Ready", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"{copy.EntryDate:dd-MM-yyyy} {copy.EntryLedger}: {preview.Status}");
+            staged.Add(preview);
+        }
+
+        foreach (var item in staged)
+            _repository.SaveCashEntry(item);
+
+        _ledgerTotalService.Invalidate(CurrentClientId, CurrentFinancialYear);
+        ReloadCashEntries(staged[^1].Id);
+        CashStatusText = $"Bulk updated {staged.Count:N0} selected Cash entr{(staged.Count == 1 ? "y" : "ies")} in one click.";
+        _liveChangeHub.Publish(CurrentClientId, CurrentFinancialYear, AccountingLiveArea.Cash, "Cash entries bulk edited");
+        return staged.Count;
     }
 
     public void Refresh()

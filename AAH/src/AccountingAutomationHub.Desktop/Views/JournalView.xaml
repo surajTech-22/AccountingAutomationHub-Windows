@@ -278,6 +278,7 @@
                                     <Button Content="Clone" Click="AdvancedCloneJournal_Click" IsEnabled="{Binding CanEditJournal}" Padding="10,6" Margin="0,0,8,0" ToolTip="Specific Amount Clone or Bulk Amount Divide with working-day scheduling" />
                                     <Button Content="Reverse" Command="{Binding ReverseJournalCommand}" Padding="10,6" Margin="0,0,8,0" />
                                     <Button Content="Recurring" Click="RecurringJournal_Click" IsEnabled="{Binding CanEditJournal}" Padding="10,6" Margin="0,0,8,0" />
+                                    <Button Content="Edit Recurring Batch" Click="EditRecurringJournalBatch_Click" IsEnabled="{Binding CanEditJournal}" Padding="10,6" Margin="0,0,8,0" ToolTip="Edit or delete all vouchers of a created Journal Recurring run at once." />
                                     <Button Content="Approve" Command="{Binding ApproveJournalCommand}" Padding="10,6" Margin="0,0,8,0" />
                                     <Button Content="Add Line" Command="{Binding AddLineCommand}" Padding="10,6" Margin="0,0,8,0" />
                                     <Button Content="Preview Lines" Command="{Binding PasteLinesCommand}" Padding="10,6" Margin="0,0,8,0" />

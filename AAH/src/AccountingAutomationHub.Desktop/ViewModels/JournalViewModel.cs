@@ -1556,6 +1556,25 @@ public sealed class JournalViewModel : PageViewModel
     public void AttachTallyCoordinator(TallyLiveConnectionCoordinator coordinator) =>
         _tallyCoordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
 
+    public void NotifyRecurringJournalRunDeleted(AccountingAutomationHub.Infrastructure.Governance.RecurringDirectDeleteResult result)
+    {
+        var client = _clientContext.CurrentClient;
+        if (result is null || result.DeletedJournalVouchers.Count == 0 || client is null) return;
+        var anchors = result.DeletedJournalVouchers
+            .Where(v => v.PersistentId > 0 && !v.GenerationMode.Equals("Automatic", StringComparison.OrdinalIgnoreCase))
+            .Select(v => $"AAH|JOURNAL|{client.Id}|{client.FinancialYear}|PID:{v.PersistentId}")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        var queued = anchors.Length > 0
+            ? _tallyCoordinator?.QueueExclusiveAahVoucherDeletesForAnchors(client, "Manual Journal", anchors, "Recurring Journal run deleted in AAH") ?? 0
+            : 0;
+        Refresh();
+        StatusText = queued > 0
+            ? $"Deleted {result.DeletedCount:N0} recurring Journal voucher(s). Queued {queued:N0} AAH-created Tally voucher(s) for background deletion."
+            : $"Deleted {result.DeletedCount:N0} recurring Journal voucher(s).";
+        _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Journal, "Recurring Journal run deleted");
+    }
+
     public void DeleteSelectedLine()
     {
         var line = SelectedLine;

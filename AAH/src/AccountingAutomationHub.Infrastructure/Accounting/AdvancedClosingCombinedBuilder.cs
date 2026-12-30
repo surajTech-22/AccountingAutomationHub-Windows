@@ -340,7 +340,9 @@ public static class AdvancedClosingCombinedBuilder
         string balancingLedger,
         string createdBy,
         string? periodLabel = null,
-        string? periodCode = null)
+        string? periodCode = null,
+        bool autoNarration = true,
+        string? customNarration = null)
     {
         if (!string.IsNullOrEmpty(plan.Error))
             throw new InvalidOperationException(plan.Error);
@@ -403,9 +405,11 @@ public static class AdvancedClosingCombinedBuilder
 
         var resolvedLabel = string.IsNullOrWhiteSpace(periodLabel) ? "Year End" : periodLabel.Trim();
         var resolvedCode = string.IsNullOrWhiteSpace(periodCode) ? "YE" : periodCode.Trim().ToUpperInvariant();
-        var narration = plan.NeedsBalancingLedger
-            ? $"Being {resolvedLabel.ToLowerInvariant()} combined closing adjustment of {plan.Legs.Count:N0} ledger(s) auto-balanced via {balancingLedger.Trim()} ({plan.BalancingAmount:N2} {plan.BalancingDrCr})."
-            : $"Being {resolvedLabel.ToLowerInvariant()} combined self-balanced closing adjustment of {plan.Legs.Count:N0} ledger(s) ({checkDr:N2}).";
+        var narration = autoNarration
+            ? (plan.NeedsBalancingLedger
+                ? $"Being {resolvedLabel.ToLowerInvariant()} combined closing adjustment of {plan.Legs.Count:N0} ledger(s) auto-balanced via {balancingLedger.Trim()} ({plan.BalancingAmount:N2} {plan.BalancingDrCr})."
+                : $"Being {resolvedLabel.ToLowerInvariant()} combined self-balanced closing adjustment of {plan.Legs.Count:N0} ledger(s) ({checkDr:N2}).")
+            : (customNarration ?? string.Empty).Trim();
 
         return new JournalVoucher
         {
@@ -437,7 +441,9 @@ public static class AdvancedClosingCombinedBuilder
         CombinedClosurePlan plan,
         string cashLedger,
         string createdBy,
-        string? periodLabel = null)
+        string? periodLabel = null,
+        bool autoNarration = true,
+        string? customNarration = null)
     {
         if (!string.IsNullOrEmpty(plan.Error))
             throw new InvalidOperationException(plan.Error);
@@ -451,7 +457,9 @@ public static class AdvancedClosingCombinedBuilder
         var prefix = plan.EffectiveVoucherType.Equals("Payment", StringComparison.OrdinalIgnoreCase) ? "CMP" : "CMR";
         var reference = $"{prefix}-{plan.DeterministicToken}";
         var resolvedLabel = string.IsNullOrWhiteSpace(periodLabel) ? "year-end" : periodLabel.Trim().ToLowerInvariant();
-        var narration = $"Being {resolvedLabel} combined {plan.EffectiveVoucherType.ToLowerInvariant()} closing of {plan.Legs.Count:N0} ledger(s) (Net Cash {plan.BalancingAmount:N2} {plan.BalancingDrCr}).";
+        var narration = autoNarration
+            ? $"Being {resolvedLabel} combined {plan.EffectiveVoucherType.ToLowerInvariant()} closing of {plan.Legs.Count:N0} ledger(s) (Net Cash {plan.BalancingAmount:N2} {plan.BalancingDrCr})."
+            : (customNarration ?? string.Empty).Trim();
 
         var records = new List<CashEntryRecord>(plan.Legs.Count);
         var ordered = plan.Legs
