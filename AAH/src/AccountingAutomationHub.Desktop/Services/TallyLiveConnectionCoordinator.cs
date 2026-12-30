@@ -643,29 +643,22 @@ public sealed class TallyLiveConnectionCoordinator :
                             !stockAuthorityReady ? "Tally Stock Master authority incomplete" :
                             pendingAahDeletesReady ? "Pending AAH-created Tally voucher delete" :
                             needsBaseline ? "Initial authority baseline" : "Tally ALTERID update detected";
-                        if (!forceLinkedSynchronization && !AutoTallyImportPreference.IsEnabled(_clientPreferenceRepository, client))
+                        if (forceLinkedSynchronization)
+                        {
+                            // Explicit Refresh Tally / Balance Sheet Refresh must NEVER be blocked
+                            // by startup Auto-Import file scans or paused background sync.
+                            await SynchronizeLinkedCompanyAsync(
+                                client, linkedCompany, reason, marker,
+                                forceFullBaseline: forceLinkedSynchronization && forceFullBaseline);
+                        }
+                        else if (!AutoTallyImportPreference.IsEnabled(_clientPreferenceRepository, client))
                         {
                             LastOperationStatus = $"Auto Tally Import is off for {client.ClientName} · FY {client.FinancialYear}; heartbeat remains connected but Master/Voucher import is paused for this client.";
                         }
                         else if (!IsInitialLocalPreparationReady())
                         {
-                            // FIXED41: only the initial startup ordering may defer Tally. After
-                            // that point a detected ALTERID/count mismatch is independent of
-                            // ordinary local Auto Import/background queues and must be consumed.
+                            // Only initial workspace startup scheduling may defer background Tally sync.
                             LastOperationStatus = $"{reason}: initial local preparation is still completing; the next 5-second pulse will retry without advancing the Tally checkpoint.";
-                        }
-                        else if (forceLinkedSynchronization)
-                        {
-                            // Fix67: an explicit Refresh Tally command means exactly that:
-                            // rebuild the current active-FY Company/Master/Voucher baseline from
-                            // one fresh authority response. This both validates the current parser
-                            // and clears a prior persisted synchronization error after success.
-                            await SynchronizeLinkedCompanyAsync(
-                                client, linkedCompany, reason, marker,
-                                // Normal manual Refresh keeps its original complete-FY baseline.
-                                // Consolidated pre-import alone requests the EXISTING delta/
-                                // checkpoint reconciliation without a redundant FY snapshot.
-                                forceFullBaseline: forceLinkedSynchronization && forceFullBaseline);
                         }
                         else
                         {
@@ -1868,6 +1861,13 @@ public sealed class TallyLiveConnectionCoordinator :
             _tallyOperationGate.Release();
         }
     }
+
+    public Task RefreshLiveAuthorityDeltaAsync(CancellationToken cancellationToken = default) =>
+        RefreshNowAsync(
+            forceLinkedSynchronization: true,
+            cancellationToken: cancellationToken,
+            isFiveSecondBackgroundPulse: false,
+            forceFullBaseline: false);
 
     public (TallyClientLink? Link, IReadOnlyList<TallyVoucherXmlSnapshot> Vouchers) GetSyncedVoucherXmlAuthority(
         long clientId,
@@ -3780,8 +3780,14 @@ Tally-style report availability
                         return;
                     }
                 }
+                var priorLedgerNamesByMasterId = SnapshotLiveTallyLedgerNamesByMasterId(client);
                 var masterDelta = await Task.Run(() => _masterSyncService.SynchronizeDelta(
                     delta.Xml, client.Id, client.FinancialYear, company.Name));
+                var renamedLedgers = DetectRenamedLiveTallyLedgers(client, priorLedgerNamesByMasterId);
+                var renamedVoucherCount = renamedLedgers.Count > 0
+                    ? _repository.PropagateRenamedLedgersInVoucherAuthority(
+                        company.CompanyKey, client.FinancialYear, renamedLedgers)
+                    : 0;
                 _repository.UpsertVoucherIndexRecords(company.CompanyKey, client.FinancialYear, delta.Vouchers);
                 _repository.UpsertVoucherXmlAuthority(company.CompanyKey, client.FinancialYear, delta.FullVouchers);
                 var localFyVoucherCount = _repository.GetVoucherIndexRange(company.CompanyKey, client.FinancialYear, fromDate, toDate).Count;
@@ -3815,12 +3821,12 @@ Tally-style report availability
                     if (masterDelta.StockItemCount > 0 || masterDelta.UnitCount > 0 || masterDelta.GodownCount > 0)
                         _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.StockMasters, currentState.LastStatus);
                 }
-                if (delta.Vouchers.Count > 0 || delta.FullVouchers.Count > 0)
+                if (delta.Vouchers.Count > 0 || delta.FullVouchers.Count > 0 || renamedVoucherCount > 0)
                     _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Journal, currentState.LastStatus);
                 LastOperationStatus = currentState.LastStatus;
                 authorityCommitted = true;
-                mastersChanged = masterDelta.UpsertedObjects > 0;
-                vouchersChanged = delta.Vouchers.Count > 0 || delta.FullVouchers.Count > 0;
+                mastersChanged = masterDelta.UpsertedObjects > 0 || renamedLedgers.Count > 0;
+                vouchersChanged = delta.Vouchers.Count > 0 || delta.FullVouchers.Count > 0 || renamedVoucherCount > 0;
             }
 
             // Link duplicate detection + cleanup right after baseline/delta authority sync and BEFORE
@@ -4357,6 +4363,44 @@ Tally-style report availability
         return deletedMasterIds.Count;
     }
 
+    private Dictionary<string, string> SnapshotLiveTallyLedgerNamesByMasterId(ClientProfile client)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var master in _masterRepository.Get(client.Id, client.FinancialYear, includeArchived: true))
+        {
+            if (!master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!MasterAuthority.IsTallySource(master.Source)) continue;
+            var mid = master.TallyMasterId.Trim();
+            var name = master.Name.Trim();
+            if (mid.Length == 0 || name.Length == 0) continue;
+            if (!map.ContainsKey(mid) || !master.IsArchived)
+                map[mid] = name;
+        }
+        return map;
+    }
+
+    private Dictionary<string, string> DetectRenamedLiveTallyLedgers(
+        ClientProfile client,
+        IReadOnlyDictionary<string, string> priorNamesByMasterId)
+    {
+        var renamed = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (priorNamesByMasterId.Count == 0) return renamed;
+        foreach (var master in _masterRepository.Get(client.Id, client.FinancialYear, includeArchived: false))
+        {
+            if (!master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase)) continue;
+            if (!MasterAuthority.IsTallySource(master.Source)) continue;
+            var mid = master.TallyMasterId.Trim();
+            var newName = master.Name.Trim();
+            if (mid.Length == 0 || newName.Length == 0) continue;
+            if (priorNamesByMasterId.TryGetValue(mid, out var oldName) &&
+                !string.Equals(oldName, newName, StringComparison.OrdinalIgnoreCase))
+            {
+                renamed[oldName] = newName;
+            }
+        }
+        return renamed;
+    }
+
     private long GetLocalMaxMasterAlterId(ClientProfile client)
     {
         var maxAccountingAlterId = _masterRepository
@@ -4397,18 +4441,24 @@ Tally-style report availability
                 : null;
             var delta = await _httpService.ExportAuthorityChangesAfterAlterIdAsync(
                 company, fromDate.Date, toDate.Date, previousCheckpoint, cancellationToken, afterMasterAlterId: afterMasterAlterId).ConfigureAwait(false);
+            var priorLedgerNamesByMasterId = SnapshotLiveTallyLedgerNamesByMasterId(client);
             var masterDelta = await Task.Run(() => _masterSyncService.SynchronizeDelta(
                 delta.Xml, client.Id, client.FinancialYear, company.Name), cancellationToken).ConfigureAwait(false);
+            var renamedLedgers = DetectRenamedLiveTallyLedgers(client, priorLedgerNamesByMasterId);
+            var renamedVoucherCount = renamedLedgers.Count > 0
+                ? _repository.PropagateRenamedLedgersInVoucherAuthority(
+                    company.CompanyKey, client.FinancialYear, renamedLedgers)
+                : 0;
             _repository.UpsertVoucherIndexRecords(company.CompanyKey, client.FinancialYear, delta.Vouchers);
             _repository.UpsertVoucherXmlAuthority(company.CompanyKey, client.FinancialYear, delta.FullVouchers);
             currentState.LastAlterId = Math.Max(currentState.LastAlterId, Math.Max(postMarker.LastAlterId, delta.MaxAlterId));
-            if (masterDelta.UpsertedObjects > 0)
+            if (masterDelta.UpsertedObjects > 0 || renamedLedgers.Count > 0)
             {
                 await _accountingRefreshCoordinator.RefreshAsync(client, cancellationToken).ConfigureAwait(false);
                 _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Masters,
                     "Post-write Tally master authority updated");
             }
-            if (delta.Vouchers.Count > 0 || delta.FullVouchers.Count > 0)
+            if (delta.Vouchers.Count > 0 || delta.FullVouchers.Count > 0 || renamedVoucherCount > 0)
             {
                 _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Journal,
                     "Post-write Tally voucher authority updated");

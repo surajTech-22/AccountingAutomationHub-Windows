@@ -533,13 +533,13 @@ public sealed class MainWindowViewModel :
                  _applicationPreferences.Get(BranchAccountingModePreference.Key(client.Id))) ||
              _privateBranchAccounts.FindByParent(client.Id).Count > 0));
         _automationService.AttachLocalPreparationReadyProvider(() => _workspaceStateCache.IsStartupPreparationComplete);
-        // FIXED41 R5: restore the proven Tally-last startup boundary without reintroducing the
-        // old runtime interlock. The coordinator releases only after workspace startup scheduling,
-        // central source discovery and startup recovery have completed once. Its own one-time latch
-        // then stays open permanently; normal Auto Import/Bank queues can refill without blocking
-        // later five-second ALTERID synchronization.
+        // v4.0.0.787: gate live Tally authority sync on workspace shell startup readiness only
+        // (_workspaceStateCache.IsStartupPreparationComplete) — never behind the recursive
+        // Downloads/F:\25-26 historical file scan (_automationService.IsInitialLocalPreparationComplete),
+        // which can run for 5+ minutes and previously blocked every 5-second Tally ALTERID delta sync.
+        // Auto-close still checks _automationService.IsLocalPreparationComplete separately.
         _tallyCoordinator.AttachLocalPreparationReadyProvider(() =>
-            _workspaceStateCache.IsStartupPreparationComplete && _automationService.IsInitialLocalPreparationComplete);
+            _workspaceStateCache.IsStartupPreparationComplete);
         _tallyCoordinator.Changed += OnTallyCoordinatorChanged;
         _financialStatementsViewModel.AttachTallyCoordinator(_tallyCoordinator);
         _purchaseViewModel.AttachTallyCoordinator(_tallyCoordinator);

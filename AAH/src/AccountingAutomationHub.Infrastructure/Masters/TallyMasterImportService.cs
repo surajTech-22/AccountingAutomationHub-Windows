@@ -365,6 +365,17 @@ public sealed class TallyMasterImportService
                 ? ExtractAddressLines(element, latestMailing)
                 : (string.Empty, string.Empty, string.Empty);
 
+            var openingBalanceElement = isLedger
+                ? element.Elements().FirstOrDefault(child => Normalize(child.Name.LocalName) == "OPENINGBALANCE")
+                : null;
+            var parsedOpeningBalance = isLedger
+                ? ParseTallyOpeningBalance(openingBalanceElement?.Value)
+                  ?? (openingBalanceElement is not null ||
+                      sourceName.Equals("Live Tally", StringComparison.OrdinalIgnoreCase)
+                      ? 0m
+                      : (decimal?)null)
+                : null;
+
             records.Add(new MasterRecord
             {
                 ClientId = clientId,
@@ -374,9 +385,7 @@ public sealed class TallyMasterImportService
                 Type = type,
                 Company = company,
                 Source = sourceName,
-                OpeningBalance = isLedger
-                    ? ParseTallyOpeningBalance(ChildText(element, "OPENINGBALANCE"))
-                    : null,
+                OpeningBalance = parsedOpeningBalance,
                 BaseUnit = ChildText(element, "BASEUNITS", "BASEUNIT"),
                 StockCategoryName = ChildText(element, "CATEGORY", "STOCKCATEGORY"),
                 AdditionalUnit = ChildText(element, "ADDITIONALUNITS", "ADDITIONALUNIT"),

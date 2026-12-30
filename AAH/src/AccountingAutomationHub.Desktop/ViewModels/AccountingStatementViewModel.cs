@@ -96,6 +96,7 @@ public sealed class AccountingStatementViewModel : PageViewModel
     private long _tallyBookClientId;
     private string _tallyBookFinancialYear = string.Empty;
     private bool _tallyBookAttempted;
+    private int _liveTallyRefreshInFlight;
 
     public AccountingStatementViewModel(
         bool profitAndLoss,
@@ -142,11 +143,12 @@ public sealed class AccountingStatementViewModel : PageViewModel
             return;
 
         InvalidateTallyBook();
+        _preparedMasters = [];
         if (!IsTallyLinkedRequested || _generatedAt is null) return;
 
         var dispatcher = System.Windows.Application.Current?.Dispatcher;
         if (dispatcher is not null && !dispatcher.CheckAccess())
-            dispatcher.BeginInvoke(new Action(RefreshFromTallyAuthority));
+            _ = dispatcher.BeginInvoke(new Action(RefreshFromTallyAuthority));
         else
             RefreshFromTallyAuthority();
     }
@@ -302,8 +304,7 @@ public sealed class AccountingStatementViewModel : PageViewModel
         if (client is null) return;
         if (IsTallyLinkedRequested && _tallyCoordinator is not null)
         {
-            InvalidateTallyBook();
-            Refresh();
+            RefreshFromTallyAuthority();
             return;
         }
         if (_preparedClientId == client.Id &&
@@ -334,6 +335,12 @@ public sealed class AccountingStatementViewModel : PageViewModel
             return;
 
         if (scopeChanged) InvalidateTallyBook();
+        if (IsTallyLinkedRequested && _tallyCoordinator is not null && !scopeChanged && _tallyLedgerBook is not null)
+        {
+            _preparedLedgerTotals = ledgerTotals;
+            _lastWarmStatementFingerprint = fingerprint;
+            return;
+        }
         _preparedMasters = masters;
         _preparedLedgerTotals = ledgerTotals;
         _preparedClientId = snapshot.ClientId;
@@ -392,10 +399,42 @@ public sealed class AccountingStatementViewModel : PageViewModel
         if (IsTallyLinkedRequested && _tallyCoordinator is not null)
         {
             RefreshFromTallyAuthority();
+            _ = PullLiveTallyDeltaAndRefreshAsync(client.Id, client.FinancialYear);
             return;
         }
         _workspaceStateCache.Invalidate(client.Id, client.FinancialYear, ClientWorkspaceModule.Statements);
         _workspaceStateCache.QueueModuleRefresh(client.Id, client.FinancialYear, ClientWorkspaceModule.Statements);
+    }
+
+    private async Task PullLiveTallyDeltaAndRefreshAsync(long expectedClientId, string expectedFy)
+    {
+        if (_tallyCoordinator is null) return;
+        if (System.Threading.Interlocked.CompareExchange(ref _liveTallyRefreshInFlight, 1, 0) != 0)
+            return;
+        try
+        {
+            await _tallyCoordinator.RefreshLiveAuthorityDeltaAsync().ConfigureAwait(false);
+        }
+        catch
+        {
+            // Offline or busy Tally still renders the latest cached SQLite Tally authority cleanly.
+        }
+        finally
+        {
+            System.Threading.Interlocked.Exchange(ref _liveTallyRefreshInFlight, 0);
+        }
+
+        var current = _clientContext.CurrentClient;
+        if (current is null || current.Id != expectedClientId ||
+            !current.FinancialYear.Equals(expectedFy, StringComparison.OrdinalIgnoreCase) ||
+            !IsTallyLinkedRequested)
+            return;
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher is not null && !dispatcher.CheckAccess())
+            _ = dispatcher.BeginInvoke(new Action(RefreshFromTallyAuthority));
+        else
+            RefreshFromTallyAuthority();
     }
 
     public void ShowStatement()
@@ -761,10 +800,8 @@ public sealed class AccountingStatementViewModel : PageViewModel
                     var (link, tallyVouchers) = _tallyCoordinator.GetSyncedVoucherXmlAuthority(client.Id, client.FinancialYear);
                     if (link is not null && tallyVouchers.Count > 0)
                     {
-                        var mastersForTally = _preparedMasters.Count > 0
-                            ? _preparedMasters
-                            : (_masterRepository.Get(client.Id, client.FinancialYear, false, string.Empty) ?? []);
-                        if (_preparedMasters.Count == 0) _preparedMasters = mastersForTally;
+                        var mastersForTally = _masterRepository.Get(client.Id, client.FinancialYear, false, string.Empty) ?? [];
+                        _preparedMasters = mastersForTally;
                         _tallyLedgerBook = TallyAuthorityLedgerBookBuilder.Build(
                             client.Id,
                             client.FinancialYear,

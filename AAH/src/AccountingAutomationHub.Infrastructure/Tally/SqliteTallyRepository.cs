@@ -1730,6 +1730,216 @@ public sealed class SqliteTallyRepository
         return result;
     }
 
+    public int PropagateRenamedLedgersInVoucherAuthority(
+        string companyKey,
+        string financialYear,
+        IReadOnlyDictionary<string, string> oldToNewLedgerNames)
+    {
+        if (string.IsNullOrWhiteSpace(companyKey) ||
+            string.IsNullOrWhiteSpace(financialYear) ||
+            oldToNewLedgerNames is null ||
+            oldToNewLedgerNames.Count == 0)
+            return 0;
+
+        var renameByExact = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var renameByIdentity = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in oldToNewLedgerNames)
+        {
+            var oldName = (pair.Key ?? string.Empty).Trim();
+            var newName = (pair.Value ?? string.Empty).Trim();
+            if (oldName.Length == 0 || newName.Length == 0 ||
+                string.Equals(oldName, newName, StringComparison.OrdinalIgnoreCase))
+                continue;
+            renameByExact[oldName] = newName;
+            var id = AccountingAutomationHub.Domain.Common.TallyMasterIdentity.Key(oldName);
+            if (id.Length > 0 && !renameByIdentity.ContainsKey(id))
+                renameByIdentity[id] = newName;
+        }
+        if (renameByExact.Count == 0) return 0;
+
+        bool TryResolveRenamed(string? raw, out string replacement)
+        {
+            var trimmed = (raw ?? string.Empty).Trim();
+            if (trimmed.Length > 0)
+            {
+                if (renameByExact.TryGetValue(trimmed, out replacement!))
+                    return !string.Equals(trimmed, replacement, StringComparison.OrdinalIgnoreCase);
+                var id = AccountingAutomationHub.Domain.Common.TallyMasterIdentity.Key(trimmed);
+                if (id.Length > 0 && renameByIdentity.TryGetValue(id, out replacement!))
+                    return !string.Equals(trimmed, replacement, StringComparison.OrdinalIgnoreCase);
+            }
+            replacement = string.Empty;
+            return false;
+        }
+
+        string ReplacePipeList(string raw, out bool changed)
+        {
+            changed = false;
+            if (string.IsNullOrWhiteSpace(raw)) return raw;
+            var parts = raw.Split('|');
+            for (var i = 0; i < parts.Length; i++)
+            {
+                var part = parts[i].Trim();
+                if (TryResolveRenamed(part, out var renamed))
+                {
+                    parts[i] = renamed;
+                    changed = true;
+                }
+                else
+                {
+                    parts[i] = part;
+                }
+            }
+            return changed ? string.Join(" | ", parts.Where(p => p.Length > 0)) : raw;
+        }
+
+        var updatedCount = 0;
+        var now = DateTime.UtcNow.ToString("O");
+        var key = companyKey.Trim();
+        var fy = financialYear.Trim();
+
+        using var connection = OpenConnection();
+        using var transaction = connection.BeginTransaction();
+
+        var xmlUpdates = new List<(string MasterId, string NewXml)>();
+        using (var selectCmd = connection.CreateCommand())
+        {
+            selectCmd.Transaction = transaction;
+            selectCmd.CommandText =
+                """
+                SELECT MasterId, OriginalXml
+                FROM TallyVoucherXmlAuthority
+                WHERE CompanyKey=$CompanyKey AND FinancialYear=$FinancialYear;
+                """;
+            selectCmd.Parameters.AddWithValue("$CompanyKey", key);
+            selectCmd.Parameters.AddWithValue("$FinancialYear", fy);
+            using var reader = selectCmd.ExecuteReader();
+            while (reader.Read())
+            {
+                var masterId = reader.GetString(0);
+                var xml = DecompressPayload(reader.GetString(1));
+                if (string.IsNullOrWhiteSpace(xml)) continue;
+
+                // Fast string pre-filter before XML parse.
+                var maybeMatches = false;
+                foreach (var oldName in renameByExact.Keys)
+                {
+                    if (xml.Contains(oldName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        maybeMatches = true;
+                        break;
+                    }
+                }
+                if (!maybeMatches) continue;
+
+                try
+                {
+                    var sanitized = TallyXmlSanitizer.Sanitize(xml);
+                    var doc = System.Xml.Linq.XDocument.Parse(sanitized, System.Xml.Linq.LoadOptions.None);
+                    var docChanged = false;
+                    foreach (var el in doc.Descendants())
+                    {
+                        var tag = el.Name.LocalName;
+                        if (!tag.Equals("LEDGERNAME", StringComparison.OrdinalIgnoreCase) &&
+                            !tag.Equals("PARTYLEDGERNAME", StringComparison.OrdinalIgnoreCase) &&
+                            !tag.Equals("PARTYNAME", StringComparison.OrdinalIgnoreCase) &&
+                            !tag.Equals("BASICBASEPARTYNAME", StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        if (TryResolveRenamed(el.Value, out var renamed))
+                        {
+                            el.Value = renamed;
+                            docChanged = true;
+                        }
+                    }
+                    if (docChanged)
+                        xmlUpdates.Add((masterId, doc.ToString(System.Xml.Linq.SaveOptions.DisableFormatting)));
+                }
+                catch
+                {
+                    // Skip malformed voucher XML safely without aborting the batch.
+                }
+            }
+        }
+
+        foreach (var (masterId, newXml) in xmlUpdates)
+        {
+            using var updateCmd = connection.CreateCommand();
+            updateCmd.Transaction = transaction;
+            updateCmd.CommandText =
+                """
+                UPDATE TallyVoucherXmlAuthority
+                SET OriginalXml=$OriginalXml,
+                    ContentHash=$ContentHash,
+                    LastSeenUtc=$LastSeenUtc
+                WHERE CompanyKey=$CompanyKey AND FinancialYear=$FinancialYear AND MasterId=$MasterId;
+                """;
+            updateCmd.Parameters.AddWithValue("$OriginalXml", CompressPayload(newXml));
+            updateCmd.Parameters.AddWithValue("$ContentHash", ComputeXmlHash(newXml));
+            updateCmd.Parameters.AddWithValue("$LastSeenUtc", now);
+            updateCmd.Parameters.AddWithValue("$CompanyKey", key);
+            updateCmd.Parameters.AddWithValue("$FinancialYear", fy);
+            updateCmd.Parameters.AddWithValue("$MasterId", masterId);
+            updatedCount += updateCmd.ExecuteNonQuery();
+        }
+
+        var indexUpdates = new List<(long Id, string Party, string Debit, string Credit)>();
+        using (var selectIndex = connection.CreateCommand())
+        {
+            selectIndex.Transaction = transaction;
+            selectIndex.CommandText =
+                """
+                SELECT Id, PartyLedger, DebitLedgers, CreditLedgers
+                FROM TallyVoucherIndex
+                WHERE CompanyKey=$CompanyKey AND FinancialYear=$FinancialYear;
+                """;
+            selectIndex.Parameters.AddWithValue("$CompanyKey", key);
+            selectIndex.Parameters.AddWithValue("$FinancialYear", fy);
+            using var reader = selectIndex.ExecuteReader();
+            while (reader.Read())
+            {
+                var id = reader.GetInt64(0);
+                var party = reader.GetString(1);
+                var debit = reader.GetString(2);
+                var credit = reader.GetString(3);
+
+                var rowChanged = false;
+                if (TryResolveRenamed(party, out var renamedParty))
+                {
+                    party = renamedParty;
+                    rowChanged = true;
+                }
+                var newDebit = ReplacePipeList(debit, out var debitChanged);
+                var newCredit = ReplacePipeList(credit, out var creditChanged);
+                if (rowChanged || debitChanged || creditChanged)
+                    indexUpdates.Add((id, party, newDebit, newCredit));
+            }
+        }
+
+        foreach (var (id, party, debit, credit) in indexUpdates)
+        {
+            using var updateIdx = connection.CreateCommand();
+            updateIdx.Transaction = transaction;
+            updateIdx.CommandText =
+                """
+                UPDATE TallyVoucherIndex
+                SET PartyLedger=$Party,
+                    DebitLedgers=$Debit,
+                    CreditLedgers=$Credit,
+                    LastSeenUtc=$LastSeenUtc
+                WHERE Id=$Id;
+                """;
+            updateIdx.Parameters.AddWithValue("$Party", party);
+            updateIdx.Parameters.AddWithValue("$Debit", debit);
+            updateIdx.Parameters.AddWithValue("$Credit", credit);
+            updateIdx.Parameters.AddWithValue("$LastSeenUtc", now);
+            updateIdx.Parameters.AddWithValue("$Id", id);
+            updateIdx.ExecuteNonQuery();
+        }
+
+        transaction.Commit();
+        return updatedCount;
+    }
+
     public IReadOnlyList<TallyVoucherXmlSnapshot> GetAllVoucherXmlAuthority(
         string companyKey,
         string financialYear)
