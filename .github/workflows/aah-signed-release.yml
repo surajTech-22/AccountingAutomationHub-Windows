@@ -15,9 +15,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.780)"
+        description: "Stable version tag, must match signed AAH binary version (e.g. v4.0.0.781)"
         required: true
-        default: "v4.0.0.780"
+        default: "v4.0.0.781"
         type: string
       publish_signed_draft:
         description: "Legacy signed DRAFT mode; requires PFX secrets"
@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   build-android-signed:
-    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.780]') }}
+    if: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.781]') }}
     name: Build signed AAHMobile APK (optional if secrets configured)
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -120,16 +120,16 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/aah-upload.jks"
 
-  # v4.0.0.780: Full-App Waves 1-5 upgrade — data safety (OtherCharges, Sales row delete & invoice-level totals, numeric Excel cells), security (LAN Enterprise table scrub, private LAN GPU bind, OTP lockout, Maker-Checker, Portal RBAC + cross-FY creds, RSA rotation guard), auto-update CDN-lag fix + ETag + ntfy 429 backoff, WAL synchronous=NORMAL + disk hygiene, PerMonitorV2 DPI + Dark Mode + Command Palette + Back/Forward + Toasts, and CA workflow upgrades.
+  # v4.0.0.781: Automatic Tally-to-Bank link backfill after company link/relink, safe direct Tally bank ledger adoption without archiving Active rows, multi-ledger split Tally voucher protection, and safe in-place Suspense->Mapped ALTER on bound Tally MASTERIDs.
   build-channel:
     needs: [build-android-signed]
     # pull requests, branch drift, failed builds, or unrelated commits.
-    if: ${{ (github.event_name == 'workflow_dispatch') || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.780]') ) }}
+    if: ${{ (github.event_name == 'workflow_dispatch') || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_sha == github.sha && contains(github.event.workflow_run.head_commit.message, '[AAH-RELEASE-SMOKE-v4.0.0.781]') ) }}
     name: Build AAH Setup and verified auto-update release
     runs-on: windows-latest
     timeout-minutes: 85
     env:
-      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.780' }}
+      AAH_TAG: ${{ inputs.release_tag || 'v4.0.0.781' }}
       PUBLISH_DRAFT: ${{ inputs.publish_signed_draft }}
       PUBLISH_CHECKSUM: ${{ inputs.publish_checksum_release || github.event_name == 'workflow_run' }}
       AAH_CODESIGN_PFX_B64: ${{ secrets.AAH_CODESIGN_PFX_B64 }}
@@ -439,7 +439,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.780: Full-app Waves 1-5 upgrade — data safety (MobileLink OtherCharges reload, Sales Delete Rows & invoice-level totals, numeric Ledger Verification Excel export), security (LAN snapshot Enterprise table scrub, private LAN GPU share binding, OTP 5-attempt lockout, Maker-Checker enforcement, Portal RBAC + cross-FY creds, RSA rotation protection), rock-solid Auto-Update (GitHub CDN propagation wait + /releases/tags fallback + ETag + ntfy 429 backoff), performance & disk hygiene (WAL synchronous=NORMAL, 14-path cleanup, leak fixes, idle polling cuts), PerMonitorV2 DPI + Dark Mode + Command Palette + Back/Forward nav + Toasts, and CA workflow upgrades (InvoiceVision folder rerouting, Action Center Retry as InvoiceVision, Bank Rules on manual imports, Tally party flush, GST CSV export, Form 3CB auto-fill & HTML export)."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --draft --target $env:GITHUB_SHA --title "AAH $tag — signed staged release" --notes "AAH v4.0.0.781: Automatic Tally-to-Bank MASTERID auto-binding after link/relink, direct Tally bank ledger edit adoption into AAH (keeping Active bank rows visible and rebuilding Ledger Mapping), multi-ledger split Tally voucher protection (preventing overwrite or duplication on Bank Export), and safe in-place Suspense-to-Mapped ALTER on bound Tally MASTERIDs."
           if ($LASTEXITCODE -ne 0) { throw 'Draft release publishing failed.' }
           Write-Host "Signed DRAFT created. No end-user device was updated. Stable release remains disabled."
 
@@ -473,7 +473,7 @@ jobs:
           foreach ($opt in @('ci-release/out/AAHMobile.apk','ci-release/out/AAHMobile.apk.version','ci-release/out/AAHMobile.apk.sha256')) {
             if (Test-Path $opt) { $assets += $opt }
           }
-          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.780: Full-app Waves 1-5 upgrade — data safety (MobileLink OtherCharges reload, Sales Delete Rows & invoice-level totals, numeric Ledger Verification Excel export), security (LAN snapshot Enterprise table scrub, private LAN GPU share binding, OTP 5-attempt lockout, Maker-Checker enforcement, Portal RBAC + cross-FY creds, RSA rotation protection), rock-solid Auto-Update (GitHub CDN propagation wait + /releases/tags fallback + ETag + ntfy 429 backoff), performance & disk hygiene (WAL synchronous=NORMAL, 14-path cleanup, leak fixes, idle polling cuts), PerMonitorV2 DPI + Dark Mode + Command Palette + Back/Forward nav + Toasts, and CA workflow upgrades (InvoiceVision folder rerouting, Action Center Retry as InvoiceVision, Bank Rules on manual imports, Tally party flush, GST CSV export, Form 3CB auto-fill & HTML export)."
+          gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "AAH $tag automatic updates" --notes "AAH v4.0.0.781: Automatic Tally-to-Bank MASTERID auto-binding after link/relink, direct Tally bank ledger edit adoption into AAH (keeping Active bank rows visible and rebuilding Ledger Mapping), multi-ledger split Tally voucher protection (preventing overwrite or duplication on Bank Export), and safe in-place Suspense-to-Mapped ALTER on bound Tally MASTERIDs."
           if ($LASTEXITCODE -ne 0) { throw 'Verified GitHub checksum release creation failed.' }
           $release=gh release view $tag --repo $env:GITHUB_REPOSITORY --json tagName,isDraft,isPrerelease,assets | ConvertFrom-Json
           if ($release.tagName -ne $tag -or $release.isDraft -or $release.isPrerelease -or

@@ -863,8 +863,10 @@ public sealed class TallyLiveConnectionCoordinator :
                             item.Client, company, $"{reason} • {item.Client.ClientCode}", marker).ConfigureAwait(false);
                         try
                         {
-                            await _bankStatementReconciliationService.PreloadLinkedVoucherCacheAsync(
+                            var (_, recon) = await _bankStatementReconciliationService.PreloadLinkedVoucherCacheWithResultAsync(
                                 item.Client, usePreSynchronizedAuthority: true).ConfigureAwait(false);
+                            if (recon is not null && (recon.AdoptedTallyLedgers > 0 || recon.BoundTallyBankLinks > 0))
+                                _liveChangeHub.Publish(item.Client.Id, item.Client.FinancialYear, AccountingLiveArea.Banking, "Live Tally Bank ledger link/adoption");
                         }
                         catch (Exception exception)
                         {
@@ -937,8 +939,10 @@ public sealed class TallyLiveConnectionCoordinator :
                 // It must not issue another broad Tally read after this delta/baseline merge.
                 try
                 {
-                    var cached = await _bankStatementReconciliationService.PreloadLinkedVoucherCacheAsync(
+                    var (cached, recon) = await _bankStatementReconciliationService.PreloadLinkedVoucherCacheWithResultAsync(
                         client, usePreSynchronizedAuthority: true);
+                    if (recon is not null && (recon.AdoptedTallyLedgers > 0 || recon.BoundTallyBankLinks > 0))
+                        _liveChangeHub.Publish(client.Id, client.FinancialYear, AccountingLiveArea.Banking, "Live Tally Bank ledger link/adoption");
                     LastOperationStatus += $" Bank voucher reconciliation ready from synchronized authority: {cached:N0} voucher(s).";
                 }
                 catch (Exception exception)

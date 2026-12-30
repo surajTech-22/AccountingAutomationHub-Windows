@@ -1870,6 +1870,118 @@ public sealed class TallyBankVoucherImportService
 
             var durableBinding = _tallyRepository.GetSourceBinding(
                 client.Id, client.FinancialYear, company.CompanyKey, "Bank Voucher", sourceKey);
+            var exportTreatment = _bankingRepository.GetBankTallyExportTreatment(
+                client.Id, client.FinancialYear, transaction.Id, company.CompanyKey);
+
+            // Protect multi-ledger split Bank vouchers in Tally from being overwritten or duplicated
+            // by single-ledger AAH Bank exports.
+            bool IsSplitBankVoucher(TallyVoucherIndexRecord candidate)
+            {
+                var bankKey = TallyMasterIdentity.Key(bankLedger);
+                var counterparts = SplitLiveLedgerSet(candidate.DebitLedgers)
+                    .Concat(SplitLiveLedgerSet(candidate.CreditLedgers))
+                    .Where(name => !TallyMasterIdentity.Key(name).Equals(bankKey, StringComparison.OrdinalIgnoreCase))
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .Count();
+                return counterparts > 1;
+            }
+
+            if (exportTreatment is not null &&
+                exportTreatment.Value.TallyMasterId.Length > 0 &&
+                exportTreatment.Value.CounterpartLedger.StartsWith(
+                    SqliteBankingRepository.TallySplitCounterpartPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                var liveSplit = liveBefore.FirstOrDefault(item =>
+                    item.MasterId.Trim().Equals(exportTreatment.Value.TallyMasterId, StringComparison.OrdinalIgnoreCase));
+                if (liveSplit is not null && IsSplitBankVoucher(liveSplit))
+                {
+                    reservedLiveMasterIds.Add(liveSplit.MasterId.Trim());
+                    result.ExactDuplicatesSkipped++;
+                    continue;
+                }
+            }
+
+            if (durableBinding is null)
+            {
+                var normalizedRef = NormalizeLiveMatchText(sourceReference);
+                var normalizedNarr = NormalizeLiveMatchText(transaction.Narration);
+                var matchingSplits = liveBefore.Where(item =>
+                        item.VoucherDate?.Date == transaction.TransactionDate.Date &&
+                        item.MasterId.Trim().Length > 0 &&
+                        !reservedLiveMasterIds.Contains(item.MasterId.Trim()) &&
+                        LiveBankLedgerIdentityMatches(item, transaction, bankLedger) &&
+                        IsSplitBankVoucher(item) &&
+                        StrictBankTextMatches(normalizedRef, normalizedNarr, item))
+                    .ToArray();
+                if (matchingSplits.Length == 1)
+                {
+                    var liveSplit = matchingSplits[0];
+                    var bankKey = TallyMasterIdentity.Key(bankLedger);
+                    var splitCounterparts = SplitLiveLedgerSet(liveSplit.DebitLedgers)
+                        .Concat(SplitLiveLedgerSet(liveSplit.CreditLedgers))
+                        .Where(name => !TallyMasterIdentity.Key(name).Equals(bankKey, StringComparison.OrdinalIgnoreCase))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                    _bankingRepository.UpsertBankTallyExportLink(
+                        client.Id, client.FinancialYear, transaction.Id, sourceKey, company.CompanyKey,
+                        liveSplit.MasterId.Trim(), liveSplit.VoucherType.Trim(), bankLedger,
+                        SqliteBankingRepository.TallySplitCounterpartPrefix + string.Join(" | ", splitCounterparts));
+                    reservedLiveMasterIds.Add(liveSplit.MasterId.Trim());
+                    result.ExactDuplicatesSkipped++;
+                    continue;
+                }
+            }
+
+            // If no TallySourceBinding exists yet (e.g. after linking/re-linking a Tally company),
+            // but BankTallyExportLinks already bound this row to a live Tally Suspense voucher,
+            // safely alter that exact MASTERID from Suspense -> AAH's mapped ledger instead of
+            // duplicating or blocking as unowned.
+            if (durableBinding is null &&
+                exportTreatment is not null &&
+                exportTreatment.Value.TallyMasterId.Length > 0 &&
+                (exportTreatment.Value.CounterpartLedger.Equals(UnmappedBankSuspenseLedger, StringComparison.OrdinalIgnoreCase) ||
+                 exportTreatment.Value.CounterpartLedger.Equals("Suspense A/c", StringComparison.OrdinalIgnoreCase)))
+            {
+                var liveSuspense = liveBefore.FirstOrDefault(item =>
+                    item.MasterId.Trim().Equals(exportTreatment.Value.TallyMasterId, StringComparison.OrdinalIgnoreCase));
+                if (liveSuspense is not null &&
+                    !reservedLiveMasterIds.Contains(liveSuspense.MasterId.Trim()) &&
+                    !IsSplitBankVoucher(liveSuspense))
+                {
+                    var liveBankMid = ReadVersionField(desiredVersion, "BANKMID");
+                    var liveCp = ResolveLiveCounterpart(liveSuspense, liveBankMid);
+                    var liveIsStillSuspense =
+                        liveCp.Equals(UnmappedBankSuspenseLedger, StringComparison.OrdinalIgnoreCase) ||
+                        liveCp.Equals("Suspense A/c", StringComparison.OrdinalIgnoreCase);
+                    if (liveIsStillSuspense)
+                    {
+                        var liveSuspenseMid = liveSuspense.MasterId.Trim();
+                        var liveDesiredVersion = BuildLiveBankVersion(liveSuspense, liveBankMid);
+                        reservedLiveMasterIds.Add(liveSuspenseMid);
+                        if (liveDesiredVersion.Equals(desiredVersion, StringComparison.Ordinal))
+                        {
+                            ConfirmBankVersion(intent, liveSuspense,
+                                "Bound Tally Suspense MASTERID already equals the current AAH Bank version.");
+                            result.ExactDuplicatesSkipped++;
+                            continue;
+                        }
+                        _tallyRepository.ConfirmSourceBindingVersion(
+                            client.Id, client.FinancialYear, company.CompanyKey, "Bank Voucher",
+                            sourceKey, sourceKey, liveSuspenseMid, liveSuspense.Guid.Trim(),
+                            liveSuspense.ContentHash, liveDesiredVersion, LiveAlterId(liveSuspense),
+                            "Bound live Tally Suspense Bank MASTERID captured as previous verified version before Suspense->Mapped ALTER.");
+                        _tallyRepository.StageSourceBindingChange(
+                            client.Id, client.FinancialYear, company.CompanyKey, "Bank Voucher",
+                            sourceKey, sourceKey, liveSuspenseMid, liveSuspense.Guid.Trim(), contentHash,
+                            desiredVersion, "ALTER", "ModifyPending",
+                            "Bound live Tally Suspense Bank MASTERID staged for in-place ALTER to mapped AAH ledger.");
+                        batchFingerprints[sourceKey] = contentHash;
+                        ready.Add(intent with { ExistingTallyMasterId = liveSuspenseMid });
+                        continue;
+                    }
+                }
+            }
+
             if (durableBinding is not null)
             {
                 var (boundMasterId, _, lastHash, state) = durableBinding.Value;

@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using AccountingAutomationHub.Application.Banking;
 using AccountingAutomationHub.Domain.Banking;
 using AccountingAutomationHub.Domain.Clients;
 using AccountingAutomationHub.Domain.Tally;
@@ -125,7 +126,8 @@ public sealed class TallyBankStatementReconciliationService(
         var needsInitialSeed = state is null || state.LastFullSyncUtc == DateTime.MinValue;
         var tallyChanged = needsInitialSeed || !changeMarker.Token.Equals(state?.LastTallyChangeToken ?? string.Empty, StringComparison.Ordinal);
         var bankChanged = state is null || !bankInputToken.Equals(state.LastBankInputToken, StringComparison.Ordinal);
-        if (!tallyChanged && !bankChanged)
+        var needsBankExportLinkBackfill = bankingRepository.CountBankTallyExportLinks(client.Id, client.FinancialYear, link.CompanyKey) == 0;
+        if (!tallyChanged && !bankChanged && !needsBankExportLinkBackfill)
         {
             result.UsedCachedVoucherIndex = true;
             result.Status = "No Tally Bank or Bank Statement changes detected; saved Inter-Bank reconciliation state reused without rescanning FY vouchers.";
@@ -367,6 +369,30 @@ public sealed class TallyBankStatementReconciliationService(
             result.UsedCachedVoucherIndex = true;
         }
 
+        // Direct Tally-to-Bank link backfill & ledger adoption: binds unbound active Bank
+        // rows (e.g. after linking/re-linking a company) to their exact live Tally MASTERID
+        // and adopts direct single-ledger Tally edits back into AAH while protecting split vouchers.
+        if (tallyChanged || needsBankExportLinkBackfill)
+        {
+            var indexedVouchers = changedLive.Count > 0 && !needsBankExportLinkBackfill
+                ? changedLive
+                : tallyRepository.GetVoucherIndexRange(link.CompanyKey, client.FinancialYear, fromDate, toDate);
+            if (indexedVouchers.Count > 0)
+            {
+                var activeMasters = masterRepository.Get(client.Id, client.FinancialYear, includeArchived: false);
+                var (boundLinks, adoptedLedgers, splitProtected) = bankingRepository.SyncLiveTallyBankLinksAndLedgers(
+                    client.Id, client.FinancialYear, link.CompanyKey, indexedVouchers, activeMasters);
+                result.BoundTallyBankLinks = boundLinks;
+                result.AdoptedTallyLedgers = adoptedLedgers;
+                result.SplitTallyVouchersProtected = splitProtected;
+                if (adoptedLedgers > 0)
+                {
+                    new BankLedgerMappingService(bankingRepository, masterRepository)
+                        .Rebuild(client.Id, client.FinancialYear);
+                }
+            }
+        }
+
         // Fix74 input/output link repair: a Bank Statement change can occur while Tally's
         // Voucher marker is unchanged. MASTERID binding must still happen before the existing
         // Inter-Bank engine receives its inputs. Reuse synchronized Master authority first;
@@ -573,6 +599,8 @@ public sealed class TallyBankStatementReconciliationService(
             $"changed Bank postings synced {result.ConvertedBankTransactions:N0}; Inter-Bank matches {result.Matched:N0}; " +
             $"Contra altered+verified {result.AlteredAndVerified:N0}; already-correct Contra {result.AlreadyCorrect:N0}; " +
             $"imported rows retired {result.ImportedTransactionsRetired:N0}; balance review {result.BalanceReviewRequired:N0}; review {result.ReviewRequired:N0}; errors {result.AlterErrors:N0}.";
+        if (result.BoundTallyBankLinks > 0 || result.AdoptedTallyLedgers > 0 || result.SplitTallyVouchersProtected > 0)
+            result.Status += $" Tally Bank sync: linked {result.BoundTallyBankLinks:N0}, adopted Tally ledger edit(s) {result.AdoptedTallyLedgers:N0}, split voucher(s) protected {result.SplitTallyVouchersProtected:N0}.";
         if (legacyImportsRestored > 0 || preCompletion33ImportsRestored > 0 || legacyAuditsRemoved > 0)
             result.Status += $" Recovery: legacy imported rows restored {legacyImportsRestored + preCompletion33ImportsRestored:N0}; obsolete audits removed {legacyAuditsRemoved:N0}.";
         if (result.FinancialLedgerReadError.Length > 0)
@@ -779,10 +807,39 @@ public sealed class TallyBankStatementReconciliationService(
         // When statements were imported before Tally was linked, this is the one initial
         // catch-up point: seed/process them now, persist the checkpoint, and make all later
         // client-open/Refresh cycles incremental/no-op until either side actually changes.
-        await ReconcileLinkedClientAsync(
+        var reconResult = await ReconcileLinkedClientAsync(
             client, cancellationToken, usePreSynchronizedAuthority).ConfigureAwait(false);
         var (fromDate, toDate) = ResolveFinancialYear(client.FinancialYear);
+        _ = reconResult;
         return tallyRepository.GetVoucherIndexRange(link.CompanyKey, client.FinancialYear, fromDate, toDate).Count;
+    }
+
+    public async Task<(int CachedVouchers, TallyBankStatementReconciliationResult? Reconciliation)> PreloadLinkedVoucherCacheWithResultAsync(
+        ClientProfile client,
+        CancellationToken cancellationToken = default,
+        bool usePreSynchronizedAuthority = false)
+    {
+        if (!tallyHostEnabled) return (0, null);
+        var link = tallyRepository.GetLinkForClient(client.Id);
+        if (link is null) return (0, null);
+        var hasBankInput = bankingRepository.GetTransactions(client.Id, client.FinancialYear, includeArchived: true)
+            .Any(row => row.Debit > 0m || row.Credit > 0m);
+        if (!hasBankInput)
+        {
+            if (usePreSynchronizedAuthority)
+            {
+                var (cachedFrom, cachedTo) = ResolveFinancialYear(client.FinancialYear);
+                return (tallyRepository.GetVoucherIndexRange(
+                    link.CompanyKey, client.FinancialYear, cachedFrom, cachedTo).Count, null);
+            }
+            _ = await tallyHttpService.GetVoucherChangeMarkerAsync(BuildCompany(client, link), cancellationToken).ConfigureAwait(false);
+            return (0, null);
+        }
+
+        var recon = await ReconcileLinkedClientAsync(
+            client, cancellationToken, usePreSynchronizedAuthority).ConfigureAwait(false);
+        var (fromDate, toDate) = ResolveFinancialYear(client.FinancialYear);
+        return (tallyRepository.GetVoucherIndexRange(link.CompanyKey, client.FinancialYear, fromDate, toDate).Count, recon);
     }
 
     private static string ResolveChangedVoucherCounterpart(
@@ -1547,6 +1604,9 @@ public sealed class TallyBankStatementReconciliationResult
     public int ReviewRequired { get; set; }
     public int BalanceReviewRequired { get; set; }
     public int Ambiguous { get; set; }
+    public int BoundTallyBankLinks { get; set; }
+    public int AdoptedTallyLedgers { get; set; }
+    public int SplitTallyVouchersProtected { get; set; }
     public int AlterErrors { get; set; }
     public string Status { get; set; } = string.Empty;
 }

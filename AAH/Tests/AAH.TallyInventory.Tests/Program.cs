@@ -63,6 +63,7 @@ internal static class Program
         TallyCompanyMasterScopeTests.Run();
         TallyUnlinkFreshAuthorityTests.Run();
         TallyExclusiveAahVoucherDeleteTests.Run();
+        TallyDirectBankAdoptionTests.Run();
         TallyStandardHierarchyDedupTests.Run();
         TallyGeneratedLedgerDedupTests.Run();
         GstinLatestPartyNameTests.Run();

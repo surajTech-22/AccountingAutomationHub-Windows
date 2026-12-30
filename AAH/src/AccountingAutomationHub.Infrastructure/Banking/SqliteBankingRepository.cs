@@ -2,13 +2,17 @@ using AccountingAutomationHub.Domain.Common;
 using System.Globalization;
 using AccountingAutomationHub.Application.Banking;
 using AccountingAutomationHub.Domain.Banking;
+using AccountingAutomationHub.Domain.Masters;
+using AccountingAutomationHub.Domain.Tally;
 using AccountingAutomationHub.Infrastructure.Persistence;
+using AccountingAutomationHub.Infrastructure.Tally;
 using Microsoft.Data.Sqlite;
 
 namespace AccountingAutomationHub.Infrastructure.Banking;
 
 public sealed class SqliteBankingRepository : IBankingRepository
 {
+    public const string TallySplitCounterpartPrefix = "__TALLY_SPLIT__:";
     private readonly string _connectionString;
 
     public SqliteBankingRepository(string connectionString)
@@ -1588,6 +1592,381 @@ public sealed class SqliteBankingRepository : IBankingRepository
             : null;
     }
 
+    public int CountBankTallyExportLinks(long clientId, string financialYear, string companyKey)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) || string.IsNullOrWhiteSpace(companyKey))
+            return 0;
+        using var connection = OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText =
+            """
+            SELECT COUNT(*)
+            FROM BankTallyExportLinks
+            WHERE ClientId=$ClientId AND FinancialYear=$FinancialYear
+              AND CompanyKey=$CompanyKey COLLATE NOCASE AND TRIM(TallyMasterId)<>'';
+            """;
+        command.Parameters.AddWithValue("$ClientId", clientId);
+        command.Parameters.AddWithValue("$FinancialYear", financialYear.Trim());
+        command.Parameters.AddWithValue("$CompanyKey", companyKey.Trim());
+        return Convert.ToInt32(command.ExecuteScalar() ?? 0, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>
+    /// Deterministically binds unbound active Bank Statement rows to matching live Tally bank
+    /// vouchers (after initial link or company relink) and adopts direct Tally-side ledger edits
+    /// back into AAH without hiding active Bank rows or overwriting multi-ledger split vouchers.
+    /// </summary>
+    public (int Bound, int Adopted, int SplitProtected) SyncLiveTallyBankLinksAndLedgers(
+        long clientId,
+        string financialYear,
+        string companyKey,
+        IReadOnlyList<TallyVoucherIndexRecord> liveVouchers,
+        IReadOnlyList<MasterRecord> activeMasters)
+    {
+        if (clientId <= 0 || string.IsNullOrWhiteSpace(financialYear) ||
+            string.IsNullOrWhiteSpace(companyKey) || liveVouchers is null || liveVouchers.Count == 0)
+            return (0, 0, 0);
+
+        static string NormKey(string? value) =>
+            new string((value ?? string.Empty).Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
+
+        static string[] SplitPipes(string? value) =>
+            (value ?? string.Empty)
+                .Split('|', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(s => s.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+        static bool IsSuspenseLedger(string? value)
+        {
+            var trimmed = (value ?? string.Empty).Trim();
+            return trimmed.Equals("Suspense", StringComparison.OrdinalIgnoreCase) ||
+                   trimmed.Equals("Suspense A/c", StringComparison.OrdinalIgnoreCase) ||
+                   trimmed.Equals("Suspense Account", StringComparison.OrdinalIgnoreCase);
+        }
+
+        var fy = financialYear.Trim();
+        var ck = companyKey.Trim();
+        var accounts = GetAccounts(clientId, fy);
+        if (accounts.Count == 0) return (0, 0, 0);
+
+        var activeTxs = GetTransactions(clientId, fy, includeArchived: false)
+            .Where(t => t.Id > 0 && t.Amount > 0m &&
+                        !t.RecordStatus.StartsWith("Archived", StringComparison.OrdinalIgnoreCase) &&
+                        !t.RecordStatus.Equals("Generated Transfer Charge", StringComparison.OrdinalIgnoreCase))
+            .OrderBy(t => t.TransactionDate.Date)
+            .ThenBy(t => t.Id)
+            .ToArray();
+        if (activeTxs.Length == 0) return (0, 0, 0);
+
+        var canonicalLedgerByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var master in activeMasters ?? Array.Empty<MasterRecord>())
+        {
+            if (master.IsArchived || !master.Type.Equals("Ledger", StringComparison.OrdinalIgnoreCase)) continue;
+            var name = (master.Name ?? string.Empty).Trim();
+            var key = TallyMasterIdentity.Key(name);
+            if (key.Length > 0 && !canonicalLedgerByKey.ContainsKey(key))
+                canonicalLedgerByKey[key] = name;
+        }
+
+        string Canonicalize(string raw)
+        {
+            var trimmed = (raw ?? string.Empty).Trim();
+            var key = TallyMasterIdentity.Key(trimmed);
+            return key.Length > 0 && canonicalLedgerByKey.TryGetValue(key, out var canonical) ? canonical : trimmed;
+        }
+
+        BankAccountRecord? MatchBankAccount(string ledgerName)
+        {
+            var key = TallyMasterIdentity.Key(ledgerName);
+            if (key.Length == 0) return null;
+            foreach (var acct in accounts)
+            {
+                if ((!string.IsNullOrWhiteSpace(acct.TallyLedgerVerifiedName) && TallyMasterIdentity.Key(acct.TallyLedgerVerifiedName).Equals(key, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(acct.AuthorityName) && TallyMasterIdentity.Key(acct.AuthorityName).Equals(key, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(acct.LedgerName) && TallyMasterIdentity.Key(acct.LedgerName).Equals(key, StringComparison.OrdinalIgnoreCase)))
+                    return acct;
+            }
+            return null;
+        }
+
+        var parsedLive = new List<(TallyVoucherIndexRecord Voucher, BankAccountRecord Bank, string BankLedgerName, bool BankIsDebit, decimal BankAmount, string[] Counterparts, bool IsSplit, bool IsSuspense, bool IsInterBank)>();
+        foreach (var v in liveVouchers)
+        {
+            var mid = (v.MasterId ?? string.Empty).Trim();
+            if (mid.Length == 0 || !v.VoucherDate.HasValue) continue;
+            var drs = SplitPipes(v.DebitLedgers);
+            var crs = SplitPipes(v.CreditLedgers);
+            if (drs.Length == 0 && crs.Length == 0) continue;
+
+            BankAccountRecord? matchedAccount = null;
+            string matchedBankName = string.Empty;
+            var bankIsDebit = false;
+            foreach (var d in drs)
+            {
+                var acct = MatchBankAccount(d);
+                if (acct is not null) { matchedAccount = acct; matchedBankName = d; bankIsDebit = true; break; }
+            }
+            if (matchedAccount is null)
+            {
+                foreach (var c in crs)
+                {
+                    var acct = MatchBankAccount(c);
+                    if (acct is not null) { matchedAccount = acct; matchedBankName = c; bankIsDebit = false; break; }
+                }
+            }
+            if (matchedAccount is null) continue;
+
+            var bankKey = TallyMasterIdentity.Key(matchedBankName);
+            var counterparts = drs.Concat(crs)
+                .Where(n => !TallyMasterIdentity.Key(n).Equals(bankKey, StringComparison.OrdinalIgnoreCase))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            var isSplit = counterparts.Length > 1;
+            var singleCp = counterparts.Length == 1 ? counterparts[0].Trim() : string.Empty;
+            var isSuspense = counterparts.Length == 1 && IsSuspenseLedger(singleCp);
+            var isInterBank = counterparts.Length == 1 && accounts.Any(a => a.Id != matchedAccount.Id && MatchBankAccount(singleCp)?.Id == a.Id);
+
+            var bankAmount = Math.Abs(v.Amount);
+            if (v.LedgerPostings is not null && v.LedgerPostings.Count > 0)
+            {
+                var postingSum = v.LedgerPostings
+                    .Where(p => TallyMasterIdentity.Key(p.LedgerName).Equals(bankKey, StringComparison.OrdinalIgnoreCase))
+                    .Sum(p => Math.Abs(p.Amount));
+                if (postingSum > 0m) bankAmount = postingSum;
+            }
+            if (bankAmount <= 0m) continue;
+
+            parsedLive.Add((v, matchedAccount, matchedBankName, bankIsDebit, bankAmount, counterparts, isSplit, isSuspense, isInterBank));
+        }
+        if (parsedLive.Count == 0) return (0, 0, 0);
+
+        var liveByMasterId = parsedLive
+            .GroupBy(x => x.Voucher.MasterId.Trim(), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        var bound = 0;
+        var adopted = 0;
+        var splitProtected = 0;
+        var nowUtc = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+
+        using var connection = OpenConnection();
+        using var dbTx = connection.BeginTransaction();
+
+        var existingLinks = new Dictionary<long, (string MasterId, string VoucherType, string BankLedger, string CounterpartLedger)>();
+        var claimedMasterIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var readLinks = connection.CreateCommand())
+        {
+            readLinks.Transaction = dbTx;
+            readLinks.CommandText =
+                """
+                SELECT TransactionId, TallyMasterId, LastVoucherType, LastBankLedger, LastCounterpartLedger
+                FROM BankTallyExportLinks
+                WHERE ClientId=$ClientId AND FinancialYear=$Fy
+                  AND CompanyKey=$CompanyKey COLLATE NOCASE AND TRIM(TallyMasterId)<>'';
+                """;
+            readLinks.Parameters.AddWithValue("$ClientId", clientId);
+            readLinks.Parameters.AddWithValue("$Fy", fy);
+            readLinks.Parameters.AddWithValue("$CompanyKey", ck);
+            using var reader = readLinks.ExecuteReader();
+            while (reader.Read())
+            {
+                var txId = reader.GetInt64(0);
+                var mid = reader.GetString(1).Trim();
+                existingLinks[txId] = (mid, reader.GetString(2).Trim(), reader.GetString(3).Trim(), reader.GetString(4).Trim());
+                if (mid.Length > 0) claimedMasterIds.Add(mid);
+            }
+        }
+
+        void UpdateTxLedger(long txId, string ledgerName)
+        {
+            using var upd = connection.CreateCommand();
+            upd.Transaction = dbTx;
+            upd.CommandText =
+                """
+                UPDATE BankTransactions
+                SET LedgerName=$Ledger,
+                    MappingStatus=CASE WHEN TRIM($Ledger)<>'' THEN 'Mapped' ELSE 'Mapping Required' END
+                WHERE Id=$Id AND ClientId=$ClientId AND FinancialYear=$Fy;
+                """;
+            upd.Parameters.AddWithValue("$Ledger", ledgerName);
+            upd.Parameters.AddWithValue("$Id", txId);
+            upd.Parameters.AddWithValue("$ClientId", clientId);
+            upd.Parameters.AddWithValue("$Fy", fy);
+            upd.ExecuteNonQuery();
+        }
+
+        void UpsertLinkInTx(long txId, string sourceKey, string masterId, string vType, string bankName, string counterpart)
+        {
+            using var ups = connection.CreateCommand();
+            ups.Transaction = dbTx;
+            ups.CommandText =
+                """
+                INSERT INTO BankTallyExportLinks
+                (ClientId,FinancialYear,TransactionId,SourceKey,CompanyKey,TallyMasterId,LastVoucherType,LastBankLedger,LastCounterpartLedger,VerifiedUtc)
+                VALUES
+                ($ClientId,$Fy,$TxId,$SourceKey,$CompanyKey,$MasterId,$VType,$Bank,$Counterpart,$Utc)
+                ON CONFLICT(ClientId,FinancialYear,TransactionId,CompanyKey)
+                DO UPDATE SET
+                    SourceKey=excluded.SourceKey,
+                    TallyMasterId=excluded.TallyMasterId,
+                    LastVoucherType=excluded.LastVoucherType,
+                    LastBankLedger=excluded.LastBankLedger,
+                    LastCounterpartLedger=excluded.LastCounterpartLedger,
+                    VerifiedUtc=excluded.VerifiedUtc;
+                """;
+            ups.Parameters.AddWithValue("$ClientId", clientId);
+            ups.Parameters.AddWithValue("$Fy", fy);
+            ups.Parameters.AddWithValue("$TxId", txId);
+            ups.Parameters.AddWithValue("$SourceKey", sourceKey);
+            ups.Parameters.AddWithValue("$CompanyKey", ck);
+            ups.Parameters.AddWithValue("$MasterId", masterId);
+            ups.Parameters.AddWithValue("$VType", vType);
+            ups.Parameters.AddWithValue("$Bank", bankName);
+            ups.Parameters.AddWithValue("$Counterpart", counterpart);
+            ups.Parameters.AddWithValue("$Utc", nowUtc);
+            ups.ExecuteNonQuery();
+        }
+
+        // Pass 1: Already-bound BankTallyExportLinks -> detect and adopt direct Tally ledger edits safely.
+        foreach (var tx in activeTxs)
+        {
+            if (!existingLinks.TryGetValue(tx.Id, out var linkInfo)) continue;
+            if (!liveByMasterId.TryGetValue(linkInfo.MasterId, out var live)) continue;
+            if (live.IsInterBank) continue;
+
+            var sourceKey = TallyVoucherFingerprint.BuildSourceKey(clientId, fy, tx.TransactionId, tx.Id);
+            if (live.IsSplit)
+            {
+                var splitTag = TallySplitCounterpartPrefix + string.Join(" | ", live.Counterparts);
+                if (!linkInfo.CounterpartLedger.Equals(splitTag, StringComparison.OrdinalIgnoreCase))
+                {
+                    UpsertLinkInTx(tx.Id, sourceKey, live.Voucher.MasterId.Trim(), live.Voucher.VoucherType.Trim(), live.BankLedgerName, splitTag);
+                    splitProtected++;
+                }
+                continue;
+            }
+
+            if (live.Counterparts.Length == 1 && !live.IsSuspense)
+            {
+                var liveCanonical = Canonicalize(live.Counterparts[0]);
+                var currentAah = (tx.LedgerName ?? string.Empty).Trim();
+                var aahEmptyOrSuspense = currentAah.Length == 0 || IsSuspenseLedger(currentAah);
+                var prevKnown = linkInfo.CounterpartLedger.Length > 0 &&
+                                !linkInfo.CounterpartLedger.StartsWith(TallySplitCounterpartPrefix, StringComparison.OrdinalIgnoreCase);
+                var aahUnchangedSinceLink = prevKnown &&
+                    TallyMasterIdentity.Equivalent(currentAah, linkInfo.CounterpartLedger);
+                var tallyChangedFromLink = !prevKnown ||
+                    !TallyMasterIdentity.Equivalent(liveCanonical, linkInfo.CounterpartLedger);
+
+                if (tallyChangedFromLink && (aahEmptyOrSuspense || aahUnchangedSinceLink) &&
+                    !TallyMasterIdentity.Equivalent(currentAah, liveCanonical))
+                {
+                    UpdateTxLedger(tx.Id, liveCanonical);
+                    UpsertLinkInTx(tx.Id, sourceKey, live.Voucher.MasterId.Trim(), live.Voucher.VoucherType.Trim(), live.BankLedgerName, liveCanonical);
+                    adopted++;
+                }
+            }
+        }
+
+        // Pass 2: Unbound active BankTransactions -> strict deterministic 1-to-1 binding & Tally authority adoption.
+        var unboundTxs = activeTxs.Where(t => !existingLinks.ContainsKey(t.Id)).ToArray();
+        var unboundLive = parsedLive.Where(x => !claimedMasterIds.Contains(x.Voucher.MasterId.Trim())).ToList();
+
+        static bool TextMatchesStrictly(BankTransactionRecord tx, TallyVoucherIndexRecord v)
+        {
+            var refKey = NormKey(tx.ReferenceNumber);
+            var vTextKey = NormKey((v.Reference ?? string.Empty) + " " + (v.Narration ?? string.Empty));
+            if (refKey.Length >= 6 && vTextKey.Contains(refKey, StringComparison.OrdinalIgnoreCase))
+                return true;
+            var txNarrKey = NormKey(tx.Narration);
+            var vNarrKey = NormKey(v.Narration);
+            if (txNarrKey.Length >= 18 && vNarrKey.Length >= 18)
+            {
+                var prefixLen = Math.Min(24, Math.Min(txNarrKey.Length, vNarrKey.Length));
+                if (txNarrKey[..prefixLen].Equals(vNarrKey[..prefixLen], StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            if (txNarrKey.Length >= 8 && txNarrKey.Equals(vNarrKey, StringComparison.OrdinalIgnoreCase))
+                return true;
+            return false;
+        }
+
+        foreach (var tx in unboundTxs)
+        {
+            var txIsCredit = tx.Credit > 0m;
+            var txDate = tx.TransactionDate.Date;
+            var txAmt = tx.Amount;
+
+            // Exact date + bank account + side + exact amount (or <= amount + strict ref/narration for split vouchers whose index Amount is the first split line)
+            var candidates = unboundLive.Where(x =>
+                    x.Bank.Id == tx.BankAccountId &&
+                    x.BankIsDebit == txIsCredit &&
+                    x.Voucher.VoucherDate!.Value.Date == txDate &&
+                    ((!x.IsSplit && Math.Abs(x.BankAmount - txAmt) <= 0.01m) ||
+                     (x.IsSplit && (Math.Abs(x.BankAmount - txAmt) <= 0.01m || x.BankAmount <= txAmt + 0.01m) && TextMatchesStrictly(tx, x.Voucher))))
+                .ToArray();
+            if (candidates.Length == 0) continue;
+
+            var chosenIndex = -1;
+            if (candidates.Length == 1)
+            {
+                // Verify 1-to-1 uniqueness on this date/bank/amount/side bucket OR strict text match
+                var sameBucketTxCount = unboundTxs.Count(other =>
+                    other.BankAccountId == tx.BankAccountId &&
+                    (other.Credit > 0m) == txIsCredit &&
+                    other.TransactionDate.Date == txDate &&
+                    Math.Abs(other.Amount - txAmt) <= 0.01m);
+                if (sameBucketTxCount == 1 || TextMatchesStrictly(tx, candidates[0].Voucher))
+                    chosenIndex = unboundLive.IndexOf(candidates[0]);
+            }
+            else
+            {
+                var textNarrowed = candidates.Where(c => TextMatchesStrictly(tx, c.Voucher)).ToArray();
+                if (textNarrowed.Length == 1)
+                    chosenIndex = unboundLive.IndexOf(textNarrowed[0]);
+            }
+            if (chosenIndex < 0) continue;
+
+            var matched = unboundLive[chosenIndex];
+            unboundLive.RemoveAt(chosenIndex);
+            claimedMasterIds.Add(matched.Voucher.MasterId.Trim());
+
+            var sourceKey = TallyVoucherFingerprint.BuildSourceKey(clientId, fy, tx.TransactionId, tx.Id);
+            string linkCounterpart;
+            if (matched.IsSplit)
+            {
+                linkCounterpart = TallySplitCounterpartPrefix + string.Join(" | ", matched.Counterparts);
+                splitProtected++;
+            }
+            else if (matched.IsSuspense)
+            {
+                linkCounterpart = matched.Counterparts[0].Trim();
+            }
+            else if (matched.Counterparts.Length == 1 && !matched.IsInterBank)
+            {
+                var canonical = Canonicalize(matched.Counterparts[0]);
+                linkCounterpart = canonical;
+                var currentAah = (tx.LedgerName ?? string.Empty).Trim();
+                if (!TallyMasterIdentity.Equivalent(currentAah, canonical))
+                {
+                    UpdateTxLedger(tx.Id, canonical);
+                    adopted++;
+                }
+            }
+            else
+            {
+                linkCounterpart = matched.Counterparts.Length == 1 ? matched.Counterparts[0].Trim() : string.Empty;
+            }
+
+            UpsertLinkInTx(tx.Id, sourceKey, matched.Voucher.MasterId.Trim(), matched.Voucher.VoucherType.Trim(), matched.BankLedgerName, linkCounterpart);
+            bound++;
+        }
+
+        dbTx.Commit();
+        return (bound, adopted, splitProtected);
+    }
+
     public void SaveTransaction(BankTransactionRecord item)
     {
         ArgumentNullException.ThrowIfNull(item);
@@ -2094,13 +2473,13 @@ public sealed class SqliteBankingRepository : IBankingRepository
         if (changed is null || string.IsNullOrWhiteSpace(changed.TallyMasterId)) return 0;
         using var connection = OpenConnection();
         using var transaction = connection.BeginTransaction();
-        var candidates = new List<(long TransactionId,string Mode,string Ledger,string PreviousType,string PreviousBank,string PreviousCounterpart,string AccountMasterId,string AccountLedger)>();
+        var candidates = new List<(long TransactionId,string Mode,string Ledger,string RecordStatus,string PreviousType,string PreviousBank,string PreviousCounterpart,string AccountMasterId,string AccountLedger)>();
         using (var find = connection.CreateCommand())
         {
             find.Transaction = transaction;
             find.CommandText =
                 """
-                SELECT T.Id,T.Mode,T.LedgerName,L.LastVoucherType,L.LastBankLedger,L.LastCounterpartLedger,
+                SELECT T.Id,T.Mode,T.LedgerName,T.RecordStatus,L.LastVoucherType,L.LastBankLedger,L.LastCounterpartLedger,
                        A.TallyLedgerMasterId,A.LedgerName
                 FROM BankTallyExportLinks L
                 JOIN BankTransactions T ON T.Id=L.TransactionId AND T.ClientId=L.ClientId AND T.FinancialYear=L.FinancialYear
@@ -2115,7 +2494,7 @@ public sealed class SqliteBankingRepository : IBankingRepository
             find.Parameters.AddWithValue("$MasterId", changed.TallyMasterId.Trim());
             using var reader = find.ExecuteReader();
             while (reader.Read())
-                candidates.Add((reader.GetInt64(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetString(4),reader.GetString(5),reader.GetString(6),reader.GetString(7)));
+                candidates.Add((reader.GetInt64(0),reader.GetString(1),reader.GetString(2),reader.GetString(3),reader.GetString(4),reader.GetString(5),reader.GetString(6),reader.GetString(7),reader.GetString(8)));
         }
 
         static string Key(string? value) => new string((value ?? string.Empty).Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant).ToArray());
@@ -2173,7 +2552,8 @@ public sealed class SqliteBankingRepository : IBankingRepository
                     """;
                 update.Parameters.AddWithValue("$Mode", liveType);
                 update.Parameters.AddWithValue("$Ledger", liveCounterpart);
-                update.Parameters.AddWithValue("$RecordStatus", needsBankMasterMigration ? "Active" : "Archived Tally Reconciled");
+                var keepArchived = row.RecordStatus.Equals("Archived Tally Reconciled", StringComparison.OrdinalIgnoreCase) && !needsBankMasterMigration;
+                update.Parameters.AddWithValue("$RecordStatus", keepArchived ? "Archived Tally Reconciled" : "Active");
                 update.Parameters.AddWithValue("$Id", row.TransactionId);
                 update.Parameters.AddWithValue("$ClientId", clientId);
                 update.Parameters.AddWithValue("$Fy", financialYear.Trim());

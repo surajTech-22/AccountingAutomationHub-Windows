@@ -5735,7 +5735,9 @@ public sealed class BankingViewModel : PageViewModel
                                                    tallyResult.Matched > 0 ||
                                                    tallyResult.SingleStatementLinked > 0 ||
                                                    tallyResult.VerificationConfirmed > 0 ||
-                                                   tallyResult.AlteredAndVerified > 0;
+                                                   tallyResult.AlteredAndVerified > 0 ||
+                                                   tallyResult.BoundTallyBankLinks > 0 ||
+                                                   tallyResult.AdoptedTallyLedgers > 0;
                         if (bankAuthorityChanged)
                         {
                             _loadedBankingAuthorityFingerprint = string.Empty;
